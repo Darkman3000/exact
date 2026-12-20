@@ -1,5 +1,32 @@
 import UIKit
 
+private final class LinkMenuContainer: UIView {
+  static func abovePage(_ target: UIPreviewTarget) -> UIPreviewTarget {
+    let owner = target.container
+    #if NAVIGATION || ALERTS
+      if !(owner is SessionView || owner is SceneContent) { return target }
+    #else
+      if !(owner is SessionView) { return target }
+    #endif
+    let front = owner.subviews.last(where: { $0 is LinkMenuContainer }) ?? add(to: owner)
+    return UIPreviewTarget(
+      container: front, center: owner.convert(target.center, to: front), transform: target.transform
+    )
+  }
+
+  private static func add(to owner: UIView) -> UIView {
+    let container = LinkMenuContainer(frame: owner.bounds)
+    container.isOpaque = false
+    container.isUserInteractionEnabled = false
+    container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    // UIKit lifts at depth zero inside the target. Scene paint ranks can reach twice
+    // Z_MAX. Stay above them even when a live edit reorders the page during the press.
+    container.layer.zPosition = CGFloat(Float(UInt32.max).nextUp)
+    owner.addSubview(container)
+    return container
+  }
+}
+
 @MainActor
 final class LinkMenu: UIContextMenuInteraction {
   // Two different links can produce identical visible actions. The menu
@@ -108,11 +135,45 @@ extension SessionView: UIContextMenuInteractionDelegate {
   ) -> UITargetedPreview? {
     guard let link = interaction as? LinkMenu, let scene = snapshot,
       let preview = configuration.identifier as? LinkMenu.PreviewID, preview.matches(link, scene),
-      let view = link.view, let target = linkPreviewTarget(view)
+      var view = link.view, !view.isHidden, !view.bounds.isEmpty
     else { return nil }
     let parameters = UIPreviewParameters()
     parameters.backgroundColor = .clear
-    return UITargetedPreview(view: view, parameters: parameters, target: target)
+    // Lift a mounted list row with its controls, never the card shared by several rows.
+    if let id = UInt32(exactly: scene.parent(link.id)), let row = views[id],
+      view.superview === row, let parent = row.superview
+    {
+      let site: ExactSceneSite? = scene.row(id, .site)
+      let grouped = (site?.grouped_edges ?? 0) & 1 != 0
+      if grouped || UInt32(exactly: scene.parent(id)).map(scene.role) == .list {
+        view = row
+        if row.layer.backgroundColor == nil, let paint: ExactScenePaint = scene.row(id, .paint) {
+          let fill = packedControlColour(paint.background_light, paint.background_dark)
+          parameters.backgroundColor = fill.resolvedColor(with: row.traitCollection)
+        }
+        if grouped, let mask = parent.layer.mask as? CAShapeLayer, let path = mask.path {
+          let origin = row.convert(mask.frame.origin, from: parent)
+          var local = row.transform.inverted()
+          local.tx = origin.x
+          local.ty = origin.y
+          let outline = UIBezierPath(cgPath: path)
+          outline.apply(local)
+          let bounds = CGPath(rect: row.bounds, transform: nil)
+          parameters.visiblePath = UIBezierPath(cgPath: outline.cgPath.intersection(bounds))
+        }
+      }
+    }
+    guard let target = linkPreviewTarget(view) else { return nil }
+    return UITargetedPreview(
+      view: view, parameters: parameters, target: LinkMenuContainer.abovePage(target))
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+    dismissalPreviewForItemWithIdentifier identifier: NSCopying
+  ) -> UITargetedPreview? {
+    contextMenuInteraction(
+      interaction, configuration: configuration, highlightPreviewForItemWithIdentifier: identifier)
   }
 
   func contextMenuInteraction(
