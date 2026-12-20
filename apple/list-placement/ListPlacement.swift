@@ -8,7 +8,8 @@ import UIKit
   var total: Float = 0, uniform: Float = 0
   var departedRun: UInt32?
   var gesture = false
-  var deferred: (run: UInt32, offset: Double)?
+  var origin = 0.0
+  var departedEpoch: UInt32?
   var pendingHeight: CGFloat?
   private var shifted: [(layer: CALayer, y: CGFloat)] = []
 
@@ -36,7 +37,7 @@ import UIKit
 
   func remainder(_ row: ExactSceneScrollPlacement) -> CGFloat {
     let departed = departedRun == row.run
-    if departed && row.uniform == 0 { return 0 }
+    if departed && row.kind % 2 == 1 { return 0 }
     let shift = departed ? row.uniform : row.total
     let applied = departed ? uniform : total
     return CGFloat(shift) - (run == row.run ? CGFloat(applied) : 0)
@@ -123,7 +124,7 @@ extension SessionView {
     state.pendingHeight = nil
     guard size.height < scroll.contentSize.height,
       let row: ExactSceneScrollPlacement = snapshot.row(id, .scrollplacement),
-      row.sequence > state.sequence, row.kind == 1, state.remainder(row) < 0
+      row.sequence > state.sequence, row.kind != 0, state.remainder(row) < 0
     else { return size }
     state.pendingHeight = size.height
     return CGSize(width: size.width, height: scroll.contentSize.height)
@@ -138,6 +139,7 @@ extension SessionView {
     let state = ListPlacementHost.on(snapshot).state(id, node.generation)
     state.epoch &+= 1
     state.gesture = true
+    state.origin = mainAxis(scroll).offset
     answer(session, snapshot, scroll, state, epoch: state.epoch)
   }
 
@@ -157,6 +159,9 @@ extension SessionView {
       else { return }
       if state.gesture {
         state.gesture = false
+        if abs(mainAxis(scroll).offset - state.origin) > Double(scroll.bounds.height) {
+          state.departedEpoch = epoch
+        }
         self.answer(session, snapshot, scroll, state, epoch: epoch)
       }
       self.applyListPlacements()
@@ -174,43 +179,37 @@ extension SessionView {
         let node = snapshot.node(id), state.generation == node.generation
       else { continue }
       guard let row: ExactSceneScrollPlacement = snapshot.row(id, .scrollplacement) else {
-        state.deferred = nil
         state.settle(scroll)
         continue
       }
       guard row.sequence > state.sequence else { continue }
       if staging {
-        if row.kind == 1 { state.shiftRows(scroll, self, by: -state.remainder(row)) }
+        if row.kind != 0 { state.shiftRows(scroll, self, by: -state.remainder(row)) }
         continue
       }
       let epoch = state.epoch
       // A resting touch has no drag-end callback to retry a deferred request.
       let live = state.gesture || scroll.isDragging || scroll.isDecelerating
       let stale = row.kind == 0 && row.input_epoch < epoch
-      if state.deferred?.run != row.run { state.deferred = nil }
-      if live && !stale {
-        guard row.kind == 1 else { continue }
-        state.deferred = state.deferred ?? (row.run, mainAxis(scroll).offset)
-        continue
-      }
-      // Measure from UIKit’s adjusted origin at both ends, as in a scroll report.
-      if let origin = state.deferred,
-        abs(mainAxis(scroll).offset - origin.offset) > Double(scroll.bounds.height)
+      if live && !stale { continue }
+      // A first delivery can follow rest. An idle Delta in the same epoch
+      // belongs to a fresh run, after the gesture.
+      if row.kind != 0, let left = state.departedEpoch,
+        row.input_epoch < left || (row.input_epoch == left && row.kind > 2)
       {
         state.departedRun = row.run
       }
-      state.deferred = nil
       let departed = state.departedRun == row.run
       let target = scroll.contentOffset.y + state.remainder(row)
       state.settle(scroll)
-      if !stale && !(departed && row.uniform == 0) {
+      if !stale && !(departed && row.kind % 2 == 1) {
         let inset = scroll.adjustedContentInset
         let start = -inset.top
         let end = max(start, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
         let y = row.kind == 0 ? end : min(max(target, start), end)
         if scroll.contentOffset.y != y { scroll.contentOffset.y = y }
       }
-      if row.kind == 1 {
+      if row.kind != 0 {
         state.run = row.run
         state.total = departed ? row.uniform : row.total
         state.uniform = row.uniform

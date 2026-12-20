@@ -190,7 +190,7 @@ fn two_prepends_keep_the_latest_total_across_a_late_answer_and_a_stale_mount() {
     let first = chat.row().unwrap();
     chat.press("prepend");
     let next = chat.row().unwrap();
-    assert_eq!((first.kind, first.total, next.total), (1, 40., 80.));
+    assert_eq!((first.kind, first.total, next.total), (2, 40., 80.));
     assert_eq!((first.uniform, next.uniform), (40., 80.));
     assert_eq!(first.run, next.run);
     chat.answer(Some(first), 0, 440., false);
@@ -298,7 +298,7 @@ fn an_authored_jump_supersedes_a_prepend_and_passive_follow_once() {
         chat.press("add");
         assert_eq!(chat.row(), None, "the jump left the reader pinned");
         chat.press("prepend");
-        assert_eq!(chat.row().map(|r| (r.kind, r.total)), Some((1, 40.)));
+        assert_eq!(chat.row().map(|r| (r.kind, r.total)), Some((2, 40.)));
     }
 }
 

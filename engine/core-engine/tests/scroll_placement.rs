@@ -261,14 +261,14 @@ fn prepends_publish_their_cumulative_displacement_until_answered() {
     let first = lab
         .row()
         .expect("a prepend above the reader publishes its displacement");
-    assert_eq!((first.kind, first.run, first.total), (1, 1, 80.));
+    assert_eq!((first.kind, first.run, first.total), (2, 1, 80.));
     lab.press("prepend");
     let second = lab
         .row()
         .expect("a second prepend publishes the run's total");
     assert_eq!(
         (second.kind, second.run, second.total),
-        (1, 1, 160.),
+        (2, 1, 160.),
         "the run carries the cumulative displacement"
     );
     assert!(second.sequence > first.sequence);
@@ -482,7 +482,7 @@ fn an_element_reveal_supersedes_a_deferred_end_even_when_already_visible() {
         lab.press("add");
         assert_ne!(lab.row().map(|row| row.kind), Some(0), "{block}");
         lab.press("prepend");
-        assert_eq!(lab.row().map(|row| (row.kind, row.total)), Some((1, 80.)));
+        assert_eq!(lab.row().map(|row| (row.kind, row.total)), Some((2, 80.)));
     }
 }
 
@@ -535,7 +535,7 @@ fn an_append_cannot_follow_the_end_over_a_reveal_before_the_range_report() {
         lab.press("add");
         assert_eq!(lab.row(), None);
         lab.press("prepend");
-        assert_eq!(lab.row().map(|row| (row.kind, row.total)), Some((1, 80.)));
+        assert_eq!(lab.row().map(|row| (row.kind, row.total)), Some((2, 80.)));
     }
 }
 
@@ -545,7 +545,7 @@ fn a_long_list_that_opens_at_its_start_corrects_a_prepend() {
     let mut lab = Lab::long("scrollFollowEnd=true");
     lab.drag_to(400., 7800.);
     lab.press("prepend");
-    assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+    assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((2, 80.)));
 }
 
 /// A mounted row above the reader that measures taller moves the reader's row:
@@ -840,7 +840,7 @@ fn an_element_reveal_during_a_drag_supersedes_only_its_lists_end() {
             lab.press("add");
             assert_eq!(lab.row(), None);
             lab.press("prepend");
-            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((2, 80.)));
         }
     }
 }
@@ -868,7 +868,7 @@ fn an_element_reveal_retires_a_deferred_prepend_before_rest() {
         lab.notice(1, 400.);
         if separate {
             lab.press("prepend");
-            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+            assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((4, 80.)));
         }
         lab.press("jump");
         assert_eq!(
@@ -882,7 +882,7 @@ fn an_element_reveal_retires_a_deferred_prepend_before_rest() {
         lab.notice(2, 400.);
         assert_eq!(lab.row(), None);
         lab.press("prepend");
-        assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((1, 80.)));
+        assert_eq!(lab.row().map(|r| (r.kind, r.total)), Some((2, 80.)));
     }
 }
 
@@ -905,7 +905,7 @@ fn rest_after_a_reveal_keeps_a_new_unapplied_prepend_in_the_window() {
     assert_eq!(lab.commands().len(), 1);
     lab.press("prepend");
     let shift = lab.row().expect("the later prepend keeps its correction");
-    assert_eq!((shift.kind, shift.total), (1, 2400.));
+    assert_eq!((shift.kind, shift.total), (4, 2400.));
     lab.notice(1, 4000.);
     assert_eq!(lab.row(), Some(shift));
     assert!(lab.mounted("item-162"), "lost the shifted reading row");
@@ -956,7 +956,7 @@ fn a_prepend_during_the_pin_survives_leaving_the_end() {
         let row = lab
             .row()
             .expect("the gesture left the end after the prepend");
-        assert_eq!((row.kind, row.uniform, 7300. + row.total), (1, 80., 7380.));
+        assert_eq!((row.kind, row.uniform, 7300. + row.total), (4, 80., 7380.));
         lab.answer(row, 80., 7380.);
         assert_eq!(lab.row(), None);
     }
@@ -1008,5 +1008,52 @@ fn settling_a_prepend_before_the_first_movement_report_releases_the_pin() {
     lab.scroll(7380., 7880.);
     assert_eq!(lab.row(), None);
     lab.press("add");
+    assert_eq!(lab.row(), None);
+}
+
+#[test]
+fn a_range_change_during_a_held_gesture_keeps_the_pinned_prepend() {
+    for rest in [7300., 7800.] {
+        let mut lab = Lab::long("scrollFollowEnd=true");
+        lab.drag_to(7800., 7800.);
+        lab.notice(1, 7800.);
+        lab.press("prepend");
+        let first = lab.row().unwrap();
+        lab.scroll(7800., 7880.);
+        assert_eq!(lab.row(), Some(first));
+        lab.notice(1, rest);
+        let next = lab.row().unwrap();
+        if rest == 7800. {
+            assert_eq!(next.kind, 0);
+        } else {
+            assert_eq!((next.kind, rest + f64::from(next.total)), (4, 7380.));
+        }
+    }
+}
+
+#[test]
+fn measured_zero_retains_the_prefix_proof_on_the_wire() {
+    let app = source("", 200).replace("i == 180 && count > 200 ? 60", "i < before ? 0");
+    let mut lab = Lab::from_source(&app, Some(0.));
+    lab.drag_to(900., 7800.);
+    lab.notice(1, 900.);
+    lab.press("prepend");
+    let estimate = lab.row().unwrap();
+    assert_eq!((estimate.kind, estimate.uniform), (4, 80.));
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(40., 7880.);
+    lab.engine.set_scroll_interactive(false);
+    let measured = lab.row().unwrap();
+    assert_eq!(
+        (measured.run, measured.kind, measured.uniform),
+        (estimate.run, 4, 0.)
+    );
+    lab.notice(1, 40.);
+    lab.respond(estimate, 80., 120., true);
+    lab.scroll(120., 7800.);
+    let last = lab.row().unwrap();
+    assert_eq!((last.uniform, last.total), (0., 0.));
+    assert!(matches!(last.kind, 2 | 4));
+    lab.respond(last, 0., 40., true);
     assert_eq!(lab.row(), None);
 }

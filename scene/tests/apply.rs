@@ -263,7 +263,7 @@ fn a_placement_outside_its_kinds_or_with_an_infinite_total_is_refused() {
     let (_, ok) = change(&row_a(), &with_valid, |_| {});
     assert_eq!(ok, Ok(()));
     for (row, field) in [
-        (ScrollPlacement::new(4, 2, 1, 2, 0, 0., 0.), "ScrollPlacement.kind outside 0..=1"),
+        (ScrollPlacement::new(4, 2, 1, 5, 0, 0., 0.), "ScrollPlacement.kind outside 0..=4"),
         (
             ScrollPlacement::new(4, 2, 1, 1, 3, 0., f32::NAN),
             "ScrollPlacement.uniform must be finite",
@@ -354,9 +354,12 @@ fn seeded_inline_speech_replaces_a_subtree_once_and_skips_hidden_runs() {
 #[test]
 fn placement_readers_refuse_the_24_byte_catalogues() {
     assert_eq!(std::mem::size_of::<ScrollPlacement>(), 28);
+    assert!(SCHEMA > 298, "active catalogue {SCHEMA} admits 24-byte rows");
     let table: serde_json::Value =
         serde_json::from_str(include_str!("../tables/scene.json")).unwrap();
     for (name, old) in [
+        ("version", 221),
+        ("core_version", 241),
         ("native_version", 295),
         ("admission_version", 296),
         ("native_vector_version", 297),

@@ -44,11 +44,14 @@ MainActor.assumeIsolated {
     defer { host.placed.removeAll() }
     return host.placed
   }
-  func answer(_ sequence: UInt32, run: UInt32 = 0, applied: Double = 0, cancelled: Bool = false)
+  func answer(
+    _ sequence: UInt32, run: UInt32 = 0, applied: Double = 0, cancelled: Bool = false,
+    at: Double? = nil
+  )
     -> MacPlaced
   {
     MacPlaced(
-      node: 8, sequence: sequence, epoch: epoch, run: run, applied: applied, offset: offset(),
+      node: 8, sequence: sequence, epoch: epoch, run: run, applied: applied, offset: at ?? offset(),
       cancelled: cancelled)
   }
   // A movement outside a gesture is the reader's: it begins an epoch before its report.
@@ -160,7 +163,7 @@ MainActor.assumeIsolated {
   let rest = host.placed
   host.placed.removeAll()
   precondition(
-    rest == [answer(0), answer(host.sequence, run: 1, applied: 70)],
+    rest == [answer(0, at: 140), answer(host.sequence, run: 1, applied: 70)],
     "rest must end the epoch before answering the deferred request")
 
   // An end published before the gesture began is cancelled, not deferred.
@@ -351,14 +354,16 @@ MainActor.assumeIsolated {
         host.run += 1
         list.contentView.scrollToPosition(CGPoint(x: 0, y: 1197))
         center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
-        host.publish(8, kind: 1, total: 1600, uniform: 1600)
+        host.flushMacScrollReports()
+        let epoch = host.placed.last!.epoch
+        host.publish(8, kind: 4, total: 1600, uniform: 1600, epoch: epoch)
         list.updateExtent(extent)
         precondition(list.mainAxis().offset == 1197)
         list.contentView.scrollToPosition(CGPoint(x: 0, y: 712))
-        host.publish(8, kind: 1, total: shift + measured, uniform: shift)
+        host.publish(8, kind: 4, total: shift + measured, uniform: shift, epoch: epoch)
         list.updateExtent(extent)
         if trimmedBeforeRest {
-          host.publish(8, kind: 1, total: shift, uniform: shift)
+          host.publish(8, kind: 4, total: shift, uniform: shift, epoch: epoch)
           list.updateExtent(extent)
         }
         precondition(list.mainAxis().offset == 712)
@@ -375,18 +380,22 @@ MainActor.assumeIsolated {
     host.run += 1
     list.contentView.scrollToPosition(CGPoint(x: 0, y: 900))
     center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
-    host.publish(8, kind: 1, total: rest == 40 ? 0 : 100, uniform: 80)
+    host.flushMacScrollReports()
+    let epoch = host.placed.last!.epoch
+    host.publish(8, kind: 4, total: rest == 40 ? 0 : 100, uniform: 80, epoch: epoch)
     list.updateExtent(extent)
     precondition(list.mainAxis().offset == 900)
     list.contentView.scrollToPosition(CGPoint(x: 0, y: rest))
     if revoked {
-      host.publish(8, kind: 1, total: 100)
+      host.publish(8, kind: 3, total: 100, epoch: epoch)
       list.updateExtent(extent)
     }
     center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
     host.flushMacScrollReports()
     precondition(list.mainAxis().offset == rest + (revoked ? 0 : 80))
-    host.publish(8, kind: 1, total: rest == 40 ? 80 : 180, uniform: revoked ? 0 : 160)
+    host.publish(
+      8, kind: revoked ? 3 : 4, total: rest == 40 ? 80 : 180, uniform: revoked ? 0 : 160,
+      epoch: epoch)
     list.updateExtent(extent)
     host.flushMacScrollReports()
     let offset = list.mainAxis().offset
@@ -395,4 +404,57 @@ MainActor.assumeIsolated {
     precondition(host.placed.last?.cancelled == true)
     precondition(host.placed.last?.applied == (revoked ? 0 : 160))
   }
+}
+
+// Replay the host inputs exported by gesture_publication_orders.
+MainActor.assumeIsolated {
+  var records = [
+    "7800 7300 7380 1,1,4,1,80,80,8080 M R",
+    "900 1050 1230 1,1,4,1,100,80,8100 M R 2,1,4,1,180,160,8180",
+    "900 40 40 1,1,4,1,80,80,8080 M R 2,1,4,1,0,0,8000",
+    "7800 7800 7820 1,1,3,1,-80,0,7920 M 2,1,4,1,20,80,8020 R",
+    "900 0 80 M R 1,1,4,1,80,80,8080",
+    "900 650 650 M R 1,1,3,1,20,0,8020",
+    "900 650 650 M R B R 1,1,3,1,20,0,8020",
+    "900 650 650 M R 1,1,3,1,100,0,8100",
+    "900 650 670 M R 1,1,3,1,20,0,8020 2,1,1,2,20,0,8040",
+  ]
+  if let file = ProcessInfo.processInfo.environment["EXACT_PLACEMENT_REPLAYS"] {
+    let generated = try! String(contentsOfFile: file, encoding: .utf8)
+    records += generated.split(separator: "\n").map(String.init)
+  }
+  for record in records {
+    let steps = record.split(separator: " ")
+    let rest = Double(steps[1])!
+    let host = SessionView()
+    let list = SceneScrollView(nodeId: 8, frame: NSMakeRect(0, 0, 320, 200))
+    list.host = host
+    host.views[8] = list
+    host.rowCount = 200
+    list.updateExtent(CGSize(width: 320, height: 8000))
+    list.contentView.scrollToPosition(CGPoint(x: 0, y: Double(steps[0])!))
+    host.flushMacScrollReports()
+    let center = NotificationCenter.default
+    center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+    let epoch = host.placed.last?.epoch ?? 0
+    for step in steps.dropFirst(3) {
+      switch step {
+      case "B": center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+      case "M": list.contentView.scrollToPosition(CGPoint(x: 0, y: rest))
+      case "R":
+        center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+      default:
+        let row = step.split(separator: ",")
+        host.run = UInt32(row[3])!
+        host.publish(
+          8, kind: UInt32(row[2])!, total: Double(row[4])!, uniform: Double(row[5])!,
+          epoch: epoch + UInt32(row[1])!)
+        list.updateExtent(CGSize(width: 320, height: Double(row[6])!))
+      }
+      host.flushMacScrollReports()
+    }
+    let offset = list.mainAxis().offset
+    precondition(offset == Double(steps[2])!, "\(record) gave \(offset)")
+  }
+  print("AppKit passed \(records.count) host schedules")
 }

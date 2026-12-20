@@ -1,6 +1,7 @@
 //! Deterministic traces of LLP 1172.002.001: core's planner against the UIKit
 //! consumer. Each trace returns its first violated expectation, so a seeded
 //! consumer defect is shown refused by the same trace that passes without it.
+mod schedules;
 mod uikit;
 
 use exact_scroll_placement::{
@@ -71,7 +72,7 @@ impl Trace {
         self.core.turn(Turn {
             geometry: self.geometry,
             displacement,
-            uniform: 0.,
+            uniform: None,
             reveal: false,
         })
     }
@@ -82,7 +83,6 @@ impl Trace {
         self.host.content = self.geometry.extent;
         let before = self.host.writes;
         if let Some(ack) = self.host.layout(self.list, row) {
-            let ack = ack.restore_scene_total(self.core.pending());
             self.core.acknowledge(ack);
             if self.host.writes != before {
                 let echo = self.core.report(self.host.report(Origin::Placement));
@@ -322,10 +322,11 @@ fn prepends(mutant: Mutant) -> Checked {
             let writes = trace.layout(Some(Request {
                 sequence: 1,
                 input_epoch: 1,
+                gesture: false,
                 payload: Payload::Delta {
                     run: 1,
                     total: 20.,
-                    uniform: 0.,
+                    uniform: None,
                 },
             }))?;
             ensure!(writes == 0, "a retried sequence wrote {writes} offsets");
@@ -485,6 +486,7 @@ fn held_end(mutant: Mutant) -> Checked {
             row,
             Some(Request {
                 input_epoch: 1,
+                gesture: false,
                 payload: Payload::End,
                 ..
             })
@@ -589,7 +591,7 @@ fn reveal(mutant: Mutant) -> Checked {
     let row = trace.core.turn(Turn {
         geometry: trace.geometry,
         displacement: 0.,
-        uniform: 0.,
+        uniform: None,
         reveal: true,
     });
     ensure!(
@@ -742,7 +744,7 @@ fn distant_prepend(mutant: Mutant) -> Checked {
             trace.core.turn(Turn {
                 geometry: trace.geometry,
                 displacement,
-                uniform,
+                uniform: Some(uniform),
                 reveal: false,
             });
             ensure!(trace.frame()? == 0, "a live gesture saw an offset write");
@@ -888,7 +890,7 @@ fn three_x(_: Mutant) -> Checked {
     core.turn(Turn {
         geometry,
         displacement: 0.,
-        uniform: 0.,
+        uniform: None,
         reveal: false,
     });
     ensure!(!core.pinned(), "an overflowing page pinned the list");
@@ -1098,7 +1100,7 @@ fn a_fractional_scene_total_retires_its_run() {
         Payload::Delta {
             run: 2,
             total: 20.,
-            uniform: 0.
+            uniform: None
         }
     );
 }
@@ -1108,20 +1110,20 @@ fn only_an_exact_echo_of_the_current_scene_total_recovers_precision() {
     let mut trace = Trace::reading(Mutant::None).unwrap();
     let row = trace.edit(101, 4040.1, true, 40.1);
     let ack = trace.host.layout(trace.list, row).unwrap();
-    assert_eq!(ack.restore_scene_total(row).applied, 40.1);
+    let mut exact = trace.core.clone();
+    exact.acknowledge(ack);
+    assert_eq!(exact.unapplied(), 0.);
     for other in [
         Ack { sequence: 0, ..ack },
         Ack { run: 2, ..ack },
-        Ack {
-            cancelled: true,
-            ..ack
-        },
         Ack {
             applied: f64::from_bits(ack.applied.to_bits() + 1),
             ..ack
         },
     ] {
-        assert_eq!(other.restore_scene_total(row), other);
+        let mut core = trace.core.clone();
+        core.acknowledge(other);
+        assert_ne!(core.unapplied(), 0., "{other:?}");
     }
 }
 
@@ -1258,7 +1260,7 @@ fn a_prepend_survives_a_shrink_that_cancels_the_entire_anchor_delta() {
     core.turn(Turn {
         geometry,
         displacement: 0.,
-        uniform: 0.,
+        uniform: None,
         reveal: false,
     });
     let drag = Report {
@@ -1275,7 +1277,7 @@ fn a_prepend_survives_a_shrink_that_cancels_the_entire_anchor_delta() {
         .turn(Turn {
             geometry,
             displacement: 0.,
-            uniform: 80.,
+            uniform: Some(80.),
             reveal: false,
         })
         .unwrap();
@@ -1284,7 +1286,7 @@ fn a_prepend_survives_a_shrink_that_cancels_the_entire_anchor_delta() {
         Payload::Delta {
             run: 1,
             total: 0.,
-            uniform: 80.
+            uniform: Some(80.)
         }
     );
     core.report(Report {
@@ -1301,12 +1303,12 @@ fn revoking_the_prefix_after_settlement_never_undoes_the_consumed_part() {
     let turn = Turn {
         geometry: trace.geometry,
         displacement: 80.,
-        uniform: 80.,
+        uniform: Some(80.),
         reveal: false,
     };
     let first = trace.core.turn(turn);
     trace.core.turn(Turn {
-        uniform: 160.,
+        uniform: Some(160.),
         ..turn
     });
     trace.host.anchor_mounted = false;
@@ -1314,11 +1316,44 @@ fn revoking_the_prefix_after_settlement_never_undoes_the_consumed_part() {
     assert_eq!(trace.core.unapplied(), 80.);
     trace.core.turn(Turn {
         displacement: 0.,
-        uniform: 0.,
+        uniform: None,
         ..turn
     });
     assert_eq!(trace.core.unapplied(), 0.);
     trace.host.anchor_mounted = true;
     assert_eq!(trace.frame().unwrap(), 0);
     trace.quiet().unwrap();
+}
+
+#[test]
+fn an_applied_shift_is_not_reader_travel() {
+    let mut trace = Trace::reading(Mutant::None).unwrap();
+    trace.host.bounds = 200.;
+    trace.geometry.viewport = 200.;
+    trace.host.begin_drag();
+    let start = trace.host.report(Origin::User);
+    trace.user(start);
+    let turn = Turn {
+        geometry: trace.geometry,
+        displacement: 100.,
+        uniform: Some(80.),
+        reveal: false,
+    };
+    let first = trace.core.turn(turn);
+    let second = trace.core.turn(Turn {
+        displacement: 80.,
+        uniform: Some(160.),
+        ..turn
+    });
+    trace.host.drag(150.);
+    trace.host.rest();
+    let ack = trace.host.layout(LIST, first).unwrap();
+    trace.core.acknowledge(ack);
+    trace.user(trace.host.report(Origin::User));
+    assert_eq!(trace.core.pending(), second);
+    trace.frame().unwrap();
+    assert_eq!(
+        trace.host.y - trace.host.start(),
+        start.offset + 150. + 180.
+    );
 }

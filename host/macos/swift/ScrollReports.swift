@@ -35,12 +35,14 @@ struct MacWheelState {
   var parentIncarnation: UInt64?
 }
 
-/// Sequence zero signals a gesture epoch. Sample the clip when sending the answer.
+/// Epoch notices keep the gesture's actual endpoints. A placement answer
+/// samples the clip after layout has applied the shift.
 struct MacPlacementAnswer {
   weak var view: SceneScrollView?
   let node, generation, sequence, epoch, run: UInt32
   let applied: Double
   let cancelled: Bool
+  var gestureOffset: Double?
 }
 
 struct MacScrollReport {
@@ -123,10 +125,12 @@ struct MacAppliedPlacement {
   var total: Float = 0, uniform: Float = 0
   var departedRun: UInt32?
   var gesture = false
+  var origin = 0.0
+  var departedEpoch: UInt32?
+  var deferredHeight: CGFloat?
   enum DeferredEnd { case none, held, left }
   var end = DeferredEnd.none
-  /// The clip offset when a gesture deferred a displacement.
-  var deferred: (run: UInt32, offset: CGFloat)?
+  var deferred = false
 }
 
 extension SessionView {
@@ -182,7 +186,7 @@ extension SessionView {
           revision: h.revision, node: answer.node, generation: answer.generation)
         let placed = appListPlaced(
           session, h.session, h.generation, &target, answer.sequence, answer.epoch, answer.run,
-          answer.applied, view.mainAxis().offset, answer.cancelled)
+          answer.applied, answer.gestureOffset ?? view.mainAxis().offset, answer.cancelled)
         // A direct session records its refusal for the next take.
         guard placed || !macCoreOffMain else { break }
         sent = sent || placed

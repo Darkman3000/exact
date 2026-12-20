@@ -237,7 +237,6 @@ where
         else {
             return Verdict::Dropped;
         };
-        let ack = ack.restore_scene_total(session.list_request(id));
         let (changed, resume) = session.acknowledge_list(id, ack);
         if changed || resume.is_some() {
             self.view.status.changed(false);
@@ -881,7 +880,10 @@ pub(crate) fn placement_row<const SELECT: u32>(
             run,
             total,
             uniform,
-        } => (1, run, total as f32, uniform as f32),
+        } => {
+            let kind = 1 + u32::from(uniform.is_some()) + 2 * u32::from(request.gesture);
+            (kind, run, total as f32, uniform.unwrap_or(0.) as f32)
+        }
     };
     let row = exact_scene::ScrollPlacement::new(
         node,

@@ -219,8 +219,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     .placement
                     .prepended
                     .filter(|&n| n > 0)
-                    .and_then(|n| index.prefix(n))
-                    .unwrap_or(0.),
+                    .and_then(|n| index.prefix(n)),
                 reveal: core::mem::take(&mut list.placement.revealed),
             });
             if offer_end {

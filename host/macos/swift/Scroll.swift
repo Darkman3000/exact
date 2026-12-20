@@ -169,6 +169,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
         inspectorReader = MacInspectorReader()
         stripReader.cancel()
       } else {
+        if let height = placement?.deferredHeight {
+          updateExtent(CGSize(width: flippedDoc.frame.width, height: height))
+        }
         wheelLive = false
         settleTimer?.invalidate()
         settleTimer = nil
@@ -978,36 +981,39 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     defer { placement = state }
     if resting && state.gesture {
       state.gesture = false
-      answerPlacement(state)
+      let offset = pendingPosition?.offset ?? contentView.scrollPosition.y
+      if abs(offset - state.origin) > contentView.bounds.height {
+        state.departedEpoch = state.epoch
+      }
+      answerPlacement(state, gestureOffset: offset)
     }
     guard let row = appListPlacementRow(host?.snapshot, nodeId), row.sequence > state.sequence
     else {
       state.end = .none
-      state.deferred = nil
+      state.deferred = false
       return (0, false)
     }
     let stale = row.kind == 0 && row.input_epoch < state.epoch
-    if state.deferred?.run != row.run { state.deferred = nil }
     if isLiveScrolling && !resting && leavingEnd == nil && !stale {
       if row.kind != 0 { state.end = .none } else if state.end == .none { state.end = .held }
-      if row.kind == 1, state.deferred == nil {
-        state.deferred = (row.run, contentView.scrollPosition.y)
-      }
+      state.deferred = row.kind != 0
       return (0, false)
     }
-    // A reader who moved more than a viewport has left the anchor's window.
     let left = leavingEnd ?? (state.end == .left)
-    let distance = state.deferred.map { abs(contentView.scrollPosition.y - $0.offset) } ?? 0
-    if distance > contentView.bounds.height { state.departedRun = row.run }
+    if row.kind != 0, let epoch = state.departedEpoch,
+      row.input_epoch < epoch || (row.input_epoch == epoch && row.kind > 2)
+    {
+      state.departedRun = row.run
+    }
     let departed = state.departedRun == row.run
     let cancelled = row.kind == 0 ? stale || left : departed
-    state.deferred = nil
+    state.deferred = false
     state.end = .none
     var shift = 0.0
-    if row.kind == 1 {
+    if row.kind != 0 {
       let total = departed ? row.uniform : row.total
       let applied = departed ? state.uniform : state.total
-      if !departed || row.uniform != 0 {
+      if !departed || row.kind % 2 == 0 {
         shift = Double(total) - (state.run == row.run ? Double(applied) : 0)
       }
       (state.run, state.total, state.uniform) = (row.run, total, row.uniform)
@@ -1025,28 +1031,33 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     }
     state.epoch &+= 1
     state.gesture = live
+    state.origin = contentView.scrollPosition.y
     state.end = .none
     placement = state
-    answerPlacement(state)
+    answerPlacement(state, gestureOffset: live ? state.origin : nil)
     return true
   }
 
   /// Answer after acceptance of the revision, before reporting the clip it moved.
   private func answerPlacement(
-    _ state: MacAppliedPlacement, sequence: UInt32 = 0, cancelled: Bool = false
+    _ state: MacAppliedPlacement, sequence: UInt32 = 0, cancelled: Bool = false,
+    gestureOffset: Double? = nil
   ) {
     host?.scrollReports.answers.append(
       MacPlacementAnswer(
         view: self, node: nodeId, generation: state.generation, sequence: sequence,
         epoch: state.epoch,
         run: sequence == 0 ? 0 : state.run, applied: sequence == 0 ? 0 : Double(state.total),
-        cancelled: cancelled))
+        cancelled: cancelled, gestureOffset: gestureOffset))
     host?.armMacScrollFlush()
   }
 
   private func shiftReadingRow(_ position: CGPoint, by shift: Double, from offset: CGFloat? = nil) {
     let y = offset ?? position.y
-    if y > 0 { moveReadingRow(x: position.x, y: y + shift) }
+    // A distant release at zero still belongs to the old first row.
+    if y > 0 || placement?.departedRun == placement?.run && placement != nil {
+      moveReadingRow(x: position.x, y: y + shift)
+    }
   }
 
   private func moveReadingRow(x: CGFloat, y: CGFloat) {
@@ -1062,7 +1073,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     geometryDepth += 1
     defer { geometryDepth -= 1 }
     // NSClipView fills spare space. Filling it twice adds toolbar height to the range.
-    let target = CGSize(
+    var target = CGSize(
       width: size.width.isFinite ? max(0, size.width) : 0,
       height: size.height.isFinite ? max(0, size.height) : 0)
     let resized = paneSize.map { $0 != bounds.size } ?? false
@@ -1084,6 +1095,13 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       listAnchor = nil
     }
     let placed = listAnchor == nil ? (shift: 0.0, end: false) : takePlacement()
+    // A transient shrink must not spend part of the gesture by clamping
+    // the clip before its deferred Delta can use the full reading position.
+    placement?.deferredHeight = nil
+    if isLiveScrolling, placement?.deferred == true, target.height < prev.height {
+      placement?.deferredHeight = target.height
+      target.height = prev.height
+    }
     let retained = previous != nil && previous?.generation == listAnchor?.generation
     if !retained { movementNoticed = false }
     var padding = 0.0

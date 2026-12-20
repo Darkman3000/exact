@@ -15,13 +15,14 @@
 #![no_std]
 
 /// The literal `scroll-start` value of a windowed list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Start {
+    #[default]
     Start,
     End,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Policy {
     pub start: Start,
     /// `scrollFollowEnd`: stay at the end across edits while the reader is there.
@@ -34,7 +35,11 @@ pub enum Payload {
     End,
     /// Move the viewport by `total` less what the host already applied for
     /// `run`. Only the `uniform` part of that total survives a distant rest.
-    Delta { run: u32, total: f64, uniform: f64 },
+    Delta {
+        run: u32,
+        total: f64,
+        uniform: Option<f64>,
+    },
 }
 
 /// The outstanding placement of one list.
@@ -45,6 +50,8 @@ pub struct Request {
     /// The host input epoch core had observed when it issued the row. A host
     /// cancels an `End` from an earlier epoch: a gesture began since.
     pub input_epoch: u32,
+    /// A first delivery can follow this gesture's settlement.
+    pub gesture: bool,
     pub payload: Payload,
 }
 
@@ -69,7 +76,7 @@ pub struct Turn {
     /// estimate corrections included. Zero when no key survived or none moved.
     pub displacement: f64,
     /// Cumulative height of the proven prepend prefix in this run.
-    pub uniform: f64,
+    pub uniform: Option<f64>,
     /// The turn revealed a row through the directed command path.
     pub reveal: bool,
 }
@@ -107,7 +114,8 @@ pub struct Ack {
     /// The run and the total the host has applied for it, after this row.
     pub run: u32,
     pub applied: f64,
-    /// The offset the host observed after applying or cancelling the row.
+    /// For a row, the offset after application or cancellation. For an
+    /// epoch notice, the gesture endpoint before placement moves it.
     pub offset: f64,
     /// The host cancelled an end after a new gesture, a reveal or a move
     /// away. For a Delta this cancels the anchor for the whole run. The
@@ -118,24 +126,8 @@ pub struct Ack {
 impl Ack {
     /// A reveal or the reader's movement cancelled this gesture's outstanding end.
     pub fn supersedes_end(self, pending: Option<Request>) -> bool {
-        self.cancelled
-            && pending.is_some_and(|row| {
-                row.payload == Payload::End
-                    && row.sequence == self.sequence
-                    && row.input_epoch == self.epoch
-            })
-    }
-
-    /// The scene carries the run total as f32. Restore the planner's precision
-    /// only for an exact echo of the outstanding row, never for an earlier total.
-    pub fn restore_scene_total(mut self, pending: Option<Request>) -> Self {
-        let current = pending.filter(|row| row.sequence == self.sequence && !self.cancelled);
-        if let Some(Payload::Delta { run, total, .. }) = current.map(|row| row.payload) {
-            if self.run == run && self.applied == f64::from(total as f32) {
-                self.applied = total;
-            }
-        }
-        self
+        let end = pending.filter(|row| row.payload == Payload::End && self.cancelled);
+        end.is_some_and(|row| row.sequence == self.sequence && row.input_epoch == self.epoch)
     }
 }
 
@@ -145,13 +137,15 @@ const F_OPENED: u16 = 1 << 2;
 const F_PINNED: u16 = 1 << 3;
 const F_END_WANTED: u16 = 1 << 4;
 const F_RETIRED: u16 = 1 << 5;
+const F_PROVEN: u16 = 1 << 6;
 const F_END_MEASURED: u16 = 1 << 7;
 const F_DEPARTED: u16 = 1 << 8;
 const F_HAS_RUN: u16 = 1 << 9;
 const F_PENDING_END: u16 = 1 << 10;
 const F_PENDING_DELTA: u16 = 1 << 11;
+const F_GESTURE: u16 = 1 << 12;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Planner {
     /// Points per physical pixel: the tolerance of the measured end.
     pixel: f64,
@@ -160,7 +154,7 @@ pub struct Planner {
     uniform: f64,
     /// `[offset, maximum]`.
     pos: [f64; 2],
-    /// `[total, applied, from]` (`from` is `NaN` when no offset was observed).
+    /// Cumulative displacement, consumed displacement and gesture origin.
     run: [f64; 3],
     /// `(sequence, answered, run_id)`.
     seq: (u32, u32, u32),
@@ -182,14 +176,9 @@ impl Planner {
     pub fn new(policy: Policy, pixel: f64) -> Self {
         Self {
             pixel,
-            geom: (0, 0., 0., [0.; 2]),
-            uniform: 0.,
             pos: [f64::NAN; 2],
-            run: [0.; 3],
-            seq: (0, 0, 0),
-            epochs: (0, 0),
-            flags: 0,
             policy,
+            ..Self::default()
         }
     }
 
@@ -202,7 +191,6 @@ impl Planner {
         self.set(F_END_WANTED, self.has(F_END_WANTED) && pinned);
     }
 
-    /// The host's points per physical pixel.
     pub fn set_pixel(&mut self, pixel: f64) {
         self.pixel = pixel;
     }
@@ -214,13 +202,14 @@ impl Planner {
             F_PENDING_DELTA => Payload::Delta {
                 run: self.seq.2,
                 total: self.run[0],
-                uniform: self.uniform,
+                uniform: self.has(F_PROVEN).then_some(self.uniform),
             },
             _ => return None,
         };
         Some(Request {
             sequence: self.seq.0,
             input_epoch: self.epochs.1,
+            gesture: self.has(F_GESTURE),
             payload,
         })
     }
@@ -253,7 +242,7 @@ impl Planner {
     /// The displacement published to the host and not yet applied there.
     pub fn unapplied(&self) -> f64 {
         // Revocation cancels only the outstanding part. Never undo a consumed prefix.
-        let revoked = self.has(F_DEPARTED) && self.uniform == 0.;
+        let revoked = self.has(F_DEPARTED) && !self.has(F_PROVEN);
         let active = self.has(F_HAS_RUN) && !revoked;
         active.then_some(self.run[0] - self.run[1]).unwrap_or(0.)
     }
@@ -264,7 +253,6 @@ impl Planner {
         host_offset + self.unapplied()
     }
 
-    #[inline]
     pub fn turn(&mut self, turn: Turn) -> Option<Request> {
         if self.has(F_RETIRED) {
             return None;
@@ -293,33 +281,32 @@ impl Planner {
             return self.publish_end(false);
         }
         let active = self.has(F_HAS_RUN);
-        let pinned = self.from_end();
-        if pinned {
+        if self.from_end() {
             self.flags |= (moved as u16) * F_END_WANTED;
-            // A live gesture can still leave the end after the prepend.
-            if self.gesture_epoch().is_none() || (!active && turn.uniform == 0.) {
+            if self.gesture_epoch().is_none() {
                 return self.publish_end(false);
             }
         }
-        let previous = if active { self.uniform } else { 0. };
-        let prefix_only = pinned || (active && self.has(F_DEPARTED));
-        if turn.uniform == previous && (turn.displacement == 0. || prefix_only) {
+        let previous = (active && self.has(F_PROVEN)).then_some(self.uniform);
+        let departed = active && self.has(F_DEPARTED);
+        if turn.uniform == previous && (turn.displacement == 0. || departed) {
             return None;
         }
         if !active {
             self.seq.2 = self.seq.2.wrapping_add(1).max(1);
-            self.run = [0., 0., self.pos[0]];
+            self.run[..2].fill(0.);
             self.flags = (self.flags | F_HAS_RUN) & !F_DEPARTED;
         }
-        self.uniform = turn.uniform;
+        self.set(F_PROVEN, turn.uniform.is_some());
+        self.uniform = turn.uniform.unwrap_or(0.);
         let total = self.run[0] + turn.displacement;
-        self.run[0] = if prefix_only { self.uniform } else { total };
+        self.run[0] = if departed { self.uniform } else { total };
         self.issue(F_PENDING_DELTA)
     }
 
     fn depart(&mut self) {
         self.flags |= F_DEPARTED;
-        if self.uniform == 0. {
+        if !self.has(F_PROVEN) {
             self.flags &= !(F_HAS_RUN | F_PENDING_DELTA);
         } else if self.run[0] != self.uniform {
             self.run[0] = self.uniform;
@@ -327,59 +314,67 @@ impl Planner {
         }
     }
 
-    #[inline]
     pub fn report(&mut self, report: Report) -> Option<Request> {
         if self.has(F_RETIRED) {
             return None;
         }
-        // Within a physical pixel of the end, allowing for its rounding in points.
-        let near = report.maximum - report.offset <= self.pixel + 1e-6;
-        let had_pos = self.pos[0].is_finite();
-        let [offset, maximum] = self.pos;
-        let limit = if maximum.is_nan() { offset } else { maximum };
-        self.pos = [report.offset, report.maximum];
         self.epochs.0 = self.epochs.0.max(report.epoch);
-        self.set(F_LIVE, report.live);
-        self.set(F_TOUCHED, self.has(F_TOUCHED) && report.live);
-        match report.origin {
-            Origin::User => {
-                // A reader who moved away from the end leaves it; one whose rows
-                // grew under a still finger keeps it.
-                if near || !had_pos || (report.offset - offset).abs() > 1e-6 {
-                    self.set(F_PINNED, self.policy.follow_end && near);
-                }
-                let distance = (report.offset - self.run[2]).abs();
-                if !report.live && self.has(F_HAS_RUN) && distance > f64::from(self.geom.1) {
-                    self.depart();
-                }
-            }
-            Origin::Directed => self.set(F_PINNED, self.policy.follow_end && near),
-            Origin::Placement => {}
-            Origin::Layout if had_pos && limit != report.maximum && self.has(F_PINNED) => {
-                self.flags |= F_END_WANTED;
-            }
-            Origin::Layout => {}
+        let [old, limit] = self.pos;
+        self.pos[1] = report.maximum;
+        // A range report or placement echo can precede the epoch's raw rest notice.
+        if !report.live && self.has(F_TOUCHED) && self.has(F_HAS_RUN) {
+            return None;
         }
-        if !self.has(F_PINNED) && matches!(report.origin, Origin::User | Origin::Directed) {
-            // The reader left the end: an initial or deferred end request lapses.
+        if report.live && !self.has(F_LIVE) {
+            self.run[2] = report.offset;
+        }
+        let changed = old.is_finite() && limit.max(old) != report.maximum;
+        if report.origin == Origin::Layout && self.has(F_PINNED) && changed {
+            self.flags |= F_END_WANTED;
+        }
+        let directed = report.origin == Origin::Directed;
+        if directed || report.origin == Origin::User {
+            self.move_to(report.offset, report.live, directed);
+        }
+        self.pos[0] = report.offset;
+        self.publish_end(false)
+    }
+
+    fn move_to(&mut self, offset: f64, live: bool, directed: bool) {
+        // A pending shrink can move the end past a stationary finger.
+        // Compare both in the document that will receive the correction.
+        let near = self.pos[1] - offset - self.unapplied().min(0.) <= self.pixel + 1e-6;
+        if directed || near || offset != self.pos[0] {
+            self.set(F_PINNED, self.policy.follow_end && near);
+        }
+        if !self.has(F_PINNED) {
             self.flags &= !(F_END_WANTED | F_PENDING_END);
         }
-        self.publish_end(false)
+        let far = (offset - self.run[2]).abs() > f64::from(self.geom.1);
+        if !live && !directed && far && self.has(F_LIVE) && self.has(F_HAS_RUN) {
+            self.depart();
+        }
+        self.set(F_LIVE, live);
+        self.set(F_TOUCHED, self.has(F_TOUCHED) && live);
     }
 
     /// Record a host's answer. Only the outstanding sequence retires; a late
     /// answer still records what the host applied for its run, and one older
     /// than an answer already recorded changes nothing. Sequence 0 reports the
     /// input epoch: a newer one begins a gesture, the same one ends it.
-    #[inline]
     pub fn acknowledge(&mut self, ack: Ack) -> Option<Request> {
         if !self.accepts(&ack) {
             return None;
         }
         if ack.sequence == 0 {
             let live = ack.epoch > self.epochs.0;
-            // A host can answer a Delta before sending the final position.
-            self.set(F_LIVE, live || (self.has(F_LIVE) && self.has(F_HAS_RUN)));
+            if live {
+                self.run[2] = ack.offset;
+            } else if self.has(F_HAS_RUN) && self.has(F_TOUCHED) {
+                self.move_to(ack.offset, false, false);
+                self.pos[0] = ack.offset;
+            }
+            self.set(F_LIVE, live);
             self.flags |= (live as u16) * F_TOUCHED;
             self.epochs.0 = ack.epoch;
             return self.publish_end(false);
@@ -389,13 +384,11 @@ impl Planner {
         let pending = self.pending();
         let revealed = ack.supersedes_end(pending);
         let same = self.has(F_HAS_RUN) && self.seq.2 == ack.run;
-        if same && self.has(F_TOUCHED) {
-            // Preserve the reader's movement for the report that decides the pin.
-            self.pos[0] += ack.applied - self.run[1];
-        } else if !ack.cancelled || revealed || same {
+        if !ack.cancelled || revealed || same {
             self.pos[0] = ack.offset;
         }
         if same {
+            self.run[2] += ack.applied - self.run[1];
             self.run[1] = ack.applied;
             if ack.cancelled && ack.sequence < self.seq.0 {
                 self.depart();
@@ -403,8 +396,10 @@ impl Planner {
         }
         let row = pending.filter(|row| row.sequence == ack.sequence)?;
         self.flags &= !(F_PENDING_END | F_PENDING_DELTA);
-        if let Payload::Delta { run, total, .. } = row.payload {
-            if ack.cancelled || (run == ack.run && total == ack.applied) {
+        if let Payload::Delta { total, .. } = row.payload {
+            // Only the current row can retire a total echoed at scene precision.
+            let paid = ack.applied == total || ack.applied == f64::from(total as f32);
+            if ack.cancelled || (same && paid) {
                 self.flags &= !F_HAS_RUN;
             }
         } else if revealed {
@@ -437,6 +432,7 @@ impl Planner {
     fn issue(&mut self, kind: u16) -> Option<Request> {
         self.seq.0 += 1;
         self.epochs.1 = self.epochs.0;
+        self.set(F_GESTURE, kind == F_PENDING_DELTA && self.has(F_LIVE));
         self.flags = (self.flags & !(F_PENDING_END | F_PENDING_DELTA)) | kind;
         self.pending()
     }

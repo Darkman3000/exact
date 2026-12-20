@@ -94,9 +94,9 @@ var answers = [(sequence: UInt32, offset: Double, applied: Double, cancelled: Bo
   let view = SessionView()
   let scroll = view.views[7] as! UIScrollView
   let snapshot = view.snapshot!
-  func place(_ sequence: UInt32, kind: UInt32 = 0, run: UInt32 = 1) {
+  func place(_ sequence: UInt32, kind: UInt32 = 0, run: UInt32 = 1, epoch: UInt32 = 0) {
     view.snapshot!.row = ExactSceneScrollPlacement(
-      sequence: sequence, kind: kind, input_epoch: 0, run: run)
+      sequence: sequence, kind: kind, input_epoch: epoch, run: run)
     noteListPlacementsHook(view, Revision())
     applyListPlacementsHook(view)
   }
@@ -140,7 +140,7 @@ var answers = [(sequence: UInt32, offset: Double, applied: Double, cancelled: Bo
   place(3, kind: 1, run: 2)
   check(scroll.contentOffset.y == 225, "deceleration must defer a correction")
   scroll.contentOffset.y = 50
-  place(4, kind: 1, run: 3)
+  place(4, kind: 1, run: 3, epoch: 1)
   scroll.isDecelerating = false
   resumeListPlacementsHook(view, scroll)
   DispatchQueue.main.drain()
@@ -252,7 +252,8 @@ shrink(duringDrag: true, recycle: true)
   let shift = Float(1600 * pages)
   func publish(_ sequence: UInt32, _ uniform: Float, _ local: Float) {
     view.snapshot!.row = ExactSceneScrollPlacement(
-      sequence: sequence, kind: 1, input_epoch: 1, run: 1, total: uniform + local, uniform: uniform)
+      sequence: sequence, kind: uniform > 0 ? 4 : 3, input_epoch: 1, run: 1, total: uniform + local,
+      uniform: uniform)
     noteListPlacementsHook(view, Revision())
     applyListPlacementsHook(view)
   }
@@ -277,7 +278,8 @@ for pages in [1, 2] {
 @MainActor func settleBeforePublication(_ scroll: UIScrollView, _ view: SessionView) {
   func publish(_ sequence: UInt32, _ total: Float, _ uniform: Float) {
     view.snapshot!.row = ExactSceneScrollPlacement(
-      sequence: sequence, kind: 1, input_epoch: 1, run: 1, total: total, uniform: uniform)
+      sequence: sequence, kind: uniform > 0 ? 4 : 3, input_epoch: 1, run: 1, total: total,
+      uniform: uniform)
     noteListPlacementsHook(view, Revision())
     applyListPlacementsHook(view)
   }
@@ -301,5 +303,55 @@ for pages in [1, 2] {
     check(answers.last?.applied == (revoked ? 0 : 160), "wrong prefix in the answer")
   }
 }
+// The schedule test exports one line per distinct host input. The first
+// three numbers are the origin, release and expected resting offsets.
+@MainActor func placementSchedules(_ scroll: UIScrollView, _ view: SessionView) {
+  var records = [
+    "7800 7300 7380 1,1,4,1,80,80,8080 M R",
+    "900 1050 1230 1,1,4,1,100,80,8100 M R 2,1,4,1,180,160,8180",
+    "900 40 40 1,1,4,1,80,80,8080 M R 2,1,4,1,0,0,8000",
+    "7800 7800 7820 1,1,3,1,-80,0,7920 M 2,1,4,1,20,80,8020 R",
+    "900 0 80 M R 1,1,4,1,80,80,8080",
+    "900 650 650 M R 1,1,3,1,20,0,8020",
+    "900 650 650 M R B R 1,1,3,1,20,0,8020",
+    "900 650 650 M R 1,1,3,1,100,0,8100",
+    "900 650 670 M R 1,1,3,1,20,0,8020 2,1,1,2,20,0,8040",
+  ]
+  if let file = ProcessInfo.processInfo.environment["EXACT_PLACEMENT_REPLAYS"] {
+    let generated = try! String(contentsOfFile: file, encoding: .utf8)
+    records += generated.split(separator: "\n").map(String.init)
+  }
+  for record in records {
+    let steps = record.split(separator: " ")
+    let rest = Double(steps[1])!
+    view.snapshot = Snapshot()
+    scroll.bounds.size.height = 200
+    scroll.contentSize.height = 8000
+    scroll.contentOffset.y = Double(steps[0])!
+    beginListGestureHook(view, scroll)
+    for step in steps.dropFirst(3) {
+      switch step {
+      case "B": beginListGestureHook(view, scroll)
+      case "M": scroll.contentOffset.y = rest
+      case "R":
+        check(scroll.contentOffset.y == rest, "live offset changed in \(record)")
+        resumeListPlacementsHook(view, scroll)
+        DispatchQueue.main.drain()
+      default:
+        let row = step.split(separator: ",")
+        view.snapshot!.row = ExactSceneScrollPlacement(
+          sequence: UInt32(row[0])!, kind: UInt32(row[2])!, input_epoch: UInt32(row[1])!,
+          run: UInt32(row[3])!, total: Float(row[4])!, uniform: Float(row[5])!)
+        noteListPlacementsHook(view, Revision())
+        let size = CGSize(width: 320, height: Double(row[6])!)
+        scroll.contentSize = listSizeHook(view, scroll, 7, size)
+        applyListPlacementsHook(view)
+      }
+    }
+    check(scroll.contentOffset.y == Double(steps[2])!, "\(record) gave \(scroll.contentOffset.y)")
+  }
+  print("UIKit passed \(records.count) host schedules")
+}
 let lateView = SessionView()
 settleBeforePublication(lateView.views[7] as! UIScrollView, lateView)
+placementSchedules(lateView.views[7] as! UIScrollView, lateView)

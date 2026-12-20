@@ -1256,11 +1256,14 @@ for several edits between frames and applies each sequence only once.
 Use the clip's position before resizing the document, even if the total
 height stays the same.
 
-While a gesture runs, defer the correction until release. Apply the
-remaining displacement to the final native position if the reader has
-moved no more than one viewport since the edit. Beyond that distance
-apply only the proven prepend shift (LLP 1172.002.001 D3). Keep a reader
-at the start there to show the new first row. A held `End` moves the clip
+While a gesture runs, defer the correction and any document shrink
+until release. A report of document growth leaves the gesture live.
+Apply the remaining displacement to the final native position if the
+reader moved no more than one viewport since the gesture began. Beyond
+that distance apply only the proven prepend shift, even if the first
+request arrives after release (LLP 1172.002.001 D3). A reader already
+at the start sees the new first row. A long drag back to zero keeps
+the old first row in view. A held `End` moves the clip
 to the measured end unless cancelled. Discard pending movement on
 replacement or reuse.
 A valid row reveal uses the current layout and supersedes prior deferred

@@ -1,5 +1,5 @@
 {
-  "version": 221,
+  "version": 303,
   "paint_styles": [
     "BackgroundColor",
     "BorderWidthTop",
@@ -4405,7 +4405,7 @@
           "u32",
           [
             0,
-            1
+            4
           ]
         ],
         [
@@ -4425,7 +4425,7 @@
       ],
       "rules": {
         "sequence": "Strictly increasing within the node's generation, which a reused node advances (LLP 1172.002.001 D2).",
-        "kind": "0 places the viewport at the measured end; 1 moves it by total less what the host applied for run.",
+        "kind": "Zero requests the measured end. A Delta uses 1 for the anchor alone and 2 for a proven prefix, including zero height. Add 2 for a Delta issued during a gesture.",
         "total": "The signed displacement in points since run began.",
         "uniform": "The part of total contributed by the prepended prefix that moved every surviving key."
       }
@@ -5544,7 +5544,7 @@
       ]
     }
   ],
-  "core_version": 241,
+  "core_version": 304,
   "typography_version": 242,
   "uikit_decoration": {
     "none": [],

@@ -22,7 +22,8 @@ object ListPlacementTest {
             sequence: Int = 0, run: Int = 0, total: Float = 0f, epoch: Int = 0,
             mounted: Boolean = true, renewed: Boolean = false, requestsOnly: Boolean = false,
             top: Float? = null, quietHi: Float = Float.POSITIVE_INFINITY,
-            uniform: Float = 0f, revision: Long = scene.revision + 1, beforeCommit: () -> Unit = {},
+            uniform: Float = 0f, revision: Long = scene.revision + 1,
+            kind: Int = if (run == 0) 0 else if (uniform == 0f) 1 else 2, beforeCommit: () -> Unit = {},
         ) {
             val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(revision).putInt(1).put((if (requestsOnly) 0 else 1).toByte())
@@ -45,7 +46,7 @@ object ListPlacementTest {
             if (mounted) {
                 buf.putInt(1).putInt(7).putInt(generation).putInt(sequence)
                 if (sequence != 0) {
-                    buf.putInt(epoch).putInt(if (run == 0) 0 else 1).putInt(run).putFloat(total).putFloat(uniform)
+                    buf.putInt(epoch).putInt(kind).putInt(run).putFloat(total).putFloat(uniform)
                 }
             } else {
                 buf.putInt(0)
@@ -60,8 +61,50 @@ object ListPlacementTest {
         fun answers() = reports.filter { it.sequence != null && it.sequence != 0 }
     }
 
+    // Use the same deliveries as gesture_publication_orders, including the measured zero.
+    private fun schedule(record: String) = with(Trace()) {
+        val steps = record.split(' ')
+        extent = 8000f
+        publish()
+        node.scrollY = steps[0].toFloat()
+        val drag = Any()
+        begin(drag)
+        for (step in steps.drop(3)) when (step) {
+            "B" -> begin(drag)
+            "M" -> {
+                node.scrollY = steps[1].toFloat()
+                scene.placements.move(scene, node, false)
+            }
+            "R" -> {
+                check(writes.isEmpty() && node.scrollY == steps[1].toFloat()) { record }
+                rest(drag)
+            }
+            else -> {
+                val row = step.split(',')
+                extent = row[6].toFloat()
+                publish(row[0].toInt(), row[3].toInt(), row[4].toFloat(), row[1].toInt(),
+                    uniform = row[5].toFloat(), kind = row[2].toInt())
+            }
+        }
+        check(node.scrollY == steps[2].toFloat()) { "$record gave ${node.scrollY}" }
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
+        schedule("7800 7300 7380 1,1,4,1,80,80,8080 M R")
+        schedule("900 1050 1230 1,1,4,1,100,80,8100 M R 2,1,4,1,180,160,8180")
+        schedule("900 40 40 1,1,4,1,80,80,8080 M R 2,1,4,1,0,0,8000")
+        schedule("7800 7800 7820 1,1,3,1,-80,0,7920 M 2,1,4,1,20,80,8020 R")
+        schedule("900 0 80 M R 1,1,4,1,80,80,8080")
+        schedule("900 650 650 M R 1,1,3,1,20,0,8020")
+        schedule("900 650 650 M R B R 1,1,3,1,20,0,8020")
+        schedule("900 650 650 M R 1,1,3,1,100,0,8100")
+        schedule("900 650 670 M R 1,1,3,1,20,0,8020 2,1,1,2,20,0,8040")
+        System.getenv("EXACT_PLACEMENT_REPLAYS")?.let { path ->
+            val records = java.io.File(path).readLines()
+            records.forEach(::schedule)
+            println("Android passed ${records.size + 9} host schedules")
+        }
         for (pages in 1..2) for (restDuringCommit in listOf(false, true)) {
             for (local in listOf(0f, 20f)) with(Trace()) {
                 extent = 8000f
@@ -264,7 +307,7 @@ object ListPlacementTest {
             }
             checkRow(8f)
             row.y += 1600f
-            publish(1, 1, 1600f, requestsOnly = true) { checkRow(8f) }
+            publish(1, 1, 1600f, requestsOnly = true, uniform = 1600f) { checkRow(8f) }
             checkRow(8f)
             node.quietLo = 2300f
             node.quietHi = 2400f

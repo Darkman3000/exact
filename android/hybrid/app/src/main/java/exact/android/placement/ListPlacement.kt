@@ -44,8 +44,11 @@ internal data class ListReport(
 
 internal class ListPlacement {
     private data class Request(
-        val sequence: Int, val epoch: Int, val end: Boolean, val run: Int, val total: Float, val uniform: Float,
-    )
+        val sequence: Int, val epoch: Int, val kind: Int, val run: Int, val total: Float, val uniform: Float,
+    ) {
+        val end get() = kind == 0
+        val proven get() = kind == 2 || kind == 4
+    }
 
     private object RestOnCommit
 
@@ -60,14 +63,15 @@ internal class ListPlacement {
         var departedRun = 0
         var applied = 0f
         var uniform = 0f
-        var deferredFrom: Float? = null
+        var origin = 0f
+        var departedEpoch: Int? = null
         var request: Request? = null
         var maximum: Float? = null
         var liveReport: ListReport? = null
 
         fun remainder(row: Request): Double {
             val departed = row.run == departedRun
-            if (departed && row.uniform == 0f) return 0.0
+            if (departed && !row.proven) return 0.0
             val total = if (departed) row.uniform else row.total
             val done = when {
                 run != row.run -> 0f
@@ -121,8 +125,8 @@ internal class ListPlacement {
                     val total = buf.float
                     val uniform = buf.float
                     check(total.isFinite() && uniform.isFinite())
-                    check(kind == 0 && run == 0 && total == 0f && uniform == 0f || kind == 1 && run != 0)
-                    Request(sequence, epoch, kind == 0, run, total, uniform)
+                    check(kind == 0 && run == 0 && total == 0f && uniform == 0f || kind in 1..4 && run != 0)
+                    Request(sequence, epoch, kind, run, total, uniform)
                 }
                 next[id] = generation to request
             }
@@ -174,7 +178,6 @@ internal class ListPlacement {
             state.top = scene.scrollRequests?.get(id)?.top
             val request = state.current(row.second)
             if (request != null) state.latest = request.sequence
-            if (request?.run != state.request?.run) state.deferredFrom = null
             state.request = request
         }
         // A placement can reveal a field and scroll another list synchronously.
@@ -201,6 +204,7 @@ internal class ListPlacement {
         val state = mounts[id]?.takeIf { it.generation == node.generation } ?: return
         state.liveReport = null
         state.gesture = gesture
+        state.origin = node.scrollY
         state.scrolled = false
         state.epoch++
         send(report(scene, node).copy(sequence = 0, epoch = state.epoch))
@@ -248,26 +252,26 @@ internal class ListPlacement {
         }
         val node = scene.nodes[id] ?: return
         if (node.generation != state.generation) return
+        if (abs(node.scrollY - state.origin) > node.height) state.departedEpoch = state.epoch
         state.gesture = null
         state.liveReport = null
         // A stationary drag still settles the planner, but has no scrollend.
         val last = report(scene, node)
         send(last.copy(completed = state.scrolled))
-        send(last.copy(sequence = 0, epoch = state.epoch))
+        send(last.copy(sequence = 0, epoch = state.epoch, offset = node.scrollY))
         settle(scene, node, state)
     }
 
     private fun settle(scene: SceneState, node: SceneNode, state: Mount, wroteTop: Boolean = false) {
         val request = state.request
         val stale = request != null && request.end && Integer.compareUnsigned(request.epoch, state.epoch) < 0
-        if (state.gesture != null && !stale) {
-            if (request != null && !request.end && state.deferredFrom == null) state.deferredFrom = node.scrollY
-            return
-        }
-        if (request != null && state.deferredFrom?.let { abs(node.scrollY - it) > node.height } == true) {
+        if (state.gesture != null && !stale) return
+        val epoch = state.departedEpoch
+        if (request != null && !request.end && epoch != null &&
+            (Integer.compareUnsigned(request.epoch, epoch) < 0 || request.epoch == epoch && request.kind > 2)
+        ) {
             state.departedRun = request.run
         }
-        state.deferredFrom = null
         val departed = request != null && !request.end && request.run == state.departedRun
         val maximum = node.maxScrollY
         val previous = state.maximum

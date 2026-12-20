@@ -683,6 +683,12 @@ impl List {
         })
     }
 
+    // A live gesture can leave the end after the edit. Keep the reading
+    // key's displacement until the host decides where it settled.
+    fn anchor_at_end(&self) -> bool {
+        self.options.follow_end && (!PLACES || self.placement.planner.gesture_epoch().is_none())
+    }
+
     fn apply_anchor(&mut self, (offset, shift): (f64, f64)) {
         self.offset = offset;
         self.anchor_shift += shift;
@@ -803,7 +809,7 @@ impl List {
         let mut index = geometry.borrow_mut();
         let mut anchor = self
             .port
-            .map(|(port, ..)| index.capture_anchor(self.offset, port, self.options.follow_end))
+            .map(|(port, ..)| index.capture_anchor(self.offset, port, self.anchor_at_end()))
             .transpose()
             .map_err(corrupt)?;
         let old_len = self.len();

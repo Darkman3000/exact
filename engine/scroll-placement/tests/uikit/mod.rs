@@ -55,6 +55,8 @@ pub struct Uikit {
     pub writes: u32,
     mutant: Mutant,
     applied: Option<Applied>,
+    origin: f64,
+    departed_epoch: Option<u32>,
 }
 
 impl Uikit {
@@ -70,6 +72,8 @@ impl Uikit {
             writes: 0,
             mutant,
             applied: None,
+            origin: 0.,
+            departed_epoch: None,
         }
     }
 
@@ -94,6 +98,7 @@ impl Uikit {
     }
 
     pub fn begin_drag(&mut self) {
+        self.origin = self.y;
         self.epoch += 1;
         self.live = true;
     }
@@ -106,6 +111,9 @@ impl Uikit {
     }
 
     pub fn rest(&mut self) -> Report {
+        if (self.y - self.origin).abs() > self.bounds {
+            self.departed_epoch = Some(self.epoch);
+        }
         self.live = false;
         self.report(Origin::User)
     }
@@ -146,11 +154,16 @@ impl Uikit {
                 total,
                 uniform,
             } => {
-                state.departed = !self.anchor_mounted || (state.run == run && state.departed);
+                state.departed = !self.anchor_mounted
+                    || self.departed_epoch.is_some_and(|e| {
+                        row.input_epoch < e || row.input_epoch == e && row.gesture
+                    })
+                    || (state.run == run && state.departed);
+                let valid = uniform.is_some();
                 let uniform = if self.mutant == Mutant::DropsPrepend {
                     0.
                 } else {
-                    uniform
+                    uniform.unwrap_or(0.)
                 };
                 let total = if state.departed { uniform } else { total };
                 // ScrollPlacement carries the total as f32. UIKit widens it for the answer.
@@ -164,7 +177,7 @@ impl Uikit {
                 } else {
                     0.
                 };
-                if !state.departed || uniform != 0. {
+                if !state.departed || valid {
                     self.write(self.y + total - applied);
                 }
                 state.run = run;

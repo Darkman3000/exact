@@ -100,7 +100,7 @@ final class SessionView: NSView {
       if shiftGeneration != snapshot?.generation {
         (shiftGeneration, shiftBase, run) = (snapshot?.generation, oldValue, run + 1)
       }
-      publish(8, kind: 1, total: anchorShift - shiftBase)
+      publish(8, kind: 1, total: anchorShift - shiftBase, epoch: 0)
     }
   }
   var shiftGeneration: UInt32?
@@ -120,7 +120,7 @@ final class SessionView: NSView {
     guard let snapshot else { return }
     sequence += 1
     let row = ExactSceneScrollPlacement(
-      node: node, sequence: sequence, input_epoch: epoch, kind: kind, run: kind == 1 ? run : 0,
+      node: node, sequence: sequence, input_epoch: epoch, kind: kind, run: kind != 0 ? run : 0,
       total: Float(total), uniform: Float(uniform))
     snapshot.placements[node] = (snapshot.generation, row)
   }

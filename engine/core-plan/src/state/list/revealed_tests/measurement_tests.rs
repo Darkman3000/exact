@@ -28,7 +28,7 @@ fn a_keyed_reveal_counts_prepended_heights_once() {
         if PLACES {
             assert!(matches!(
                 s.list_request(id).unwrap().payload,
-                crate::PlacementPayload::Delta { run: 1, total: 0., uniform } if uniform > 0.
+                crate::PlacementPayload::Delta { run: 1, total: 0., uniform: Some(height) } if height > 0.
             ));
         }
         let row = s
@@ -55,7 +55,7 @@ fn a_keyed_reveal_counts_prepended_heights_once() {
                 crate::PlacementPayload::Delta {
                     run: 2,
                     total: 10.,
-                    uniform: 0.
+                    uniform: None
                 }
             );
         }
