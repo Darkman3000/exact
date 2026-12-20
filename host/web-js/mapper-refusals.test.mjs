@@ -40,7 +40,7 @@ export const fetchWith = (set, input) => { globalThis.fixture.fetched.push(Strin
   // Each kind's transport: one message (an upload's progress; a socket's `open` and a message), then its end.
   writeFileSync(resolve(dir, 'http-body.js'), `const m = (data, event = '') => ({ event, id: '', data, coalesced: 0 });
 export function streamed(req, grantSet, message, controller, bodyFile, protocol) {
-  if (req.url.endsWith('/kept-upload')) return globalThis.fixture.upload.open(message);
+  if (req.url.endsWith('/kept-upload')) return globalThis.fixture.upload.open(message, req);
   if (req.url.endsWith('/rejected')) return Promise.reject(Object.assign(new Error('upload transport failed'), { reason: 'upload-failed' }));
   if (protocol.socket) {
     protocol.socket(Object.freeze({ readyState: 1, bufferedAmount: 0, check() {}, send(data) { globalThis.fixture.sent.push(data); }, close() {} }));
@@ -130,10 +130,10 @@ test('a TypeScript upload transport rejection answers with a failure outcome', a
     .toEqual({ error: 'upload transport failed', code: 'error', reason: 'upload-failed' });
 });
 
-function keptUpload(mapper, args) {
+function keptUpload(mapper, args, body = { body: 'x' }) {
   const opened = Promise.withResolvers(), response = Promise.withResolvers(), ended = Promise.withResolvers();
-  const init = { method: 'POST', body: 'x', exactUploadProgress: true };
-  fixture.upload = { init, mapper, open: message => { opened.resolve(message); return response.promise; } };
+  const init = { method: 'POST', exactUploadProgress: true, ...body };
+  fixture.upload = { init, mapper, open: (message, req) => { opened.resolve(message); fixture.upload.request = req; return response.promise; } };
   const ask = args => data.answer('keptUpload', args, new Map());
   const first = ask(args), r = { marks: [], context: 1 };
   const t = r.ticket = { ...first, args, r, generation: 1, held: () => r.ticket === t };
@@ -144,7 +144,7 @@ function keptUpload(mapper, args) {
   }, out, data, { n: 0 }, () => {});
   out[0]();
   return {
-    first, init, landed,
+    first, init, landed, opened: opened.promise,
     keep(args) {
       const next = ask(args);
       expect(next.upload).toBe(first.upload);
@@ -208,6 +208,19 @@ test('a kept upload lands a mapper rejection with the ask that started it', asyn
   await upload.finish();
   expect(upload.landed[0]).toMatchObject({ error: 'the mapper rejected', ask: { args: firstArgs, generation: 1 } });
   expect(upload.landed[0].ask.call).toBe(upload.first.madeBy);
+});
+
+for (const exactBodyFrom of [undefined, 'app:/tmp/1']) for (const exactUploadProgress of [true, false, undefined])
+test(`stream keeps ${exactBodyFrom ?? 'no body'} and reply limit with exactUploadProgress ${exactUploadProgress}`, async () => {
+  const headers = new Headers({ 'x-part': '1' });
+  const upload = keptUpload(() => e => e.type, [1, 0], { exactBodyFrom, headers, exactUploadProgress, exactIndependentHttp: { maxResponseBytes: 16 } });
+  upload.init.exactBodyFrom = 'app:/tmp/2';
+  upload.init.exactIndependentHttp.maxResponseBytes = 32;
+  headers.set('x-part', '2');
+  await (exactUploadProgress ? upload.progress() : upload.opened);
+  const { bodyFrom, headers: sent, maxResponseBytes } = fixture.upload.request;
+  await upload.finish();
+  expect([bodyFrom, maxResponseBytes, sent]).toEqual([exactBodyFrom, 16, [['x-part', '1']]]);
 });
 
 test('reassigning exactStream after an upload ask keeps the registered mapper', async () => {
