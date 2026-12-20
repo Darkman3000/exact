@@ -317,9 +317,12 @@ extension UIButton {
   }
 
   func applySceneConfiguration(_ face: UIButton.Configuration) {
-    // A legacy state title overrides later configuration titles on highlight.
+    // Legacy state titles and images override later configuration content on transition.
     if configuration == nil && title(for: .normal) != nil {
       setTitle(nil, for: .normal)
+    }
+    if configuration == nil && image(for: .normal) != nil {
+      setImage(nil, for: .normal)
     }
     configuration = face
     if configurationUpdateHandler != nil { setNeedsUpdateConfiguration() }

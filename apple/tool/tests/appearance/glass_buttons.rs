@@ -59,6 +59,13 @@ const SEEDS: &[Seed] = &[
         expected: "plain-to-configured transition kept stale legacy title",
     },
     Seed {
+        name: "no_legacy_image_clear",
+        file: CONFIGURATION,
+        find: "if configuration == nil && image(for: .normal) != nil {",
+        replace: "if false {",
+        expected: "first glass configuration transition kept stale legacy image",
+    },
+    Seed {
         name: "no_signature_idempotency",
         file: BUTTON,
         find: "if button.configuration != nil, button.faceSignature == signature { return }",

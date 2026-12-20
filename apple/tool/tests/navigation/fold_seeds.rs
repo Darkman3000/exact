@@ -1116,7 +1116,7 @@ void exact_session_free(void *raw) { (void)raw; }
     for (name, old, new, expected) in [
         (
             "fold_button_symbol_idempotent",
-            "if button.symbolKey == key, button.image(for: .normal) != nil { return false }",
+            "if button.symbolKey == key, button.symbolImage != nil { return false }",
             "if false { return false }",
             "unchanged fold reloaded button symbols",
         ),

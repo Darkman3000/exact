@@ -654,6 +654,18 @@ struct GlassButtonProbeMain {
         btn.configuration?.image?.renderingMode == .alwaysOriginal
           && btn.configuration?.imageColorTransformer == nil,
         "glass monochrome symbolTint must use alwaysOriginal tinted image")
+      // First transition from configuration == nil must clear any legacy state image so UIKit
+      // does not migrate the template image over the tinted .alwaysOriginal glass configuration.
+      btn.resetSceneConfiguration()
+      btn.faceSignature = nil
+      btn.setImage(star, for: .normal)
+      btn.symbolTint = .systemRed
+      host.buttonFace(1)
+      refreshButton(btn)
+      check(
+        btn.configuration?.image?.renderingMode == .alwaysOriginal
+          && btn.configuration?.imageColorTransformer == nil,
+        "first glass configuration transition kept stale legacy image")
       btn.symbolTint = nil
 
       // Uncolored non-filled disabled_styled button preserves active tint foreground without double-dimming.
