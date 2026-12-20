@@ -160,12 +160,19 @@ impl Session {
         let catalogs = self.engine.has_catalogs();
         sample.apply(&mut candidate, elapsed_ms, catalogs);
         if catalogs && candidate.locale != self.wall_clock.locale {
+            // Without a running timer the timestamp advances but elapsed_ms stays zero.
+            // A language change alone must leave the clock origin in place.
+            if candidate.time_zone == self.wall_clock.time_zone
+                && candidate.utc_offset == self.wall_clock.utc_offset
+            {
+                candidate.epoch_at_zero = self.wall_clock.epoch_at_zero;
+            }
             let key =
                 |facts: &HostFacts| self.engine.plan().resolve_locale(facts.locale.split(','));
             if candidate.locale.split(',').next() == self.wall_clock.locale.split(',').next()
                 && key(&candidate) == key(&self.wall_clock)
             {
-                candidate.locale.clone_from(&self.wall_clock.locale);
+                self.wall_clock.locale.clone_from(&candidate.locale);
             }
         }
         if candidate == self.wall_clock {

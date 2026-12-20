@@ -556,6 +556,10 @@ impl Selected {
         {
             link_wall_clock(header, registry, worker, false);
             *registry += include_str!("../../../swift/WallClock.swift");
+            if self.config.catalogs || self.is_dynamic_core() || archive.is_some_and(|a| a.catalogs)
+            {
+                link_languages(header, registry, worker, false);
+            }
         }
     }
 
@@ -693,10 +697,12 @@ fn admit(_development: bool, catalogue: &str, piece: &str) -> Result<(&'static s
 }
 
 /// Refresh the language fields without resampling the running clock.
-pub fn link_languages(header: &mut String, swift: &mut String, prefix: &str, mac: bool) {
-    let refresh = format!("{prefix}refresh_languages");
+pub fn link_languages(header: &mut String, swift: &mut String, worker: bool, mac: bool) {
+    let owner = if worker { "worker" } else { "session" };
+    let refresh = format!("exact_{owner}_refresh_languages");
     *header += &format!("bool {refresh}(void *);\n");
     let refuse = if mac { "presentRefusal" } else { "refuse" };
+    let active = if mac { "!retired, " } else { "" };
     *swift += &format!(
         r#"@MainActor func observeLanguages(_ view: SessionView) {{
   NotificationCenter.default.addObserver(
@@ -706,7 +712,7 @@ pub fn link_languages(header: &mut String, swift: &mut String, prefix: &str, mac
 extension SessionView {{
   @objc fileprivate nonisolated func languageChanged(_ notification: Notification) {{
     DispatchQueue.main.async {{ [weak self] in
-      guard let self, let session else {{ return }}
+      guard let self, {active}let session else {{ return }}
       guard {refresh}(session) else {{ return {refuse}(sessionError()) }}
       take()
     }}

@@ -39,6 +39,7 @@ impl SessionArchive {
         ibex_carrier: bool,
         development_app: Option<&Path>,
     ) -> Option<Self> {
+        let wall_clock = exact_origin_state::time::reads_wall_clock(plan);
         let archive = Self {
             // An update can introduce the first read of the installed build flavor.
             development: development_app.is_some_and(|app| {
@@ -55,8 +56,8 @@ impl SessionArchive {
             key_routes: crate::selection::window_keys(plan),
             markdown_runs: crate::selection::markdown_labels(plan),
             bundle_version: exact_core_plan::host_facts::reads_bundle_version(plan),
-            wall_clock: exact_origin_state::time::reads_wall_clock(plan),
-            catalogs: plan.locale.is_some(),
+            wall_clock,
+            catalogs: wall_clock && plan.locale.is_some(),
         };
         (archive != Self::default()).then_some(archive)
     }

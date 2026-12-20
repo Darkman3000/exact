@@ -815,11 +815,21 @@ fn seeded_appkit_sheet_check_and_build_agree_on_every_branch() {
 fn wall_clock_follows_the_resource_even_without_a_timer() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
     let config = MacosAppConfig::load(&app).unwrap();
-    for source in [
-        "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n",
-        "component App:\n  view:\n    text \"Hello\"\n",
+    let dir = tempfile::tempdir().unwrap();
+    let strings = dir.path().join("strings");
+    std::fs::create_dir(&strings).unwrap();
+    for name in ["en", "ja", "zh-Hans"] {
+        std::fs::write(strings.join(format!("{name}.json")), "{}").unwrap();
+    }
+    let file = dir.path().join("app.contract");
+    let wall = "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n";
+    let hello = "component App:\n  view:\n    text \"Hello\"\n";
+    for plan in [
+        contract::compile(wall).unwrap(),
+        contract::compile(hello).unwrap(),
+        contract::compile_path_source(&file, hello).unwrap(),
+        contract::compile_path_source(&file, wall).unwrap(),
     ] {
-        let plan = contract::compile(source).unwrap();
         admit_plan(&plan, &app, false).unwrap();
         for release in [true, false] {
             let mut selected = select_for_plan(&plan, &config, release);
@@ -835,7 +845,15 @@ fn wall_clock_follows_the_resource_even_without_a_timer() {
                 assert_eq!(links.contains(event), enabled);
             }
             assert_eq!(links.contains("observeWallClock(host)"), enabled);
-            assert!(!links.contains("currentLocaleDidChangeNotification"));
+            let languages = enabled && plan.locale.is_some();
+            assert_eq!(
+                header.contains("exact_session_refresh_languages"),
+                languages
+            );
+            assert_eq!(
+                links.contains("currentLocaleDidChangeNotification"),
+                languages
+            );
             for path in [None, Some("links.rs")] {
                 let recipe = exact_apple_tool::build::core_archive_recipe(
                     "target",
@@ -851,10 +869,13 @@ fn wall_clock_follows_the_resource_even_without_a_timer() {
             selected.worker_engine = true;
             let (header, _) = emit_links(&selected);
             assert_eq!(header.contains("exact_worker_refresh_wall_clock"), enabled);
+            assert_eq!(header.contains("exact_worker_refresh_languages"), languages);
             assert!(!header.contains("exact_session_refresh_wall_clock"));
             selected.worker_engine = false;
             selected.origin = true;
-            let (header, _) = emit_links(&selected);
+            let (header, links) = emit_links(&selected);
+            assert!(!header.contains("refresh_languages"));
+            assert!(!links.contains("currentLocaleDidChangeNotification"));
             assert_eq!(
                 header.contains("exact_origin_view_refresh_wall_clock"),
                 enabled

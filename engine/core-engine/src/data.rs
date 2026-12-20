@@ -239,21 +239,6 @@ where
         })
     }
 
-    pub fn has_catalogs(&self) -> bool {
-        exact_core_plan::CATALOGS && self.plan.locale.is_some()
-    }
-
-    /// Only a catalog consumer needs the complete preference list.
-    pub fn refresh_languages(&mut self, sample: fn() -> String) -> Result<(), &'static str> {
-        if !self.has_catalogs() {
-            return Ok(());
-        }
-        self.try_update_host_facts(|facts| {
-            facts.locale = sample();
-            Ok(())
-        })
-    }
-
     /// Publish a change to the place, host resources or live time elements in one turn.
     pub fn update_host_facts(&mut self, update: impl FnOnce(&mut HostFacts)) -> Verdict {
         match self.try_update_host_facts(|facts| {
@@ -1350,6 +1335,27 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.update_host_facts(|facts| {
             facts.activities_linked = linked;
             facts.activities_json = json.map(Into::into);
+        })
+    }
+}
+
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+where
+    Self: DataPath,
+{
+    pub fn has_catalogs(&self) -> bool {
+        exact_core_plan::CATALOGS && self.plan.locale.is_some()
+    }
+
+    /// Only a catalog consumer needs the complete preference list.
+    pub fn refresh_languages(&mut self, sample: fn() -> String) -> Result<(), &'static str> {
+        if !self.has_catalogs() {
+            return Ok(());
+        }
+        self.try_update_host_facts(|facts| {
+            facts.locale = sample();
+            Ok(())
         })
     }
 }

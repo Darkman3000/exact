@@ -19,17 +19,12 @@ impl State {
     ) -> (Option<(SlotsId, &'p str)>, Option<HostFacts>) {
         let locale = plan.locale.filter(|_| crate::CATALOGS).and_then(|slot| {
             let requested = facts.as_ref().map_or("", |f| f.locale.as_str());
-            Some((slot, plan.resolve_locale(requested.split(','))?))
+            Some((slot, plan.resolve_host_locale(requested)?))
         });
         let previous = self.data.as_mut().filter(|_| DATA).and_then(|data| {
             if let Some((_, table)) = locale {
                 data.host_facts()?;
-                let facts = facts.get_or_insert_with(HostFacts::default);
-                // Only the primary tag and selected table participate in resource equality.
-                if let Some(end) = facts.locale.find(',') {
-                    facts.locale.truncate(end);
-                }
-                table.clone_into(&mut facts.resolved_locale);
+                select_table(facts.get_or_insert_with(HostFacts::default), table);
             }
             data.replace_host_facts(facts?)
         });
@@ -596,4 +591,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn forget_outcomes(&mut self) {
         self.core.forget_settled_outcomes();
     }
+}
+
+#[inline]
+fn select_table(facts: &mut HostFacts, table: &str) {
+    // Only the primary tag and selected table participate in resource equality.
+    if Plan::ORDERED_LANGUAGES {
+        if let Some(end) = facts.locale.find(',') {
+            facts.locale.truncate(end);
+        }
+    }
+    table.clone_into(&mut facts.resolved_locale);
 }

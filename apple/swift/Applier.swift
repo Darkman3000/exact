@@ -413,9 +413,9 @@ final class SessionView: UIView {
     super.init(frame: frame)
     (backgroundColor, viewport) = (.systemBackground, frame.size)
     bindLinkDestination(self, self)
-    observeLanguages(self)
     #if !CANVAS
       if defersAppSession(SessionView.self) { return }
+      observeLanguages(self)
       do {
         prepareCustomFontsHook(self)
         prepareDeliveryHost(self)

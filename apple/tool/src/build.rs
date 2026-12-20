@@ -902,10 +902,6 @@ fn build_at(
             );
         }
         own.emit_wall_clock(session_archive, worker_engine, &mut header, &mut registry);
-        if plan.locale.is_some() || dynamic_core {
-            let prefix = haptics::action_prefix(origin.as_ref(), None, worker_engine);
-            link_languages(&mut header, &mut registry, prefix, false);
-        }
         own.emit_image_sizes(
             images,
             selected_inputs,

@@ -158,43 +158,14 @@ pub fn format_tag(table: &str, format_locale: &str) -> String {
     }
 }
 
-// Check the host tag shape before truncation, so "ja-u" cannot match "ja".
-fn preference(tag: &str) -> bool {
-    let mut parts = tag.split('-').peekable();
-    let language = parts.next().unwrap_or_default();
-    if !(2..=8).contains(&language.len()) || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return false;
-    }
-    let mut private = false;
-    while let Some(part) = parts.next() {
-        if !(1..=8).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return false;
-        }
-        if !private && part.len() == 1 {
-            private = part.eq_ignore_ascii_case("x");
-            if parts.peek().is_none_or(|next| !private && next.len() == 1) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 impl Plan {
-    /// RFC 4647 §3.4 lookup. Exhaust each preference before trying the next.
-    /// Only the complete list can fall back to the base table.
-    pub fn resolve_locale<'a>(
-        &self,
-        preferences: impl IntoIterator<Item = &'a str>,
-    ) -> Option<&str> {
-        preferences
-            .into_iter()
-            .filter(|tag| preference(tag))
-            .find_map(|tag| self.lookup(tag))
-            .or_else(|| self.locales.first().map(|row| self.str(row.name)))
-    }
-
-    fn lookup(&self, mut tag: &str) -> Option<&str> {
+    /// Apple account and collection archives receive a single host tag.
+    /// Keep their lookup and fallback until the opener can supply a list
+    /// and a live change can wake the account door.
+    #[cfg(exact_apple_origin)]
+    pub fn resolve_locale(&self, requested: &str) -> Option<&str> {
+        let base = self.locales.first()?;
+        let mut tag = requested;
         loop {
             if let Some(row) = self
                 .locales
@@ -203,12 +174,10 @@ impl Plan {
             {
                 return Some(self.str(row.name));
             }
-            // Remove the extension or private-use singleton with its last subtag.
-            let (prefix, _) = tag.rsplit_once('-')?;
-            tag = match prefix.rsplit_once('-') {
-                Some((rest, singleton)) if singleton.len() == 1 => rest,
-                _ => prefix,
-            };
+            match tag.rfind('-') {
+                Some(end) => tag = &tag[..end],
+                None => return Some(self.str(base.name)),
+            }
         }
     }
 
@@ -321,6 +290,76 @@ impl Plan {
 
 /// The maximum UTF-8 byte length of a string built by an expression.
 pub const MAX_STRING: usize = 1 << 26;
+
+impl Plan {
+    /// Whether the host can pass a comma-separated list in its locale sample.
+    pub const ORDERED_LANGUAGES: bool = !cfg!(exact_apple_origin);
+
+    /// Resolve a host sample using the input format selected for this product.
+    #[inline]
+    pub fn resolve_host_locale(&self, requested: &str) -> Option<&str> {
+        #[cfg(not(exact_apple_origin))]
+        let requested = requested.split(',');
+        self.resolve_locale(requested)
+    }
+}
+
+#[cfg(not(exact_apple_origin))]
+// Check the host tag shape before truncation, so "ja-u" cannot match "ja".
+fn preference(tag: &str) -> bool {
+    let mut parts = tag.split('-').peekable();
+    let language = parts.next().unwrap_or_default();
+    if !(2..=8).contains(&language.len()) || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    let mut private = false;
+    while let Some(part) = parts.next() {
+        if !(1..=8).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return false;
+        }
+        if !private && part.len() == 1 {
+            private = part.eq_ignore_ascii_case("x");
+            if parts.peek().is_none_or(|next| !private && next.len() == 1) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(not(exact_apple_origin))]
+impl Plan {
+    /// RFC 4647 §3.4 lookup. Exhaust each preference before trying the next.
+    /// Only the complete list can fall back to the base table.
+    pub fn resolve_locale<'a>(
+        &self,
+        preferences: impl IntoIterator<Item = &'a str>,
+    ) -> Option<&str> {
+        preferences
+            .into_iter()
+            .filter(|tag| preference(tag))
+            .find_map(|tag| self.lookup(tag))
+            .or_else(|| self.locales.first().map(|row| self.str(row.name)))
+    }
+
+    fn lookup(&self, mut tag: &str) -> Option<&str> {
+        loop {
+            if let Some(row) = self
+                .locales
+                .iter()
+                .find(|row| self.str(row.name).eq_ignore_ascii_case(tag))
+            {
+                return Some(self.str(row.name));
+            }
+            // Remove the extension or private-use singleton with its last subtag.
+            let (prefix, _) = tag.rsplit_once('-')?;
+            tag = match prefix.rsplit_once('-') {
+                Some((rest, singleton)) if singleton.len() == 1 => rest,
+                _ => prefix,
+            };
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -579,30 +579,52 @@ fn android_wall_clock_kotlin_and_build_script_contracts_hold() {
 }
 
 #[test]
+fn a_language_change_preserves_the_clock_baseline() {
+    check_languages(
+        r#"type Language = { resolvedLocale: string }
+component App:
+  resource wall = exactTime() as shape Language
+  view:
+    text wall.resolvedLocale testId="plain"
+"#,
+        "fr",
+        "en",
+    );
+}
+
+#[test]
 fn translations_use_the_device_place_without_exact_time() {
+    check_languages(
+        "component App:\n  view:\n    text t(\"plain\") testId=\"plain\"\n",
+        "Sans paramètres",
+        "No placeholders",
+    );
+}
+
+fn check_languages(source: &str, french: &str, english: &str) {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../semantics/corpus/localized/texts.contract");
-    let plan = contract::compile_path_source(
-        &file,
-        "component App:\n  view:\n    text t(\"plain\") testId=\"plain\"\n",
-    )
-    .unwrap();
+    let plan = contract::compile_path_source(&file, source).unwrap();
+    assert!(exact_core_plan::never_wakes(&plan));
+    let at = |ms, tags| sample(1_700_000_000_000. + ms, 0., "UTC", tags, "en-US");
     let mut session = Session::boot_with_inputs(
         &plan.encode(),
         1,
         viewport(),
         SafeAreaInsets::default(),
         FixedMeasure,
-        launch(sample(0., 0., "UTC", "de-DE,fr-CA", "en-US")),
+        launch(at(0., "de-DE,fr-CA")),
     )
     .unwrap();
     let mut mirror = Mirror::default();
     mirror.apply(&session.take_and_acknowledge_delta().unwrap());
-    assert_eq!(read_text(&mirror, "plain"), "Sans paramètres");
-    assert!(!session.refresh_wall_clock(sample(0., 0., "UTC", "de-DE,fr-FR", "en-US"), 0));
-    assert!(session.refresh_wall_clock(sample(0., 0., "UTC", "de-DE,en", "en-US"), 0));
+    assert_eq!(read_text(&mirror, "plain"), french);
+    assert!(!session.refresh_wall_clock(at(1000., "de-DE,fr-FR"), 1000));
+    assert!(!session.refresh_wall_clock(at(1500., "de-DE,fr-CA"), 1500));
+    assert!(session.take_and_acknowledge_delta().is_none());
+    assert!(session.refresh_wall_clock(at(2000., "de-DE,en"), 2000));
     mirror.apply(&session.take_and_acknowledge_delta().unwrap());
-    assert_eq!(read_text(&mirror, "plain"), "No placeholders");
+    assert_eq!(read_text(&mirror, "plain"), english);
 }
 
 #[test]

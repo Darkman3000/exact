@@ -215,11 +215,7 @@ impl TimeContext {
         Self {
             epoch_at_zero: facts.epoch_at_zero,
             utc_offset: facts.utc_offset,
-            locale: if crate::CATALOGS {
-                facts.locale.split(',').next().unwrap_or_default().into()
-            } else {
-                facts.locale.clone()
-            },
+            locale: primary_locale(facts),
             time_zone: facts.time_zone.clone(),
         }
     }
@@ -525,3 +521,12 @@ impl LiveTimes {
 
 #[cfg(test)]
 mod tests;
+
+#[inline]
+fn primary_locale(facts: &exact_core_data::host_facts::HostFacts) -> String {
+    if crate::CATALOGS && exact_plan::Plan::ORDERED_LANGUAGES {
+        facts.locale.split(',').next().unwrap_or_default().into()
+    } else {
+        facts.locale.clone()
+    }
+}

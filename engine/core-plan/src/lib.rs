@@ -184,8 +184,6 @@ mod links;
 pub use columns::{carried_kind, needs_columns, ColumnLink, COLUMNS};
 pub use exact_core_data::host_facts;
 pub use exact_core_data::kept;
-/// Fixed products without catalogs omit language sampling and lookup together.
-pub const CATALOGS: bool = !cfg!(exact_no_catalogs);
 pub use exact_core_data::terminal_surface;
 pub use exact_core_data::viewport as viewport_data;
 pub use links::{
@@ -751,3 +749,6 @@ pub use state::{
 pub use tabs::{tab_panels, tab_regions_with, tab_regions_without_windows, TAB_REGIONS};
 #[cfg(test)]
 use tests::{admit, boot, DYNAMIC};
+
+/// Fixed products without catalogs omit language sampling and lookup together.
+pub const CATALOGS: bool = !cfg!(exact_no_catalogs);

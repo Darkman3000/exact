@@ -473,6 +473,10 @@ fn flat_code() -> bool {
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_flat_code)");
+    println!("cargo:rustc-check-cfg=cfg(exact_apple_origin)");
+    if std::env::var_os("EXACT_ORIGIN_CODE").is_some() {
+        println!("cargo:rustc-cfg=exact_apple_origin");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     if flat_code() {
         println!("cargo:rustc-cfg=exact_flat_code");
