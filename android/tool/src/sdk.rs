@@ -54,7 +54,8 @@ impl Sdk {
     pub fn resolve(workspace: &Path, needs_rust_src: bool) -> Result<Self> {
         if cfg!(windows) {
             return Err(
-                "Build Hello and games on Linux or macOS. On Windows use build reference.".into(),
+                "Hello and game tooling requires Linux or macOS. On Windows use build reference."
+                    .into(),
             );
         }
         Self::resolve_with_platform(Some((workspace, needs_rust_src)), false)

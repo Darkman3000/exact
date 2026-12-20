@@ -22,7 +22,7 @@ pub fn executable(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-/// Return the tools under test and the remedy for its absence.
+/// Pair each tool with the remedy for its absence.
 pub fn install(root: &Path, sdk: &Path) -> [(PathBuf, &'static str); 6] {
     let host = if cfg!(windows) {
         "windows-x86_64"

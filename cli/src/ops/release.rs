@@ -78,6 +78,12 @@ fn plan_host(platform: ReleasePlatform) -> exact_toolchain_api::Result<HostBuild
         exact_android_tool::hybrid_preflight(from_source).map_err(|reason| {
             exact_toolchain_api::Refusal::new("setup.missing-android-prerequisite", reason)
         })?;
+        if cfg!(windows) {
+            return Err(exact_toolchain_api::Refusal::new(
+                "setup.missing-android-prerequisite",
+                "Prepare Android inputs on macOS or Linux. For staged inputs on Windows, run exact-android-tool package-hybrid STAGE APP.",
+            ));
+        }
     }
     Ok(mode)
 }
