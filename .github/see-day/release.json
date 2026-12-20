@@ -1,26 +1,26 @@
 {
   "app": {
     "id": "org.example.loans",
-    "uuid": "AD5BCAC0-920A-3894-8C00-C0F1F880B0B8",
+    "uuid": "1109C6DD-1473-3533-A7DC-24331F83214E",
     "files": {
       "Info.plist": "f1f9d6a072c3ce07c349519fc6bf77b3af2199be7c902133b931521a851586c1",
-      "Loans": "c00b5fa1ac873cf4c728eb1847e3ffe4b7c4be1bf1305f73ed6ebf39e1fa252c",
+      "Loans": "dba65cc70268d3175379419da00a8dd47032f15e7184282b9273b4bb13eece67",
       "_CodeSignature/CodeResources": "4ba8c2c2df6401f6de2e6aa2f0ca51d64af6d9dba0a650a0280272caefe24c97",
       "hello.plan": "fff3fa1285aae4e94fb843c66bbd93e9a5cce1449defc6780fa6070d582fe457"
     },
-    "zip_sha256": "1c9736d2dfef6c5172422616338b7c9359197aab6b091e6f71e5468823ff0042"
+    "zip_sha256": "cb7eceedd7070c26fc39ec2b56cc1b33dbcf763c01b4b1001bc48841f3e1c2c9"
   },
   "exact": [
-    "5d57958b48a946ca009ee7c38ce9af3a35800dfc",
-    "4fd6899ac1ec0f7f4a201f2e9e616d1c2df19c5b"
-  ],
-  "example": [
-    "4f852481ccedcabd8cbf8819c2a05f3ff1bd6159",
-    "ebdd952ff1dd234df93210a96c1c643f66664823"
+    "cbe90e5e0793eee4fb3916037ab8c513f24cb2af",
+    "162bd9cdd992aa6808f8c22b266ac744a0ce6f0f"
   ],
   "example_contract": "9d9f9d6148172dc72c7c2b4a39adacd8f54287d89a65c0731b1d3d0a1565c829",
   "recipe": [
-    "4f852481ccedcabd8cbf8819c2a05f3ff1bd6159",
-    "ebdd952ff1dd234df93210a96c1c643f66664823"
+    "93d76491f2a428b238c0723f5dcee9274324acf2",
+    "e8c43c802611ee6c0806e150f7c67e5cdbe9a90d"
+  ],
+  "example": [
+    "93d76491f2a428b238c0723f5dcee9274324acf2",
+    "e8c43c802611ee6c0806e150f7c67e5cdbe9a90d"
   ]
 }
