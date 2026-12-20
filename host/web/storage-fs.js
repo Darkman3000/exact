@@ -395,7 +395,6 @@ export function createFileStore(appId, timers = ownTimers) {
   }
   // WebKit private/ephemeral browsing refuses storing Blob/File objects in
   // IndexedDB; fall back to ArrayBuffer bytes while preserving MIME type (#2960).
-  let noBlobs = false;
   async function putBlobs(entries, refusal = () => undefined, pickDir) {
     entries = entries.map(({ path, blob }) => {
       path = normalizePath(path);
@@ -431,31 +430,24 @@ export function createFileStore(appId, timers = ownTimers) {
         throw error;
       });
     };
-    const asBuffers = async () => Promise.all(entries.map(async ({ path, blob }) => ({
-      path,
-      contents: blob instanceof Blob ? await blob.arrayBuffer() : blob,
-      ...(blob instanceof Blob && blob.type ? { type: blob.type } : {}),
-      blob: blob instanceof Blob,
-    })));
-    if (noBlobs) {
-      const items = await asBuffers();
-      const why = refusal(); if (why) throw why;
-      await writeItems(items);
-      return;
-    }
     try {
       await writeItems(entries.map(({ path, blob }) => ({ path, contents: blob })));
     } catch (error) {
-      if (closed || error?.__exactRefused || error?.code
+      // Exact uses string codes. A DOMException can carry a nonzero numeric code.
+      if (closed || error?.__exactRefused || typeof error?.code === 'string'
           || !/^(DataClone|NotSupported|Unknown)Error$/.test(error?.domName || error?.name)
           || !entries.some(({ blob }) => blob instanceof Blob)) {
         throw error;
       }
       const why = refusal(); if (why) throw why;
-      const items = await asBuffers();
+      const items = await Promise.all(entries.map(async ({ path, blob }) => ({
+        path,
+        contents: blob instanceof Blob ? await blob.arrayBuffer() : blob,
+        ...(blob instanceof Blob && blob.type ? { type: blob.type } : {}),
+        blob: blob instanceof Blob,
+      })));
       const after = refusal(); if (after) throw after;
       await writeItems(items);
-      noBlobs = true;
     }
   }
   return Object.freeze({
