@@ -53,6 +53,7 @@ struct Detached: Codable {
 struct CaptureLog: Codable {
   let sampled: Detached?
   let words: Int, fits: Int, elapsedMs: Double, available: Bool
+  let effects: [String: Int]
 }
 
 struct Run: Codable {

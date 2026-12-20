@@ -1,7 +1,7 @@
 import ctypes as ct, errno, hashlib, json, os, plistlib, re, subprocess as sp, sys, time
 from pathlib import Path
 
-PIN = "1df4615c07746ab2bfdbee7ed59280eb332a5fd4 f613cd49e220f5e59c7270596bfe62eac8a20e2d"
+PIN = "9dcf4e57ef61c4bf7ad5246eda9d92ef5030ec88 82bce1acf6657d1f8384a7a324fff06b22dd1278"
 FILES = ("scene/PickerValue.swift", "swift/PickerButton.swift", "swift/DatePicker.swift",
          "glass/ButtonConfiguration.swift", "glass/ButtonMetrics.swift", "tool/tests/CalendarProbe.swift")
 HERE = Path(__file__).resolve().parent
@@ -38,11 +38,11 @@ def prepare(src, bundle, out):
             swift = once(swift, "func fit() -> CGSize {", "func fit() -> CGSize {\n      Capture.fit()")
             swift = once(swift, "    var configuration =", "    let done = Capture.stage(button)\n    defer { done() }\n    var configuration =")
             swift = once(swift, "    let paragraph =", "    Capture.record(button, font)\n    let paragraph =")
-            swift = once(swift, "      button.configuration = configuration", "      button.configuration = configuration\n      Capture.configured(button)")
-            swift = once(swift, "leading: CTFontGetLeading(font)", "leading: Capture.leading(CTFontGetLeading(font))")
-            swift = once(swift, "ForImage = symbolConfig", "ForImage = Capture.imageStyle(symbolConfig)")
+            swift = once(swift, "leading: CTFontGetLeading(font)", "leading: max(0, CTFontGetLeading(font))")
         if name.endswith("CalendarProbe.swift"):
             dest = src / "main.swift"
+            swift = once(swift, "    let win = UIWindow(", """    if CommandLine.arguments.contains("--fits") { beforeFirstWindow() }
+    let win = UIWindow(""")
             swift = once(swift, "Task { await run() }", '''Task {
       if CommandLine.arguments.contains("--fits") { await measureDates() }
       await run()
@@ -138,8 +138,8 @@ def models_run(record, path, lang):
     for name in record["runs"]:
         run = json.loads((path/name).read_bytes())
         assert len(run["rows"]) == 700
-        keys = {f"{place}-{model}" for model in ("known","month","january")
-                for place in ("baseline","each","children","implicit","mounted")}
+        keys = {f"{when}-{place}" for when in ("cold", "open")
+                for place in ("detached", "resolved", "parent", "hidden")} | {"open-mounted"}
         assert keys == set(run["alternatives"])
         assert all(len(values)==700 for values in run["alternatives"].values())
         assert set(run["captures"]) == keys | {"known","month","january"}
@@ -149,46 +149,6 @@ def models_run(record, path, lang):
             accessibleTitleMatches=all(r.get("title")==r.get("accessible") for r in run["rows"]),
             models=run["captures"])
     write(path/"checks.json", checks)
-
-def admitted(sim, out):
-    rev = PIN.split()[0]
-    sdk = ("xcrun", "--sdk", "iphonesimulator")
-    common = (*sdk, "swiftc", "-parse-as-library", "-swift-version", "5", "-sdk",
-              read(*sdk, "--show-sdk-path"), "-target", "arm64-apple-ios26.0-simulator")
-    result = {}
-    for case in ("shipped", "with-traits", "with-leading"):
-        record = out / ("buttons-" + case)
-        record.mkdir()
-        src = out.parent / ("button-probe-" + case)
-        src.mkdir()
-        paths = []
-        for file in ("glass/ButtonConfiguration.swift", "glass/ButtonEnvironment.swift",
-                     "tool/tests/buttons/Startup.swift", "glass/ButtonMetrics.swift",
-                     "tool/tests/buttons/Probe.swift"):
-            data = sp.check_output(["git","show",rev+":apple/"+file]).decode()
-            if file.endswith("Metrics.swift"):
-                line = "let button = UIButton(type: .system)"
-                data = once(data, line, "Probe.didCapture()\n    " + line)
-                if case != "shipped":
-                    data = once(data, "displayScale = scale",
-                                "displayScale = scale\n      button.updateTraitsIfNeeded()")
-                if case == "with-leading":
-                    data = once(data, "CTFontGetLeading(font)", "max(0, CTFontGetLeading(font))")
-            path = src / Path(file).name
-            path.write_text(data)
-            paths.append(path)
-        write(record/"tested.json", dict(product=PIN, inputs={p.name:sha(p) for p in paths}))
-        app = src/"bin"
-        try:
-            logged(record/"compile.log", *common, *paths, "-o", app, timeout=180)
-            logged(record/"run.log", "xcrun", "simctl", "spawn", sim, app, timeout=270)
-            marker = b"BUTTON_METRICS_PASSED 7938"
-            result[case] = {"matches":(record/"run.log").read_bytes().splitlines().count(marker)}
-        except (OSError, sp.SubprocessError) as error:
-            result[case] = {"error":repr(error)}
-    write(out/"admitted-controls.json", result)
-    return result["shipped"]
-
 
 def visits(sim, bundle, runtime, out):
     cmd = ("xcrun", "simctl")
@@ -246,8 +206,6 @@ def visits(sim, bundle, runtime, out):
             write(dest/"faults.json", fault_records(executable, begin))
             if not (dest/"fits.json").is_file():
                 break
-    if admitted(sim, out).get("matches") != 1:
-        failures["shipped-buttons"] = "See the stock button run"
     write(out / "failed.json", failures)
     assert not failures, failures
 

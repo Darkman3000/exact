@@ -1,8 +1,8 @@
 # Lab check only. No change to the DatePicker product.
-name: Measure the date title
+name: Fit before making a window
 on:
   push:
-    branches: [review/date-face-check]
+    branches: [checks/days-before-a-window-056e3a]
     paths: ['.github/date-face/**', '.github/workflows/measure-date-face.yml']
 permissions: {}
 jobs:
@@ -30,13 +30,13 @@ jobs:
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git sparse-checkout set --cone .github/date-face
           git checkout -q --detach "$GITHUB_SHA"
-      - name: Measure the gap between lines and fit the bold calendar symbol
+      - name: Check fit and focus before and after making the window
         run: python3 .github/date-face/capture.py "${{ matrix.os }}" "$RUNNER_TEMP"
       - name: Keep fits, hardware details and any failure
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: date-faces-${{ matrix.os }}
+          name: first-date-fits-${{ matrix.os }}
           path: ${{ runner.temp }}/date-results
           retention-days: 5
           if-no-files-found: error

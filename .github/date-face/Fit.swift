@@ -15,40 +15,104 @@ private func check(
   }
 }
 
+private struct Sample {
+  let button: ButtonSnapshot?
+  let symbol: CGSize
+  let log: CaptureLog
+}
+
+private let sizes: [UIContentSizeCategory] = [
+  .large, .accessibilityExtraLarge, .accessibilityExtraExtraExtraLarge,
+]
+
+@MainActor private struct WindowCheck {
+  let key = KeyWindows()
+  let field = Capture.field
+  let notices = Capture.notices
+
+  func effects() -> [String: Int] {
+    [
+      "existingKeyWindows": key.ids.count,
+      "changedKeys": key.ids == KeyWindows().ids ? 0 : 1,
+      "windowEvents": Capture.notices - notices,
+      "checkingFocus": field != nil ? 1 : 0,
+      "lostFocus": field?.isFirstResponder == false ? 1 : 0,
+      "sampleParentStillAlive": Capture.lastParent != nil ? 1 : 0,
+    ]
+  }
+
+  @MainActor struct KeyWindows {
+    let ids = Set(
+      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        .flatMap(\.windows).filter(\.isKeyWindow).map(ObjectIdentifier.init))
+  }
+}
+
 @MainActor enum Capture {
-  enum Place: String, CaseIterable { case baseline, update, each, children, implicit, mounted }
-  static var place = Place.baseline
+  enum Place: String, CaseIterable { case detached, resolved, parent, hidden, mounted }
+  static var place = Place.detached
   static weak var screen: UIView?
+  static weak var field: UITextField?
+  static weak var lastParent: UIView?
   static var sampled: Detached?
+  static var notices = 0
 
   static func stage(_ view: UIButton) -> () -> Void {
-    sampled = nil
-    if place == .mounted {
+    let root: UIView?
+    switch place {
+    case .detached, .resolved: root = nil
+    case .parent: root = UIView()
+    case .hidden:
+      let window = screen?.window?.windowScene.map { UIWindow(windowScene: $0) }
+        ?? UIWindow(frame: .zero)
+      window.isHidden = true
+      window.isUserInteractionEnabled = false
+      root = window
+    case .mounted: root = screen!
+    }
+    lastParent = place == .mounted ? nil : root
+    if let parent = lastParent {
+      parent.isHidden = true
+      parent.accessibilityElementsHidden = true
+      parent.traitOverrides.preferredContentSizeCategory = view.traitOverrides.preferredContentSizeCategory
+      parent.traitOverrides.legibilityWeight = view.traitOverrides.legibilityWeight
+    }
+    if let root {
       view.isHidden = true
       view.accessibilityElementsHidden = true
-      screen!.addSubview(view)
+      root.addSubview(view)
     }
     view.updateTraitsIfNeeded()
-    return { view.removeFromSuperview() }
+    return { withExtendedLifetime(root) { view.removeFromSuperview() } }
   }
 
-  static func configured(_ button: UIButton) {
-    switch place {
-    case .each: button.updateTraitsIfNeeded()
-    case .children:
-      button.updateTraitsIfNeeded()
-      button.imageView?.updateTraitsIfNeeded()
-      button.titleLabel?.updateTraitsIfNeeded()
-    default: break
+  fileprivate static func take(_ titles: [String?], _ traits: UITraitCollection) -> Sample {
+    let keys = Set(titles.compactMap { $0 }.flatMap { $0.utf8.split(separator: 0x20).map { Data($0) } })
+    let words = keys.map { String(decoding: $0, as: UTF8.self) }.sorted()
+    let before = WindowCheck()
+    var symbol: CGSize = .zero
+    var snapshot: ButtonSnapshot?
+    @MainActor func read() {
+      let icon = place == .resolved
+        ? UIImage(systemName: "calendar", compatibleWith: traits)!
+        : UIImage(systemName: "calendar")!
+      symbol = icon.size
+      snapshot = ButtonSnapshot(
+        faces: [ButtonFace(style: 2, size: 0): words], traits: traits, symbols: ["calendar": icon])
     }
-  }
-
-  static func leading(_ value: CGFloat) -> CGFloat {
-    place == .baseline ? value : max(0, value)
-  }
-
-  static func imageStyle(_ requested: UIImage.SymbolConfiguration) -> UIImage.SymbolConfiguration? {
-    place == .implicit ? nil : requested
+    sampled = nil
+    lastParent = nil
+    fits = 0
+    let start = CACurrentMediaTime()
+    autoreleasepool {
+      if place == .resolved { traits.performAsCurrent { read() } }
+      else { read() }
+    }
+    let log = CaptureLog(
+      sampled: sampled, words: words.count, fits: fits,
+      elapsedMs: (CACurrentMediaTime() - start) * 1_000,
+      available: snapshot != nil, effects: before.effects())
+    return Sample(button: snapshot, symbol: symbol, log: log)
   }
 
   static func record(_ button: UIButton, _ font: UIFont) {
@@ -98,6 +162,13 @@ private func check(
 ) async -> [[CGFloat]?] {
   phase("Measuring the captured dates on the worker")
   check(!Thread.isMainThread)
+  return readSample(snapshot, face, titles, keys, symbol)
+}
+
+private func readSample(
+  _ snapshot: ButtonSnapshot?, _ face: ButtonFace, _ titles: [String?],
+  _ keys: [String?], _ symbol: CGSize
+) -> [[CGFloat]?] {
   func read() -> [[CGFloat]?] {
     zip(titles, keys).flatMap { title, proxy in
       offers.map { width -> [CGFloat]? in
@@ -115,6 +186,63 @@ private func check(
   let cold = read()
   check(cold == read(), "Warm results differ.")
   return cold
+}
+
+@MainActor private final class Launch: NSObject {
+  static let samples = Launch()
+  private let january: String
+  private var cold: [String: Sample] = [:]
+
+  private override init() {
+    let value = PickerValue(isTime: false, text: "2026-01-19", bounds: nil)
+    january = value.chosen.formatted(
+      Date.FormatStyle(
+        date: .abbreviated, time: .omitted, locale: .current,
+        calendar: value.calendar, timeZone: value.calendar.timeZone))
+    super.init()
+    for name in [
+      UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification,
+      UIWindow.didBecomeVisibleNotification, UIWindow.didBecomeHiddenNotification,
+      UITextField.textDidEndEditingNotification, UIApplication.willResignActiveNotification,
+    ] {
+      NotificationCenter.default.addObserver(self, selector: #selector(record(_:)), name: name, object: nil)
+    }
+  }
+
+  @objc private func record(_ notification: Notification) { Capture.notices += 1 }
+
+  private func key(_ category: UIContentSizeCategory, _ bold: Bool) -> String {
+    "\(category.rawValue)-\(bold)-\(Capture.place.rawValue)"
+  }
+
+  func prepare(_ host: UIView) {
+    check(host.window == nil && WindowCheck().key.ids.isEmpty && cold.isEmpty)
+    for category in sizes {
+      for bold in [false, true] {
+        let traits = UITraitCollection(traitsFrom: [
+          host.traitCollection, UITraitCollection(displayScale: UIScreen.main.scale),
+          UITraitCollection(preferredContentSizeCategory: category),
+          UITraitCollection(legibilityWeight: bold ? .bold : .regular),
+        ])
+        for place in Capture.Place.allCases where place != .mounted {
+          Capture.place = place
+          cold[key(category, bold)] = Capture.take([january], traits)
+        }
+      }
+    }
+  }
+
+  func first(_ category: UIContentSizeCategory, _ bold: Bool, _ expected: String?) -> Sample {
+    check(january == expected)
+    return cold.removeValue(forKey: key(category, bold))!
+  }
+}
+
+extension Delegate {
+  func beforeFirstWindow() {
+    check(window == nil && picker.window == nil)
+    Launch.samples.prepare(picker)
+  }
 }
 
 extension Delegate {
@@ -151,37 +279,33 @@ extension Delegate {
     }
     let january = month.map { $0 == nil ? nil : samples[1] }
     let face = ButtonFace(style: 2, size: 0)
+    Capture.screen = owner.view
     var logs: [String: CaptureLog] = [:]
+    var alternate: [String: [[CGFloat]?]] = [:]
+
     @MainActor func test(_ name: String, _ keys: [String?]) async -> [[CGFloat]?] {
-      var words: [Data: String] = [:]
-      for key in keys.compactMap({ $0 }) {
-        for bytes in key.utf8.split(separator: 0x20) {
-          words[Data(bytes)] = String(decoding: bytes, as: UTF8.self)
-        }
-      }
-      let caption = words.values.sorted(by: <)
-      phase("Capturing \(caption.count) words for \(name)")
-      let start = CACurrentMediaTime()
-      Capture.fits = 0
-      let snapshot = ButtonSnapshot(
-        faces: [face: caption], traits: traits, symbols: ["calendar": icon])
-      let ms = (CACurrentMediaTime() - start) * 1000
+      let sample = Capture.take(keys, traits)
+      logs[name] = sample.log
       let fits = Capture.fits
-      logs[name] = CaptureLog(sampled: Capture.sampled, words: caption.count, fits: fits, elapsedMs: ms, available: snapshot != nil)
-      let values = await predictions(snapshot, face, titles, keys, icon.size)
-      check(Capture.fits == fits && values.count == corpus.count * offers.count)
+      let values = await predictions(sample.button, face, titles, keys, sample.symbol)
+      check(Capture.fits == fits)
       return values
     }
-    Capture.screen = owner.view
-    var alternate: [String: [[CGFloat]?]] = [:]
-    for place in Capture.Place.allCases where place != .update {
+    for place in Capture.Place.allCases {
       Capture.place = place
-      for (model, seeds) in [("known", titles), ("month", month), ("january", january)] {
-        let name = place.rawValue + "-" + model
-        alternate[name] = await test(name, seeds)
+      if place != .mounted {
+        let sample = Launch.samples.first(category, bold, samples[1])
+        let key = "cold-" + place.rawValue
+        logs[key] = sample.log
+        let fits = Capture.fits
+        alternate[key] = readSample(sample.button, face, titles, january, sample.symbol)
+        check(Capture.fits == fits)
       }
+      let key = "open-" + place.rawValue
+      alternate[key] = await test(key, january)
+      check(window?.isKeyWindow == true && Capture.field?.isFirstResponder == true)
     }
-    Capture.place = .update
+    Capture.place = .mounted
     let proposed = await test("known", titles)
     let sameMonth = await test("month", month)
     let one = await test("january", january)
@@ -223,9 +347,11 @@ extension Delegate {
   func measureDates() async -> Never {
     phase("Starting in \(Locale.current.identifier)")
     var runs: [String] = []
-    for category in [
-      UIContentSizeCategory.large, .accessibilityExtraLarge, .accessibilityExtraExtraExtraLarge,
-    ] {
+    let field = UITextField(frame: CGRect(x: 24, y: 180, width: 140, height: 44))
+    owner.view.addSubview(field)
+    Capture.field = field
+    await wait { self.window?.isKeyWindow == true && field.becomeFirstResponder() }
+    for category in sizes {
       for bold in [false, true] {
         let run = await series(category, bold)
         let name = "sample-\(runs.count).json"
