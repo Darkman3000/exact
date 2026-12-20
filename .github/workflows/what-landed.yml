@@ -1,0 +1,68 @@
+# Keep this test script out of both source trees.
+name: Check closed reports on main
+on:
+  push:
+    branches: [checks/what-landed-056e3a]
+    paths: [.github/workflows/what-landed.yml, '.github/what-landed/**']
+permissions: {}
+jobs:
+  check:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    name: Child timers and width queries · ${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [current, scoped]
+    defaults:
+      run:
+        shell: bash
+    env:
+      EXACT: ${{ github.workspace }}
+      EXACT_FEEDBACK: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      ARM: ${{ matrix.arm }}
+    steps:
+      - name: Select the product
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          d="$RUNNER_TEMP/checks"
+          mkdir "$d" "$RUNNER_TEMP/results"
+          git archive "$GITHUB_SHA:.github/what-landed" | tar -xf - -C "$d"
+          git log -1 --format='%H %T' "$GITHUB_SHA" >"$RUNNER_TEMP/results/recipe"
+          product=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]][0])' "$d/revisions.json" "$ARM")
+          git merge-base --is-ancestor "$product" "$GITHUB_SHA"
+          git switch -q --detach "$product"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare the Linux build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
+            spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --component clippy --component rustfmt --component llvm-tools \
+            --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
+          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.1.12297006" </dev/null
+      - name: Run the clock and breakpoint tests
+        run: |
+          { uname -a; rustc -Vv; bun -v; google-chrome --version; df -h .; } >"$RUNNER_TEMP/results/machine"
+          export CHROME_PATH
+          CHROME_PATH=$(command -v google-chrome)
+          python3 -I "$RUNNER_TEMP/checks/closed.py" "$ARM"
+      - name: Keep the logs and inputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compiler-${{ matrix.arm }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          retention-days: 7

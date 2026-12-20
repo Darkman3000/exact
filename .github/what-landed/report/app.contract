@@ -1,0 +1,12 @@
+component App:
+  view:
+    Clock()
+
+component Clock:
+  state n = 0
+  task refresh mount:
+    every(1000, tick)
+  action tick:
+    n = n + 1
+  view:
+    text `${n}`
