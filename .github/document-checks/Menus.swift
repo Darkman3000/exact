@@ -1,7 +1,5 @@
 import AppKit
 import ApplicationServices
-import Carbon
-
 func require(_ yes: Bool, _ why: String) throws {
   if !yes { throw Failure(message: why) }
 }
@@ -101,20 +99,9 @@ func ask(_ node: AXUIElement, toMinimize minimized: Bool) throws {
   try require(rc == .success, "could not restore the window")
 }
 
-@MainActor
-func commandTab(from front: NSRunningApplication) throws {
-  func key(_ code: Int, _ down: Bool, _ command: Bool) throws -> CGEvent {
-    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down)
-    else { throw Failure(message: "cannot make a key event") }
-    event.flags = command ? .maskCommand : []
-    return event
-  }
-  let events = try [
-    key(kVK_Command, true, true), key(kVK_Tab, true, true),
-    key(kVK_Tab, false, true), key(kVK_Command, false, false),
-  ]
-  try require(CGPreflightPostEventAccess() && NSWorkspace.shared.frontmostApplication == front, "wrong shortcut recipient")
-  for event in events { event.post(tap: .cghidEventTap) }
+func post(_ event: CGEvent) {
+  event.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+  event.post(tap: .cghidEventTap)
 }
 
 func hit(_ control: AXUIElement, at point: CGPoint) throws {
@@ -150,17 +137,14 @@ func click(_ node: AXUIElement, titleBar: Bool = false) async throws {
     return e
   }
   try hit(node, at: point)
-  try mouse(.mouseMoved).post(tap: .cghidEventTap)
+  try post(mouse(.mouseMoved))
   try await Task.sleep(for: .milliseconds(100))
   try hit(node, at: point)
   let up = try mouse(.leftMouseUp)
   let down = try mouse(.leftMouseDown)
   do {
-    defer {
-      up.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-      up.post(tap: .cghidEventTap)
-    }
-    down.post(tap: .cghidEventTap)
+    defer { post(up) }
+    post(down)
     try emit(Input(mouse: "down", name: name, point: point, ns: down.timestamp))
     try await Task.sleep(for: .milliseconds(90))
   }
@@ -188,16 +172,16 @@ func drag(_ edge: Edge, by delta: CGFloat, window: AXUIElement, frame: Frame) as
   let down = try event(.leftMouseDown, 0)
   let events = try (1...12).map { try event(.leftMouseDragged, delta * CGFloat($0) / 12) }
   let up = try event(.leftMouseUp, delta)
-  move.post(tap: .cghidEventTap)
+  post(move)
   try await Task.sleep(for: .milliseconds(100))
 
   try require(owner(window) == pid, "window changed")
   try hit(window, at: at)
-  defer { up.post(tap: .cghidEventTap) }
-  down.post(tap: .cghidEventTap)
+  defer { post(up) }
+  post(down)
   for e in events {
     try await Task.sleep(for: .milliseconds(17))
-    e.post(tap: .cghidEventTap)
+    post(e)
   }
   try await Task.sleep(for: .milliseconds(30))
 }

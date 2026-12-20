@@ -22,15 +22,29 @@ struct Windows {
     return try one(state.windows, step)
   }
 
+  func keySurface() -> String {
+    guard let tree = relatedElement(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute) else { return "none" }
+    let tests: [(String, (Control) -> Bool)] = [
+      ("settings", settings), ("file", fileContents), ("main", { $0.names.contains("Shelf width") }),
+    ]
+    for (name, contains) in tests {
+      if let w = try? window(containing: contains, in: pid), CFEqual(tree, w) { return name }
+    }
+    return attribute(tree, kAXRoleAttribute) as? String ?? "unknown"
+  }
+
   func choose(_ link: AXUIElement, named title: String) async throws {
-    let before = try shelf.state(of: app, file: nil)
+    let before = app.isActive
+    let key = keySurface()
     try await click(link)
-    try await Task.sleep(for: .milliseconds(400))
-    let after = try shelf.state(of: app, file: nil)
-    if !before.active && after.active && before.windows == after.windows,
-      try trayActions(named: title, in: pid).contains(where: { CFEqual($0, link) })
-    {
-      try emit(["clickAfterActivation": title])
+    try await Task.sleep(for: .milliseconds(600))
+    let after = keySurface()
+    let visible = try !shelf.state(of: app, file: nil).windows.isEmpty
+    try emit(["keyBeforeAndAfterClick": [key, after]])
+    try emit(["activeBeforeAndAfterClick": [before, app.isActive]])
+    let expected = title == "Settings" ? "settings" : "main"
+    if (!visible || after != expected), try trayActions(named: title, in: pid).contains(where: { CFEqual($0, link) }) {
+      try emit(["clickedTwice": title])
       try await click(link)
     }
   }
@@ -84,15 +98,7 @@ struct Windows {
     let w = try window(containing: { settings($0) || $0.names.contains("Shelf width") }, in: pid)
     try await click(w, titleBar: true)
     try await shelf.settled("clickedOurWindow", app, policy) { $0.windows.count == 1 && $0.active }
-    let other = try await hello.open(nil)
-    defer { if !other.isTerminated { other.terminate() } }
-    try await hello.measure(.hello, other, "regular")
-    try commandTab(from: other)
-    let findUs = policy == "regular"
-    try await shelf.settled("commandTab", app, policy) { s in
-      s.windows.count == 1 && s.active == findUs && !other.isActive
-    }
-    try await hello.quit(other)
+    try await findShelf(inSwitcherFrom: hello)
   }
 
   func fileAndSettings() async throws {
@@ -102,10 +108,20 @@ struct Windows {
       "fileAndSettings", app, policy, file, verify: { showsSettings($0) && showsFile($0) }
     ) { $0.windows.count == 2 && $0.windows.contains { $0.titleMatchesFile == true } }
     let number = try one(two.windows.filter { $0.titleMatchesFile == true }, "file").number
+    let doc = try window(containing: fileContents, in: pid)
+    let kept = try one(two.windows.filter { $0.number != number }, "Settings")
+    try await click(doc, titleBar: true)
+    try await shelf.settled("fileInFront", app, policy, file) {
+      $0.windows.count == 2 && $0.windows.first?.number == number && $0.active && keySurface() == "file"
+    }
+    let link = try await showTrayLink("Settings", in: pid)
+    try await choose(link, named: "Settings")
+    try await shelf.settled("sameSettingsInFront", app, policy, file) {
+      $0.windows.count == 2 && $0.windows.first == kept && $0.active && keySurface() == "settings"
+    }
     func sameFile(_ state: State) -> Bool { state.windows.count == 1 && state.windows[0].number == number }
     try titleBarButton(kAXCloseButtonAttribute, of: settingsWindow, in: pid)
     try await shelf.settled("fileAfterSettingsClosed", app, policy, file, verify: showsFile, visible: sameFile)
-    let doc = try window(containing: fileContents, in: pid)
     try titleBarButton(kAXMinimizeButtonAttribute, of: doc, in: pid)
     try await shelf.settled("fileMinimized", app, policy) {
       $0.windows.isEmpty && attribute(doc, kAXMinimizedAttribute) as? Bool == true
