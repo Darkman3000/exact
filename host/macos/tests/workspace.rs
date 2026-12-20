@@ -119,9 +119,14 @@ fn only_workspaces_with_an_opt_in_link_the_file_window_policy() {
         (include_str!("menus/shelf/app.contract"), shelf_manifest()),
     ] {
         let plan = contract::compile(source).unwrap();
+        // Selecting a Dock policy must preserve all bundled window options.
+        let mut original = None;
         for policy in ["regular", "accessory", "regularWhenOpen"] {
             manifest["host"]["macos"]["activationPolicy"] = json!(policy);
             let config = MacosAppConfig::parse_json(&manifest.to_string(), "Shelf").unwrap();
+            let plist = render_info_plist(&config).unwrap();
+            let (_, window) = plist.split_once("<key>ExactWindow</key>").unwrap();
+            assert_eq!(original.get_or_insert_with(|| window.to_owned()), window);
             config.validate_workspace(&plan).unwrap();
             let (_, swift) = emit_links(&select_for_plan(&plan, &config, true));
             let follows_windows = policy == "regularWhenOpen";
