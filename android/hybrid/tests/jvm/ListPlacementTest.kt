@@ -87,7 +87,8 @@ object ListPlacementTest {
             }
         }
 
-        for ((offset, revoked) in listOf(650f to false, 650f to true, 40f to false)) with(Trace()) {
+        val releases = listOf(650f to false, 650f to true, 40f to false)
+        for ((offset, revoked) in releases) for (dragAgain in listOf(false, true)) with(Trace()) {
             extent = 8000f
             publish()
             node.scrollY = 900f
@@ -100,8 +101,15 @@ object ListPlacementTest {
             check(writes.isEmpty())
             rest(drag)
             check(node.scrollY == if (revoked) offset else offset + 80f)
+            if (dragAgain) begin(drag)
+            val expected = if (revoked) offset else offset + 160f
             publish(3, 1, if (offset == 40f) 80f else 180f, uniform = if (revoked) 0f else 160f)
-            check(node.scrollY == if (revoked) offset else offset + 160f) {
+            if (dragAgain) {
+                val shown = scene.shownScrollY(node)
+                check(shown == expected) { "A new gesture showed $shown instead of $expected" }
+                rest(drag)
+            }
+            check(node.scrollY == expected) {
                 "A late revision restored the anchor at ${node.scrollY}"
             }
             check(answers().all { it.cancelled })

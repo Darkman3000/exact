@@ -4,6 +4,7 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 
 internal const val LIST_PLACEMENT = true
+private const val PLACEMENT_MAGIC = 0x324c5845 // EXL2
 
 // Without list placement the scene inherits the selected scroll snap base directly.
 open class PlacementOwner : ScrollSnapHost() {
@@ -64,6 +65,18 @@ internal class ListPlacement {
         var maximum: Float? = null
         var liveReport: ListReport? = null
 
+        fun remainder(row: Request): Double {
+            val departed = row.run == departedRun
+            if (departed && row.uniform == 0f) return 0.0
+            val total = if (departed) row.uniform else row.total
+            val done = when {
+                run != row.run -> 0f
+                departed -> uniform
+                else -> applied
+            }
+            return total.toDouble() - done
+        }
+
         fun current(next: Request?): Request? =
             if (next != null && Integer.compareUnsigned(next.sequence, latest) <= 0) request else next
     }
@@ -80,8 +93,8 @@ internal class ListPlacement {
      * Commit only after the rest of the publication has passed validation. */
     fun read(scene: SceneState, buf: ByteBuffer, renewed: IntArray = SceneNode.EMPTY_INTS) {
         val next = LinkedHashMap<Int, Pair<Int, Request?>>()
-        if (::send.isInitialized || (buf.remaining() >= 4 && buf.getInt(buf.position()) == 0x324c5845)) {
-            check(buf.remaining() >= 8 && buf.int == 0x324c5845) { "Invalid EXL2 header" }
+        if (::send.isInitialized || (buf.remaining() >= 4 && buf.getInt(buf.position()) == PLACEMENT_MAGIC)) {
+            check(buf.remaining() >= 8 && buf.int == PLACEMENT_MAGIC) { "Invalid EXL2 header" }
             val count = buf.int
             check(count in 0..(buf.remaining() / 12)) { "Invalid EXL2 mount count" }
             repeat(count) {
@@ -139,8 +152,7 @@ internal class ListPlacement {
             state.current(rows[node.id]?.second)
         }
         if (request == null || request.end) return node.scrollY
-        val applied = if (state.run == request.run) state.applied else 0f
-        return (node.scrollY + (request.total.toDouble() - applied)).toFloat().coerceIn(0f, node.maxScrollY)
+        return (node.scrollY + state.remainder(request)).toFloat().coerceIn(0f, node.maxScrollY)
     }
 
     fun attach(deliver: (ListReport) -> Unit, invalidate: (SceneNode) -> Unit) {
@@ -266,16 +278,11 @@ internal class ListPlacement {
                 stale || request == null -> old
                 request.end -> maximum
                 else -> {
-                    val done = when {
-                        state.run != request.run -> 0f
-                        departed -> state.uniform
-                        else -> state.applied
-                    }
+                    val shift = state.remainder(request)
                     state.run = request.run
                     state.uniform = request.uniform
                     state.applied = if (departed) request.uniform else request.total
-                    if (departed && request.uniform == 0f) old
-                    else (old.toDouble() + (state.applied.toDouble() - done)).toFloat()
+                    (old + shift).toFloat()
                 }
             }.coerceIn(0f, maximum)
             if (old != target) node.scrollY = target

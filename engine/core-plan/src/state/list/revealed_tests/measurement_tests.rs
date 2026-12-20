@@ -24,6 +24,13 @@ fn a_keyed_reveal_counts_prepended_heights_once() {
         s.publish_list(id, PLACEMENT_PIXEL, false);
         s.action(ActionsId(0), &[Value::Number(count)]).unwrap();
         s.publish_list(id, PLACEMENT_PIXEL, false);
+        // At the start the anchor stays still, but the prepend has its own run.
+        if PLACES {
+            assert!(matches!(
+                s.list_request(id).unwrap().payload,
+                crate::PlacementPayload::Delta { run: 1, total: 0., uniform } if uniform > 0.
+            ));
+        }
         let row = s
             .reveal_row("chat", &Value::Number(10.), "start", None)
             .unwrap()
@@ -46,7 +53,7 @@ fn a_keyed_reveal_counts_prepended_heights_once() {
             assert_eq!(
                 s.list_request(id).unwrap().payload,
                 crate::PlacementPayload::Delta {
-                    run: 1,
+                    run: 2,
                     total: 10.,
                     uniform: 0.
                 }
