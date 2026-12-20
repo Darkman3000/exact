@@ -212,8 +212,22 @@ pub(crate) fn local_providers(plan: &Plan, standalone: bool) -> Result<bool, &'s
     Ok(selected)
 }
 
+/// The CLI displays each declaration relative to its working directory.
+pub fn declaration_range(map: &contract::SourceMap, host: &str, key: &str) -> Option<Range> {
+    match (host, key) {
+        ("macos", "host.macos.collection") => crate::build::collection_declaration_range(map),
+        ("ios", _) => {
+            let mut range = provider_range(map, key)?;
+            let path = map.compiled_app_root().join(&range.file);
+            range.file = path.to_string_lossy().into_owned();
+            Some(range)
+        }
+        _ => None,
+    }
+}
+
 /// Locate the authored key in the compiled manifest, even when a nested object repeats it.
-pub fn provider_range(map: &contract::SourceMap, key: &str) -> Option<Range> {
+fn provider_range(map: &contract::SourceMap, key: &str) -> Option<Range> {
     let field = match key {
         "worlds" => "worlds",
         key if key.starts_with("apple.permissions.") => "apple",

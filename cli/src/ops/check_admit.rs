@@ -296,17 +296,7 @@ fn ranges_for_key(
     key: &str,
 ) -> Vec<Range> {
     let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
-    if ctx.host == "ios" {
-        if let Some(mut range) = exact_apple_tool::admit::provider_range(ctx.map, key) {
-            let path = ctx.map.compiled_app_root().join(&range.file);
-            range.file = rel_display(ctx.cwd, &path.to_string_lossy());
-            return vec![range];
-        }
-    }
-    if key == "host.macos.collection" {
-        let Some(mut range) = exact_apple_tool::build::collection_declaration_range(ctx.map) else {
-            return Vec::new();
-        };
+    if let Some(mut range) = exact_apple_tool::admit::declaration_range(ctx.map, ctx.host, key) {
         range.file = rel_display(ctx.cwd, &range.file);
         return vec![range];
     }
