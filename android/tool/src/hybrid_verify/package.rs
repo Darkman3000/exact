@@ -1,16 +1,13 @@
 use super::*;
 use crate::build::{align, development_key, io, sign_aligned};
 
-/// Produce a test-signed APK from a plain hybrid stage. Keep the audited library private
-/// so stripping and symbol verification always see the same input.
-pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
-    let sdk = Sdk::for_verification(None)?;
+pub(super) fn package(sdk: &Sdk, stage: &Path, app: &Path) -> Result<HybridSizes> {
     let scratch = io(tempfile::tempdir_in(stage), "create APK staging directory")?;
     let dir = scratch.path();
-    assemble(&sdk, stage, dir)?;
+    assemble(sdk, stage, dir)?;
     let key = dir.join("development.p12");
-    development_key(&sdk, &key, "365")?;
-    let apk = sign_aligned(&sdk, dir, &key)?;
+    development_key(sdk, &key, "365")?;
+    let apk = sign_aligned(sdk, dir, &key)?;
     let opts = HybridVerifyOptions {
         apk,
         app_dir: Some(app.into()),
@@ -28,22 +25,32 @@ pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
 
 fn assemble(sdk: &Sdk, stage: &Path, dir: &Path) -> Result<()> {
     io(stage_payload(stage, dir), "stage hybrid APK inputs")?;
-    let host = dir.join("host.so");
-    let library = dir.join("payload").join(HYBRID_LIB);
+    // aapt -u keeps extra entries and can skip replacements based on timestamps.
+    let aapt = || sdk.command(&sdk.zip);
+    let entries = run(
+        aapt().current_dir(dir).args(["list", "unsigned.apk"]),
+        "inspect linked resources",
+    )?;
+    for name in entries.lines() {
+        if name.ends_with(".dex") || name.starts_with("lib/") {
+            return Err(format!(
+                "unsigned.apk contains {name}. Link only resources and assets."
+            ));
+        }
+    }
     run(
         sdk.command(&sdk.strip)
             .args(["--strip-all", "-o"])
-            .arg(library)
-            .arg(host),
+            .arg(dir.join("payload").join(HYBRID_LIB))
+            .arg(dir.join("host.so")),
         "strip Android host",
     )?;
-    // Only package mode honors -0. add would compress memory-mapped libraries.
-    let mut archive = sdk.command(&sdk.zip);
-    archive
-        .current_dir(dir)
-        .args(["package", "-u", "-0", "dex", "-0", "so"]);
+    // Only package mode honors -0 for memory-mapped libraries.
     run(
-        archive.args(["-F", "unsigned.apk", "payload"]),
+        aapt()
+            .current_dir(dir)
+            .args(["package", "-u", "-0", "dex", "-0", "so"])
+            .args(["-F", "unsigned.apk", "payload"]),
         "store DEX and libraries",
     )?;
     check_hybrid_entries(&dir.join("unsigned.apk"))?;
@@ -55,6 +62,7 @@ fn stage_payload(stage: &Path, dir: &Path) -> std::io::Result<()> {
     let payload = dir.join("payload");
     fs::create_dir_all(payload.join("lib/arm64-v8a"))?;
     fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk"))?;
+    // Audit and strip the same private copy even if the stage changes.
     fs::copy(
         stage.join("unstripped/libexact_android.so"),
         dir.join("host.so"),

@@ -26,9 +26,9 @@ pub fn build(product: Product, directory: &Path, modules: &[BundleContribution])
     let opted = delivery.is_some();
     let ledger = Ledger::read(include_str!("../../ledger.toml"))?;
     let ceiling = if opted {
-        ledger.delivery_ceiling()
+        ledger.hello_delivery.ceiling
     } else {
-        ledger.ceiling(product)
+        ledger.row(product).ceiling
     };
     let inputs = Inputs {
         app,

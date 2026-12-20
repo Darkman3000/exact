@@ -633,10 +633,14 @@ fn is_bundled_asset(name: &str, extensions: &[&str]) -> bool {
     extensions.iter().any(|ext| lower.ends_with(ext))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod package;
+
+/// Sign a plain hybrid stage with a fresh test key and publish only after verification.
 #[cfg(windows)]
-pub use package::package_hybrid;
+pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
+    package::package(&Sdk::for_verification(None)?, stage, app)
+}
 
 fn order_dex<T>(dex: &mut [(usize, T)]) -> Result<()> {
     dex.sort_by_key(|item| item.0);

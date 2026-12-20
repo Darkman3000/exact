@@ -1,3 +1,6 @@
+//! The source build needs executable permissions, the Android Rust target and rust-src.
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

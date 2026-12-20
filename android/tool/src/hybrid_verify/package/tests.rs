@@ -1,15 +1,17 @@
 use super::*;
-use std::{env, process::Command};
+use std::process::Command;
 
 #[test]
 #[ignore = "requires ANDROID_HOME, JAVA_HOME and Android build tools"]
 fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     let scratch = tempfile::tempdir().unwrap();
     let stage = scratch.path().join("hybrid stage");
-    let tools = PathBuf::from(env::var_os("ANDROID_HOME").unwrap()).join("build-tools/37.0.0");
     fs::create_dir_all(stage.join("dex")).unwrap();
     fs::create_dir_all(stage.join("unstripped")).unwrap();
-    let sdk = Sdk::for_verification(None).unwrap();
+    let mut sdk = Sdk::for_verification(None).unwrap();
+    if cfg!(unix) {
+        sdk.zip = sdk.aapt2.with_file_name("aapt");
+    }
     let ndk = sdk.strip.parent().unwrap().parent().unwrap();
     fs::copy(
         ndk.join("sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"),
@@ -23,7 +25,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         r#"<manifest package="com.exact.test"><application/></manifest>"#,
     )
     .unwrap();
-    assert!(Command::new(tools.join("aapt2.exe"))
+    assert!(Command::new(&sdk.aapt2)
         .current_dir(&stage)
         .args([
             "link",
@@ -52,7 +54,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     let dir = tempfile::tempdir_in(&stage).unwrap();
     assemble(&sdk, &stage, dir.path()).unwrap();
     let apk = dir.path().join("aligned.apk");
-    let list = Command::new(tools.join("aapt.exe"))
+    let list = Command::new(&sdk.zip)
         .args(["list", "-v"])
         .arg(&apk)
         .output()
@@ -68,7 +70,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         );
     }
     assert!(!entries.contains("private.so") && !entries.contains("debug.txt"));
-    assert!(Command::new(tools.join("zipalign.exe"))
+    assert!(Command::new(&sdk.zipalign)
         .args(["-c", "-P", "16", "4"])
         .arg(&apk)
         .status()
@@ -77,15 +79,34 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     let signed = stage.join("signed.apk");
     fs::write(&signed, b"last good build").unwrap();
     fs::write(stage.join("app.json"), b"{").unwrap();
-    let error = package_hybrid(&stage, &stage).unwrap_err();
+    let error = package(&sdk, &stage, &stage).unwrap_err();
     assert!(error.contains("app.json"), "{error}");
     assert_eq!(fs::read(&signed).unwrap(), b"last good build");
+    // Updating an archive can retain old code, even if the staged files have changed.
+    for entry in ["classes.dex", "classes3.dex", lib] {
+        let path = stage.join(entry);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"old code").unwrap();
+        assert!(Command::new(&sdk.zip)
+            .current_dir(&stage)
+            .args(["add", "unsigned.apk", entry])
+            .status()
+            .unwrap()
+            .success());
+        let error = package(&sdk, &stage, &stage).unwrap_err();
+        assert!(
+            error.contains("unsigned.apk") && error.contains(entry),
+            "{error}"
+        );
+        assert_eq!(fs::read(&signed).unwrap(), b"last good build");
+        fs::write(stage.join("unsigned.apk"), &original).unwrap();
+    }
     fs::rename(
         stage.join("dex/classes2.dex"),
         stage.join("dex/classes3.dex"),
     )
     .unwrap();
-    let error = package_hybrid(&stage, &stage).unwrap_err();
+    let error = package(&sdk, &stage, &stage).unwrap_err();
     assert!(error.contains("contiguous"), "{error}");
     assert_eq!(fs::read(signed).unwrap(), b"last good build");
     assert_eq!(fs::read(stage.join("unsigned.apk")).unwrap(), original);
