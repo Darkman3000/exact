@@ -1,7 +1,5 @@
 use std::path::Path;
 
-// Windows resolves the same tools without compiling Unix packaging and signing.
-#[cfg_attr(windows, allow(dead_code))]
 mod sdk;
 const MIN_SDK: u32 = 31;
 pub type Result<T> = std::result::Result<T, String>;
@@ -22,4 +20,31 @@ fn workspace() -> Result<std::path::PathBuf> {
         .join("../..")
         .canonicalize()
         .map_err(|error| format!("resolve Android tool workspace: {error}"))
+}
+
+/// Validate the same public client for Android admission and the APK.
+pub fn account_provider(app: &Path) -> Result<contract::AuthManifest> {
+    let auth = contract::Manifest::read(app)?
+        .auth()?
+        .ok_or("Android sign-in requires auth in app.json")?;
+    let user_info = auth
+        .user_info_endpoint
+        .as_deref()
+        .ok_or("Android sign-in requires auth.userInfoEndpoint")?;
+    if [
+        &auth.issuer,
+        &auth.token_endpoint,
+        &auth.authorization_endpoint,
+        user_info,
+    ]
+    .iter()
+    .any(|url| !url.starts_with("https://"))
+        || auth.callback.contains('?')
+    {
+        return Err(
+            "Android sign-in needs HTTPS endpoints and a private scheme callback without a query"
+                .into(),
+        );
+    }
+    Ok(auth)
 }

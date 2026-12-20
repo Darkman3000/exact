@@ -268,6 +268,14 @@ pub const fn dynamic_images(column: StyleColumn) -> Links {
     dynamic_for::<IMAGE_ROWS>(column)
 }
 
+/// Android can answer account calls in an Auth Tab without opening a partition.
+pub fn android_accounts(mut links: Links, plan: &Plan) -> Links {
+    if plan.account_call().is_some() {
+        links.data = Some(&const { development::DATA.with_public_account() });
+    }
+    links
+}
+
 const fn dynamic_for<const ROWS: u32>(column: StyleColumn) -> Links {
     const fn unit<const COLUMN: usize, const ROWS: u32>() -> StyleUnit {
         StyleUnit {
@@ -494,6 +502,10 @@ fn emit_for_with_sites(
     if with_images {
         base_links.property_mask |= exact_core_plan::IMAGES;
     }
+    let public_account = host == AdmissionHost::AndroidCanvas && p.account_call().is_some();
+    if public_account {
+        base_links = android_accounts(base_links, p);
+    }
     let providers = native::provider_mask(host, p);
     base_links.property_mask |= providers;
     let admission = base_links.admit_on(target, p, |_, _| {})?;
@@ -634,7 +646,7 @@ fn emit_for_with_sites(
             .any(|pkg| pkg.starts_with("local/"));
         let activity =
             has("send.startActivity") || has("send.updateActivity") || has("send.endActivity");
-        let link = if local {
+        let link = if local || public_account {
             "SOURCES"
         } else if !has("opcode.Send") {
             "READS"
@@ -648,6 +660,9 @@ fn emit_for_with_sites(
             }
         };
         let mut selectors = String::new();
+        if public_account {
+            selectors.push_str(".with_public_account()");
+        }
         if p.resources.iter().any(|r| r.each.len != 0) {
             selectors.push_str(".with_members()");
         }

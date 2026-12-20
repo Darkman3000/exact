@@ -116,6 +116,32 @@ fn ios_app(name: &str) -> Copy {
 }
 
 #[test]
+fn verification_walks_selection_styles_without_changing_the_portable_preview() {
+    let app = Copy::of("tests/apps/unnamed", "selection");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component App:
+  state picking = false
+  action flip:
+    picking = !picking
+  view:
+    column(padding=16, user-select="none"):
+      text("Copy me", user-select=(picking ? "text" : "none"))
+      button("Flip", press=flip)
+      column(user-select="all"):
+        text("Block")
+"#,
+    )
+    .unwrap();
+    let verified = run(&app.0, &["verify"]);
+    assert_eq!(verified["exit_code"], 0, "{verified}");
+    let runtime = fact(&verified, "no-runtime-error");
+    assert_eq!(runtime["evidence"]["walk"]["states"], 2);
+    let preview = run_any(&app.0, &["open", "/"]);
+    assert!(preview.to_string().contains("value.style.user_select"), "{preview}");
+}
+
+#[test]
 fn verification_reaches_the_diary_without_changing_preview_admission() {
     let app = ios_app("native-press");
     std::fs::write(
