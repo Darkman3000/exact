@@ -1097,6 +1097,12 @@ fn prepare_inner(
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
         }
     }
+    if admission::auth::declared(&plan)
+        && census.web_auth.as_ref().is_some_and(|a| a.pkce.is_some())
+    {
+        admission::auth::publish_client(&mut files)
+            .map_err(|why| refusal(INPUT, why, "Move the colliding route or asset"))?;
+    }
     let static_route_reasons = native_route::settle_reasons(
         &plan,
         map,

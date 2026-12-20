@@ -451,3 +451,28 @@ export async function countFiles(): Promise<number> {
         assert_ne!(check().verdict, Verdict::Pass, "{host}");
     }
 }
+
+#[test]
+fn scan_labels_from_bytes_without_camera_access() {
+    use exact_module_schema::{local, Target};
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.labels","name":"Labels"}}"#,
+    )
+    .unwrap();
+    let out = exact_cli::run(&["module".into(), "install".into(), "scanner".into()], app);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    for target in [Target::Ios, Target::Macos] {
+        let schema = local::load(app, "local/scanner", target).unwrap();
+        assert!(schema.slices[0].grants.is_empty());
+        for name in ["recognizeText", "readBarcodes"] {
+            assert!(schema
+                .operations
+                .iter()
+                .any(|o| o.name == name && !o.requires_user_activation));
+        }
+    }
+    assert!(local::load(app, "local/scanner", Target::Android).is_err());
+}
