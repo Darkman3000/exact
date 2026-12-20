@@ -215,6 +215,9 @@ pub(super) struct AccountArchive<'a> {
     pub paged: bool,
     pub images: bool,
     pub sources: bool,
+    pub files: bool,
+    pub clipboard: bool,
+    pub gestures: bool,
 }
 
 /// Builds the opt-in link unit `exact-apple-<unit>` (`delivery`, `auth` or `account-origin`)
@@ -244,7 +247,18 @@ pub(super) fn build_archive(
     let mut args = rust_archive_in(target, directory, &package);
     let mut flags = Vec::new();
     catalogue_flags(&mut flags, catalogue, account.is_some_and(|a| a.images));
-    if account.is_some_and(|a| a.sources) {
+    if account.is_some_and(|a| a.clipboard) {
+        args.extend(strings(&[
+            "--features",
+            "exact-apple-session/clipboard-writer",
+        ]));
+    }
+    if account.is_some_and(|a| a.gestures) {
+        args.extend(strings(&["--features", "exact-apple-session/gestures"]));
+    }
+    if account.is_some_and(|a| a.files) {
+        args.extend(strings(&["--features", "account-files"]));
+    } else if account.is_some_and(|a| a.sources) {
         args.extend(strings(&["--features", "app-sources"]));
     }
     if development && !target.ends_with("-darwin") {

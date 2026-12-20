@@ -90,6 +90,9 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         .map(|s| s.as_str().unwrap())
         .collect::<Vec<_>>()
         .join("\n");
+    for keyword in ["hold", "expect request", "scrollIntoView", "expect layout"] {
+        assert!(steps.contains(keyword), "{keyword}: {steps}");
+    }
     let manifest_steps: Vec<_> = steps
         .lines()
         .filter(|s| s.starts_with("app.json"))

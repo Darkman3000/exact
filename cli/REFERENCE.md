@@ -1260,9 +1260,9 @@ Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
 
 `exact module new barcode` adds local/barcode to app.json and writes
 module.contract and web, iOS, Android and macOS providers in modules/barcode.
-`exact module install NAME` adds an editable Apple camera, contacts,
-reminders, speech or storage provider. Camera also supports the web.
-Storage also supports Android.
+`exact module install NAME` adds an editable Apple provider for camera, contacts,
+reminders, scanner, speech or storage. Camera runs on web and storage
+runs on Android.
 `exact module inspect ios` lists public members and grants.
 Add --receipt candidate.json to export a candidate for push.
 

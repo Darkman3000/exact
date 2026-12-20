@@ -1197,6 +1197,7 @@ pub(crate) fn verify_hybrid_with(
     }
 
     let uses_calls = local_calls
+        || decoded_plan.account_call().is_some()
         || decoded_plan
             .modules
             .iter()

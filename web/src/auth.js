@@ -87,11 +87,12 @@ function accountSend(request,change=false){
 // copy, so the development request trace never holds it.
 async function accountFetch(request,options){
   const url=new URL(request.url,location.href);
-  if(url.origin!==accountOrigin){options.credentials='omit';return fetch(url.href,options);}
   /*public{*/
+  if(!publicOrigins.has(url.origin)){options.credentials='omit';return fetch(url.href,options);}
   const send=()=>publicSend(request,options);
   if(request.check)request.ask=++accountAsked;
   /*}else{*/
+  if(url.origin!==accountOrigin){options.credentials='omit';return fetch(url.href,options);}
   const send=()=>fetch(url.href,options);
   if(accountOrigin!==location.origin)options.credentials='include';
   if(request.check)request.ask=++accountAsked;
@@ -153,7 +154,10 @@ function accountFence(error=''){
   accountLogin=null;
   accountReaders({state:error?'error':'signed-out',subject:'',error});
   for(const i of accountScoped){
-    const row=resources[i],blank={value:accountBlank[i],pending:false,failed:false,failure:null,active:null};
+    const row=resources[i],blank={value:accountBlank[i],pending:false,failed:false,failure:null,active:null};/*esm{*/
+    if(row.appEsm||row.appMember){
+      Object.assign(blank,{seq:null,lastKey:null,signature:null,identity:null,answered:null,current:false});
+    }/*}else{*//*}esm*/
     Object.assign(row,blank);
     for(const j of row.members||[])Object.assign(resources[j],blank,{value:row.initial()});
   }
