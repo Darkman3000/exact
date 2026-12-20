@@ -30,6 +30,7 @@ shasum -a256 -c "$driver/inputs.sha256"
 
 sim=${EXACT_SIM:?}
 [[ $sim =~ ^[[:xdigit:]-]{36}$ ]]
+bun "$driver/first-connection.mjs" "$sim" stop "$out"
 xcrun simctl shutdown "$sim"
 # Install the host tools used to generate the native crate, and the target's offline inputs.
 if bun "$EXACT/scripts/exact.mjs" setup --check --platform ios >"$out/prerequisites.txt" 2>&1; then
@@ -46,5 +47,6 @@ bun exact.mjs ios --no-install --json >"$out/build.json" 2>"$out/build.log" ||
 python3 "$driver/bundle.py" retain "$out" "$id" "$sim"
 test -z "$(git -C "$EXACT" status --porcelain)"
 xcrun simctl bootstatus "$sim" -b 2>&1 | tee "$out/boot.log"
+bun "$driver/first-connection.mjs" "$sim" keep "$out"
 bun "$driver/experiment.mjs" "$sim" "$RUNNER_TEMP/results"
 test -z "$(git -C "$EXACT" status --porcelain)"
