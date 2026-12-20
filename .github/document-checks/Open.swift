@@ -31,6 +31,12 @@ struct Sample: Encodable {
   let state: State
 }
 
+struct Display: Encodable {
+  let scale: Double
+  let frame: CGRect
+  let usable: CGRect
+}
+
 @MainActor
 final class Visit {
   let start = ProcessInfo.processInfo.systemUptime
@@ -47,6 +53,9 @@ final class Visit {
       let config = NSWorkspace.OpenConfiguration()
       config.addsToRecentItems = false
       config.createsNewApplicationInstance = current == nil
+      if current == nil {
+        config.arguments = ["-ApplePersistenceIgnoreState", "YES"]
+      }
       if let file {
         NSWorkspace.shared.open([file], withApplicationAt: bundle, configuration: config, completionHandler: finish)
       } else {
@@ -109,6 +118,7 @@ final class Visit {
       }
       if ready && s.launched && s.policy == policy && ms - since >= 250 {
         try emit(sample)
+        try emit(ViewOfApp(step.rawValue, app))
         try emit(["settled": step.rawValue])
         return
       }
@@ -155,6 +165,7 @@ enum CheckOpenedApp {
     let policy = args[3]
     try emit(["accessibility": AXIsProcessTrusted(), "screenRecording": CGPreflightScreenCaptureAccess()])
 
+    try emit(["displays": NSScreen.screens.map { Display(scale: $0.backingScaleFactor, frame: $0.frame, usable: $0.visibleFrame) }])
     let shelf = Visit(apps.appendingPathComponent("Shelf.app", isDirectory: true))
     let app = try await shelf.open(nil)
     defer { if !app.isTerminated { app.terminate() } }
@@ -173,6 +184,11 @@ enum CheckOpenedApp {
     defer { if !example.isTerminated { example.terminate() } }
     try await hello.measure(.hello, example, "regular")
     try await hello.quit(example)
+    let status = try await shelf.open(nil)
+    defer { if !status.isTerminated { status.terminate() } }
+    try await shelf.measure(.statusOnly, status, "accessory")
+    try await openTray(status)
+    try await shelf.quit(status)
     try emit(["finished": true])
   }
 }

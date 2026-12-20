@@ -76,7 +76,7 @@ def main(arm, path, observer, results_dir):
     step.check_returncode()
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     assert [e["settled"] for e in events if "settled" in e] == [
-        "statusOnly", "openInRunningApp", "openOnLaunch", "hello",
+        "statusOnly", "openInRunningApp", "openOnLaunch", "hello", "statusOnly",
     ]
     assert events[-1] == {"finished": True}
     (results / "finished.json").write_text(json.dumps({"states": sha(log.read_bytes()), **receipt}))
