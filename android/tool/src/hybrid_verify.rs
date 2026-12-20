@@ -633,6 +633,22 @@ fn is_bundled_asset(name: &str, extensions: &[&str]) -> bool {
     extensions.iter().any(|ext| lower.ends_with(ext))
 }
 
+#[cfg(windows)]
+mod package;
+#[cfg(windows)]
+pub use package::package_hybrid;
+
+fn order_dex<T>(dex: &mut [(usize, T)]) -> Result<()> {
+    dex.sort_by_key(|item| item.0);
+    if dex.is_empty() || dex.iter().enumerate().any(|(i, item)| item.0 != i + 1) {
+        return Err(
+            "hybrid APK DEX entries must be canonical contiguous classes.dex, classes2.dex, ..."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Check the assembled APK before alignment and signing without reading the payload.
 pub fn check_hybrid_entries(apk: &Path) -> Result<()> {
     let file = fs::File::open(apk).map_err(|e| format!("open APK {}: {e}", apk.display()))?;
@@ -959,15 +975,7 @@ pub(crate) fn verify_hybrid_with(
 
     // Validate canonical contiguous DEX numbering (classes.dex, classes2.dex, ...) and every DEX
     // entry up front, collecting all defined classes (P13 fail-closed).
-    dex_entries.sort_by_key(|&(idx, _)| idx);
-    for (pos, &(idx, _)) in dex_entries.iter().enumerate() {
-        if idx != pos + 1 {
-            return Err(
-                "hybrid APK DEX entries must be canonical contiguous classes.dex, classes2.dex, ..."
-                    .into(),
-            );
-        }
-    }
+    order_dex(&mut dex_entries)?;
     let mut dex_classes = HashSet::new();
     for &(_, dex) in &dex_entries {
         game::collect_dex_classes(dex, &mut dex_classes)?;

@@ -129,30 +129,23 @@ pub(crate) fn sign(sdk: &Sdk, stage: &Path, files: &[&str]) -> Result<PathBuf> {
 
 /// Stores, aligns and signs as `sign` does, with the development key in `key`.
 pub(crate) fn sign_with(sdk: &Sdk, stage: &Path, files: &[&str], key: &Path) -> Result<PathBuf> {
-    let unsigned = stage.join("unsigned.apk");
-    let aligned = stage.join("aligned.apk");
-    let signed = stage.join("signed.apk");
     let mut archive = sdk.command(&sdk.zip);
     if cfg!(windows) {
-        // The SDK archiver can compress DEX. Native libraries must stay uncompressed.
-        if files != ["classes.dex"] {
-            return Err("Windows packaging supports only the reference activity.".into());
-        }
+        // Only the reference activity reaches this path. Hybrid libraries need package -0.
         archive.arg("add");
     } else {
         archive.args(["-q", "-0", "-X"]);
     }
     run(
         archive.current_dir(stage).arg("unsigned.apk").args(files),
-        "store the dex, native library and assets in the APK",
+        "store APK entries",
     )?;
-    run(
-        sdk.command(&sdk.zipalign)
-            .args(["-P", "16", "4"])
-            .arg(&unsigned)
-            .arg(&aligned),
-        "align APK",
-    )?;
+    align(sdk, stage)?;
+    sign_aligned(sdk, stage, key)
+}
+
+pub(crate) fn sign_aligned(sdk: &Sdk, stage: &Path, key: &Path) -> Result<PathBuf> {
+    let signed = stage.join("signed.apk");
     run(
         sdk.command(&sdk.apksigner)
             .args(["sign", "--ks"])
@@ -167,10 +160,21 @@ pub(crate) fn sign_with(sdk: &Sdk, stage: &Path, files: &[&str], key: &Path) -> 
                 "--out",
             ])
             .arg(&signed)
-            .arg(&aligned),
+            .arg(stage.join("aligned.apk")),
         "sign APK with the local development key",
     )?;
     Ok(signed)
+}
+
+pub(crate) fn align(sdk: &Sdk, stage: &Path) -> Result<()> {
+    run(
+        sdk.command(&sdk.zipalign)
+            .args(["-P", "16", "4"])
+            .current_dir(stage)
+            .args(["unsigned.apk", "aligned.apk"]),
+        "align APK",
+    )
+    .map(drop)
 }
 
 pub(crate) fn output_directory(workspace: &Path, directory: &Path) -> Result<PathBuf> {

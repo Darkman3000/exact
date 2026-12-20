@@ -85,6 +85,12 @@ fn run() -> Result<()> {
             let count = stage_android_native_views(&plan, Path::new(app_dir), Path::new(out_dir))?;
             println!("staged_native_views={count}");
         }
+        #[cfg(windows)]
+        [command, stage, app] if command == "package-hybrid" => {
+            let stage = Path::new(stage);
+            let sizes = exact_android_tool::package_hybrid(stage, Path::new(app))?;
+            println!("{} {sizes:?}", stage.join("signed.apk").display());
+        }
         [command, apk] if command == "check-hybrid-entries" => {
             exact_android_tool::check_hybrid_entries(Path::new(apk))?;
         }
