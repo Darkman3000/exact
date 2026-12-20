@@ -1536,6 +1536,7 @@ name = "exact-android-tool"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "dunce",
  "exact-core-link",
  "exact-core-plan",
  "exact-core-route",

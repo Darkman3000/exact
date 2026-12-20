@@ -180,6 +180,9 @@ pub(crate) fn output_directory(workspace: &Path, directory: &Path) -> Result<Pat
             resolved.display()
         ));
     }
+    // Keep the resolved destination. Java 21 keytool rejects verbatim drive paths.
+    #[cfg(windows)]
+    let resolved = dunce::simplified(&resolved).to_owned();
     Ok(resolved)
 }
 
