@@ -760,10 +760,11 @@ component App:
 
 #[test]
 fn an_exit_guard_does_not_move_a_width_query_to_a_second_declared_viewport() {
-    release(
-        |guard| {
-            format!(
-                r#"{LEAVE}type Narrow = {{ width: number }}
+    for visible in ["vp.width", "wide.width", "vp.width\n      text wide.width"] {
+        release(
+            |guard| {
+                format!(
+                    r#"{LEAVE}type Narrow = {{ width: number }}
 type Wide = {{ width: number, prefersReducedMotion: bool }}
 style Fade:
   opacity=0.8
@@ -774,12 +775,14 @@ component App:
   resource vp = exactViewport() as shape Narrow
   resource wide = exactViewport() as shape Wide
   view:
-    text vp.width class=Fade
+    column:
+      text {visible} class=Fade
 "#
-            )
-        },
-        &format!("  when env.reducedMotion:\n    {EXIT}"),
-    );
+                )
+            },
+            &format!("  when env.reducedMotion:\n    {EXIT}"),
+        );
+    }
 }
 
 #[test]

@@ -126,16 +126,16 @@ fn resource_input(plan: &Plan, id: u32) -> String {
     }
 }
 
-pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> {
-    let id = plan.resources.index(op, id);
-    Some(match op {
+pub(crate) fn request_input(plan: &Plan, code: Code, i: &Instruction) -> Option<String> {
+    let id = plan.resources.index(code, i);
+    Some(match i.op {
         Opcode::LoadResource => resource_input(plan, id),
         Opcode::PendingResource => format!("resources[{id}].pending"),
         Opcode::FailedResource => format!("resources[{id}].failed"),
         Opcode::FailureResource => format!("resources[{id}].failure"),
         Opcode::PendingMutation => format!("mutations[{id}].pending"),
         Opcode::FailedMutation | Opcode::FailureMutation => format!("mutations[{id}].failure"),
-        _ => return crate::expr::page_read(plan, op, id),
+        _ => return crate::expr::page_read(plan, i.op, id),
     })
 }
 
@@ -186,12 +186,12 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     }
                     continue;
                 }
-                op => match request_input(plan, op, id) {
+                _ => match request_input(plan, code, i) {
                     Some(value) => value,
                     None => continue,
                 },
             };
-            inputs.insert(projected(plan, &ops[at..], value));
+            inputs.insert(projected(plan, code, &ops[at..], value));
         }
     }
     // A lexical frame is an explicit input, including a row and its index.
@@ -274,7 +274,7 @@ fn check_read(plan: &Plan, id: u32) -> bool {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(plan: &Plan, ops: &[exact_plan::bytecode::Instruction], mut value: String) -> String {
+fn projected(plan: &Plan, code: Code, ops: &[Instruction], mut value: String) -> String {
     let mut rest = &ops[1..];
     if value == "nav"
         && rest.first().is_some_and(|i| {
@@ -286,7 +286,7 @@ fn projected(plan: &Plan, ops: &[exact_plan::bytecode::Instruction], mut value: 
         rest = &rest[1..];
     }
     for at in (ops.len() - rest.len()..ops.len()).take_while(|&at| ops[at].op == Opcode::Field) {
-        value.push_str(&format!("?.[{}]", plan.resources.operand(ops, at)));
+        value.push_str(&format!("?.[{}]", plan.resources.operand(code, ops, at)));
     }
     value
 }

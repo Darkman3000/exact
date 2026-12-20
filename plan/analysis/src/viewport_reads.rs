@@ -89,18 +89,18 @@ impl Reads {
     /// Walk every code body: each `exactViewport` resource's field read is a
     /// comparison with a constant, or not.
     pub fn of(plan: &Plan) -> Reads {
-        Self::for_resource(plan, &crate::demand::roots(plan, &[]), |_| true)
+        Self::for_resource(plan, &crate::demand::roots(plan, &[]), |_, _| true)
     }
 
     /// Classify one publication, preserving its selected action/argument pairs.
     pub fn of_codes(plan: &Plan, codes: &[Code], handlers: &[HandlersId]) -> Reads {
-        Self::selected(plan, codes, handlers, |_| true)
+        Self::selected(plan, codes, handlers, |_, _| true)
     }
 
     pub(crate) fn for_resource(
         plan: &Plan,
         codes: &[Code],
-        include: impl Fn(usize) -> bool,
+        include: impl Fn(usize, u32) -> bool,
     ) -> Reads {
         let handlers = (0..plan.handlers.len())
             .map(|id| HandlersId(id as u32))
@@ -112,7 +112,7 @@ impl Reads {
         plan: &Plan,
         codes: &[Code],
         handlers: &[HandlersId],
-        include: impl Fn(usize) -> bool,
+        include: impl Fn(usize, u32) -> bool,
     ) -> Reads {
         let mut reads = Reads {
             facts: vec![None; FIELDS.len()],
@@ -122,7 +122,7 @@ impl Reads {
             .resources
             .iter()
             .enumerate()
-            .filter(|(i, row)| include(*i) && plan.str(row.source) == SOURCE)
+            .filter(|(_, row)| plan.str(row.source) == SOURCE)
             .map(|(i, row)| {
                 let ty = plan.type_(row.ty);
                 let names = if ty.kind == TypeKind::Record {
@@ -153,7 +153,7 @@ impl Reads {
         let reachable = crate::demand::dependencies(plan, codes);
         for (at, row) in plan.derives.iter().enumerate() {
             if reachable.contains(&at) {
-                returned[at] = reads.scan(plan, row.body, &fields, &returned, &[]);
+                returned[at] = reads.scan(&include, plan, row.body, &fields, &returned, &[]);
             }
         }
         let mut actions = BTreeSet::new();
@@ -169,10 +169,10 @@ impl Reads {
                 .iter()
                 .map(|id| {
                     args.insert(id);
-                    reads.scan(plan, plan.arg(id).expr, &fields, &returned, &[])
+                    reads.scan(&include, plan, plan.arg(id).expr, &fields, &returned, &[])
                 })
                 .collect::<Vec<_>>();
-            reads.scan(plan, body, &fields, &returned, &params);
+            reads.scan(&include, plan, body, &fields, &returned, &params);
             actions.insert(handler.action);
         }
         for body in actions
@@ -186,7 +186,14 @@ impl Reads {
         }
         for ((offset, len), uses) in entries {
             if uses != 0 {
-                let result = reads.scan(plan, Code { offset, len }, &fields, &returned, &[]);
+                let result = reads.scan(
+                    &include,
+                    plan,
+                    Code { offset, len },
+                    &fields,
+                    &returned,
+                    &[],
+                );
                 reads.whole(result, &fields);
             }
         }
@@ -195,6 +202,7 @@ impl Reads {
 
     fn scan(
         &mut self,
+        include: &impl Fn(usize, u32) -> bool,
         plan: &Plan,
         body: Code,
         fields: &[(ResourcesId, Vec<Option<usize>>)],
@@ -235,7 +243,9 @@ impl Reads {
                 Opcode::Bool => Operand::Constant(Constant::Bool(i.args[0] != 0)),
                 Opcode::LoadResource => fields
                     .iter()
-                    .position(|(r, _)| r.0 as u64 == i.args[0])
+                    .position(|(r, _)| {
+                        r.0 as u64 == i.args[0] && include(r.0 as usize, body.offset + i.pc as u32)
+                    })
                     .map_or(Operand::Other, Operand::Resource),
                 Opcode::LoadDerive => returned[i.args[0] as usize].clone(),
                 Opcode::LoadParam => params

@@ -1418,17 +1418,13 @@ impl Lowerer<'_> {
             );
             site.component_def = self.components.active_def;
             site.slot_hosts = self.site_slot_hosts.clone();
-            sites.finish_node(&mut site, omitted_readers, look_omissions, exit_position);
-            site.part = self
-                .part_names
-                .iter()
-                .find(|(node, _)| node == span)
-                .map(|(_, part)| part.clone());
-            site.library = self
-                .library_nodes
-                .iter()
-                .find(|(node, _)| node == span)
-                .map(|(_, identity)| identity.clone());
+            sites.finish_node(
+                &mut site,
+                (omitted_readers, look_omissions),
+                exit_position,
+                self.b.plan(),
+            );
+            site.set_names(&self.part_names, &self.library_nodes);
             sites.nodes.push(site);
             for (row, choice) in row_choices {
                 sites.pending.push(crate::selection::Pending {

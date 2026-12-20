@@ -19,6 +19,26 @@ struct Selection {
     indices: Vec<Option<u32>>,
     original: Vec<u32>,
     fields: BTreeMap<usize, Vec<Option<u32>>>,
+    media: BTreeSet<u32>,
+    alias: Option<(usize, usize)>,
+}
+
+impl Selection {
+    // A named viewport may also be read directly. Redirect only the compiler's
+    // guard loads. If the row has no other users, all loads share one target.
+    fn redirect(&self, id: usize, pc: u32) -> bool {
+        self.alias.is_some_and(|(from, to)| {
+            from == id && (self.indices[from] == self.indices[to] || self.media.contains(&pc))
+        })
+    }
+
+    fn source(&self, id: usize, pc: u32) -> usize {
+        if self.redirect(id, pc) {
+            self.alias.unwrap().1
+        } else {
+            id
+        }
+    }
 }
 
 impl std::ops::Deref for Resources<'_> {
@@ -110,7 +130,7 @@ impl<'a> Resources<'a> {
         settled: impl Fn(&BindingsRow) -> bool,
         optional: impl Fn(&Plan, &ResourcesRow) -> bool,
         synthesized: &str,
-        media: Option<&str>,
+        media: &BTreeSet<u32>,
     ) -> Self {
         let mut result = Self {
             plan,
@@ -138,11 +158,18 @@ impl<'a> Resources<'a> {
                 .map(|(_, d)| d.body),
         );
         let mut used = BTreeSet::new();
+        let mut guard = None;
         for body in &bodies {
             for op in instructions(plan.code(*body)).flatten() {
                 for (operand, arg) in op.op.operands().iter().zip(op.args) {
                     if matches!(operand, Operand::Idx("resources")) {
-                        used.insert(arg as usize);
+                        if op.op == Opcode::LoadResource
+                            && media.contains(&(body.offset + op.pc as u32))
+                        {
+                            guard = Some(arg as usize);
+                        } else {
+                            used.insert(arg as usize);
+                        }
                     }
                 }
             }
@@ -163,9 +190,12 @@ impl<'a> Resources<'a> {
             .resources
             .iter()
             .enumerate()
-            .find(|(_, r)| plan.str(r.name) == media.unwrap_or(synthesized))
+            .find(|(i, r)| Some(*i) == guard || plan.str(r.name) == synthesized)
         {
-            let reads = Reads::for_resource(plan, &roots, |i| i == id);
+            let synthetic = plan.str(row.name) == synthesized;
+            let reads = Reads::for_resource(plan, &roots, |i, pc| {
+                i == id && (synthetic || media.contains(&pc))
+            });
             let names = |r: &ResourcesRow| {
                 plan.type_(r.ty)
                     .fields
@@ -179,10 +209,9 @@ impl<'a> Resources<'a> {
                 .copied()
                 .filter(|name| reads.reads(name))
                 .collect::<Vec<_>>();
-            if used.contains(&id) && !selected.is_empty() && selected.len() < all.len() {
+            if !selected.is_empty() && selected.len() < all.len() {
                 // The compiler may have needed a wider synthetic record. Prefer
                 // the original ungated viewport if it now covers the whole query.
-                let synthetic = plan.str(row.name) == synthesized;
                 let mut output = selected;
                 for (other, candidate) in plan.resources.iter().enumerate() {
                     if other < id
@@ -194,7 +223,9 @@ impl<'a> Resources<'a> {
                     {
                         let declared = names(candidate);
                         if output.iter().all(|name| declared.contains(name)) {
-                            used.remove(&id);
+                            if synthetic {
+                                used.remove(&id);
+                            }
                             used.insert(other);
                             alias = Some((id, other));
                             output = declared;
@@ -212,6 +243,9 @@ impl<'a> Resources<'a> {
                 }
             }
         }
+        if let Some(id) = guard.filter(|_| alias.is_none()) {
+            used.insert(id);
+        }
         let mut rows = Vec::new();
         let mut original = Vec::new();
         let mut indices = vec![None; plan.resources.len()];
@@ -223,7 +257,9 @@ impl<'a> Resources<'a> {
             }
         }
         if let Some((from, to)) = alias {
-            indices[from] = indices[to];
+            if !used.contains(&from) {
+                indices[from] = indices[to];
+            }
         }
         for r in &mut rows {
             r.placeholder = r
@@ -238,6 +274,8 @@ impl<'a> Resources<'a> {
             indices,
             original,
             fields,
+            alias,
+            media: media.clone(),
         }));
         result
     }
@@ -281,9 +319,10 @@ impl<'a> Resources<'a> {
         id - start - excluded as u32
     }
 
-    fn field(&self, id: usize, field: u32) -> u32 {
+    fn field(&self, id: usize, field: u32, pc: u32) -> u32 {
         self.selection
             .as_ref()
+            .filter(|s| s.redirect(id, pc) || s.alias.is_none())
             .and_then(|s| s.fields.get(&id))
             .and_then(|map| map[field as usize])
             .unwrap_or(field)
@@ -291,6 +330,9 @@ impl<'a> Resources<'a> {
 
     pub fn selected_fields(&self, row: &ResourcesRow) -> Option<&[Option<u32>]> {
         let s = self.selection.as_ref()?;
+        if s.alias.is_some() {
+            return None;
+        }
         s.fields
             .iter()
             .find(|(id, _)| self.plan.resources[**id].name == row.name)
@@ -346,11 +388,11 @@ impl<'a> Resources<'a> {
             roots = crate::demand::roots(self.plan, &[]);
             &roots
         };
-        Reads::for_resource(self.plan, codes, |i| {
+        Reads::for_resource(self.plan, codes, |i, pc| {
             let index = self
                 .selection
                 .as_ref()
-                .map_or(Some(i as u32), |s| s.indices[i]);
+                .map_or(Some(i as u32), |s| s.indices[s.source(i, pc)]);
             index.is_some_and(|id| self[id as usize].name == row.name)
         })
     }
@@ -360,7 +402,7 @@ impl<'a> Resources<'a> {
         let Some(s) = self.selection.as_ref() else {
             return Reads::of(plan);
         };
-        Reads::for_resource(plan, &s.roots, |_| true)
+        Reads::for_resource(plan, &s.roots, |_, _| true)
     }
 
     pub fn bodies(&self) -> Vec<Code> {
@@ -373,21 +415,27 @@ impl<'a> Resources<'a> {
     }
 
     /// Project a resource operand or the field of a direct resource read.
-    pub fn operand(&self, ops: &[Instruction], at: usize) -> u32 {
+    pub fn operand(&self, code: Code, ops: &[Instruction], at: usize) -> u32 {
         let op = &ops[at];
         let id = op.args[0] as u32;
         if self.selection.is_none() {
             return id;
         }
         if op.op == Opcode::Field && at > 0 && ops[at - 1].op == Opcode::LoadResource {
-            return self.field(ops[at - 1].args[0] as usize, id);
+            return self.field(
+                ops[at - 1].args[0] as usize,
+                id,
+                code.offset + ops[at - 1].pc as u32,
+            );
         }
-        self.index(op.op, id)
+        self.index(code, op)
     }
 
-    pub fn index(&self, op: Opcode, id: u32) -> u32 {
-        if matches!(op.operands().first(), Some(Operand::Idx("resources"))) {
-            self.output(id)
+    pub fn index(&self, code: Code, op: &Instruction) -> u32 {
+        let id = op.args[0] as u32;
+        if matches!(op.op.operands().first(), Some(Operand::Idx("resources"))) {
+            let Some(s) = &self.selection else { return id };
+            self.output(s.source(id as usize, code.offset + op.pc as u32) as u32)
         } else {
             id
         }

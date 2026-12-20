@@ -968,8 +968,15 @@ impl<'a> Lowerer<'a> {
         motion: bool,
     ) -> Result<(Code, Ty), LowerError> {
         let mut asm = Asm::new();
+        let start = self.sites.as_ref().map_or(0, |s| s.media_loads.len());
         let ty = expr::compile_value(self, &mut asm, e, scope, &mut locals, motion)?;
-        Ok((self.b.code(asm), ty))
+        let code = self.b.code(asm);
+        if let Some(sites) = &mut self.sites {
+            sites
+                .media_reads
+                .extend(sites.media_loads.drain(start..).map(|pc| code.offset + pc));
+        }
+        Ok((code, ty))
     }
 
     /// Lower sibling nodes under (`parent`, `arm`); `parent_tag` is the

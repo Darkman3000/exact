@@ -178,8 +178,8 @@ type ChildrenIndex = BTreeMap<(Option<exact_plan::NodesId>, Option<ArmsId>), Chi
 
 #[derive(Default)]
 pub(crate) struct ViewIndex {
-    pub(crate) media_viewport: Option<String>,
-    pub(crate) exit_positions: BTreeSet<u32>,
+    pub(crate) media_reads: BTreeSet<u32>,
+    pub(crate) exit_positions: BTreeMap<u32, usize>,
     pub(crate) url_prelude: [OnceLock<String>; 2],
     pub(crate) has_navigate_handler: OnceLock<bool>,
     pub(crate) has_href: OnceLock<bool>,
@@ -532,7 +532,7 @@ impl<'p> Plan<'p> {
     pub(crate) fn mapped(plan: &'p RawPlan, map: &contract::SourceMap) -> Self {
         let mut facts = Facts::default();
         let view = std::sync::Arc::get_mut(&mut facts.view).unwrap();
-        view.media_viewport = map.media_viewport().map(str::to_owned);
+        view.media_reads.clone_from(map.media_reads());
         view.exit_positions.clone_from(map.exit_positions());
         Self::with_facts(plan, facts)
     }
@@ -551,7 +551,7 @@ impl<'p> Plan<'p> {
                 crate::projection::styles::unplayed,
                 crate::resource::sources::platform,
                 contract_syntax::EXACT_RM_RESOURCE,
-                facts.view.media_viewport.as_deref(),
+                &facts.view.media_reads,
             ),
             timers: Timers {
                 rows: &plan.timers,

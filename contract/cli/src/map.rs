@@ -384,13 +384,13 @@ impl SourceMap {
         Some((self.sources.path(span), text, span))
     }
 
-    /// The viewport chosen to supply the file's media guards.
-    pub fn media_viewport(&self) -> Option<&str> {
-        self.sites.media_viewport.as_deref()
+    /// Generated viewport loads, separate from explicit reads of the same field.
+    pub fn media_reads(&self) -> &std::collections::BTreeSet<u32> {
+        &self.sites.media_reads
     }
 
     /// Nodes where only an exit required the compiler to synthesize position.
-    pub fn exit_positions(&self) -> &std::collections::BTreeSet<u32> {
+    pub fn exit_positions(&self) -> &std::collections::BTreeMap<u32, usize> {
         &self.sites.exit_positions
     }
 

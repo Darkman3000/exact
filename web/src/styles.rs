@@ -662,7 +662,7 @@ pub(crate) enum Disposition {
 
 pub(crate) fn skipped(plan: &crate::plan::Plan, site: u32, id: StyleId) -> bool {
     disposition(id) == Disposition::AdmittedNotPlayed
-        || id == StyleId::PositionType && plan.facts.view.exit_positions.contains(&site)
+        || id == StyleId::PositionType && plan.facts.view.exit_positions.contains_key(&site)
 }
 
 pub(crate) fn unplayed(b: &exact_plan::BindingsRow) -> bool {

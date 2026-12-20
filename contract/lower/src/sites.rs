@@ -59,10 +59,11 @@ pub struct BindingSpans {
 pub struct Sites {
     /// One range per declaration, including those that never won a binding.
     pub exits: Vec<Span>,
-    /// The viewport that supplies generated media guards.
-    pub media_viewport: Option<String>,
+    /// Bytecode positions of viewport loads introduced by media guards.
+    pub media_reads: std::collections::BTreeSet<u32>,
+    pub(crate) media_loads: Vec<u32>,
     /// Nodes positioned only to retain a departing layer.
-    pub exit_positions: std::collections::BTreeSet<u32>,
+    pub exit_positions: std::collections::BTreeMap<u32, usize>,
     pub(crate) capture_omissions: bool,
     pub(crate) capture_uses: bool,
     /// Checked argument types keyed by the plan's surface row index.
@@ -251,16 +252,38 @@ impl Origin {
     }
 }
 
+impl NodeSite {
+    pub(crate) fn set_names(&mut self, parts: &[(Span, String)], library: &[(Span, String)]) {
+        let name_at = |names: &[(Span, String)]| {
+            names
+                .iter()
+                .find(|(span, _)| *span == self.span)
+                .map(|(_, name)| name.clone())
+        };
+        self.part = name_at(parts);
+        self.library = name_at(library);
+    }
+}
+
+type Omissions = Vec<(StyleId, Span, String)>;
+
 impl Sites {
     pub(crate) fn finish_node(
         &mut self,
         site: &mut NodeSite,
-        omitted_readers: Vec<(StyleId, Span, String)>,
-        mut look_omissions: Vec<(StyleId, Span, String)>,
+        (omitted_readers, mut look_omissions): (Omissions, Omissions),
         exit_position: bool,
+        plan: &exact_plan::Plan,
     ) {
         if exit_position {
-            self.exit_positions.insert(self.nodes.len() as u32);
+            let node = self.nodes.len() as u32;
+            let ids = plan.node(exact_plan::NodesId(node)).bindings;
+            if let Some(id) = ids.iter().find(|&id| {
+                let b = plan.binding(id);
+                b.kind == BindingKind::Style && b.id == StyleId::PositionType as u16
+            }) {
+                self.exit_positions.insert(node, id.0 as usize);
+            }
         }
         site.omitted = if look_omissions.is_empty() {
             omitted_readers
@@ -450,7 +473,8 @@ impl Sites {
             #[cfg(test)]
             authored_attribute_entries: 0,
             exits: file.names.exits.clone(),
-            media_viewport: file.media_viewport().map(|(_, r)| r.name.clone()),
+            media_reads: Default::default(),
+            media_loads: Vec::new(),
             exit_positions: Default::default(),
             extents: file.names.extents.clone(),
             instances: ex.instances.clone(),

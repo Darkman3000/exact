@@ -328,17 +328,12 @@ fn skipped_runtime_binding(plan: &Plan, binding: &exact_plan::BindingsRow) -> bo
 pub(crate) fn runtime_id(plan: &Plan, id: BindingsId) -> usize {
     let index = id.0 as usize;
     let skipped = plan.facts.hatch_bindings.get_or_init(|| {
-        let positions = &plan.facts.view.exit_positions;
-        let generated = positions
-            .iter()
-            .flat_map(|&i| plan.node(exact_plan::NodesId(i)).bindings.iter());
-        let implicit = generated
-            .filter(|&id| {
-                let b = plan.binding(id);
-                b.kind == exact_plan::BindingKind::Style
-                    && b.id == exact_kernel_style::StyleId::PositionType as u16
-            })
-            .map(|id| id.0 as usize)
+        let implicit = plan
+            .facts
+            .view
+            .exit_positions
+            .values()
+            .copied()
             .collect::<std::collections::BTreeSet<_>>();
         plan.bindings
             .iter()
@@ -481,7 +476,7 @@ fn version_inputs(
                         format!("s{index}")
                     }
                 }
-                op => match crate::derive::request_input(plan, op, id) {
+                _ => match crate::derive::request_input(plan, code, &i) {
                     Some(value) => value,
                     None => continue,
                 },

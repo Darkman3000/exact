@@ -624,7 +624,7 @@ fn lower_checked(
                 break;
             }
         }
-        let id = plan.resources.operand(&ops, at);
+        let id = plan.resources.operand(code, &ops, at);
         let state = || {
             slots(plan)
                 .binary_search(&id)

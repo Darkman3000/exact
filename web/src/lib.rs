@@ -558,7 +558,15 @@ fn prepare_inner(
         grouped::PointerChecks::default()
     };
     let pointer_local_insets = projection::styles::reads_local_inset(&census.pointer.css);
-    resource::sources::omit_unread_viewport(&mut compiled);
+    // The first suitable viewport may still serve surviving media guards.
+    if map.media_reads().is_empty()
+        || !compiled
+            .bindings
+            .iter()
+            .any(|b| projection::styles::unplayed(&b))
+    {
+        resource::sources::omit_unread_viewport(&mut compiled);
+    }
     census.row_markup = None;
     let readers_plan = plan::Plan::mapped(&compiled, map);
     let mut replies = live_replies::Replies::read(manifest, &readers_plan, map).map_err(|why| {

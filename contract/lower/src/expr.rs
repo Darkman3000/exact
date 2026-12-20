@@ -271,6 +271,11 @@ fn emit(
                 t.clone()
             }
             Some((Ref::Resource(i), t)) => {
+                if name==contract_syntax::EXACT_RM_RESOURCE {
+                    if let Some(sites)=&mut l.sites {
+                        sites.media_loads.push(asm.position());
+                    }
+                }
                 asm.load_resource(l.resources[i as usize]);
                 t.clone()
             }
