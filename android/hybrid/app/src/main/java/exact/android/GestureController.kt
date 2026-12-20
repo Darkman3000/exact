@@ -627,6 +627,7 @@ class GestureController(
             overlayCapturedRowId = 0
             overlayBitmap?.recycle()
             overlayBitmap = null
+            if (BOX_SHADOWS) scene.clearLift()
         }
 
         reorderSiblingOffsets.clear()
@@ -661,11 +662,15 @@ class GestureController(
         if (overlayCapturedRowId != liftedOriginRowId || overlayCapturedW != rw || overlayCapturedH != rh) {
             val src = scene.nodes[liftedOriginRowId]
             if (src != null) {
+                if (BOX_SHADOWS) scene.clearLift()
                 if (hw) {
                     overlayRenderNode.setPosition(0, 0, rw, rh)
+                    if (BOX_SHADOWS) overlayRenderNode.setClipToBounds(!scene.shadowOverflow(src))
                     val rec = overlayRenderNode.beginRecording(rw, rh)
                     drawRowBody(rec, src)
                     overlayRenderNode.endRecording()
+                } else if (BOX_SHADOWS && scene.shadowOverflow(src)) {
+                    scene.captureLift(src, rw, rh, density, drawRowBody)
                 } else {
                     overlayBitmap?.recycle()
                     val bmp = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
@@ -697,10 +702,17 @@ class GestureController(
             )
         }
         if (liftedOpacity < 0.999f) {
-            canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (liftedOpacity * 255f).roundToInt().coerceIn(0, 255))
+            val alpha = (liftedOpacity * 255f).roundToInt().coerceIn(0, 255)
+            if (BOX_SHADOWS && (if (hw) !overlayRenderNode.clipToBounds else scene.hasLift())) {
+                canvas.saveLayerAlpha(null, alpha)
+            } else {
+                canvas.saveLayerAlpha(0f, 0f, wPx, hPx, alpha)
+            }
         }
         if (hw && overlayRenderNode.hasDisplayList()) {
             canvas.drawRenderNode(overlayRenderNode)
+        } else if (BOX_SHADOWS && scene.hasLift()) {
+            scene.drawLift(canvas)
         } else {
             overlayBitmap?.let { canvas.drawBitmap(it, 0f, 0f, null) }
         }
@@ -1221,6 +1233,7 @@ class GestureController(
         }
         overlayBitmap?.recycle()
         overlayBitmap = null
+        if (BOX_SHADOWS) scene.clearLift()
         overlayCapturedRowId = 0
         reorderSiblingOffsets.clear()
         composedTransforms.clear()

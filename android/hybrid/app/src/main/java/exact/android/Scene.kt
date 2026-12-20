@@ -291,7 +291,7 @@ class SceneNode(var id: Int) {
     }
 }
 
-class SceneState : ShadowHost() {
+class SceneState : PlacementOwner() {
     internal val layoutMotion = LayoutMotion(this)
     internal val transforms = ExactTransforms()
     internal val gradients = ExactGradients()
@@ -512,7 +512,6 @@ class SceneState : ShadowHost() {
                 scrollRequests?.remove(id)
                 val old = nodes.remove(id)
                 if (DATE_PICKERS) removePicker(id)
-                if (BOX_SHADOWS) updateShadow(id, null, false)
                 if (SCROLL_SNAP) removeSnap(id)
                 vectorRemoveHook?.invoke(id)
                 layoutMotion.remove(id)
@@ -529,6 +528,7 @@ class SceneState : ShadowHost() {
                 if (motionIds.remove(id)) gesturesChanged = true
                 if (gestureNodeIds.remove(id)) gesturesChanged = true
                 if (old != null) {
+                    if (BOX_SHADOWS) removeShadow(old)
                     if (touchedIds != null && old.parentId != 0) touchedIds.add(old.parentId)
                     if (old.imageUrl.isNotEmpty()) {
                         val set = imageNodesByUrl[old.imageUrl]
@@ -761,7 +761,30 @@ class SceneState : ShadowHost() {
             if ((mask and MASK_TEXT_STR) != 0) {
                 node.text = readUtf8(buf)
             }
-            val shadowChanged = mask and MASK_META_STR != 0 && readMetadata(node, mask, buf)
+            if ((mask and MASK_META_STR) != 0) {
+                node.label = readUtf8(buf)
+                node.testId = readUtf8(buf)
+                node.imageUrl = readUtf8(buf)
+                node.placeholder = readUtf8(buf)
+                if (DATE_PICKERS) removePicker(id)
+                var tag = buf.get().toInt() and 0xFF
+                if (BOX_SHADOWS) {
+                    val wire = if (tag in 0x80..0x81) readUtf8(buf) else null
+                    if (updateShadow(node, wire, tag == 0x81)) dirtyVisual.add(id)
+                    if (wire != null) tag = buf.get().toInt() and 0xFF
+                }
+                node.fieldHints = when (tag) {
+                    0 -> null
+                    1, 3, 5, 6, 7 -> buf.readFieldHints(tag)
+                    2 -> {
+                        check(DATE_PICKERS && mask and MASK_TEXT_STR != 0)
+                        readPicker(node, buf)
+                        null
+                    }
+                    4 -> FieldHints(0, 0, buf.float, buf.float, buf.float, buf.float)
+                    else -> error("unexpected field_hints tag $tag")
+                }
+            }
 
             if (node.isEditable) {
                 editableIds.add(id)
@@ -861,6 +884,7 @@ class SceneState : ShadowHost() {
             }
             if (mask and MASK_GEOM != 0 && !isNew) layoutMotion.geometry(node, oldGen, oldParent, oldX, oldY, oldW, oldH)
             if (oldParent != node.parentId) parentsChanged = true
+            if (BOX_SHADOWS && mask and (MASK_GEOM or MASK_CLIP) != 0) shadowBoundsChanged(node, oldClipEnabled, oldFlags)
             val scrolled = node.isScrollable && node.applyScrollBounds(
                 savedScrolls?.get(id), request, LIST_PLACEMENT && placements.owns(node),
             )
@@ -913,7 +937,7 @@ class SceneState : ShadowHost() {
                 }
             }
 
-            val visualChanged = isNew || scrolled || shadowChanged ||
+            val visualChanged = isNew || scrolled ||
                 oldKind != node.kind ||
                 ((oldFlags xor node.flags) and VISUAL_FLAGS_MASK) != 0 ||
                 oldW != node.width ||
@@ -952,7 +976,6 @@ class SceneState : ShadowHost() {
         }
 
         if (whole) scrollRequests?.keys?.retainAll(scrollableIds)
-        if (BOX_SHADOWS) indexShadows(nodes, parentsChanged)
         // Maintain the tiny set of ancestors above any scrollable node only when scroll topology changes.
         if (scrollableTopologyChanged) {
             scrollAncestors.clear()
@@ -1196,9 +1219,8 @@ class SceneState : ShadowHost() {
         videoTailHook?.invoke(buf)
         vectorTailHook?.invoke(buf) { nid -> markEnclosingRowDirty(nid) }
         val prevTransformVer = if (EXACT_NATIVE_VIEWS_ENABLED && (trackNativeViews || trackAx)) transforms.version else 0
-        if (transforms.applyTail(buf, this)) {
-            rebuildGestureAncestors()
-        }
+        val transformsChanged = transforms.applyTail(buf, this)
+        if (transformsChanged) rebuildGestureAncestors()
         if (EXACT_NATIVE_VIEWS_ENABLED && transforms.version != prevTransformVer) {
             if (trackNativeViews) nvLayoutTouched = true
             if (trackAx) axTopologyChanged = true
@@ -1225,6 +1247,7 @@ class SceneState : ShadowHost() {
             sceneOverflowFinishDelta(this, ovChildTouched, ovParentTouched, oldEntries)
         }
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
+        if (BOX_SHADOWS) indexShadows(this, parentsChanged || transformsChanged)
         check(buf.remaining() == 0) { "trailing ${buf.remaining()} unconsumed delta bytes" }
         if (DATE_PICKERS) reconcilePicker()
         return commands
@@ -1461,7 +1484,7 @@ class SceneState : ShadowHost() {
         }
     }
 
-    internal fun readUtf8(buf: ByteBuffer): String {
+    private fun readUtf8(buf: ByteBuffer): String {
         val len = buf.int
         check(len >= 0 && len <= buf.remaining()) {
             "invalid UTF-8 string length $len (remaining=${buf.remaining()})"

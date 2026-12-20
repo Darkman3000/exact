@@ -5,8 +5,8 @@ import kotlin.math.abs
 
 internal const val LIST_PLACEMENT = true
 
-// Without list placement the scene inherits the selected scroll snap base directly.
-open class PlacementOwner : ScrollSnapHost() {
+// Without list placement the scene inherits the selected paint base directly.
+open class PlacementOwner : ShadowHost() {
     internal val placements = ListPlacement()
 }
 

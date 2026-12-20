@@ -3,6 +3,10 @@
 //! Android translucent + hairline fallback, and dynamic state transitions).
 
 #[cfg(exact_native)]
+#[path = "wire/metadata.rs"]
+mod metadata;
+
+#[cfg(exact_native)]
 mod material_tests {
     use exact_android::{FixedMeasure, Session};
     use exact_engine_api::{SafeAreaInsets, Viewport};
@@ -134,14 +138,7 @@ component App
                 skip_str(delta, &mut at); // test_id
                 skip_str(delta, &mut at); // image
                 skip_str(delta, &mut at); // placeholder
-                at += match u8_at(delta, &mut at) {
-                    0 => 0,
-                    1 | 2 => 8,
-                    3 | 7 => 24,
-                    4 | 5 => 16,
-                    6 => 32,
-                    tag => panic!("unexpected field_hints tag {tag}"),
-                };
+                super::metadata::skip_hints(delta, &mut at);
             }
         }
         out
@@ -152,6 +149,38 @@ component App
             .into_iter()
             .map(|(id, (bg, bt, bc, _))| (id, (bg, bt, bc)))
             .collect()
+    }
+
+    #[cfg(feature = "box-shadows")]
+    #[test]
+    fn paint_after_a_shadow_and_button_keeps_its_colour_in_both_schemes() {
+        let plan = compile_plan(
+            r##"
+component App:
+  view:
+    column:
+      box width=60 height=24 box-shadow="0 6px 0 #FF0000"
+      button "Next" buttonStyle="glass"
+      box width=120 height=40 background-color="#123456" border-top-right-radius="25%"
+"##,
+        );
+        let mut session = Session::boot(
+            &plan,
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        for dark in [false, true] {
+            if dark {
+                assert!(session.set_dark(true));
+            }
+            let delta = session.take_and_acknowledge_delta().unwrap();
+            let rows = decode_paint_with_radii(&delta);
+            let (_, _, _, radii) = rows.values().find(|r| r.0 == 0xff123456).unwrap();
+            assert_eq!(radii[1], 30.);
+        }
     }
 
     #[test]

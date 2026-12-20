@@ -4,21 +4,33 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
+import android.graphics.Picture
 import org.exact.scene.ShadowWire
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 internal const val BOX_SHADOWS = true
 
-open class ShadowHost : PlacementOwner() {
+// CSS Backgrounds 3 §6.1.1 preserves square corners and tapers small radii.
+private fun spreadRadius(radius: Float, spread: Float): Float {
+    if (radius >= spread) return (radius + spread).coerceAtLeast(0f)
+    val remaining = 1f - radius / spread
+    return radius + spread * (1f - remaining * remaining * remaining)
+}
+
+open class ShadowHost : ScrollSnapHost() {
     private class Shadows(val wire: String, val dark: Boolean) {
         val layers = checkNotNull(ShadowWire.decode(wire)) { "Invalid box shadow" }
-        val outer = layers.any { !it.inset }
         val inset = layers.any { it.inset }
+        val outset = layers.maxOf {
+            if (it.inset) 0f else maxOf(abs(it.offsetX), abs(it.offsetY)) + it.spread.coerceAtLeast(0f) + 2f * it.blur + 1f
+        }
     }
 
-    private val shadows = HashMap<Int, Shadows>()
-    private val overflow = HashSet<Int>()
+    // Use node identity so hot lookups never box a scene ID. Remove entries before pooling.
+    private val shadows = HashMap<SceneNode, Shadows>()
+    private val overflow = HashMap<SceneNode, Float>()
     private var changed = false
     private val paint by lazy(LazyThreadSafetyMode.NONE) { Paint(Paint.ANTI_ALIAS_FLAG) }
     private val corners = FloatArray(8)
@@ -28,39 +40,96 @@ open class ShadowHost : PlacementOwner() {
         overflow.clear()
     }
 
-    internal fun updateShadow(id: Int, wire: String?, dark: Boolean): Boolean {
-        val old = shadows[id]
+    internal fun removeShadow(node: SceneNode) {
+        if (shadows.remove(node) != null) changed = true
+    }
+
+    internal fun updateShadow(node: SceneNode, wire: String?, dark: Boolean): Boolean {
+        val old = shadows[node]
         if (old?.wire == wire && (old == null || old.dark == dark)) return false
         val next = wire?.let { Shadows(it, dark) }
-        if (next == null) shadows.remove(id) else shadows[id] = next
-        if (old?.outer != next?.outer) changed = true
+        if (next == null) shadows.remove(node) else shadows[node] = next
+        if (old?.outset != next?.outset) changed = true
         return true
     }
 
-    internal fun hasShadow(id: Int, inset: Boolean = false): Boolean {
-        val entry = shadows[id] ?: return false
-        return if (inset) entry.inset else entry.outer
+    internal fun hasShadow(node: SceneNode) = node in shadows
+    internal fun shadowOverflow(node: SceneNode) = node in overflow
+
+    internal fun shadowBoundsChanged(node: SceneNode, clipped: Boolean, flags: Int) {
+        if (node in overflow || clipped != node.clipEnabled || (flags xor node.flags) and FLAG_SCROLLS != 0) changed = true
     }
 
-    internal fun shadowOverflow(id: Int) = id in overflow
-
-    internal fun indexShadows(nodes: Map<Int, SceneNode>, parentsChanged: Boolean) {
-        if (!parentsChanged && !changed) return
+    internal fun indexShadows(scene: SceneState, topology: Boolean) {
+        if (!topology && !changed) return
         changed = false
         overflow.clear()
-        for ((id, entry) in shadows) {
-            if (!entry.outer) continue
-            var at = id
-            while (at != 0 && overflow.add(at)) at = nodes[at]?.parentId ?: 0
+        for ((node, entry) in shadows) {
+            var margin = entry.outset
+            var at = node
+            for (depth in 0 until MAX_SCENE_DEPTH) {
+                if (margin <= (overflow[at] ?: 0f)) break
+                overflow[at] = margin
+                val parent = scene.nodes[at.parentId] ?: break
+                if (parent.isScrollable || parent.clipEnabled) break
+                // Keep a conservative bound through translations and descendants outside the face.
+                val x = at.x + scene.transforms.dx(at)
+                val y = at.y + scene.transforms.dy(at)
+                margin += maxOf(maxOf(-x, -y), maxOf(x + at.width - parent.width, y + at.height - parent.height), 0f)
+                at = parent
+            }
         }
     }
 
-    internal fun paintShadows(
-        canvas: Canvas, id: Int, density: Float, inset: Boolean, path: Path, box: RectF, radii: FloatArray,
+    internal fun shadowVisible(node: SceneNode, left: Float, top: Float, right: Float, bottom: Float): Boolean {
+        val margin = overflow[node] ?: return false
+        return maxOf(maxOf(left, right), maxOf(top, bottom)) <= margin
+    }
+
+    // A software recording can include distant shadows without allocating a bitmap for the gap.
+    private var lift: Picture? = null
+    private var liftPad = 0f
+
+    internal fun captureLift(node: SceneNode, w: Int, h: Int, density: Float, draw: (Canvas, SceneNode) -> Unit) {
+        val pad = ceil(overflow.getValue(node) * density).toInt().coerceAtMost((Int.MAX_VALUE - maxOf(w, h)) / 2)
+        liftPad = pad.toFloat()
+        lift = Picture().apply {
+            val recording = beginRecording(w + 2 * pad, h + 2 * pad)
+            recording.translate(liftPad, liftPad)
+            draw(recording, node)
+            endRecording()
+        }
+    }
+
+    internal fun hasLift() = lift != null
+
+    internal fun drawLift(canvas: Canvas) {
+        canvas.translate(-liftPad, -liftPad)
+        lift?.draw(canvas)
+    }
+
+    internal fun clearLift() {
+        lift = null
+    }
+
+    internal fun drawShadows(
+        canvas: Canvas, primitives: CanvasPrimitives, node: SceneNode, density: Float, w: Float, h: Float,
+        inset: Boolean, overlay: Boolean, gestures: GestureController,
     ) {
-        val entry = shadows.getValue(id)
-        val saved = canvas.save()
-        if (inset) canvas.clipPath(path) else canvas.clipOutPath(path)
+        val entry = shadows[node] ?: return
+        if (inset && !entry.inset || !inset && entry.outset == 0f) return
+        val box = primitives.tmpRectF
+        if (inset) {
+            box.set(node.borderLeft * density, node.borderTop * density, w - node.borderRight * density, h - node.borderBottom * density)
+            if (box.isEmpty) return
+        }
+        val path = primitives.roundPath(node, w, h, if (inset) box else null)
+        val radii = primitives.tmpRadii
+        // The overlay owns the face opacity. Its canvas shadows still need the same sample.
+        val opacity = if (overlay) node.opacity * (gestures.transformFor(node.id)?.opacity ?: 1f) else 1f
+        if (opacity <= 0f) return
+        val saved = if (opacity >= 1f) canvas.save() else canvas.saveLayerAlpha(null, (opacity * 255f).roundToInt())
+        if (inset) canvas.clipPath(path) else if (!box.isEmpty) canvas.clipOutPath(path)
         for (i in entry.layers.indices.reversed()) {
             val layer = entry.layers[i]
             if (layer.inset != inset) continue
@@ -79,7 +148,7 @@ open class ShadowHost : PlacementOwner() {
             }
             if (box.width() + 2 * spread > 0 && box.height() + 2 * spread > 0) {
                 for (j in corners.indices) {
-                    corners[j] = if (radii[j] == 0f) 0f else (radii[j] + spread).coerceAtLeast(0f)
+                    corners[j] = spreadRadius(radii[j], spread)
                 }
                 path.addRoundRect(box.left - spread, box.top - spread, box.right + spread, box.bottom + spread, corners, Path.Direction.CW)
             }

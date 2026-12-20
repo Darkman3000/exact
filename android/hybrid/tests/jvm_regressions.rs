@@ -359,6 +359,7 @@ object PlainStubParityTest {
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
     fs::remove_file(android.join("ExactGradientsStubKt.class")).unwrap();
+    fs::remove_file(android.join("BoxShadowStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
     assert!(!android.join("SettingsNative.class").exists());
     // D8 keeps unused methods and the callbacks Kotlin generates for them.
@@ -371,6 +372,11 @@ object PlainStubParityTest {
                 "applyFieldCommand",
                 "focusCommand",
                 "ExactGradientsStubKt",
+                "BoxShadowStubKt",
+                "drawShadows",
+                "saveOpacity",
+                "shadowChanged",
+                "ShadowHost",
                 "FieldCommandsStubKt",
                 "ListRevealsStubKt",
             ] {
@@ -387,6 +393,7 @@ object PlainStubParityTest {
         let host = classes.join("exact/android");
         for name in [
             "GrowingEditText.class",
+            "ShadowHost.class",
             "OpenUrlNative.class",
             "PageNative.class",
         ] {

@@ -80,11 +80,7 @@ fn inspect_delta_for_node(
                 let n = u32::from_le_bytes(delta[off..off + 4].try_into().unwrap()) as usize;
                 off += 4 + n;
             }
-            let has_hints = delta[off];
-            off += 1;
-            if has_hints == 1 {
-                off += 8;
-            }
+            crate::tests::metadata::skip_hints(delta, &mut off);
         }
     }
     let magic = NATIVE_VIEW_TAIL_MAGIC.to_le_bytes();

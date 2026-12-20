@@ -866,8 +866,7 @@ fn patch_wire_node_geom(
                 let len = u32_at(&out, at) as usize;
                 at += 4 + len;
             }
-            let hints = out[at];
-            at += 1 + if hints == 1 { 8 } else { 0 };
+            wire::metadata::skip_hints(&out, &mut at);
         }
     }
     assert!(

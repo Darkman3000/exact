@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod metadata;
+
 use std::collections::{HashMap, HashSet};
 
 const MASK_GEOM: u8 = 1 << 0;
@@ -279,12 +281,9 @@ impl Mirror {
                 node.test_id = r.string();
                 node.image_url = r.string();
                 node.placeholder = r.string();
-                let mut has_hints = r.u8();
-                node.shadow = matches!(has_hints, 0x80 | 0x81).then(|| {
-                    let shadow = (has_hints == 0x81, r.string());
-                    has_hints = r.u8();
-                    shadow
-                });
+                node.shadow =
+                    metadata::shadow(bytes, &mut r.at).map(|(dark, s)| (dark, s.to_owned()));
+                let has_hints = r.u8();
                 node.picker = None;
                 node.field_hints = match has_hints {
                     0 | 4 => None,

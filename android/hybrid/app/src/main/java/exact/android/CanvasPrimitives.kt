@@ -36,17 +36,17 @@ internal class CanvasPrimitives(
     private var lastTintColor: Int = 0
     private var lastTintFilter: PorterDuffColorFilter? = null
     private val shaderMatrix = Matrix()
-    private val tmpRectF = RectF()
+    @JvmField val tmpRectF = RectF()
     private val tmpSrcRect = Rect()
     private val tmpDstRect = RectF()
     private val tmpPath = Path()
-    private val tmpRadii = FloatArray(8)
+    @JvmField val tmpRadii = FloatArray(8)
 
     fun isInvisibleLeaf(node: SceneNode, scene: SceneState): Boolean =
         node.kind == KIND_BOX &&
             node.children.isEmpty() &&
             node.bgColor == 0 &&
-            (!BOX_SHADOWS || (!scene.hasShadow(node.id) && !scene.hasShadow(node.id, true))) &&
+            (!BOX_SHADOWS || !scene.hasShadow(node)) &&
             (!EXACT_GRADIENTS_ENABLED || !scene.gradients.hasGradient(node.id)) &&
             node.borderTop == 0f &&
             node.borderRight == 0f &&
@@ -173,16 +173,6 @@ internal class CanvasPrimitives(
             }
         }
         canvas.restoreToCount(save)
-    }
-
-    fun drawShadows(canvas: Canvas, scene: SceneState, node: SceneNode, w: Float, h: Float, inset: Boolean) {
-        if (!BOX_SHADOWS || !scene.hasShadow(node.id, inset) || w <= 0f || h <= 0f) return
-        val clip = if (inset) tmpRectF.apply {
-            set(node.borderLeft * density, node.borderTop * density, w - node.borderRight * density, h - node.borderBottom * density)
-        } else null
-        if (clip != null && clip.isEmpty) return
-        val path = roundPath(node, w, h, clip)
-        scene.paintShadows(canvas, node.id, density, inset, path, tmpRectF, tmpRadii)
     }
 
     fun drawBackground(canvas: Canvas, scene: SceneState, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
@@ -461,7 +451,7 @@ internal class CanvasPrimitives(
     private fun uniformRadius(n: SceneNode): Boolean =
         n.radiusTL == n.radiusTR && n.radiusTR == n.radiusBR && n.radiusBR == n.radiusBL
 
-    private fun roundPath(n: SceneNode, wPx: Float, hPx: Float, clip: RectF? = null): Path {
+    fun roundPath(n: SceneNode, wPx: Float, hPx: Float, clip: RectF? = null): Path {
         val inset = clip != null && (n.borderLeft > 0f || n.borderTop > 0f || n.borderRight > 0f || n.borderBottom > 0f)
         val scale = if (inset) {
             // Fit the outer corners before insetting each axis at the padding edge.

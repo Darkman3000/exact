@@ -116,6 +116,7 @@ class CanvasProbe : Instrumentation() {
             runOnMainSync {
                 fields = runCatching {
                     checkBoxClips(targetContext)
+                    checkShadows(targetContext)
                     checkDefaultSheetDrag(targetContext)
                     checkFieldScrolling(targetContext)
                     checkFieldScrolling(targetContext, sheet = true)
@@ -254,8 +255,77 @@ private fun checkBoxClips(context: Context) {
     expect(128 + 22, 16, Color.BLUE)
     expect(128 + 2, 32, Color.TRANSPARENT)
     expect(128 + 62, 10, Color.BLUE)
+}
 
-    val card = SceneNode(7).apply {
+private fun shadowWire(
+    dy: Float, spread: Float = 0f, blur: Float = 0f, inset: Boolean = false,
+    light: Int = Color.RED, dark: Int = Color.GREEN, dx: Float = 0f,
+): String {
+    val buf = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN)
+    buf.put("EXSH".toByteArray()).put(1).put(1).put(if (inset) 1 else 0)
+    buf.putFloat(dx).putFloat(dy).putFloat(blur).putFloat(spread)
+    buf.putInt(Integer.rotateLeft(light, 8)).putInt(Integer.rotateLeft(dark, 8))
+    return java.util.Base64.getEncoder().encodeToString(buf.array())
+}
+
+// Read back a real HWUI frame, including any cached child display lists.
+private fun withHardwareFrames(view: View, run: (() -> Bitmap) -> Unit) {
+    val w = view.width
+    val h = view.height
+    val root = RenderNode("probe")
+    root.setPosition(0, 0, w, h)
+    val usage = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
+        android.hardware.HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+    android.media.ImageReader.newInstance(w, h, android.graphics.PixelFormat.RGBA_8888, 2, usage).use { reader ->
+        val renderer = android.graphics.HardwareRenderer()
+        try {
+            renderer.setOpaque(false)
+            renderer.setSurface(reader.surface)
+            renderer.setContentRoot(root)
+            run {
+                view.draw(root.beginRecording())
+                root.endRecording()
+                check(renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw() == 0)
+                checkNotNull(reader.acquireNextImage()).use { frame ->
+                    checkNotNull(frame.hardwareBuffer).use { buffer ->
+                        val pixels = checkNotNull(Bitmap.wrapHardwareBuffer(buffer, null))
+                        pixels.copy(Bitmap.Config.ARGB_8888, false).also { pixels.recycle() }
+                    }
+                }
+            }
+        } finally {
+            renderer.destroy()
+        }
+    }
+}
+
+// Supply the samples normally delivered by the native gesture driver.
+private fun Any.probeField(name: String) = javaClass.getDeclaredField(name).apply { isAccessible = true }
+
+private fun checkShadows(context: Context) {
+    val density = context.resources.displayMetrics.density
+    fun px(dp: Int) = (dp * density).roundToInt()
+    val scene = SceneState()
+    val view = ExactCanvasView(
+        context, scene, TextMeasurer(density),
+        ImageStore(context, context.assets, HttpTransport({ error("no requests") }, false), { it }, {}),
+        ExactVectorRenderer(context.assets), ExactThemeState(),
+        onPress = { _, _, _ -> }, onScrollReport = { _, _ -> },
+        onGestureCommit = { _, _, _, _, _ -> }, onLocalScroll = {},
+    )
+    view.layout(0, 0, px(192), px(144))
+    val misses = mutableListOf<String>()
+    fun Bitmap.expect(case: String, x: Int, y: Int, color: Int) {
+        val actual = getPixel(px(x), px(y))
+        if (actual != color) misses.add("$case ($x,$y) expected %08x got %08x".format(color, actual))
+    }
+    val pixels = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+    fun render(): Bitmap {
+        pixels.eraseColor(Color.TRANSPARENT)
+        view.draw(Canvas(pixels))
+        return pixels
+    }
+    val card = SceneNode(300).apply {
         x = 24f
         width = 40f
         height = 40f
@@ -269,41 +339,191 @@ private fun checkBoxClips(context: Context) {
         opacity = 0.5f
     }
     scene.nodes[card.id] = card
-    fun draw(wire: String?) {
+    fun update(wire: String?, dark: Boolean = false, root: SceneNode = card) {
         val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
         buf.putLong(scene.revision + 1).putInt(1).put(0)
-        buf.putInt(1).putInt(card.id).putInt(0).putInt(0)
+        buf.putInt(1).putInt(root.id).putInt(0).putInt(0)
         buf.putInt(1).putInt(card.id).put(MASK_META_STR.toByte())
         repeat(4) { buf.putInt(0) }
-        if (wire != null) buf.put(0x80.toByte()).putInt(wire.length).put(wire.toByteArray())
+        if (wire != null) buf.put((if (dark) 0x81 else 0x80).toByte()).putInt(wire.length).put(wire.toByteArray())
         buf.put(0)
         repeat(4) { buf.putInt(0) }
-        card.renderDirty = false
         scene.applyDelta(buf.array().copyOf(buf.position()))
-        check(card.renderDirty) { "A shadow change must invalidate cached paint" }
-        pixels.eraseColor(Color.TRANSPARENT)
-        view.draw(Canvas(pixels))
     }
-
     // A teal outer shadow, 12 dp down with a 22 dp blur, on a transparent face.
-    draw("RVhTSAEBAAAAAAAAAEBBAACwQQAAAADAWkQG/+7u7g==")
-    expect(44, 24, Color.TRANSPARENT)
+    update("RVhTSAEBAAAAAAAAAEBBAACwQQAAAADAWkQG/+7u7g==")
+    render().expect("transparent face", 44, 24, Color.TRANSPARENT)
     val near = pixels.getPixel(px(44), px(44))
     val far = pixels.getPixel(px(44), px(60))
     check(Color.alpha(near) in 53..88 && Color.alpha(far) in 8..38)
     check(Color.red(near) < Color.green(near) && Color.green(near) < Color.blue(near))
-    draw(null)
-    expect(44, 44, Color.TRANSPARENT)
+    update(null)
+    render().expect("cleared", 44, 44, Color.TRANSPARENT)
 
     // Red with 4 dp spread above blue, then a green inset over the white fill.
     card.opacity = 1f
     card.bgColor = Color.WHITE
-    draw("RVhTSAEDAAAAAEEAAAAAAAAAAAAAgED/AAD//wAA/wAAAIBBAAAAAAAAAAAAAAAA//8AAP//AAABAAAAAAAAAEEAAAAAAAAAAP8A/wD/AP8A")
-    expect(44, 4, Color.GREEN)
-    expect(44, 20, Color.WHITE)
-    expect(74, 20, Color.RED)
-    expect(78, 20, Color.BLUE)
-    expect(79, 1, Color.TRANSPARENT)
+    update("RVhTSAEDAAAAAEEAAAAAAAAAAAAAgED/AAD//wAA/wAAAIBBAAAAAAAAAAAAAAAA//8AAP//AAABAAAAAAAAAEEAAAAAAAAAAP8A/wD/AP8A")
+    render().expect("inset", 44, 4, Color.GREEN)
+    pixels.expect("fill", 44, 20, Color.WHITE)
+    pixels.expect("first layer", 74, 20, Color.RED)
+    pixels.expect("second layer", 78, 20, Color.BLUE)
+    pixels.expect("rounded corner", 79, 1, Color.TRANSPARENT)
+
+    card.apply {
+        y = 24f
+        width = 80f
+        radiusTL = 2f
+        radiusTR = 0f
+        radiusBL = 0f
+        radiusBR = 0f
+        bgColor = Color.TRANSPARENT
+        clipEnabled = false
+    }
+    update(shadowWire(0f, spread = 20f))
+    render().apply {
+        expect("expanded corner", 8, 8, Color.RED)
+        expect("outside arc", 5, 5, Color.TRANSPARENT)
+    }
+    update(shadowWire(30f, spread = -20f, inset = true, dx = 30f))
+    render().apply {
+        expect("expanded hole", 38, 38, Color.TRANSPARENT)
+        expect("outside hole", 35, 35, Color.RED)
+    }
+    card.radiusTL = 0f
+    card.height = 0f
+    update(shadowWire(0f, spread = 8f))
+    render().apply {
+        expect("zero height", 110, 30, Color.RED)
+        expect("below spread", 110, 33, Color.TRANSPARENT)
+    }
+    card.width = 0f
+    render().expect("point", 18, 18, Color.RED)
+    card.width = 120f
+    card.height = 40f
+    card.radiusTR = 30f
+    card.bgColor = Color.BLUE
+    update(shadowWire(60f))
+    render().apply {
+        // Android projects one radius per corner. The two 30 dp arcs must coincide.
+        for (dy in listOf(5, 13)) {
+            expect("face", 134, 24 + dy, if (dy == 5) Color.TRANSPARENT else Color.BLUE)
+            expect("shadow", 134, 84 + dy, if (dy == 5) Color.TRANSPARENT else Color.RED)
+        }
+    }
+    card.radiusTR = 0f
+    card.bgColor = 0
+    card.x = 0f
+    card.y = 12f
+    card.width = 40f
+    card.height = 24f
+    val port = SceneNode(301).apply {
+        children = intArrayOf(card.id)
+        flags = FLAG_SCROLLS
+        width = 120f
+        height = 80f
+        contentHeight = 240f
+        radiusTL = 32f
+        clipEnabled = true
+        clipW = width
+        clipH = height
+    }
+    scene.nodes[port.id] = port
+    card.parentId = port.id
+    update(shadowWire(-12f), root = port)
+    render().apply {
+        expect("scroll corner", 3, 3, Color.TRANSPARENT)
+        expect("scroll interior", 32, 3, Color.RED)
+    }
+    card.y = 200f
+    card.children = intArrayOf(302)
+    scene.nodes[302] = SceneNode(302).apply { parentId = card.id }
+    withHardwareFrames(view) { frame ->
+        frame().expect("culled row", 20, 44, Color.TRANSPARENT)
+        if (card.renderNode != null) misses.add("recorded a row entirely outside the viewport")
+        update(shadowWire(-160f), root = port)
+        frame().expect("offscreen caster", 20, 44, Color.RED)
+        check(card.renderNode != null)
+    }
+    card.children = SceneNode.EMPTY_INTS
+    card.parentId = 0
+    card.y = 0f
+    card.opacity = 0.25f
+    val gestures = view.probeField("gestures").get(view) as GestureController
+    @Suppress("UNCHECKED_CAST")
+    fun <T> bindings(name: String) = gestures.probeField(name).get(gestures) as MutableMap<Int, T>
+    val samples = bindings<GestureController.TransformState>("transforms")
+    val bindings = bindings<MotionBinding>("registrations")
+    view.nativeViewAncestorCheck = { false }
+    check(EXACT_NATIVE_VIEWS_ENABLED)
+    update(shadowWire(12f))
+    for (kind in listOf(KIND_VIDEO, KIND_NATIVE_VIEW)) {
+        card.kind = kind
+        render().expect("overlay $kind", 20, 30, 0x40ff0000)
+        bindings[card.id] = MotionBinding(0, "", 0, card.id, emptyList(), 0)
+        samples[card.id] = GestureController.TransformState().apply { opacity = 0.5f }
+        render().expect("gesture $kind", 20, 30, 0x20ff0000)
+        samples.clear()
+        bindings.clear()
+    }
+    card.opacity = 1f
+    card.kind = KIND_BOX
+    card.height = 50f
+    card.bgColor = Color.BLUE
+    card.children = intArrayOf(302)
+    withHardwareFrames(view) { frame ->
+        val red = shadowWire(8f)
+        update(red)
+        frame().expect("cached", 20, 54, Color.RED)
+        val cache = checkNotNull(card.renderNode)
+        check(cache.hasDisplayList() && !card.renderDirty)
+        frame().expect("reuse", 20, 54, Color.RED)
+        update(red, dark = true)
+        check(card.renderDirty) { "A scheme change must invalidate cached paint" }
+        frame().expect("dark", 20, 54, Color.GREEN)
+        val blue = shadowWire(8f, dark = Color.BLUE)
+        update(blue, dark = true)
+        frame().expect("colour only", 20, 54, Color.BLUE)
+        update(shadowWire(8f, blur = 12f, dark = Color.BLUE), dark = true)
+        val blurred = frame().getPixel(px(20), px(58))
+        check(Color.alpha(blurred) in 95..155 && Color.blue(blurred) >= 250) { "blur only %08x".format(blurred) }
+        update(null)
+        check(card.renderDirty) { "Removing the shadow must invalidate cached paint" }
+        frame().expect("removal", 20, 54, Color.TRANSPARENT)
+        check(card.renderNode === cache && !card.renderDirty)
+
+        update(red)
+        fun sample(name: String, value: Any) = gestures.probeField(name).set(gestures, value)
+        sample("liftedActive", true)
+        sample("liftedOriginRowId", card.id)
+        sample("hiddenReorderRowId", card.id)
+        sample("liftedOriginW", card.width)
+        sample("liftedOriginH", card.height)
+        sample("liftedOriginY", 20f)
+        sample("liftedOpacity", 0.5f)
+        render().expect("software lift", 20, 74, 0x80ff0000.toInt())
+        sample("overlayCapturedRowId", 0)
+        frame().expect("lift display list", 20, 74, 0x80ff0000.toInt())
+        update(null)
+        sample("overlayCapturedRowId", 0)
+        render().expect("recapture without shadow", 20, 74, Color.TRANSPARENT)
+        sample("liftedActive", false)
+        sample("hiddenReorderRowId", 0)
+        update(red)
+        frame().expect("before recycling", 20, 54, Color.RED)
+    }
+
+    val buf = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN)
+    buf.putLong(scene.revision + 1).putInt(1).put(0)
+    buf.putInt(1).putInt(303).putInt(1).putInt(card.id).putInt(0)
+    buf.putInt(1).putInt(303).put(MASK_GEOM.toByte())
+    buf.putInt(2).put(KIND_BOX.toByte()).put(0).putInt(0).putInt(0)
+    buf.putFloat(0f).putFloat(0f).putFloat(40f).putFloat(50f).put(0)
+    repeat(4) { buf.putInt(0) }
+    scene.applyDelta(buf.array().copyOf(buf.position()))
+    check(scene.nodes[303] === card && card.renderNode == null)
+    render().expect("pooled row", 20, 54, Color.TRANSPARENT)
+    check(misses.isEmpty()) { misses.joinToString("\n") }
 }
 
 internal fun checkDefaultSheetDrag(context: Context) {

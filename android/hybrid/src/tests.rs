@@ -1,3 +1,6 @@
+#[path = "../tests/wire/metadata.rs"]
+pub(crate) mod metadata;
+
 use super::*;
 #[cfg(all(exact_native, exact_scene_admission))]
 use crate::delta::{
@@ -296,16 +299,7 @@ component App
             skip_str(&removed_delta, &mut at);
             skip_str(&removed_delta, &mut at);
             skip_str(&removed_delta, &mut at);
-            let has_hints = removed_delta[at];
-            at += 1;
-            at += match has_hints {
-                0 => 0,
-                1 | 2 => 8,
-                3 | 7 => 24,
-                4 | 5 => 16,
-                6 => 32,
-                _ => 0,
-            };
+            metadata::skip_hints(&removed_delta, &mut at);
         }
     }
     let glass = exact_core_plan::vocab::material("glass").expect("glass vocab");
@@ -758,8 +752,7 @@ fn reparented_subtree_updates_wire_inert_incrementally() {
                     let len = u32_at(at) as usize;
                     at += 4 + len;
                 }
-                let hints = delta[at];
-                at += 1 + if hints == 1 { 8 } else { 0 };
+                metadata::skip_hints(delta, &mut at);
             }
         }
         out
@@ -943,8 +936,7 @@ fn in_place_replacement_and_deep_chain_propagate_wire_inert_accurately() {
                     let len = u32_at(at) as usize;
                     at += 4 + len;
                 }
-                let hints = delta[at];
-                at += 1 + if hints == 1 { 8 } else { 0 };
+                metadata::skip_hints(delta, &mut at);
             }
         }
         out

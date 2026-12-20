@@ -4,7 +4,7 @@ package exact.android
 import java.nio.ByteBuffer
 
 internal const val LIST_PLACEMENT = false
-typealias PlacementOwner = ScrollSnapHost
+typealias PlacementOwner = ShadowHost
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun SceneState.shownScrollY(node: SceneNode) = node.scrollY
 internal val SceneState.placements get() = PlacementStub

@@ -5,10 +5,12 @@ Set `KOTLIN_HOME` to the compiler distribution and put the SDK build tools and
 platform tools on `PATH`.
 
 The JVM check exercises fractional offsets near the end of a page. The device
-check draws rounded boxes and their shadows with the no-image host. Its activity renders a small
-shop scene in a separate process. The test reads Android's tree, presses through
-a label's parent and scrolls through the containing panel. It needs no native
-library or network.
+check samples shadow colours and rounded clips on a bitmap and reads back
+hardware frames across colour, blur, theme and row changes. It supplies gesture
+samples to the canvas for video, native views and lifted rows. A separate
+activity renders a small shop scene. The test reads Android's accessibility
+tree, presses through a label's parent and scrolls the containing panel.
+It needs no native library or network.
 
 ```sh
 set -eu
@@ -17,10 +19,10 @@ sdk=$ANDROID_HOME/platforms/android-36/android.jar
 std=$KOTLIN_HOME/lib/kotlin-stdlib.jar
 host=android/hybrid/app/src/main/java/exact/android
 probe=android/hybrid/tests/assistive
-set -- "$host"/shadows/*.kt
+set -- "$host"/shadows/*.kt "$host"/nativeviews/*.kt
 for file in "$host"/*.kt; do
     case "${file##*/}" in
-        Tier2Shaper.kt|BoxShadowStub.kt) continue ;;
+        Tier2Shaper.kt|BoxShadowStub.kt|ExactNativeViewHostStub.kt) continue ;;
     esac
     set -- "$@" "$file"
 done
