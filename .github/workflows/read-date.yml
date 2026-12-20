@@ -8,7 +8,7 @@ jobs:
   seal:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 100
+    timeout-minutes: 160
     defaults:
       run:
         shell: bash
@@ -21,8 +21,8 @@ jobs:
       MAC: cb39b0c7d810c278dce5138f0128601729ff4c14
       RELEASE: 81a67c5b47d59a2cfa50ff03dab36ca90cf7a615
       BUTTONS: 157a50127c833de39909a64e0ed4a91c96090006
-      PRODUCT: 64b1d317800432c17173425953a87f7eb5fb7b25
-      PRODUCT_TREE: 2f465e2fdd19fe695f029d61d47efeaf266cf561
+      PRODUCT: cbe90e5e0793eee4fb3916037ab8c513f24cb2af
+      PRODUCT_TREE: 162bd9cdd992aa6808f8c22b266ac744a0ce6f0f
       EXACT: ${{ github.workspace }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
@@ -55,7 +55,7 @@ jobs:
             --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
           bash "$RUNNER_TEMP/loan/ts-tools.sh"
           { df -h . && sw_vers && xcodebuild -version && rustc -Vv && bun --version; } >"$RUNNER_TEMP/book/host"
-      - name: Sign the Loans app
+      - name: Build Loans with and without the native controls
         run: python3 -Bu "$RUNNER_TEMP/loan/seal.py"
       - name: Keep the return-date app and its build record
         if: ${{ !cancelled() }}
