@@ -14,7 +14,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 pub use crate::origin::observed::start_observed_module_collection;
+pub use crate::origin::verification_collection;
 pub use crate::startup::SuitePlan;
+pub use crate::test_faults::offline_account;
 pub use crate::test_faults::{Failure, Hit};
 
 mod request;
@@ -112,7 +114,13 @@ impl<'a> TestApp<'a> {
     }
 
     pub fn start_replay(self, dir: &Path, mode: CompileMode) -> Result<Started, String> {
-        let options = (Hosts::default(), self.suite, None, None, mode);
+        let options = (
+            Hosts::default(),
+            self.suite,
+            None,
+            Some(dir.join("data")),
+            mode,
+        );
         crate::start_chosen(
             dir,
             self.path,
@@ -163,8 +171,16 @@ pub fn start_replay(
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
     let tests = contract::tests(source).map_err(|error| error.to_string())?;
     let sources = std::cell::LazyCell::new(|| {
-        let compiled = mode.compiled(app)?;
-        let plan = compiled.plan();
+        let capture = match mode {
+            CompileMode::Verification => contract_lower::CaptureSites::Verification,
+            _ => contract_lower::CaptureSites::Mapped,
+        };
+        let compiled =
+            contract::PortCompiled::captured(&entry(app), capture).map_err(|e| e.to_string())?;
+        let plan = match &compiled {
+            contract::PortCompiled::Ordinary(plan, _) => plan,
+            contract::PortCompiled::Collection(app) => app.plan.plan(),
+        };
         let mut names = exact_core_plan::app_sources(plan);
         names.extend(crate::test_faults::module_calls(plan));
         Ok::<_, String>(names)
@@ -268,9 +284,10 @@ pub(super) struct Case {
 
 impl Case {
     pub(super) fn prepare(mut self, app: &AppPlan, launch: &[Step]) -> Result<Self, String> {
-        if let AppPlan::Ordinary(plan, _) = app {
-            self.faults.lock().prepare_calls(plan)?;
-        }
+        self.faults.lock().prepare_calls(match app {
+            AppPlan::Ordinary(plan, _) => plan,
+            AppPlan::Collection(app) => app.plan(),
+        })?;
         self.faults.lock().before_data =
             launch.iter().any(|s| matches!(s, Step::BeforeData { .. }));
         for step in launch {
@@ -381,7 +398,13 @@ pub(crate) fn run_case<T>(
             close(previous)?;
         }
         let opening = Some((case.clone(), setup));
-        let options = (Hosts::default(), suite, opening, None, mode);
+        let options = (
+            Hosts::default(),
+            suite,
+            opening,
+            Some(dir.path().join("data")),
+            mode,
+        );
         let started =
             crate::start_chosen(dir.path(), app, options, carrying.clone(), crate::app_calls)?;
         let Started::New(session) = started else {

@@ -353,7 +353,9 @@ impl<'a> Lowerer<'a> {
             let action_props_start = self.b.plan().actions.len() as u32;
             let mut action_props = Vec::with_capacity(ct.props.len());
             for (pi, p) in component_inputs(c).enumerate() {
-                let aid = if let contract_types::Ty::Action(Some(param_tys)) = &ct.props[pi] {
+                let aid = if let Some(param_tys) =
+                    crate::components_frames::action_prop_params(&ct.props[pi])
+                {
                     let mut params: Vec<(String, TypesId)> = Vec::with_capacity(param_tys.len());
                     for (idx, ty) in param_tys.iter().enumerate() {
                         params.push((format!("arg{idx}"), self.ty_id(ty)?));

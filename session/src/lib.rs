@@ -203,6 +203,10 @@ pub trait Carries: Engine {
     /// Deliver what the partition's writer answered since the last wake; nothing for an
     /// engine with no origin collection.
     fn collected(&mut self) {}
+    /// A verification fork has no session loop to pump its private writer.
+    fn settle_collection(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// Why this engine can be neither rebuilt nor have its app's sources edited, if it
     /// cannot: every such operation is answered with it before anything moves.
     fn fixed(&self) -> Option<&'static str> {

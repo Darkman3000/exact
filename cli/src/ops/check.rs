@@ -483,7 +483,24 @@ pub(super) fn check_source(
                 is_origin,
                 engine_admitted,
             ) {
-                Err(errors) => ios_refusals = errors,
+                Err(errors) => {
+                    for error in errors {
+                        if let Some(mut range) = error.range {
+                            range.file = rel_display(
+                                &request.cwd,
+                                &app_dir.join(range.file).to_string_lossy(),
+                            );
+                            findings.push(admit::host_finding(
+                                error.message,
+                                error.key,
+                                error.guidance,
+                                vec![range],
+                            ));
+                        } else {
+                            ios_refusals.push(error);
+                        }
+                    }
+                }
                 Ok(omitted) if from_source => {
                     for key in omitted {
                         let field = format!("apple.permissions.{key}");
