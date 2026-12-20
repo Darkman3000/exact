@@ -7,6 +7,41 @@ use exact_runner::{
 };
 use serde_json::Value as Json;
 
+/// A multipart upload must not go to a binary that can't send it. Replacing
+/// it with a whole-file upload should let that binary take the next push.
+#[test]
+fn a_file_part_sets_the_minimum_runtime_for_a_push() {
+    if !exact_js::ENGINE_LINKED {
+        return;
+    }
+    let f = Fixture::new();
+    let app = r#"import type { Answer } from './app.contract.d.ts';
+import { body } from './file';
+export const appId = 'test.exact.logic';
+export const grants = 'net.fetch https://example.test\nfs.read app:/clips';
+export const answer: Answer = async (_, [count]) => {
+  if (count === 0) return 'Ready';
+  const reply = await fetch('https://example.test', {method: 'PUT', exactBodyFrom: body});
+  return String(reply.status);
+};"#;
+    let part = "{ path: 'app:/clips/reel', start: 10 }";
+    let whole = "'app:/clips/reel'";
+    let mut producer = Producer::new(Tools::default()).unwrap();
+    for (body, field, runtime) in [
+        (part, "status", 29),
+        (whole, "status", 1),
+        (whole, "statusText", 7),
+        (part, "statusText", 29),
+    ] {
+        f.write("app.ts", &app.replace("status", field));
+        f.write("file.ts", &format!("export const body = {body};"));
+        for baked in [f.bake(), producer.bake(&f.0, None).unwrap()] {
+            let receipt: Json = serde_json::from_str(&baked.receipt).unwrap();
+            assert_eq!(receipt["typescriptRuntime"], runtime, "{body} {field}");
+        }
+    }
+}
+
 #[test]
 fn source_turn_budgets_survive_baking_and_bytecode_activation() {
     if !exact_js::ENGINE_LINKED {

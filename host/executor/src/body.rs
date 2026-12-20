@@ -22,7 +22,7 @@
 //! Time: root creation and opening share the request's deadline and abort,
 //! as the reads do: the worker watches them while the opener runs, and a
 //! reader waiting on the disk never holds the transport past them.
-use exact_runner::{FailureKind, Outcome, Request};
+use exact_runner::{BodyFrom, FailureKind, Outcome, Request};
 use ibex2::stdlib::{abort::AbortSignal, app_fs::AppDirectories, fetch::BodyFile};
 use std::{
     path::PathBuf,
@@ -74,11 +74,7 @@ pub(super) fn prepare(
     stop: &dyn Fn() -> Option<Outcome>,
     place: Option<&Place>,
 ) -> Result<Option<Result<AppDirectories, String>>, Outcome> {
-    if request
-        .body_from
-        .as_ref()
-        .or(request.body_to.as_ref())
-        .is_none()
+    if (request.body_from.is_none() && request.body_to.is_none())
         || shared.root_paths.get().is_none()
     {
         return Ok(None);
@@ -120,23 +116,20 @@ pub(super) fn resolve(
     place: Option<Place>,
     signal: AbortSignal,
 ) -> Result<Option<BodyFile>, Outcome> {
-    let Some(path) = request.body_from.clone() else {
-        return Ok(None);
-    };
     if let Some(why) = request.body_from_refusal() {
         return Err(refused(why.to_string()));
     }
-    request.body_from = None;
-    let range = request.body_range.take();
+    let Some(source) = request.body_from.take() else {
+        return Ok(None);
+    };
     let (roots, grants, scope) = (roots.cloned(), grants.to_string(), request.grants.clone());
     let open = move |_: &AtomicBool, place: &Place| {
-        let (file, size) = open_file(roots.as_ref(), &grants, scope.as_deref(), &path)?;
-        let (start, len) = within(range, size, &path)?;
+        let (file, start, len) = open_file(roots.as_ref(), &grants, scope.as_deref(), &source)?;
         let opened = Opened {
             file: Arc::new(file),
             start,
             len,
-            path,
+            path: source.path,
             signal,
             place: place.clone(),
         };
@@ -149,15 +142,15 @@ pub(super) fn resolve(
     Ok(Some(body))
 }
 
-/// The file at `path` opened for reading, and its length as that
-/// descriptor has it.
+/// Open the file and resolve the range against that descriptor's length.
 fn open_file(
     roots: Roots<'_>,
     grants: &str,
     scope: Option<&str>,
-    path: &str,
-) -> Result<(std::fs::File, u64), Outcome> {
-    size(roots, grants, scope, path)?;
+    source: &BodyFrom,
+) -> Result<(std::fs::File, u64, u64), Outcome> {
+    size(roots, grants, scope, source)?;
+    let path = &source.path;
     let (grants, directories) = open_for(roots, grants, scope, path)?;
     let file = directories
         .open_file(&grants, path)
@@ -168,25 +161,25 @@ fn open_file(
     if !meta.is_file() {
         return Err(refused(format!("exactBodyFrom {path}: not a file")));
     }
-    Ok((file, meta.len()))
+    let (start, len) = within(source, meta.len())?;
+    Ok((file, start, len))
 }
 
-/// The part of a file of `size` bytes a body sends, `(start, length)`: the
-/// whole file, or `range` when it ends within it. A range past the file's
-/// end refuses the request, naming both, before anything is sent.
-pub(super) fn within(
-    range: Option<(u64, u64)>,
-    size: u64,
-    path: &str,
-) -> Result<(u64, u64), Outcome> {
-    let (offset, length) = range.unwrap_or((0, size));
-    let end = offset.saturating_add(length);
-    if end > size {
-        return Err(refused(format!(
-            "exactBodyFrom {path}: the range ends at byte {end}, past the file's {size}"
-        )));
+/// Resolve a validated range to an offset and byte count at the file's current size.
+fn within(source: &BodyFrom, size: u64) -> Result<(u64, u64), Outcome> {
+    let Some(range) = source.range else {
+        return Ok((0, size));
+    };
+    let (start, end) = (range.start, range.end.unwrap_or(size));
+    for (name, at) in [("start", start), ("end", end)] {
+        if at > size {
+            return Err(refused(format!(
+                "exactBodyFrom {}: {name} {at} exceeds the file size of {size} bytes",
+                source.path
+            )));
+        }
     }
-    Ok((offset, length))
+    Ok((start, end - start))
 }
 
 /// What one step of a read takes, and what one reader hands over at a time.
@@ -637,23 +630,20 @@ pub(super) fn named_as(what: &str, path: &str, e: ibex2::boundary::HostError) ->
     }
 }
 
-/// The file's size: `stat` admits the read and names a missing file or a
-/// folder before anything is read.
+/// The byte count to charge before the asynchronous executor allocates a buffer.
 pub(super) fn size(
     roots: Roots<'_>,
     grants: &str,
     scope: Option<&str>,
-    path: &str,
+    source: &BodyFrom,
 ) -> Result<u64, Outcome> {
     use ibex2::stdlib::fs::{FsOp, FsResult};
+    let path = &source.path;
     let (grants, directories) = open_for(roots, grants, scope, path)?;
     match ibex2::stdlib::fs::run(&grants, Some(directories), FsOp::Stat, path, None, None)
         .map_err(|e| named(path, e))?
     {
-        FsResult::Stat(stat) if !stat.is_file => {
-            Err(refused(format!("exactBodyFrom {path}: not a file")))
-        }
-        FsResult::Stat(stat) => Ok(stat.size),
+        FsResult::Stat(stat) if stat.is_file => within(source, stat.size).map(|(_, len)| len),
         _ => Err(refused(format!("exactBodyFrom {path}: not a file"))),
     }
 }
@@ -664,34 +654,42 @@ pub(super) fn read_at_most(
     roots: Roots<'_>,
     grants: &str,
     scope: Option<&str>,
-    path: &str,
+    source: &BodyFrom,
     cap: u64,
-    from: Option<u64>,
     cancel: &AtomicBool,
-) -> Result<Vec<u8>, Option<Outcome>> {
-    let (grants, directories) = open_for(roots, grants, scope, path).map_err(Some)?;
+) -> Result<Vec<u8>, Outcome> {
+    let path = &source.path;
+    let (grants, directories) = open_for(roots, grants, scope, path)?;
     let file = directories
         .open_file(&grants, path)
-        .map_err(|e| Some(named(path, e)))?;
-    let fs_error =
-        |e: std::io::Error| Some(refused(format!("exactBodyFrom {path}: filesystem: {e}")));
-    if let Some(offset) = from {
-        // The file may have changed while the upload waited for space.
+        .map_err(|e| named(path, e))?;
+    let fs_error = |e: std::io::Error| refused(format!("exactBodyFrom {path}: filesystem: {e}"));
+    let changed = || {
+        refused(format!(
+            "exactBodyFrom {path}: the file changed while it was read"
+        ))
+    };
+    let start = if source.range.is_some() {
+        // A file can change while this upload waits for buffer space.
         let size = file.metadata().map_err(fs_error)?.len();
-        within(Some((offset, cap)), size, path).map_err(Some)?;
-    }
-    let limit = cap as usize + usize::from(from.is_none());
+        let (start, needed) = within(source, size)?;
+        if needed != cap {
+            return Err(changed());
+        }
+        start
+    } else {
+        0
+    };
+    let limit = cap as usize + usize::from(source.range.is_none());
     let mut bytes = Vec::with_capacity(limit);
     while bytes.len() < limit {
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(Some(refused(format!(
-                "exactBodyFrom {path}: the request ended"
-            ))));
+            return Err(refused(format!("exactBodyFrom {path}: the request ended")));
         }
         let at = bytes.len();
         bytes.resize((at + CHUNK).min(limit), 0);
         let n = loop {
-            match read_at(&file, &mut bytes[at..], from.unwrap_or(0) + at as u64) {
+            match read_at(&file, &mut bytes[at..], start + at as u64) {
                 Ok(n) => break n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(fs_error(e)),
@@ -702,8 +700,8 @@ pub(super) fn read_at_most(
             break;
         }
     }
-    if bytes.len() as u64 > cap || (from.is_some() && bytes.len() as u64 != cap) {
-        return Err(None);
+    if bytes.len() as u64 > cap || (source.range.is_some() && (bytes.len() as u64) < cap) {
+        return Err(changed());
     }
     Ok(bytes)
 }

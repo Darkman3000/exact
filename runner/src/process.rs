@@ -107,7 +107,6 @@ impl Request {
             idle_timeout_ms: None,
             protocols: Vec::new(),
             body_from: None,
-            body_range: None,
             body_to: None,
             redirect: Redirect::Follow,
             cache: Default::default(),

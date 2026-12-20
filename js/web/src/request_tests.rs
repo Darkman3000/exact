@@ -45,8 +45,7 @@ fn a_fetch_keeps_its_redirect_cache_and_long_poll() {
         .is_err());
 }
 
-/// `exactBodyRange` reaches the request beside its file as `[offset, length]`;
-/// a range of any other shape is refused, not dropped.
+/// A file part keeps both offsets across a step. Malformed parts must fail the step.
 #[test]
 fn a_fetch_keeps_its_body_range() {
     let mut module = Module::new("test", "", "revision");
@@ -56,23 +55,29 @@ fn a_fetch_keeps_its_body_range() {
         .insert("feed".into(), (vec![], Shape::String));
     let mut store = Store::new("", []);
     let key = || call_key(&target_json(Some(Target::Resource(0))), "feed", &[]);
-    let turn = |range: &str| {
+    let turn = |file: &str| {
         format!(
-            r#"{{"tag":1,"call":3,"ticket":1,"request":{{"method":"PUT","url":"https://example.test/part","headers":[],"body":"","body_from":"app:/data/a.mp4","body_range":{range}}}}}"#
+            r#"{{"tag":1,"call":3,"ticket":1,"request":{{"method":"PUT","url":"https://example.test/part","headers":[],"body":"","body_from":{file}}}}}"#
         )
     };
-    let part = turn("[5242880,5242880]");
+    let part = turn(r#"{"path":"app:/data/a.mp4","start":4294967297,"end":4294967302}"#);
     let Ok(Answer::Later(request)) = module.step(&mut store, "feed", key(), part.as_bytes()) else {
         panic!("a request")
     };
-    assert_eq!(request.body_from.as_deref(), Some("app:/data/a.mp4"));
-    assert_eq!(request.body_range, Some((5_242_880, 5_242_880)));
+    let file = request.body_from.unwrap();
+    assert_eq!(file.path, "app:/data/a.mp4");
+    assert_eq!(
+        file.range,
+        Some(exact_runner::FileRange {
+            start: 4_294_967_297,
+            end: Some(4_294_967_302),
+        })
+    );
     for wrong in [
-        "[9007199254740991,1]",
-        "[1]",
-        "[-1,2]",
-        "[0,1.5]",
-        r#"{"offset":0,"length":1}"#,
+        r#"{"path":"app:/data/a.mp4","start":9007199254740992}"#,
+        r#"{"path":"app:/data/a.mp4","start":1.5}"#,
+        r#"{"path":"app:/data/a.mp4","start":0,"end":null}"#,
+        r#"{"start":0,"end":1}"#,
     ] {
         let refused = module.step(&mut store, "feed", key(), turn(wrong).as_bytes());
         assert!(refused.is_err(), "{wrong}");

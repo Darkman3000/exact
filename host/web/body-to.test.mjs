@@ -133,39 +133,39 @@ test('both web hosts send just the requested bytes and refuse invalid ranges bef
         await store.writeFile(path, new TextEncoder().encode('0123456789'));
         await store.putBlob('app:/data/picked', new File(['0123456789'], 'picked.bin'));
       } finally { store.close(); }
-      const host = { grantSet: grants, controllers: new Set(), localAssetURL: u => u, bodyFile: (p, g, range) => requestBody(app, g, p, range) };
-      const put = async (bodyRange, bodyFrom = path) => {
-        const r = await request({ method: 'PUT', url, headers: [], body: '', bodyFrom, bodyRange }, host);
+      const host = { grantSet: grants, controllers: new Set(), localAssetURL: u => u, bodyFile: (from, g) => requestBody(app, g, from) };
+      const put = async (start, end) => {
+        const bodyFrom = start === undefined ? path : { path, start, end };
+        const r = await request({ method: 'PUT', url, headers: [], body: '', bodyFrom }, host);
         return [r.kind, r.status, new TextDecoder().decode(r.body)];
       };
-      const part = { offset: 2, length: 3 };
-      const options = { method: 'PUT', exactBodyFrom: 'app:/data/picked', exactBodyRange: part };
+      const part = { path: 'app:/data/picked', start: 2, end: 5 };
+      const options = { method: 'PUT', exactBodyFrom: part };
       const pending = ts.fetch(url, options);
-      part.offset = 9;
+      part.end = 11;
       const picked = await pending;
       const refused = await ts.fetch(url, options).then(() => 'sent', e => e.kind);
       const progress = [];
       const upload = await streamed({
-        method: 'PUT', url, bodyFrom: path, bodyRange: [7, 3], upload: true, origin: 'app',
+        method: 'PUT', url, bodyFrom: { path, start: 7 }, upload: true, origin: 'app',
       }, grants, m => {
         if (m.event === 'exact:progress') progress.push(JSON.parse(m.data));
       }, new AbortController(), host.bodyFile);
       return {
         upload: [upload.status, new TextDecoder().decode(upload.body), progress.at(-1)],
         picked: [await picked.text(), picked.headers.get('x-size')], refused,
-        sent: [await put([3, 4]), await put([10, 0]), await put(undefined)],
-        invalid: [await put([8, 4]), await put([1]), await put([2 ** 52, 2 ** 52]), await put([1, 2], null)],
+        sent: [await put(3, 7), await put(10), await put()],
+        invalid: [await put(11), await put(5, 4), await put(0, 2 ** 53), await put(-1), await put(0, null)],
       };
     }, { grants, origin: site.origin });
     expect(out.upload).toEqual([200, '789', { loaded: 3, total: 3 }]);
     expect(out.picked).toEqual(['234', '3']);
     expect(out.refused).toBe('Refused');
     expect(out.sent).toEqual([[0, 200, '3456'], [0, 200, ''], [0, 200, '0123456789']]);
-    const shape = 'exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991';
-    expect(out.invalid).toEqual([
-      [2, 0, expect.stringContaining("exactBodyFrom app:/data/file: the range ends at byte 12, past the file's 10")],
-      [2, 0, shape], [2, 0, shape], [2, 0, 'exactBodyRange: a range is of an exactBodyFrom file'],
-    ]);
+    const shape = 'exactBodyFrom needs safe integer byte positions with 0 <= start <= end';
+    const [past, ...invalid] = out.invalid;
+    expect(past).toEqual([2, 0, expect.stringContaining('exactBodyFrom app:/data/file: start 11 exceeds the file size of 10 bytes')]);
+    for (const r of invalid) expect(r).toEqual([2, 0, shape]);
     expect(site.seen.filter(p => p === '/part')).toHaveLength(5);
   } finally { await browser.close(); site.server.stop(true); }
 }, 60_000);

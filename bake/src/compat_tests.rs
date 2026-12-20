@@ -1142,7 +1142,7 @@ fn stream_bodies_require_a_runtime_that_reads_or_refuses_them() {
         "fetch(url, {method: 'POST', body: new TransformStream().readable})",
     ] {
         assert_eq!(
-            super::typescript_runtime_of(bundle.as_bytes(), ""),
+            super::typescript_runtime_of(bundle.as_bytes(), "", 0),
             8,
             "{bundle}"
         );

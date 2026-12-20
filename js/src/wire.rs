@@ -2,7 +2,7 @@
 //! records it, a reply as `__exact_fulfill` and `__exact_message` take it,
 //! and the Canvas 2D recorder's text and image questions (ops 9 and 10).
 use super::{Engine, HostState};
-use exact_runner::{CacheMode, Outcome, Redirect, Request};
+use exact_runner::{BodyFrom, CacheMode, Outcome, Redirect, Request};
 use serde_json::{json, Value as Json};
 
 pub(crate) fn request_from_json(t: &str, body: Option<&[u8]>) -> Result<(Request, bool), String> {
@@ -112,16 +112,7 @@ pub(crate) fn request_from_json(t: &str, body: Option<&[u8]>) -> Result<(Request
                     .ok_or("an idle timeout must be 1 to 3600000 ms")? as u32,
             ),
         },
-        // `exactBodyFrom`: the path alone; the host reads the file when it
-        // runs the request, so the bytes never cross the module.
-        body_from: match j.get("body_from") {
-            None | Some(Json::Null) => None,
-            Some(Json::String(path)) => Some(path.clone()),
-            Some(_) => return Err("exactBodyFrom must be an app:/ path".into()),
-        },
-        // `exactBodyRange`: the part of that file the body is, `[offset, length]`.
-        body_range: serde_json::from_value(j["body_range"].clone())
-            .map_err(|_| "invalid exactBodyRange")?,
+        body_from: BodyFrom::from_json(&j["body_from"])?,
         // `exactBodyTo`: the path alone; the host writes a 2xx body there.
         body_to: match j.get("body_to") {
             None | Some(Json::Null) => None,

@@ -757,8 +757,7 @@ fn explicit_independent_http_survives_the_module_codec() {
 fn a_body_from_a_file_is_refused_at_the_module_seam() {
     let mut upload = Request::get("https://example.test/").body_from("app:/tmp/a.jpg");
     upload.method = "POST".into();
-    let mut range = upload.clone().body_range(0, 3);
-    range.body_from = None;
+    let range = upload.clone().body_from_range("app:/tmp/a.jpg", 3, None);
     for request in [upload, range] {
         let mut encoded = Writer::default();
         encode_result(&mut encoded, Ok(Answer::Later(request)));

@@ -1093,6 +1093,7 @@ fn bake_in(
         "__exact_backend_source.json",
         "__exact_backend.json",
         "__exact_code_warnings.json",
+        "__exact_bundle_runtime.json",
         "__exact_tsconfig.json",
         "__exact_config.mjs",
         "__exact_binding.mjs",
@@ -1239,6 +1240,9 @@ fn bake_in(
     if let Ok(bytes) = std::fs::read(stage.join("__exact_code_warnings.json")) {
         warnings.extend(serde_json::from_slice::<Vec<String>>(&bytes).map_err(|e| e.to_string())?);
     }
+    let floor = std::fs::File::open(stage.join("__exact_bundle_runtime.json"))
+        .map_err(|e| format!("couldn't read the bundle's runtime level: {e}"))?;
+    let floor = serde_json::from_reader(floor).map_err(|e| format!("bundle runtime level: {e}"))?;
     let script = std::fs::read(stage.join("app.js")).map_err(|e| e.to_string())?;
     let bytecode = std::fs::read(stage.join("app.hbc")).map_err(|e| e.to_string())?;
     let mut module = Module::inspect(bytecode.clone())?;
@@ -1310,7 +1314,7 @@ fn bake_in(
         "backendOrigin": backend["origin"],
         "grantSources": launch::grant_sources(stage, &grants)?,
         // The prelude runtime it needs, which a push to an older binary checks (LLP 1016.000 D10).
-        "typescriptRuntime": exact_bake::compat::typescript_runtime_of(&script, &grants),
+        "typescriptRuntime": exact_bake::compat::typescript_runtime_of(&script, &grants, floor),
         "typescriptHostWork": exact_bake::compat::typescript_host_work(&script),
         "surfaces": surfaces,
         "turnBudgets": budgets,

@@ -704,33 +704,32 @@ async function work(_source:string, args:unknown[], store:Store, storage:Storage
       return {text: r.status + " " + await r.text()};
     } catch (e:any) { return {text: e.name + " " + e.kind + " " + e.message}; }
   }
-  // `exactBodyRange`: one part of the file, `value` being `path offset length`.
   if (op === "upload-part") {
-    const [path, offset, length] = value.split(" ");
+    const [path, start, end] = value.split(" "), fields = new Set(["path", "start", "end", "option"]);
+    const once = <T>(name: string, v: T) => {
+      if (!fields.delete(name)) throw Error(name + " read twice");
+      return v;
+    };
+    const part = Object.create({
+      get path() { return once("path", path); },
+      get start() { return once("start", Number(start)); },
+      get end() { return once("end", end === undefined ? undefined : Number(end)); },
+      toJSON() { throw Error("part serialized"); }
+    });
     try {
-      // A second read would send the whole file.
-      let reads = 0;
-      const r = await fetch("https://example.test/upload", {
-        method: "PUT", exactBodyFrom: path,
-        get exactBodyRange() {
-          return reads++ ? undefined : { offset: Number(offset), length: Number(length) };
-        }
-      } as any);
+      const init = Object.defineProperty({ method: "PUT" }, "exactBodyFrom", { get: () => once("option", part) });
+      const r = await fetch("https://example.test/upload", init);
       return {text: r.status + " " + await r.text()};
     } catch (e:any) { return {text: e.name + " " + e.kind + " " + e.message}; }
   }
-  // What `fetch` itself refuses of a range, before any request: each a TypeError.
   if (op === "upload-range-refusals") {
-    const url = "https://example.test/upload", data = storage.fs.directories.data, out: string[] = [];
-    const inits: any[] = [
-      { method: "PUT", exactBodyRange: { offset: 0, length: 1 } },
-      { method: "PUT", exactBodyFrom: data + "/photo.jpg", exactBodyRange: { offset: -1, length: 1 } },
-      { method: "PUT", exactBodyFrom: data + "/photo.jpg", exactBodyRange: { offset: 0, length: 1.5 } },
-      { method: "PUT", exactBodyFrom: data + "/photo.jpg", exactBodyRange: { offset: 2 ** 52, length: 2 ** 52 } },
-      { method: "PUT", exactBodyFrom: data + "/photo.jpg", exactBodyRange: [0, 1] },
-    ];
-    for (const init of inits) {
-      try { await fetch(url, init); out.push("sent"); } catch (e:any) { out.push(e.name + ": " + e.message); }
+    const url = "https://example.test/upload", path = storage.fs.directories.data + "/photo.jpg", out: string[] = [];
+    for (const exactBodyFrom of [
+      { start: 0 }, { path }, { path, start: -1 }, { path, start: 0.5 }, { path, start: 1, end: 0 },
+      { path, start: 0, end: null }, { path, start: 0, end: 2 ** 53 },
+      { path, start: 0, get end(): number { throw Error("no end"); } },
+    ]) {
+      try { await fetch(url, { method: "PUT", exactBodyFrom } as any); out.push("sent"); } catch (e:any) { out.push(e.name + ": " + e.message); }
     }
     return {text: out.join("\n")};
   }
@@ -781,7 +780,9 @@ async function work(_source:string, args:unknown[], store:Store, storage:Storage
   // event as its mapper gets it, a `progress` of the bytes sent, then `load`.
   // (`upload-patient`: a deadline past the portable transport's own 30 s)
   if (op === "upload-progress" || op === "upload-patient") {
-    return fetch("https://example.test/upload", { method: "POST", exactBodyFrom: value, exactUploadProgress: true, exactTimeout: op === "upload-patient" ? 60000 : 30000,
+    const [path, start, end] = value.split(" ");
+    const exactBodyFrom = start === undefined ? path : { path, start: Number(start), end: Number(end) };
+    return fetch("https://example.test/upload", { method: "POST", exactBodyFrom, exactUploadProgress: true, exactTimeout: op === "upload-patient" ? 60000 : 30000,
       exactStream: (e: any) => ({text: e.type === "progress" ? `progress ${e.loaded}/${e.total} ${e.lengthComputable}` : e.type === "load" ? `load ${e.status} ${e.data}` : `${e.type} ${e.kind} ${e.message}`}) } as any);
   }
   if (op === "upload-progress-refusals") {

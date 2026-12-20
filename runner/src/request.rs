@@ -81,6 +81,7 @@ pub enum HttpScheduling {
 }
 
 pub use crate::upload::StreamHead;
+pub use body::{BodyFrom, FileRange};
 pub use http::{CacheMode, CallId, Redirect, MAX_KEEPALIVE_BYTES};
 #[path = "request_preload.rs"]
 mod preload;
@@ -178,19 +179,9 @@ pub struct Request {
     /// `fetch(url, {exactStream, exactIdleTimeout})` and
     /// [`Request::idle_timeout`].
     pub idle_timeout_ms: Option<u32>,
-    /// The body is this app file's bytes (`app:/…`), read by the host when it
-    /// runs the request, under the `fs.read` grant, streamed from disk with
-    /// no size bound of Exact's: the bytes never cross the source. `body` is
-    /// then empty. Set by TypeScript's `fetch(url, {exactBodyFrom})` and
-    /// [`Request::body_from`] (LLP 1108 D6 R2, LLP 1133.008.000 D4).
-    pub body_from: Option<String>,
-    /// With [`Request::body_from`], only this part of the file: `(offset,
-    /// length)` in bytes, sent with `length` as its `Content-Length`. A range
-    /// that ends past the file's length when the host opens it refuses the
-    /// request before anything is sent. Set by TypeScript's
-    /// `fetch(url, {exactBodyFrom, exactBodyRange: {offset, length}})` and
-    /// [`Request::body_range`].
-    pub body_range: Option<(u64, u64)>,
+    /// The host reads all or part of an app file under `fs.read` (LLP 1108 D6 R2).
+    /// Its bytes stay out of the data source, and `body` must be empty.
+    pub body_from: Option<Box<BodyFrom>>,
     /// A 2xx reply's body is written to this app file (`app:/…`) by the
     /// host as it arrives, under the `fs.write` grant, and never crosses the
     /// source: the [`Response`] then has an empty body and names the bytes
@@ -360,7 +351,6 @@ impl Request {
             timeout_ms: None,
             idle_timeout_ms: None,
             body_from: None,
-            body_range: None,
             body_to: None,
             redirect: Redirect::Follow,
             cache: CacheMode::Unspecified,
@@ -496,7 +486,6 @@ impl Request {
             timeout_ms: None,
             idle_timeout_ms: None,
             body_from: None,
-            body_range: None,
             body_to: None,
             redirect: Redirect::Follow,
             cache: CacheMode::Unspecified,
@@ -552,7 +541,6 @@ impl Request {
             timeout_ms: None,
             idle_timeout_ms: None,
             body_from: None,
-            body_range: None,
             body_to: None,
             redirect: Redirect::Follow,
             cache: CacheMode::Unspecified,

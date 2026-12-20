@@ -66,7 +66,7 @@
 /// 26: `storage.fs.readRange(path, position, length, options?)` stateless bounded range read (#3640).
 /// 27: `fetch`'s `keepalive` validation and `Request.keepalive` parity (LLP 1016 D4, LLP 1162, #3606).
 /// 28: the effective credentials mode is preserved by Request and native fetch.
-/// 29: An older prelude ignores `exactBodyRange` and sends the whole file.
+/// 29: `exactBodyFrom` accepts a file part. Earlier preludes refuse the object.
 pub(crate) const TYPESCRIPT_RUNTIME: u32 = 29;
 
 /// What each runtime past the first added that a bundle names to use (see
@@ -78,8 +78,7 @@ pub(crate) const TYPESCRIPT_RUNTIME: u32 = 29;
 /// `Response` now needs 8, as do constructors whose readable side can become
 /// a request body. `structuredClone` names none of them. 10 is read from the
 /// grants, not the bundle.
-const RUNTIME_OPTIONS: [(u32, &str); 49] = [
-    (29, "exactBodyRange"),
+const RUNTIME_OPTIONS: &[(u32, &str)] = &[
     (28, "credentials"),
     (27, "keepalive"),
     (26, "readRange"),
@@ -148,22 +147,18 @@ pub fn typescript_host_work(bundle: &[u8]) -> bool {
     HOST_WORK_NAMES.iter().any(|name| text.contains(name))
 }
 
-/// The lowest runtime a TypeScript `bundle` needs: the newest whose option
-/// it names anywhere (a property name survives bundling), else none. A push
-/// records it, so a module that uses nothing newer still goes to a binary
-/// whose prelude is older (LLP 1016.000 D10). A name in a string or a
-/// comment counts too: such a module asks for more than it needs, never less.
-/// A module whose `grants` admit `sqlite.open` needs 10: only such a module
-/// can open a database (the host refuses any other), and none of its code
-/// can show whether a transaction's options will ask to check foreign keys.
-/// A line's capability is its first word, as `exact-grants` parses it.
-pub fn typescript_runtime_of(bundle: &[u8], grants: &str) -> u32 {
+/// The lowest runtime a push needs (LLP 1016.000 D10). For an option such as
+/// `exactBodyFrom` whose name spans levels, take `floor` from the bundler's
+/// check of its value. For other options a name anywhere counts, even in a
+/// string or comment. A SQLite grant itself needs 10, since the module's code
+/// can't show whether the transaction will check foreign keys.
+pub fn typescript_runtime_of(bundle: &[u8], grants: &str, floor: u32) -> u32 {
     let text = String::from_utf8_lossy(bundle);
     let named = RUNTIME_OPTIONS
         .iter()
         .find(|(_, option)| text.contains(option))
         .map_or(0, |(runtime, _)| *runtime);
-    grants.lines().fold(named, |runtime, line| {
+    grants.lines().fold(named.max(floor), |runtime, line| {
         match line.split_whitespace().next() {
             Some("browser.automation") => runtime.max(18),
             Some("sqlite.open") => runtime.max(10),

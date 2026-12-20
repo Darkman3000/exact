@@ -2,7 +2,7 @@
 /// so one that uses nothing newer goes to a binary whose prelude is older.
 #[test]
 fn a_bundle_needs_the_runtime_of_the_newest_option_it_names() {
-    let needs = |bundle: &[u8]| super::typescript_runtime_of(bundle, "");
+    let needs = |bundle: &[u8]| super::typescript_runtime_of(bundle, "", 0);
     assert_eq!(needs(b"export const answer = () => 'idle';"), 0);
     assert_eq!(needs(b"fetch(u)"), 0);
     assert_eq!(needs(b"new FormData()"), 19);
@@ -44,8 +44,8 @@ fn a_bundle_needs_the_runtime_of_the_newest_option_it_names() {
         needs(b"fetch(u, {cache: 'default', exactIdleTimeout: n})"),
         15
     );
-    assert_eq!(needs(b"fetch(u, {exactBodyFrom: p})"), 1);
-    assert_eq!(needs(b"fetch(u, {exactBodyTo: p, exactBodyFrom: q})"), 4);
+    assert_eq!(needs(b"fetch(u, {exactBodyFrom: 'app:/whole'})"), 1);
+    assert_eq!(needs(b"fetch(u, {exactBodyTo: p})"), 4);
     assert_eq!(needs(b"fetch(u, {signal: AbortSignal.timeout(5e3)})"), 5);
     assert_eq!(
         needs(b"fetch(u, {method:\"POST\",exactUploadProgress:!0,exactStream:m})"),
@@ -91,7 +91,6 @@ fn a_bundle_needs_the_runtime_of_the_newest_option_it_names() {
     assert_eq!(needs(b"socket.notifyWhenLow(4096)"), 25);
     assert_eq!(needs(b"await storage.fs.readRange(p, 0, 1024)"), 26);
     assert_eq!(needs(b"fetch(u, {keepalive: true})"), 27);
-    assert_eq!(needs(b"fetch(u, {exactBodyFrom, exactBodyRange})"), 29);
     assert_eq!(
         needs(b"new Request(u, {credentials: 'omit'}).credentials"),
         28
@@ -108,10 +107,14 @@ fn a_bundle_needs_the_runtime_of_the_newest_option_it_names() {
     // A transaction's options are data: what decides 10 is the grant.
     let transaction = b"await db.transaction(m.commands, m.options)";
     assert_eq!(needs(transaction), 0);
-    let with = |grants: &str| super::typescript_runtime_of(transaction, grants);
+    let with = |grants: &str| super::typescript_runtime_of(transaction, grants, 0);
     assert_eq!(with("browser.automation"), 18);
     assert_eq!(with("sqlite.open app:/data/a.db"), 10);
     assert_eq!(with("fs.read app:/data\n  sqlite.open app:/data"), 10);
     assert_eq!(with("# sqlite.open app:/data/a.db\nfs.read app:/data"), 0);
     assert_eq!(with("fs.write app:/data/sqlite.open"), 0);
+    assert_eq!(
+        super::typescript_runtime_of(transaction, "sqlite.open", 29),
+        29
+    );
 }

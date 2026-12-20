@@ -29,7 +29,7 @@
     var toBase64 = binary.toBase64,
       longPollOf = binary.longPollOf,
       fileRefusal = binary.fileRefusal,
-      bodyRangeOf = binary.bodyRange,
+      captureBodyFrom = binary.captureBodyFrom,
       uploadOf = binary.uploadOf;
     var idleRefusal = binary.idleRefusal,
       streamOpenOf = binary.streamOpenOf,
@@ -215,7 +215,7 @@
     var REPORTS = 16,
       reporting = 0;
     var NOT_PLAIN = ["exactStream", "exactStreamOpen", "exactLongPoll", "exactHeld", "exactUploadProgress", "exactBodyFrom",
-      "exactBodyRange", "exactBodyTo", "exactPreload", "exactPrefetch"];
+      "exactBodyTo", "exactPreload", "exactPrefetch"];
     // What a plain request reads of its options: each read once, into the copy the request is made from.
     var PLAIN = ["method", "headers", "body", "signal", "redirect", "cache", "keepalive", "exactTimeout", "exactIdleTimeout",
       "exactIndependentHttp", "exactProtocols"];
@@ -385,7 +385,7 @@
       var headers = new global.Headers(init && init.headers);
       var raw = init ? init.body : undefined,
         blob = pageBlob(raw) ? raw : undefined,
-        extracted;
+        extracted, bodyFrom, bodyTo;
       // The size of a browser's FormData is not known before it is encoded, which it is only as it goes: refused,
       // never sent as its name.
       if (branded(formDataHas, raw))
@@ -400,6 +400,8 @@
           if (type && !headers.has("content-type")) headers.set("content-type", type);
           extracted = { bytes: null, text: "" };
         }
+        bodyFrom = captureBodyFrom(init ? init.exactBodyFrom : undefined);
+        bodyTo = init ? init.exactBodyTo : undefined;
       } catch (e) {
         return refusedWith(e);
       }
@@ -411,22 +413,13 @@
           return optionRefused(new TypeError("credentials must be omit, same-origin or include"));
         renderOrigin = host(12, "render-origin", "");
         // Only a browser's bundled asset GET keeps its authored path for the host.
-        var asset = pageBase && streamOption === undefined && !(init && (init.exactPrefetch || init.exactBodyFrom !== undefined)) && method === "GET" && raw == null && !Array.from(headers.entries()).length &&
+        var asset = pageBase && streamOption === undefined && !(init && (init.exactPrefetch || bodyFrom !== undefined)) && method === "GET" && raw == null && !Array.from(headers.entries()).length &&
           /^\/assets\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.test(url);
         try { if (!asset) url = fetchURL(url, renderOrigin === undefined ? undefined : host(12, "render-base", "")); }
         catch (error) { return refusedWith(error); }
       }
       var bytes = extracted.bytes,
         body = extracted.text;
-      // A body from an app file (LLP 1108 D6 R2): only the path goes to the
-      // host, which streams the file from disk when it runs the request, under
-      // `fs.read` (LLP 1133.008.000 D4). The bytes never enter JavaScript. A
-      // missing file or a denied path rejects the fetch before it is sent.
-      // A body to an app file (`exactBodyTo`, 2026-10-26): the host writes a
-      // 2xx body there as it arrives, under `fs.write`, at most the ceiling or
-      // 1 GiB, and the file appears only whole; any other reply is read as usual.
-      var bodyFrom = init ? init.exactBodyFrom : undefined,
-        bodyTo = init ? init.exactBodyTo : undefined;
       // `keepalive` (Fetch; `Request::keepalive_refusal`): plain HTTP whose body is at most 64 KiB.
       var keepalive;
       try {
@@ -444,12 +437,6 @@
         if (bodyTo !== undefined) return optionRefused(new TypeError("keepalive: cannot be combined with exactBodyTo"));
         if ((blob ? blobSize.call(blob) : bytes ? bytes.byteLength : binary.utf8Length(body)) > 65536)
           return optionRefused(new TypeError("keepalive: request body exceeds 64 KiB"));
-      }
-      var bodyRange;
-      try {
-        bodyRange = bodyRangeOf(init ? init.exactBodyRange : undefined, bodyFrom);
-      } catch (e) {
-        return optionRefused(e);
       }
       var fileWhy = fileRefusal(bodyFrom, bodyTo, streamOption, method, url, raw);
       if (fileWhy) return optionRefused(new TypeError(fileWhy));
@@ -592,7 +579,6 @@
         timeout_ms: timeout,
         idle_timeout_ms: idle,
         body_from: bodyFrom,
-        body_range: bodyRange,
         body_to: bodyTo,
         redirect: redirect,
         cache: cache,

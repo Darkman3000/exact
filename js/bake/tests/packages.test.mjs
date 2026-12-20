@@ -64,6 +64,44 @@ async function bundle(stage, replay = false) {
   }
 }
 
+test.each([
+  ["{}", 0],
+  ["{ exactBodyFrom: 'app:/whole' }", 1],
+  ["{ ['exactBodyFrom']: start ? 'app:/first' : 'app:/' + path }", 1],
+  ["(init.exactBodyFrom = `app:/${path}`, init)", 1],
+  ["{ ...{exactBodyFrom: 'app:/whole'}, exactBodyFrom: path }", 29],
+  [String.raw`{ exact\u0042odyFrom: { path, start } }`, 29],
+  ["{ get exactBodyFrom() { return { path, start }; } }", 29],
+  ["Object.fromEntries([['exactBodyFrom', path]])", 29],
+  ["{ exactBodyFrom: whole }", 1],
+  ["{ exactBodyFrom: start ? whole : path }", 29],
+  ["{ [`exactBodyFrom`]: whole }", 1],
+  ["(init[`exactBodyFrom`] = whole)", 1],
+  ["((whole) => ({ exactBodyFrom: whole }))(path)", 29],
+  ["((prefix) => ({ exactBodyFrom: whole }))(path)", 1],
+  ["((part) => ({ exactBodyFrom: maybe }))(whole)", 29],
+  ["(() => { let f = whole; if (start) f = path; return { exactBodyFrom: f }; })()", 29],
+  ["(() => { const a = b, b = a; return { exactBodyFrom: a }; })()", 29],
+  ["(() => { let body; try { tag(); } catch (whole) { body = {exactBodyFrom:whole}; } return body; })()", 29],
+  ["{ exactBodyFrom: tag`${path}` }", 29],
+  ["{ exactBodyFrom: `${upload({exactBodyFrom: path})}` }", 29],
+])("bundle a package with %s at runtime %d", async (options, level) => {
+  const { app, module, stage, put, close } = linkedApp();
+  try {
+    put(join(module, "index.js"), `
+      const prefix = "app:/";
+      const whole = prefix + suffix();
+      function suffix() { return "file"; }
+      const part = JSON.parse("{}"), maybe = part;
+      export const choose = (path, start, init, tag, upload) => (${options});
+      export const unused = part => ({exactBodyFrom: part});
+    `);
+    for (const dir of [app, stage]) put(join(dir, "app.ts"), "export { choose } from '@scratch/module'");
+    await bundle(stage);
+    expect(JSON.parse(readFileSync(join(stage, "__exact_bundle_runtime.json"), "utf8"))).toBe(level);
+  } finally { close(); }
+});
+
 test("a production data bundle importing app.json reads an empty development package map", async () => {
   const { app, stage, put, close } = linkedApp();
   try {

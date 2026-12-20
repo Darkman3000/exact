@@ -6,8 +6,8 @@ use exact_js_value::Shape;
 use exact_plan::{Plan, Value};
 pub use exact_runner::Placement;
 use exact_runner::{
-    Answer, CacheMode, DataError, DataSource, Dispatch, InFlight, LongPoll, Outcome, Redirect,
-    Request, Store, Target,
+    Answer, BodyFrom, CacheMode, DataError, DataSource, Dispatch, InFlight, LongPoll, Outcome,
+    Redirect, Request, Store, Target,
 };
 use sha2::{Digest, Sha256};
 
@@ -486,18 +486,7 @@ impl Module {
                 Json::Bool(b) => *b,
                 _ => return Err(unavailable("exactStreamOpen is true or false")),
             };
-            // `exactBodyFrom`: the page reads the file into the body.
-            match &r["body_from"] {
-                Json::Null => {}
-                Json::String(path) => request.body_from = Some(path.clone()),
-                _ => return Err(unavailable("exactBodyFrom must be an app:/ path")),
-            }
-            // `exactBodyRange`: the part of that file the page sends, `[offset, length]`.
-            let pair = r["body_range"].as_array().filter(|p| p.len() == 2);
-            request.body_range = pair.and_then(|p| p[0].as_u64().zip(p[1].as_u64()));
-            if request.body_range.is_none() && !r["body_range"].is_null() {
-                return Err(unavailable("exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991"));
-            }
+            request.body_from = BodyFrom::from_web_json(&r["body_from"]).map_err(unavailable)?;
             // `exactBodyTo`: the page writes a 2xx body to the file, at most
             // the ceiling the fetch names (else 1 GiB).
             match &r["body_to"] {

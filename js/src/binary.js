@@ -263,21 +263,23 @@
     if (utf8Length(path) > 4096) return name + ": a path is at most 4096 bytes";
     if (/(^|\/)\.\.?(\/|$)|\0/.test(path.slice(5))) return name + ": an app:/ path has no . or .. segment";
   }
-  // Read the pair once so the wire carries the same values the prelude validated.
-  function bodyRange(range, from) {
-    if (range === undefined) return undefined;
-    if (from === undefined) throw new TypeError("exactBodyRange: a range is of an exactBodyFrom file");
-    var plain = range !== null && typeof range === "object";
-    var offset = plain ? range.offset : undefined, length = plain ? range.length : undefined;
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 ||
-      !Number.isSafeInteger(offset + length))
-      throw new TypeError("exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991");
-    return [offset, length];
+  function captureBodyFrom(from) {
+    if (from === null || typeof from !== "object") return from;
+    // The caller's getters and toJSON must not run when the wire serializes the request.
+    var file = Object.create(null);
+    file.path = from.path;
+    file.start = from.start;
+    file.end = from.end;
+    return file;
   }
   function fileRefusal(from, to, stream, method, url, raw) {
     var why;
     if (from !== undefined) {
-      if ((why = filePath("exactBodyFrom", from))) return why;
+      var part = from !== null && typeof from === "object";
+      if ((why = filePath("exactBodyFrom", part ? from.path : from))) return why;
+      if (part && (!Number.isSafeInteger(from.start) || from.start < 0 ||
+        (from.end !== undefined && (!Number.isSafeInteger(from.end) || from.end < from.start))))
+        return "exactBodyFrom needs safe integer byte positions with 0 <= start <= end";
       if (method === "GET" || method === "HEAD") return "fetch: a " + method + " request cannot have a body";
       if (raw != null) return "fetch: a request has one body: body or exactBodyFrom";
       if (stream !== undefined && /^wss?:/i.test(String(url)))
@@ -1415,7 +1417,7 @@
     bytesFromHost: bytesFromHost,
     copyBytes: copyBytes,
     fileRefusal: fileRefusal,
-    bodyRange: bodyRange,
+    captureBodyFrom: captureBodyFrom,
     cacheMode: cacheMode,
     prefetch: function (init, read) {
       var value = init ? init.exactPrefetch : undefined;

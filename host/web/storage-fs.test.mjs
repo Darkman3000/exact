@@ -84,7 +84,7 @@ test('a stored Blob with no type is shown with the type asked for, as bytes are'
 }, 60_000);
 
 test('a request body bounds only a file the app wrote, which IndexedDB reads whole', async () => {
-  // `requestBody` passes `bytesOnly`: a picked file, a recorded video or an `exactBodyTo` reply is a Blob
+  // A picked file, a recorded video or an `exactBodyTo` reply is a Blob
   // the browser streams as it sends (LLP 1133.008.000 D4). Eight bytes stands in for 64 MiB.
   const result = await inPage(async () => {
     const { createFileStore } = await import('/storage-fs.js');
@@ -93,8 +93,8 @@ test('a request body bounds only a file the app wrote, which IndexedDB reads who
     try {
       await store.writeFile('app:/data/written', nine);
       await store.putBlob('app:/data/recorded.mp4', new File([nine], 'clip.mp4', { type: 'video/mp4' }));
-      const written = await store.blob('app:/data/written', '', 8, 'exactBodyFrom', true).catch(e => e.code);
-      const recorded = (await store.blob('app:/data/recorded.mp4', '', 8, 'exactBodyFrom', true)).blob.size;
+      const written = await store.bodyBlob('app:/data/written', 8).catch(e => e.code);
+      const recorded = (await store.bodyBlob('app:/data/recorded.mp4', 8)).size;
       const image = await store.blob('app:/data/recorded.mp4', '', 8).catch(e => e.code);
       IDBObjectStore.prototype.get = IDBObjectStore.prototype.getKey = () => { throw new Error('realpath read the whole file'); };
       return { written, recorded, image, path: await store.realpath('app:/data//written') };
@@ -159,10 +159,10 @@ test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keepin
       const typed = await store.blob('app:/cache/typed.png', 'application/octet-stream');
       const untyped = await store.blob('app:/cache/untyped.png', 'image/webp');
       const copied = await store.blob('app:/cache/copied.png', '');
-      const pickedBody = (await store.blob('app:/cache/picked-large.bin', '', 8, 'exactBodyFrom', true)).blob.size;
-      const copiedBody = (await store.blob('app:/cache/copied-large.bin', '', 8, 'exactBodyFrom', true)).blob.size;
+      const pickedBody = (await store.bodyBlob('app:/cache/picked-large.bin', 8)).size;
+      const copiedBody = (await store.bodyBlob('app:/cache/copied-large.bin', 8)).size;
       const pickedImage = await store.blob('app:/cache/picked-large.bin', '', 8).catch(e => e.code);
-      const writtenBody = await store.blob('app:/cache/written-large.bin', '', 8, 'exactBodyFrom', true).catch(e => e.code);
+      const writtenBody = await store.bodyBlob('app:/cache/written-large.bin', 8).catch(e => e.code);
       const refused = await store.putBlob('app:/cache/refused.png', new Blob([payload]), () => new Error('stopped')).then(() => 'ok', e => e.message);
       // QuotaExceededError must never trigger fallback on a fresh store.
       failMode = 'quota';
@@ -245,8 +245,8 @@ webkit('a picked File is stored in a WebKit session that refuses a Blob', async 
       await store.putBlob('app:/cache/picked-large.bin', new File([nine], 'big.bin', { type: 'application/octet-stream' }));
       await store.writeFile('app:/cache/written-large.bin', nine);
       const { blob } = await store.blob('app:/cache/picked.png', 'application/octet-stream');
-      const pickedBody = (await store.blob('app:/cache/picked-large.bin', '', 8, 'exactBodyFrom', true)).blob.size;
-      const writtenBody = await store.blob('app:/cache/written-large.bin', '', 8, 'exactBodyFrom', true).catch(e => e.code);
+      const pickedBody = (await store.bodyBlob('app:/cache/picked-large.bin', 8)).size;
+      const writtenBody = await store.bodyBlob('app:/cache/written-large.bin', 8).catch(e => e.code);
       return {
         refusal,
         bytes: Array.from(new Uint8Array(await store.readFile('app:/cache/picked.png'))),

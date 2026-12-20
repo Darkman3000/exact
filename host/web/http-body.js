@@ -642,7 +642,7 @@ export async function waitForInflight(waiting, deadline, interrupted) {
   return true;
 }
 
-import { bundledAsset, admitsNetwork, admittingGrant, admitsFetchHop, isSelfGrant, sameOriginRequest, fetchConnectSrc, selfWithoutPage, coversPath, grantError, scopedGrantSet, timeoutRefusal, keepaliveRefusal } from './grant-admission.js';
+import { bundledAsset, admitsNetwork, admittingGrant, admitsFetchHop, isSelfGrant, sameOriginRequest, fetchConnectSrc, selfWithoutPage, coversPath, grantError, scopedGrantSet, timeoutRefusal, captureBodyFrom, keepaliveRefusal } from './grant-admission.js';
 import { answeredFetch, captureSyncRequest, countFault, countStreamFailureByPrefix, countStreamFault, decodeBase64, faultMessage, immutableHeaders, matchFault, matchHold, matchStreamFault, nextFetchSeq, recordFetch, takeFault } from './faults.js';
 import { reachRefusal, redirectFor, UNATTRIBUTED } from './address-space.js';
 
@@ -672,7 +672,8 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
   }
   const keepaliveWhy = keepaliveRefusal(keepaliveBytes ? { ...op, bodyBytes: keepaliveBytes } : op, url);
   if (keepaliveWhy) return failed(2, keepaliveWhy);
-  if (op.bodyRange != null && op.bodyFrom == null) return failed(2, 'exactBodyRange: a range is of an exactBodyFrom file');
+  let bodyFrom;
+  try { bodyFrom = captureBodyFrom(op.bodyFrom ?? undefined); } catch (error) { return failed(2, error); }
   // An upload is an http: or https: request (LLP 1016.000 D10), whatever the scheme otherwise means here.
   if (op.upload && /^[a-z][a-z0-9+.-]*:/i.test(url) && !/^https?:/i.test(url)) return failed(2, /^wss?:/i.test(url) ? 'exactUploadProgress: a WebSocket sends no body' : 'exactUploadProgress: an upload is an http: or https: request');
   const native = url === 'exact-native:';
@@ -728,7 +729,7 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
   }
   // A socket is a stream whose URL is `ws:` or `wss:` (its grant was
   // `net.websocket`, above); its method, headers and body are not sent.
-  if (socket && op.bodyFrom != null) return failed(2, 'exactBodyFrom: a WebSocket sends no body');
+  if (socket && bodyFrom !== undefined) return failed(2, 'exactBodyFrom: a WebSocket sends no body');
   if (socket) {
     controller.streamUrl = url;
     return readSocket(url, op.maxResponseBytes ?? 1024 * 1024, message, controller, protocol && { ...protocol, admit: () => active() && admitsNetwork(scopedGrantSet(grantSet, op.scope), url, 'websocket') }, op.idleTimeoutMs, op.protocols);
@@ -740,7 +741,7 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
   // grants, reach, and request limits, before any file I/O or live network call.
   const streamFixture = AGENT_ADMITTED && op.stream && !op.longPoll && !op.upload && !socket && !asset && /^https?:/i.test(url) && matchStreamFault(url, method);
   if (streamFixture) {
-    if (op.bodyFrom != null) return failed(2, 'answer stream does not support exactBodyFrom');
+    if (bodyFrom !== undefined) return failed(2, 'answer stream does not support exactBodyFrom');
     if (op.bodyTo != null) return failed(2, 'answer stream does not support exactBodyTo');
     if (controller.signal.aborted) return failed(4, 'request aborted');
     const checkInit = { method, headers, credentials: op.credentials, redirect: redirectFor(op.origin, op.redirect ?? 'follow', op.reachState), cache: cache === undefined ? 'default' : cache, ...(op.mode !== undefined ? { mode: op.mode } : cache === 'only-if-cached' ? { mode: 'same-origin' } : {}), signal: controller.signal };
@@ -935,21 +936,20 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
   }
   // `exactBodyFrom`'s checks, made before anything is read: a refusal, or null.
   const fileBodyRefusal = () => {
-    if (!bodyFile) return failed(3, `exactBodyFrom ${op.bodyFrom}: this host has no app files (no storage here)`);
+    const path = typeof bodyFrom === 'string' ? bodyFrom : bodyFrom.path;
+    if (!bodyFile) return failed(3, `exactBodyFrom ${path}: this host has no app files (no storage here)`);
     if (body || bytes) return failed(2, 'fetch: a request has one body: body or exactBodyFrom');
     if (/^(GET|HEAD)$/i.test(method)) return failed(2, 'fetch: a GET or HEAD request cannot have a body');
-    if (typeof op.bodyFrom !== 'string' || !op.bodyFrom.startsWith('app:/')) return failed(2, 'exactBodyFrom must be an app:/ path');
-    if (op.bodyRange != null && !(Array.isArray(op.bodyRange) && op.bodyRange.length === 2 && op.bodyRange.every(n => Number.isSafeInteger(n) && n >= 0) && Number.isSafeInteger(op.bodyRange[0] + op.bodyRange[1])))
-      return failed(2, 'exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991');
-    if (new TextEncoder().encode(op.bodyFrom).length > 4096 || /(^|\/)\.\.?(\/|$)|\0/.test(op.bodyFrom.slice(5))) return failed(2, `exactBodyFrom ${op.bodyFrom.slice(0, 256)}: an app:/ path has no . or .. segment, and is at most 4096 bytes`);
+    if (!path.startsWith('app:/')) return failed(2, 'exactBodyFrom must be an app:/ path');
+    if (new TextEncoder().encode(path).length > 4096 || /(^|\/)\.\.?(\/|$)|\0/.test(path.slice(5))) return failed(2, `exactBodyFrom ${path.slice(0, 256)}: an app:/ path has no . or .. segment, and is at most 4096 bytes`);
     // Refused before the storage adapters load, which an app without file grants does not ship.
-    if (!coversPath(effective, 'fs.read', op.bodyFrom))
-      return failed(2, `exactBodyFrom ${op.bodyFrom}: denied: fs.read ${op.bodyFrom}: no grant covers it; grant \`fs.read ${op.bodyFrom}\``);
+    if (!coversPath(effective, 'fs.read', path))
+      return failed(2, `exactBodyFrom ${path}: denied: fs.read ${path}: no grant covers it; grant \`fs.read ${path}\``);
     return null;
   };
   // A render has no storage: after the same checks, and an abort already made, the file is refused (ts-body-from.js)
   // before any timer, signal or controller is made, so nothing outlives the render on its account.
-  if (globalThis.__exactRender && op.bodyFrom != null) return fileBodyRefusal() ?? (controller.signal.aborted ? failed(4, 'request aborted') : bodyFile(op.bodyFrom, effective, op.bodyRange));
+  if (globalThis.__exactRender && bodyFrom !== undefined) return fileBodyRefusal() ?? (controller.signal.aborted ? failed(4, 'request aborted') : bodyFile(bodyFrom, effective));
   // A deadline for the whole exchange (Request::timeout_ms): kind 10 when it
   // passes (9 is an auth session's delivery, glue.js). A body read from a file
   // counts against it.
@@ -968,7 +968,7 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
   // File, never copied into a string), or refused before anything is sent.
   const issueSeq = AGENT_ADMITTED && !asset && !op.stream ? nextFetchSeq() : 0;
   let fileBody;
-  if (op.bodyFrom != null) {
+  if (bodyFrom !== undefined) {
     // Nothing is sent on any of these ends, and the idle timeout is over with them.
     const leave = (outcome) => { quiet?.hold(); return outcome; };
     const aborted = () => leave(quiet?.passed ? quietEnd() : failed(4, 'request aborted'));
@@ -978,7 +978,7 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
     if (expired()) return leave(failed(10, `the request timed out after ${op.timeoutMs} ms`));
     if (signal.aborted) return aborted();
     const stopped = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
-    const reading = bodyFile(op.bodyFrom, effective, op.bodyRange);
+    const reading = bodyFile(bodyFrom, effective);
     reading.catch(() => {}); // a read that loses the race is nobody's
     try { fileBody = await Promise.race([reading, stopped]); }
     catch (error) { return leave(failed(error?.code === 'agent' ? 3 : 2, error)); }
@@ -1109,7 +1109,7 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
 // is the asking commit's (LLP 1133.036 D6); a request without one is
 // checked as a non-app one is, never taken for the app's.
 export function streamed(req, grantSet, message, controller, bodyFile, protocol) {
-  return request({ method: req.method ?? 'GET', url: req.url, headers: req.headers ?? [], credentials: req.credentials, body: '', bodyBytes: req.raw?.length ? Uint8Array.from(req.raw) : undefined, bodyFrom: req.bodyFrom, bodyRange: req.bodyRange, cache: req.forced && req.cache !== 'no-store' ? 'reload' : req.cache, mode: req.mode, redirect: req.redirect, longPoll: req.longPoll, upload: req.upload, timeoutMs: req.timeoutMs, idleTimeoutMs: req.idleTimeoutMs, keepalive: req.keepalive, protocols: req.protocols, stream: true, streamOpen: req.streamOpen, maxResponseBytes: req.maxResponseBytes, scope: req.scope, origin: req.origin ?? UNATTRIBUTED },
+  return request({ method: req.method ?? 'GET', url: req.url, headers: req.headers ?? [], credentials: req.credentials, body: '', bodyBytes: req.raw?.length ? Uint8Array.from(req.raw) : undefined, bodyFrom: req.bodyFrom, cache: req.forced && req.cache !== 'no-store' ? 'reload' : req.cache, mode: req.mode, redirect: req.redirect, longPoll: req.longPoll, upload: req.upload, timeoutMs: req.timeoutMs, idleTimeoutMs: req.idleTimeoutMs, keepalive: req.keepalive, protocols: req.protocols, stream: true, streamOpen: req.streamOpen, maxResponseBytes: req.maxResponseBytes, scope: req.scope, origin: req.origin ?? UNATTRIBUTED },
     { grantSet, controllers: new Set(), controller, message, bodyFile, protocol, localAssetURL: url => new URL(url, location.href).href,
       loadPageNative: () => Promise.reject(new Error('a stream is not a page-module request')) })
     .then(outcome => controller.dropped ? { kind: 1, status: 0, headers: '', body: new TextEncoder().encode('stream dropped by test') } : outcome)

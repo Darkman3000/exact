@@ -217,8 +217,13 @@ export function createFileStore(appId, timers = ownTimers) {
             },
           } : {}),
         };
-        let data, failed;
+        let data, failed, uploadSize;
         try {
+          // Check an upload against the open database under the same lock as its read.
+          if (range?.lengthOf) {
+            uploadSize = (await databaseImage(appId, value.path, value.pool, true, maxBytes)).size;
+            workerRange.length = range.lengthOf(uploadSize);
+          }
           data = range
             ? await databaseRange(appId, value.path, value.pool, workerRange)
             : await databaseImage(appId, value.path, value.pool, sizeOnly, maxBytes);
@@ -234,12 +239,12 @@ export function createFileStore(appId, timers = ownTimers) {
           if (failed) throw failed;
           if (range) {
             const expectedBytes = data && typeof data === 'object' && Number.isSafeInteger(data.size) && data.size >= 0
-              ? (data.changed ? 0 : data.size > range.position ? Math.min(range.length, data.size - range.position) : 0)
+              ? (data.changed ? 0 : data.size > range.position ? Math.min(workerRange.length, data.size - range.position) : 0)
               : -1;
             if (!data || typeof data !== 'object' || !(data.bytes instanceof ArrayBuffer)
                 || expectedBytes < 0 || !Number.isInteger(data.counter)
                 || typeof data.changed !== 'boolean'
-                || (data.changed && !range.expect)
+                || (range.lengthOf && data.size !== uploadSize) || (data.changed && !range.expect)
                 || data.bytes.byteLength !== expectedBytes) {
               throw failure('invalid SQLite range snapshot');
             }
@@ -502,14 +507,32 @@ export function createFileStore(appId, timers = ownTimers) {
       const end = Math.min(size, spec.position + spec.length);
       return data instanceof Blob ? data.slice(spec.position, end).arrayBuffer() : data.slice(spec.position, end);
     },
+    async bodyBlob(path, maxBytes, part) {
+      const start = part?.start ?? 0;
+      const lengthOf = (size, bounded = true) => {
+        const end = part?.end ?? size;
+        if (start > size) throw failure(`start ${start} exceeds the file size of ${size} bytes`, 'range');
+        if (end > size) throw failure(`end ${end} exceeds the file size of ${size} bytes`, 'range');
+        const length = end - start;
+        if (bounded && length > maxBytes) throw failure(`too-large: this upload is ${length} bytes. The limit is ${maxBytes} bytes`, 'too-large');
+        return length;
+      };
+      const value = await lookup(normalizePath(path));
+      const { contents: data, ranged, blob } = await imageEntry(value, false, maxBytes, true, false, part && { position: start, lengthOf });
+      if (ranged) return new Blob([data]);
+      const storedBlob = data instanceof Blob;
+      const length = lengthOf(typeof data === 'number' ? data : storedBlob ? data.size : data.byteLength, !storedBlob && !blob);
+      // Leave Content-Type to the author, even for a typed File.
+      if (storedBlob) return part || data.type ? data.slice(start, start + length) : data;
+      return new Blob([new Uint8Array(data, start, length)]);
+    },
     // Trusted host only: a file as a Blob, for an `image` or `video` source
     // (LLP 1069.002 D7), its modification time and its version. A picked entry is its File.
-    // `bytesOnly` bounds only an entry of bytes, which IndexedDB read whole.
-    async blob(path, type, maxBytes = Infinity, label = 'compressImage', bytesOnly = false) {
+    async blob(path, type, maxBytes = Infinity, label = 'compressImage') {
       const value = await lookup(normalizePath(path));
       const { kind, pool, modifiedMs, version, contents: data } = await imageEntry(value, false, maxBytes, true);
       const size = typeof data === 'number' ? data : data.byteLength ?? data.size;
-      if (size > maxBytes && !(bytesOnly && (data instanceof Blob || value.blob))) throw failure(`${label}: too-large: ${size} bytes is over ${maxBytes}`, 'too-large');
+      if (size > maxBytes) throw failure(`${label}: too-large: ${size} bytes is over ${maxBytes}`, 'too-large');
       // A stored Blob with no type (an `exactBodyTo` reply's) takes the caller's, as bytes do.
       const blob = !(data instanceof Blob) ? new Blob([data], { type: value.type || type })
         : data.type || !type ? data : data.slice(0, data.size, type);
@@ -758,20 +781,11 @@ export function createFileSystem(appId, grants, timers = ownTimers) {
 const imagePaths = (from, to, open) => typeof from === 'string' && typeof to === 'string' && to.startsWith('app:/')
   && (open ? from.startsWith('doc:/') : from.startsWith('app:/'));
 
-/** `fetch(url, {exactBodyFrom})` (LLP 1108 D6 R2): the app file at `path` as
- * a request body, read by the host that sends it, under `fs.read`. A Blob,
- * never bytes handed to app code: a picked file's or a recorded video's entry
- * is its own `File` (LLP 1069.002 D5), and an `exactBodyTo` reply's a Blob,
- * which the browser reads from disk as it sends, with no bound; each is
- * sliced with no type so the browser adds no Content-Type (the author's header
- * is the only one). A byte entry, a file the app wrote, is the record
- * IndexedDB already read whole, wrapped, so it keeps a bound of 64 MiB (LLP
- * 1133.008.000 D4). `range`, `[offset, length]` (`exactBodyRange`), sends
- * only that part, a slice of the same Blob; one that ends past the file is
- * refused. Every refusal names the path and why, as the native executor's
- * does. Trusted host only. */
+// The browser streams a stored Blob. If IndexedDB holds bytes, it returns
+// the whole record and we wrap just the selected bytes (LLP 1133.008.000 D4).
 export const MAX_WRITTEN_BODY_BYTES = 64 * 1024 * 1024;
-export async function requestBody(appId, grants, path, range) {
+export async function requestBody(appId, grants, from) {
+  const part = from && typeof from === 'object' ? from : null, path = part ? part.path : from;
   const named = (why, code) => Object.assign(new Error(`exactBodyFrom ${path}: ${why}`), { kind: 'Unavailable', code });
   if (typeof path !== 'string' || !path.startsWith('app:/')) throw named('exactBodyFrom needs an app:/ path');
   let normalized;
@@ -781,20 +795,10 @@ export async function requestBody(appId, grants, path, range) {
   if (key == null) throw named(appId ? agentStorageRefusal : 'this host has no app files (no storage here)', 'agent');
   const store = createFileStore(key);
   try {
-    // The size is checked before a Blob is made; a byte entry's record is
-    // read whole by IndexedDB first, as for any operation on it.
-    const { blob } = await store.blob(normalized, '', MAX_WRITTEN_BODY_BYTES, 'exactBodyFrom', true).catch(error => {
-      const why = error.code === 'EISDIR' ? 'not a file'
-        : error.code === 'too-large' ? `too-large: an app-written file is read whole on the web, at most ${MAX_WRITTEN_BODY_BYTES} bytes`
-        : String(error.message).replace(/^filesystem: (exactBodyFrom: )?/, '');
-      throw named(why, error.code);
-    });
-    if (range) {
-      const [offset, length] = range;
-      if (offset + length > blob.size) throw named(`the range ends at byte ${offset + length}, past the file's ${blob.size}`, 'range');
-      return blob.slice(offset, offset + length, '');
-    }
-    return blob.type ? blob.slice(0, blob.size, '') : blob;
+    return await store.bodyBlob(normalized, MAX_WRITTEN_BODY_BYTES, part);
+  } catch (error) {
+    const why = error.code === 'EISDIR' ? 'not a file' : String(error.message).replace(/^filesystem: /, '');
+    throw named(why, error.code);
   } finally { store.close(); }
 }
 

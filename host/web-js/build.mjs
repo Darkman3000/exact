@@ -1,4 +1,4 @@
-import { bundledAsset, grantWords, trimGrant, knownFolderPath, timeoutRefusal, keepaliveRefusal } from '../web/grant-admission.js';
+import { bundledAsset, grantWords, trimGrant, knownFolderPath, timeoutRefusal, captureBodyFrom, keepaliveRefusal } from '../web/grant-admission.js';
 import { asyncContext, bundleOptions, lowered, webImplementations } from '../../js/bake/src/typescript.mjs';
 import { webPackageEntries } from '../../js/bake/src/package-config.mjs';
 import { buildPageFiles, renderEntryPages, writeCrawlerFiles } from '../web/crawl.mjs';
@@ -780,7 +780,7 @@ const streams = !!captured?.facts.streams, held = !!captured?.facts.held, bodyTo
 const fetchRefused = production && ts && !netGranted && !streams && !held && !bodyTo;
 const emptyGrantAdmission = () => {
   const answers = {
-    bundledAsset: bundledAsset.toString(), trimGrant: trimGrant.toString(), grantWords: grantWords.toString(), knownFolderPath: knownFolderPath.toString(), timeoutRefusal: timeoutRefusal.toString(), keepaliveRefusal: keepaliveRefusal.toString(),
+    bundledAsset: bundledAsset.toString(), trimGrant: trimGrant.toString(), grantWords: grantWords.toString(), knownFolderPath: knownFolderPath.toString(), timeoutRefusal: timeoutRefusal.toString(), captureBodyFrom: captureBodyFrom.toString(), keepaliveRefusal: keepaliveRefusal.toString(),
     createGrantSet: '() => EMPTY', scopedGrantSet: '() => EMPTY', unionGrantSets: '() => EMPTY',
     grantError: '() => null', rawGrantText: "() => ''", hasGrant: '() => false',
     sameOriginRequest: 'request => request', fetchConnectSrc: '() => null', admitsFetchHop: '() => false', isSelfGrant: '() => false', selfWithoutPage: '() => false', admittingGrant: '() => null', admitsNetwork: '() => false', admitsSecret: '() => false', coversPath: '() => false',

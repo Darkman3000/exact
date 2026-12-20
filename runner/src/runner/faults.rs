@@ -1235,7 +1235,8 @@ impl<D: DataSource> Runner<D> {
         {
             return false;
         }
-        if let Some(path) = request.body_from.as_deref() {
+        if let Some(file) = &request.body_from {
+            let path = &file.path;
             if !self.covers_in(&self.grants(), "fs.read", path)
                 || request
                     .grants

@@ -1,46 +1,105 @@
 //! A request body read from an app file, and a reply written to one (LLP 1108 D6 R2).
 use super::{Request, MAX_BODY_FROM_PATH};
+use exact_js_value::json::Json as WebJson;
+use serde_json::{json, Value as Json};
 
-/// The largest end of a [`Request::body_range`] (its offset plus its length):
-/// JavaScript's largest safe integer, so a range a module names is exact.
-const MAX_BODY_RANGE_END: u64 = (1 << 53) - 1;
+const INVALID_PATH: &str = "exactBodyFrom must be an app:/ path";
+const INVALID_RANGE: &str =
+    "exactBodyFrom needs safe integer byte positions with 0 <= start <= end";
+
+/// The file bytes to send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileRange {
+    /// Offset of the first byte, counting from zero.
+    pub start: u64,
+    /// Offset just past the last byte. Leave unset to read through EOF.
+    pub end: Option<u64>,
+}
+
+/// An HTTP body the host opens under the request's file grant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyFrom {
+    /// The app file (`app:/…`) to open under `fs.read`.
+    pub path: String,
+    /// The part to send. `None` sends the whole file.
+    pub range: Option<FileRange>,
+}
+
+// The web host has its own JSON reader to keep serde out of its wasm.
+macro_rules! file_reader {
+    ($read:ident, $value:ident) => {
+        /// Decode the file option. Check the request with [`Request::body_from_refusal`].
+        pub fn $read(value: &$value) -> Result<Option<Box<Self>>, &'static str> {
+            let (path, range) = match value {
+                $value::Null => return Ok(None),
+                $value::String(path) => (path.as_str(), None),
+                _ => (
+                    value["path"].as_str().ok_or(INVALID_PATH)?,
+                    Some(FileRange {
+                        start: value["start"].as_u64().ok_or(INVALID_RANGE)?,
+                        end: value
+                            .get("end")
+                            .map(|v| v.as_u64().ok_or(INVALID_RANGE))
+                            .transpose()?,
+                    }),
+                ),
+            };
+            Ok(Some(Box::new(Self {
+                path: path.into(),
+                range,
+            })))
+        }
+    };
+}
+
+impl BodyFrom {
+    /// An older host rejects an object in place of a path. A separate range
+    /// field would let that host send the whole file.
+    pub fn json(&self) -> Json {
+        let Some(range) = self.range else {
+            return self.path.clone().into();
+        };
+        let mut part = json!({ "path": self.path, "start": range.start });
+        if let Some(end) = range.end {
+            part["end"] = end.into();
+        }
+        part
+    }
+
+    file_reader!(from_json, Json);
+    file_reader!(from_web_json, WebJson);
+}
 
 impl Request {
-    /// With its body read from the app file `path` when the host runs it
-    /// (see [`Request::body_from`]): `fetch(url, {exactBodyFrom})`.
-    pub fn body_from(mut self, path: impl Into<String>) -> Self {
-        self.body_from = Some(path.into());
+    /// Read the whole file at `path` as the request body.
+    pub fn body_from(self, path: impl Into<String>) -> Self {
+        self.file_body(path, None)
+    }
+
+    /// Read from `start` up to the exclusive `end` (or EOF). The host
+    /// refuses a range past EOF before sending the request.
+    pub fn body_from_range(self, path: impl Into<String>, start: u64, end: Option<u64>) -> Self {
+        self.file_body(path, Some(FileRange { start, end }))
+    }
+
+    fn file_body(mut self, path: impl Into<String>, range: Option<FileRange>) -> Self {
+        self.body_from = Some(Box::new(BodyFrom {
+            path: path.into(),
+            range,
+        }));
         self
     }
 
-    /// With only `length` bytes of its [`Request::body_from`] file, from
-    /// `offset` (see [`Request::body_range`]): `fetch(url, {exactBodyFrom,
-    /// exactBodyRange: {offset, length}})`.
-    pub fn body_range(mut self, offset: u64, length: u64) -> Self {
-        self.body_range = Some((offset, length));
-        self
-    }
-
-    /// Why this request's [`Request::body_from`] is refused, if it is: a
-    /// path that is not `app:/`, a [`Request::body_range`] without one or
-    /// ending past 2^53 - 1, a body beside it, a `GET` or `HEAD`, or work
-    /// that is not HTTP. The path's grant and the file are the host's to check.
+    /// The host still checks the grant and the range against the file it opens.
     pub fn body_from_refusal(&self) -> Option<&'static str> {
-        let Some(path) = self.body_from.as_deref() else {
-            return self
-                .body_range
-                .is_some()
-                .then_some("exactBodyRange: a range is of an exactBodyFrom file");
-        };
-        if self.body_range.is_some_and(|(offset, length)| {
-            offset
-                .checked_add(length)
-                .is_none_or(|end| end > MAX_BODY_RANGE_END)
+        let BodyFrom { path, range } = self.body_from.as_deref()?;
+        if range.is_some_and(|r| {
+            let end = r.end.unwrap_or(r.start);
+            end >= 1 << 53 || r.start > end
         }) {
-            return Some("exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991");
-        }
-        if !path.starts_with("app:/") {
-            Some("exactBodyFrom must be an app:/ path")
+            Some(INVALID_RANGE)
+        } else if !path.starts_with("app:/") {
+            Some(INVALID_PATH)
         } else if path.len() > MAX_BODY_FROM_PATH {
             Some("exactBodyFrom: a path is at most 4096 bytes")
         } else if !self.body.is_empty() {

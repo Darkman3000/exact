@@ -402,6 +402,17 @@ export function timeoutRefusal(req, url = req.url ?? '') {
   return null;
 }
 
+// Capture only the fields the host sends. A caller may reuse the object as
+// soon as fetch returns, before a stream opens or the file adapters load.
+export function captureBodyFrom(from) {
+  if (from === undefined || typeof from === 'string') return from;
+  const { path, start, end } = from !== null && typeof from === 'object' ? from : { __proto__: null };
+  if (typeof path !== 'string') throw new TypeError('exactBodyFrom must be an app:/ path');
+  if (!Number.isSafeInteger(start) || start < 0 || end !== undefined && (!Number.isSafeInteger(end) || end < start))
+    throw new TypeError('exactBodyFrom needs safe integer byte positions with 0 <= start <= end');
+  return { __proto__: null, path, start, end };
+}
+
 // Request keepalive terms (`Request::keepalive_refusal`, LLP 1016 D4, LLP 1162).
 export function keepaliveRefusal(req, url = req.url ?? '') {
   if (!req.keepalive) return null;
