@@ -631,10 +631,82 @@ export const asyncContextHelper=`export default function _asyncToGenerator(fn) {
 export function asyncContext() {
   return { name:'exact-async-context', transform:{ filter:{ id:ASYNC_HELPER }, handler() { return { code:asyncContextHelper, map:null }; } } };
 }
+const bodyKey='exactBodyFrom';
+// Skip the parse of apps that can't name the option. Allow escapes for
+// each letter and line continuations between them.
+const bodyLetter=c=>{
+  const n=c.charCodeAt(0), hex=n.toString(16);
+  return String.raw`(?:${c}|\\(?:${c}|${n.toString(8)}|(?:u00|x)${hex}|u\{0*${hex}\}))`;
+};
+const continued=/(?:\\(?:\r\n|[\r\n\u2028\u2029]))*/;
+const maybeBodyKey=new RegExp([...bodyKey].map(bodyLetter).join(continued.source),'i');
+
+// Only names in the shipped JS count. A part in dead code should leave
+// the binary's minimum runtime unchanged.
+function fileUploadRuntime(code, parse) {
+  if (!maybeBodyKey.test(code)) return 0;
+  const keys=new WeakSet(), values=[], from=new WeakMap();
+  const record=(name,value)=>{
+    keys.add(name.type==='TemplateLiteral' ? name.quasis[0] : name);
+    values.push(value);
+  };
+  let dynamicScope=false, unknown=false;
+  walkRuntime(parse(code),(node,local)=>{
+    let word;
+    switch (node.type) {
+      case 'Property':
+        if (propertyName(node)===bodyKey) record(node.key,node.value);
+        break;
+      case 'AssignmentExpression':
+        if (node.operator==='=' && propertyName(node.left)===bodyKey) record(node.left.property,node.right);
+        break;
+      case 'WithStatement': dynamicScope=true; break;
+      case 'Identifier':
+        word=node.name;
+        if (word==='eval') dynamicScope=true;
+        from.set(node,local.scope(word)?.get(word));
+        break;
+      case 'Literal': word=node.value; break;
+      case 'TemplateElement': word=node.value.cooked; break;
+    }
+    if (typeof word==='string' && word.includes(bodyKey) && !keys.has(node)) unknown=true;
+  });
+  if (unknown) return 29;
+  if (!values.length) return 0;
+
+  // Trace just the expressions that supply a body. In a +, either string
+  // proves the result. A conditional needs both arms.
+  const pending=new Set(values), users=new Map(), strings=new Set();
+  const reads=(node,input)=>{
+    pending.add(input);
+    if (!users.has(input)) users.set(input,[]);
+    users.get(input).push(node);
+  };
+  for (const node of pending) {
+    if (node.type==='TemplateLiteral' || (node.type==='Literal' && typeof node.value==='string')) strings.add(node);
+    else if (node.type==='ConditionalExpression') { reads(node,node.consequent); reads(node,node.alternate); }
+    else if (node.type==='BinaryExpression' && node.operator==='+') { reads(node,node.left); reads(node,node.right); }
+    else if (!dynamicScope && from.get(node)) reads(node,from.get(node));
+  }
+  for (const input of strings) for (const node of users.get(input) ?? []) {
+    if (node.type!=='ConditionalExpression' || (strings.has(node.consequent) && strings.has(node.alternate))) strings.add(node);
+  }
+  return values.every(v=>strings.has(v)) ? 1 : 29;
+}
+const bundleRuntime=stage=>({
+  name:'exact-runtime',
+  generateBundle(_options,bundle) {
+    let floor=0;
+    for (const chunk of Object.values(bundle)) if (chunk.type==='chunk') {
+      floor=Math.max(floor,fileUploadRuntime(chunk.code,code=>this.parse(code)));
+    }
+    writeFileSync(resolve(stage,'__exact_bundle_runtime.json'),JSON.stringify(floor));
+  },
+});
 /** The native bundle of a data module, the same for the one-shot producer
  * and the resident compiler. */
 export const dataBundle=(stage)=>({...bundleOptions, transform:{...bundleOptions.transform, ...lowered},
-  plugins:[launchSource(stage), asyncContext(), capturedSources(stage)]});
+  plugins:[launchSource(stage), asyncContext(), capturedSources(stage), bundleRuntime(stage)]});
 /** The captured graph's Rolldown plugin, the same in every producer: app
  * files load only from the stage, package code only from its capture, and
  * the clock (`ambientRefusals`) or what no executor has (`packageRefusals`)

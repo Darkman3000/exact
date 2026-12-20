@@ -271,8 +271,11 @@ impl Shared {
     /// worker's or stream's, whose body is or goes to an app file; `None` for any other
     /// request, which leaves them unopened, or when the host named none.
     pub(crate) fn roots_for(&self, request: &Request) -> body::Roots<'_> {
-        request.body_from.as_ref().or(request.body_to.as_ref())?;
-        self.app_roots()
+        if request.body_from.is_some() || request.body_to.is_some() {
+            self.app_roots()
+        } else {
+            None
+        }
     }
     fn app_roots(&self) -> body::Roots<'_> {
         let paths = self.root_paths.get()?;
@@ -1024,7 +1027,10 @@ fn reservation(request: &Request) -> Result<(usize, usize, usize), String> {
         request.method.capacity(),
         request.body.capacity(),
         request.grants.as_ref().map_or(0, String::capacity),
-        request.body_from.as_ref().map_or(0, String::capacity),
+        request
+            .body_from
+            .as_deref()
+            .map_or(0, |file| std::mem::size_of_val(file) + file.path.capacity()),
         request.body_to.as_ref().map_or(0, String::capacity),
         request.preload.as_ref().map_or(0, |name| name.len()),
         request.storage.as_ref().map_or(0, Vec::capacity),

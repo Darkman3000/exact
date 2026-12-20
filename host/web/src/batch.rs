@@ -942,9 +942,19 @@ impl Batch {
         s.push(']');
         // `exactBodyFrom` (LLP 1108 D6 R2): the page reads the app file
         // into the body (http-body.js), under the request's grants.
-        if let Some(path) = &r.request.body_from {
+        if let Some(file) = &r.request.body_from {
             s.push_str(",\"bodyFrom\":");
-            quote(path, &mut s);
+            if let Some(range) = file.range {
+                push_text!(&mut s, "{{\"start\":{}", range.start);
+                if let Some(end) = range.end {
+                    push_text!(&mut s, ",\"end\":{}", end);
+                }
+                s.push_str(",\"path\":");
+                quote(&file.path, &mut s);
+                s.push('}');
+            } else {
+                quote(&file.path, &mut s);
+            }
         }
         // `exactBodyTo`: the page writes a 2xx body to the app file.
         if let Some(path) = &r.request.body_to {

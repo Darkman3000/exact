@@ -223,6 +223,7 @@ const startupStub=()=>{
       exact_compat:()=>out({inputs:{app:'test.startup'}}),exact_logic:()=>out(rustOnly?null:{appId:'test.startup',grants:''}),
       ...(rustOnly?{}:{exact_module_artifact:()=>0}),
       exact_plan:()=>out([]),exact_plan_fonts:()=>out([]),exact_boot:()=>out(batch),exact_boot_plan:()=>out(batch),
+      exact_store:()=>0,exact_resize:()=>out({ops:[]}),
       exact_set_screen_reader:()=>{},exact_agent:()=>out({nodes:[]}),
       exact_data_ready:()=>{startup.activations++;startup.activated=true;startup.painted=!!document.getElementById('exact-root').dataset.frameCallbackMs;return out({ops:[
         {op:'props',id:7,set:{disabled:'true'},clear:[]},
@@ -700,6 +701,15 @@ try {
     const uploads=[['main',await invoke(storage,'work',['upload','app:/data/photo.jpg'],[],['session'])],
       ['worker',await workerInvoke('work',['upload','app:/data/photo.jpg'],[],['session'])]];
     for(const [where,up] of uploads)if(up.request?.body_from!=='app:/data/photo.jpg'||up.request.body||up.request.body_base64)throw new Error(`${where}: exactBodyFrom's request ${JSON.stringify(up.request)}`);
+    for(const [where,ask] of [['main',invoke.bind(null,storage)],['worker',workerInvoke]]){
+      for(const end of [4300210177,undefined]){
+        const part=['upload-part','app:/data/photo.jpg 4294967297'+(end===undefined?'':' '+end)];
+        const {request}=await ask('work',part,[],['session']), file=request?.body_from;
+        if(file?.path!=='app:/data/photo.jpg'||file.start!==4294967297||file.end!==end||'body_range' in request||request.body||request.body_base64)
+          throw new Error(`${where} sent ${JSON.stringify(request)} for ${part}`);
+        if((await ask('work',part,[],['session'],response('part'))).value?.text!=='200 part')throw new Error(where+' lost part reply');
+      }
+    }
     if((await invoke(storage,'work',['upload','app:/data/photo.jpg'],[],['session'],response('ok'))).value?.text!=='200 ok'
       ||(await workerInvoke('work',['upload','app:/data/photo.jpg'],[],['session'],response('ok'))).value?.text!=='200 ok')throw new Error('exactBodyFrom reply');
     if((await invoke(storage,'work',['upload-refusals',''],[],['session'])).value?.text!==bodyFromRefusals)throw new Error('main: exactBodyFrom refusals');

@@ -14,7 +14,7 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-fetch-options-'));
   for (const name of ['ts-fetch.js', 'ts-body-from.js']) writeFileSync(resolve(dir, name), runtimeSource(name));
   writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read, origin, decided) => { globalThis.uploads.push({ method: init.method, path: await init.body.text(), timeout: init.exactTimeout, signal: init.signal, decided }); return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
-  writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n'); writeFileSync(resolve(dir, 'storage-fs.js'), 'export const requestBody = async (app, grants, path) => new Blob([path]); export const bodyTarget = async () => ({ close() {} });\n');
+  writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n'); writeFileSync(resolve(dir, 'storage-fs.js'), 'export const requestBody = async (app, grants, from) => new Blob([typeof from === "string" ? from : JSON.stringify(from)]); export const bodyTarget = async () => ({ close() {} });\n');
   globalThis.uploads = [];
   try {
     const { fetch: appFetch, AbortSignal: AppAbortSignal, answering } = await import(pathToFileURL(resolve(dir, 'ts-fetch.js')).href);
@@ -31,15 +31,40 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
     // An inherited signal is the request's too
     const fourth = appFetch('https://x.test/up', Object.assign(Object.create({ signal }), { method: 'POST', exactBodyFrom: 'app:/data/d', exactTimeout: 5000 }));
     const fifth = appFetch('https://x.test/up', { method: 'POST', exactBodyFrom: 'app:/data/e', exactBodyTo: 'app:/data/f' });
-    await Promise.all([first, second, third, fourth, fifth]);
+    let open = true;
+    const reads = [];
+    const take = (name, value) => { if (!open) throw new Error('read after fetch'); reads.push(name); return value; };
+    const part = {
+      get path() { return take('path', 'app:/data/a'); },
+      get start() { return take('start', 2); },
+      get end() { return take('end', 5); },
+      toJSON() { throw new Error('sent the source object'); },
+    };
+    const sixth = appFetch('https://x.test/up', { method: 'PUT', get exactBodyFrom() { return take('from', part); } });
+    open = false;
+    await Promise.all([first, second, third, fourth, fifth, sixth]);
+    expect(reads).toEqual(['from', 'path', 'start', 'end']);
+    expect(JSON.parse(globalThis.uploads.find(u => u.path.startsWith('{')).path)).toEqual({ path: 'app:/data/a', start: 2, end: 5 });
     const uploads = Object.fromEntries(globalThis.uploads.map(({ method, path, timeout, signal }) => [path, { method, timeout, signal }]));
     expect(uploads).toMatchObject({ 'app:/data/a': { method: 'POST' }, 'app:/data/b': { method: 'PUT' } });
     expect(uploads['app:/data/a'].timeout).toBeGreaterThan(uploads['app:/data/b'].timeout);
     expect(uploads['app:/data/c'].timeout).toBeUndefined();
     expect([uploads['app:/data/d'].timeout, uploads['app:/data/d'].signal === signal]).toEqual([undefined, true]);
     // Every upload's deadline was decided before its file work, so `fetchWith` does not weigh it again
-    expect(globalThis.uploads.length === 5 && globalThis.uploads.every(u => u.decided === true)).toBe(true);
+    expect(globalThis.uploads.length === 6 && globalThis.uploads.every(u => u.decided === true)).toBe(true);
   } finally { delete globalThis.uploads; rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a running upload can only be reused for the same part of the file', async () => {
+  const { requestKey } = await import('../web-js/uploads.js');
+  const { captureBodyFrom } = await import('./grant-admission.js');
+  const path = 'app:/data/a';
+  const key = from => requestKey({ input: 'https://x.test/part',
+    bodyFrom: captureBodyFrom(from), init: { method: 'PUT', exactUploadProgress: true } });
+  const first = key({ path, start: 0, end: 5 });
+  expect(first).toBe(key({ end: 5, start: 0, path }));
+  for (const from of [path, { path, start: 0 }, { path, start: 1, end: 5 }, { path, start: 0, end: 4 }])
+    expect(first).not.toBe(key(from));
 });
 
 test('an exactBodyFrom fetch times out and aborts while its module is loading', async () => {

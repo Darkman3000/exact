@@ -1,6 +1,6 @@
 // @ref LLP 1027 D10 — SQLite runs off the presentation thread.
 import sqlite3InitModule from './sqlite3.mjs';
-import { createFileStore, lockPaths, normalizePath, holdLock, holdTimed, databaseLock, pathLock, poolLock, mutationLock } from './storage-fs.js';
+import { MAX_WRITTEN_BODY_BYTES, createFileStore, lockPaths, normalizePath, holdLock, holdTimed, databaseLock, pathLock, poolLock, mutationLock } from './storage-fs.js';
 
 const ready = sqlite3InitModule({ locateFile: file => file === 'sqlite3.wasm'
   ? new URL('./sqlite3.wasm', import.meta.url).href : new URL(file, import.meta.url).href });
@@ -399,7 +399,8 @@ function inspectFile({ capi: c, wasm: w }, db, source) {
 // preconditions before reading any payload bytes.
 function readFileRange({ capi: c, wasm: w }, db, range) {
   const { position, length, expect } = range ?? {};
-  if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(length) || length < 0 || length > 12_582_900) {
+  // The host reads up to 64 MiB for a file upload. An app's readRange keeps its own result limit.
+  if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(length) || length < 0 || length > MAX_WRITTEN_BODY_BYTES) {
     fail('invalid readRange bounds');
   }
   const scope = w.scopedAllocPush();

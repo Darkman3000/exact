@@ -81,6 +81,7 @@ pub enum HttpScheduling {
 }
 
 pub use crate::upload::StreamHead;
+pub use body::{BodyFrom, FileRange};
 pub use http::{CacheMode, CallId, Redirect, MAX_KEEPALIVE_BYTES};
 #[path = "request_preload.rs"]
 mod preload;
@@ -178,12 +179,9 @@ pub struct Request {
     /// `fetch(url, {exactStream, exactIdleTimeout})` and
     /// [`Request::idle_timeout`].
     pub idle_timeout_ms: Option<u32>,
-    /// The body is this app file's bytes (`app:/…`), read by the host when it
-    /// runs the request, under the `fs.read` grant, streamed from disk with
-    /// no size bound of Exact's: the bytes never cross the source. `body` is
-    /// then empty. Set by TypeScript's `fetch(url, {exactBodyFrom})` and
-    /// [`Request::body_from`] (LLP 1108 D6 R2, LLP 1133.008.000 D4).
-    pub body_from: Option<String>,
+    /// The host reads all or part of an app file under `fs.read` (LLP 1108 D6 R2).
+    /// Its bytes stay out of the data source, and `body` must be empty.
+    pub body_from: Option<Box<BodyFrom>>,
     /// A 2xx reply's body is written to this app file (`app:/…`) by the
     /// host as it arrives, under the `fs.write` grant, and never crosses the
     /// source: the [`Response`] then has an empty body and names the bytes
@@ -757,87 +755,6 @@ impl Request {
             && !self.is_native()
             && !self.is_auth()
             && !self.is_share_ack()
-    }
-
-    /// With its body read from the app file `path` when the host runs it
-    /// (see [`Request::body_from`]): `fetch(url, {exactBodyFrom})`.
-    pub fn body_from(mut self, path: impl Into<String>) -> Self {
-        self.body_from = Some(path.into());
-        self
-    }
-
-    /// Why this request's [`Request::body_from`] is refused, if it is: a
-    /// path that is not `app:/`, a body beside it, a `GET` or `HEAD`, or work
-    /// that is not HTTP. The path's grant and the file are the host's to check.
-    pub fn body_from_refusal(&self) -> Option<&'static str> {
-        let path = self.body_from.as_deref()?;
-        if !path.starts_with("app:/") {
-            Some("exactBodyFrom must be an app:/ path")
-        } else if path.len() > MAX_BODY_FROM_PATH {
-            Some("exactBodyFrom: a path is at most 4096 bytes")
-        } else if !self.body.is_empty() {
-            Some("fetch: a request has one body: body or exactBodyFrom")
-        } else if self.stream
-            && ["ws:", "wss:"].iter().any(|scheme| {
-                self.url
-                    .get(..scheme.len())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
-            })
-        {
-            Some("exactBodyFrom: a WebSocket sends no body")
-        } else if ["GET", "HEAD"]
-            .iter()
-            .any(|m| self.method.eq_ignore_ascii_case(m))
-        {
-            Some("fetch: a GET or HEAD request cannot have a body")
-        } else if self.storage.is_some()
-            || self.continuation.is_some()
-            || self.surface.is_some()
-            || self.is_native()
-            || self.is_auth()
-            || self.is_share_ack()
-        {
-            Some("only HTTP takes exactBodyFrom")
-        } else {
-            None
-        }
-    }
-
-    /// With a 2xx reply's body written to the app file `path` (see
-    /// [`Request::body_to`]): `fetch(url, {exactBodyTo})`.
-    pub fn body_to(mut self, path: impl Into<String>) -> Self {
-        self.body_to = Some(path.into());
-        self
-    }
-
-    /// Why this request's [`Request::body_to`] is refused, if it is: a path
-    /// that is not a plain `app:/` one, a stream, a `HEAD` (its reply has no
-    /// body to write), or work that is not HTTP. The path's grant and its
-    /// parent directory are the host's to check.
-    pub fn body_to_refusal(&self) -> Option<&'static str> {
-        let path = self.body_to.as_deref()?;
-        let segments = path.get(5..).unwrap_or("").split('/');
-        if !path.starts_with("app:/") {
-            Some("exactBodyTo must be an app:/ path")
-        } else if path.len() > MAX_BODY_FROM_PATH {
-            Some("exactBodyTo: a path is at most 4096 bytes")
-        } else if path.contains('\0') || segments.into_iter().any(|s| s == "." || s == "..") {
-            Some("exactBodyTo: an app:/ path has no . or .. segment")
-        } else if self.stream {
-            Some("exactBodyTo: a stream's body is its messages, not a file")
-        } else if self.method.eq_ignore_ascii_case("HEAD") {
-            Some("exactBodyTo: a HEAD reply has no body to write")
-        } else if self.storage.is_some()
-            || self.continuation.is_some()
-            || self.surface.is_some()
-            || self.is_native()
-            || self.is_auth()
-            || self.is_share_ack()
-        {
-            Some("only HTTP takes exactBodyTo")
-        } else {
-            None
-        }
     }
 
     /// Why this request's independent response ceiling is refused, if it
@@ -1442,5 +1359,7 @@ mod reply_tests;
 #[path = "request_tests.rs"]
 mod tests;
 
+#[path = "request_body.rs"]
+mod body;
 #[path = "request_socket.rs"]
 mod socket_protocols;

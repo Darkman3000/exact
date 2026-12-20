@@ -286,6 +286,71 @@ fn a_body_from_an_app_file_reaches_the_transport_byte_for_byte() {
     }
 }
 
+/// Concurrent parts of one file each get their own cursor. An out-of-bounds
+/// part must never reach the transport.
+#[test]
+fn concurrent_uploads_of_one_file_each_send_the_named_part() {
+    let _turn = one_at_a_time();
+    let files = Files::new();
+    let bytes: Vec<u8> = (0..300_000u32).map(|i| (i * 7 + i / 255) as u8).collect();
+    std::fs::write(files.0.join("tmp/video.mp4"), &bytes).unwrap();
+    let (core, sent, woke) = recording(GRANTS);
+    core.set_app_roots(files.roots());
+    let part = |start: u64, end| {
+        Request::post_json("https://example.test/upload", "")
+            .header("x-start", &start.to_string())
+            .body_from_range("app:/tmp/video.mp4", start, end)
+    };
+    let parts = [
+        (0, Some(131_072)),
+        (131_072, Some(262_144)),
+        (262_144, None),
+    ];
+    for (ticket, (start, end)) in (1..).zip(parts) {
+        core.run(job(ticket, part(start, end)), None).unwrap();
+    }
+    for (ticket, outcome) in collect(&core, &woke, parts.len()) {
+        assert!(
+            matches!(&outcome, Outcome::Response(r) if r.body == b"sent"),
+            "{ticket}: {outcome:?}"
+        );
+    }
+    {
+        let mut bodies = sent.lock().unwrap();
+        assert_eq!(bodies.len(), parts.len());
+        for (start, end) in parts {
+            let range = start as usize..end.map_or(bytes.len(), |n| n as usize);
+            let id = ("x-start".to_owned(), start.to_string());
+            let (body, _) = bodies
+                .iter()
+                .find(|(_, h)| h.contains(&id))
+                .expect("missing part");
+            assert!(body == &bytes[range.clone()], "wrong bytes for {range:?}");
+        }
+        bodies.clear();
+    }
+    core.run(job(4, part(262_144, Some(300_001))), None)
+        .unwrap();
+    match &collect(&core, &woke, 1)[0].1 {
+        Outcome::Failed { kind, message } => {
+            assert_eq!(*kind, FailureKind::Refused, "{message}");
+            assert_eq!(
+                message,
+                "exactBodyFrom app:/tmp/video.mp4: end 300001 exceeds the file size of 300000 bytes"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    for (start, end) in [(1, Some(0)), (1 << 53, None), (0, Some(1 << 53))] {
+        assert!(core
+            .run(job(5, part(start, end)), None)
+            .unwrap_err()
+            .contains("safe integer"));
+        assert!(core.resume_ordered().is_empty());
+    }
+    assert!(sent.lock().unwrap().is_empty(), "a refused range was sent");
+}
+
 #[test]
 fn a_body_from_a_file_is_refused_unsent_past_its_grant_scope_or_with_another_body() {
     let _turn = one_at_a_time();

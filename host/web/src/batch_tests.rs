@@ -259,6 +259,18 @@ fn cases() -> Vec<(&'static str, String)> {
             }),
         ),
         (
+            "request-body-range",
+            one(|b| {
+                let mut part = Request::get("https://api.example/part").body_from_range(
+                    "app:/tmp/a.mp4",
+                    4_294_967_297,
+                    Some(4_300_210_177),
+                );
+                part.method = "PUT".into();
+                b.request(&request(48, part, false))
+            }),
+        ),
+        (
             "request-manual-redirect",
             one(|b| {
                 let mut authorize = Request::get("https://api.example/authorize");
@@ -478,6 +490,10 @@ const GOLDEN: &[(&str, &str)] = &[
     (
         "request-body-from",
         r#"{"ops":[{"op":"request","ticket":48,"target":"feed \"home\"","scope":null,"method":"POST","url":"https://api.example/blob","headers":[],"bodyFrom":"app:/tmp/a.jpg","body":""}],"timers":false,"clock":0,"error":null}"#,
+    ),
+    (
+        "request-body-range",
+        r#"{"ops":[{"op":"request","ticket":48,"target":"feed \"home\"","scope":null,"method":"PUT","url":"https://api.example/part","headers":[],"bodyFrom":{"start":4294967297,"end":4300210177,"path":"app:/tmp/a.mp4"},"body":""}],"timers":false,"clock":0,"error":null}"#,
     ),
     (
         "request-manual-redirect",

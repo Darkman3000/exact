@@ -972,8 +972,8 @@ fn fetch_log_records_answer_fetch_in_issue_order_and_clears_on_share_faults() {
         .unwrap();
     assert_eq!(rec["last"]["bodyBinary"], true);
 
-    let mut file_req = post("https://api.test/v1/items", Vec::new());
-    file_req.body_from = Some("app:/data/never-opened.json".into());
+    let file_req =
+        post("https://api.test/v1/items", Vec::new()).body_from("app:/data/never-opened.json");
     assert!(matches!(
         run_answer(&mut runner, &mk(42, file_req)),
         Outcome::Response(_)

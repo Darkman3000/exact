@@ -172,12 +172,13 @@ import type { StreamEvent } from './app.contract.d.ts';
 
 async function valid(url: string, path: string, track: boolean, plain: RequestInit) {
   const r1: Response = await fetch(url, { method: 'PUT', exactBodyFrom: path });
-  const r2: Response = await fetch(url, { method: 'PUT', exactBodyFrom: path, exactUploadProgress: false });
-  const r3: Response = await fetch(url, { method: 'PUT', exactBodyFrom: path, exactUploadProgress: undefined });
+  const part = { path, start: 5, end: 10 };
+  const r2: Response = await fetch(url, { method: 'PUT', exactBodyFrom: part, exactUploadProgress: false });
+  const r3: Response = await fetch(url, { method: 'PUT', exactBodyFrom: { path, start: 10 }, exactUploadProgress: undefined });
   const r4: Response = await fetch(url, plain);
   const ok: boolean = await fetch(url, {
     method: 'PUT',
-    exactBodyFrom: path,
+    exactBodyFrom: part,
     exactUploadProgress: true,
     exactStream: (e: StreamEvent) => e.type === 'load' && e.status === 200,
   });
@@ -200,6 +201,12 @@ async function valid(url: string, path: string, track: boolean, plain: RequestIn
 }
 
 async function rejected(url: string, path: string, track: boolean) {
+  // @ts-expect-error need the path even for an empty part
+  await fetch(url, { method: 'PUT', exactBodyFrom: { start: 0, end: 0 } });
+  // @ts-expect-error need the first byte even when the file size is known
+  await fetch(url, { method: 'PUT', exactBodyFrom: { path, end: 5 } });
+  // @ts-expect-error no second option can silently turn a part into a whole-file upload
+  await fetch(url, { method: 'PUT', exactBodyFrom: path, exactBodyRange: { offset: 0, length: 5 } });
   // @ts-expect-error #3913: exactUploadProgress: true requires exactStream
   await fetch(url, { method: 'PUT', exactBodyFrom: path, exactUploadProgress: true });
   // @ts-expect-error a dynamic boolean exactUploadProgress without exactStream is refused

@@ -15,18 +15,15 @@ pub(in super::super) enum ReaderPhase {
 pub(in super::super) type ReaderHook =
     Arc<dyn Fn(ReaderPhase, Run) -> Result<(), Outcome> + Send + Sync>;
 
-/// What the asynchronous executor reads whole as a file body, since it
-/// does not stream one (LLP 1133.008.000 D4): a larger file is refused,
-/// naming the executor.
-pub(super) const WHOLE_BODY_FROM_BYTES: u64 = 64 << 20;
+/// The most this executor will buffer for one upload (LLP 1133.008.000 D4).
+const BUFFER_LIMIT: u64 = 64 << 20;
 
-/// `size`, or the refusal of a file larger than [`WHOLE_BODY_FROM_BYTES`].
-fn whole(path: &str, size: u64) -> Result<u64, Outcome> {
-    if size > WHOLE_BODY_FROM_BYTES {
+fn buffered(path: &str, size: u64) -> Result<u64, Outcome> {
+    if size > BUFFER_LIMIT {
         return Err(failed(
             FailureKind::Unsupported,
             format!(
-                "exactBodyFrom {path}: too-large: the asynchronous executor reads a file body whole, at most {WHOLE_BODY_FROM_BYTES} bytes, and this one is {size}"
+                "exactBodyFrom {path}: too-large: this {size}-byte body exceeds the asynchronous executor's {BUFFER_LIMIT}-byte limit"
             ),
         ));
     }
@@ -59,8 +56,7 @@ impl Machine {
         if let Some(ms) = request.timeout_ms {
             self.timer.arm(ms, lane, run, file.abort.clone());
         }
-        let path = request.body_from.clone().expect("a file job");
-        let (scope, app) = (request.grants.clone(), self.grants.clone());
+        let app = self.grants.clone();
         let probe = request.clone();
         let abort = file.abort.clone();
         let (decide, decision) = mpsc::channel();
@@ -118,6 +114,8 @@ impl Machine {
                 // The app's directories open here, on the reader, never on the
                 // starter: a stalled disk holds a reader, not a lane.
                 let roots = m.shared.roots_for(&probe);
+                let source = probe.body_from.as_deref().expect("a file job");
+                let scope = probe.grants.as_deref();
                 if cancel.load(Ordering::Acquire) {
                     return Ok(());
                 }
@@ -126,8 +124,8 @@ impl Machine {
                     None => {
                         #[cfg(test)]
                         m.reader_phase(ReaderPhase::Size, run)?;
-                        let answer = body::size(roots, &app, scope.as_deref(), &path)
-                            .and_then(|size| whole(&path, size));
+                        let answer = body::size(roots, &app, scope, source)
+                            .and_then(|length| buffered(&source.path, length));
                         let ok = answer.as_ref().ok().copied();
                         // A failure claims the run when it happens, as any outcome.
                         if ok.is_some()
@@ -146,20 +144,11 @@ impl Machine {
                 if let Some(size) = size {
                     #[cfg(test)]
                     m.reader_phase(ReaderPhase::Read, run)?;
-                    let read = body::read_at_most(
-                        roots,
-                        &app,
-                        scope.as_deref(),
-                        &path,
-                        size,
-                        true,
-                        &cancel,
-                    )
-                    .and_then(|bytes| {
-                        m.body_destination(lane, run, &probe, &abort)
-                            .map(|destination| PreparedUpload { bytes, destination })
-                            .map_err(Some)
-                    });
+                    let read = body::read_at_most(roots, &app, scope, source, size, &cancel)
+                        .and_then(|bytes| {
+                            m.body_destination(lane, run, &probe, &abort)
+                                .map(|destination| PreparedUpload { bytes, destination })
+                        });
                     #[cfg(test)]
                     m.reader_phase(ReaderPhase::Finished(cancel.load(Ordering::Acquire)), run)?;
                     if read.is_ok()
@@ -315,25 +304,11 @@ impl Machine {
         state: &mut State,
         lane: usize,
         run: Run,
-        read: Result<PreparedUpload, Option<Outcome>>,
+        read: Result<PreparedUpload, Outcome>,
     ) -> Option<After> {
         let PreparedUpload { bytes, destination } = match read {
             Ok(prepared) => prepared,
-            Err(e) => {
-                // The reader claimed it.
-                let path = state
-                    .book
-                    .files
-                    .get(&run)
-                    .and_then(|f| f.request.body_from.clone());
-                let outcome = e.unwrap_or_else(|| {
-                    body_refused(format!(
-                        "exactBodyFrom {}: the file changed while it was read",
-                        path.unwrap_or_default()
-                    ))
-                });
-                return Some(self.settled(state, run, outcome));
-            }
+            Err(outcome) => return Some(self.settled(state, run, outcome)),
         };
         let open =
             find(&mut state.running, run).is_some_and(|r| !r.terminal && r.claim == Claim::None);

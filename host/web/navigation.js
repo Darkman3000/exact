@@ -23,6 +23,6 @@ export { storeInPage, pageStore } from "./navigation/store.js";
 export { suppressPointerClick, capturePointer, recapturePointer, holdsPointerCapture, releaseCapturedPointer, reconcileCapturedClick, valuedControl, settleValue, typedControl, textField, sourceField, editMenu, fieldSelection, settleRadios, fieldText, replaceFieldText, setFieldSelection, setFieldRangeText, controlEvent, emojiInput, compositionSession } from "./navigation/controls.js";
 export { grantOrigins } from "./navigation/grant-origins.js";
 export { isCloudMetadata, isLocalNetwork, isLoopback } from "./grant-admission.js";
-export { bundledAsset, socketProtocols, timeoutRefusal, keepaliveRefusal, createGrantSet, grantError, trimGrant, grantWords, rawGrantText, hasGrant, sameGrantDeclaration, scopedGrantSet, unionGrantSets, admittingGrant, admitsFetchHop, isSelfGrant, sameOriginRequest, fetchConnectSrc, selfWithoutPage, admitsNetwork, admitsSecret, coversPath, knownFolderPath } from "./grant-admission.js";
+export { bundledAsset, socketProtocols, timeoutRefusal, keepaliveRefusal, captureBodyFrom, createGrantSet, grantError, trimGrant, grantWords, rawGrantText, hasGrant, sameGrantDeclaration, scopedGrantSet, unionGrantSets, admittingGrant, admitsFetchHop, isSelfGrant, sameOriginRequest, fetchConnectSrc, selfWithoutPage, admitsNetwork, admitsSecret, coversPath, knownFolderPath } from "./grant-admission.js";
 export { textSource, textPosition, onSelection } from "./navigation/selection.js";
 export { faultOperationError } from "./agent-parameters.js";

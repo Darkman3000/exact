@@ -89,7 +89,7 @@ fn a_body_to_a_file_is_an_http_reply_written_by_the_host() {
     assert_eq!(get("app:/cache/a.jpg").body_to_refusal(), None);
     let mut post = Request::post_json("https://x.test", "{}").body_to("app:/cache/a.jpg");
     assert_eq!(post.body_to_refusal(), None);
-    post.body_from = Some("app:/tmp/b".into());
+    post = post.body_from("app:/tmp/b");
     post.body.clear();
     assert_eq!(post.body_to_refusal(), None);
     for (path, why) in [

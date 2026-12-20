@@ -5,8 +5,8 @@
 use exact_plan::Value;
 use exact_runner::failure::FailureCode;
 use exact_runner::{
-    Answer, CacheMode, DataError, HttpScheduling, Outcome, Redirect, Request, Response, Store,
-    StoreReadSet,
+    Answer, BodyFrom, CacheMode, DataError, HttpScheduling, Outcome, Redirect, Request, Response,
+    Store, StoreReadSet,
 };
 use serde_json::{json, Value as Json};
 
@@ -408,7 +408,7 @@ fn request_json(request: &Request) -> Json {
         })),
         "timeout_ms": request.timeout_ms,
         "idle_timeout_ms": request.idle_timeout_ms,
-        "body_from": request.body_from,
+        "body_from": request.body_from.as_deref().map(BodyFrom::json),
         "body_to": request.body_to,
         "redirect": (request.redirect != Redirect::Follow).then(|| request.redirect.name()),
         "cache": (request.cache != CacheMode::Unspecified).then(|| request.cache.name()),
@@ -539,11 +539,7 @@ fn request_from(json: &Json) -> Result<Request, DataError> {
                     .ok_or_else(|| unavailable("turn reply: an invalid request timeout"))?,
             ),
         },
-        body_from: match &json["body_from"] {
-            Json::Null => None,
-            Json::String(path) => Some(path.clone()),
-            _ => return Err(unavailable("turn reply: an invalid exactBodyFrom")),
-        },
+        body_from: BodyFrom::from_json(&json["body_from"]).map_err(unavailable)?,
         body_to: match &json["body_to"] {
             Json::Null => None,
             Json::String(path) => Some(path.clone()),
@@ -582,6 +578,7 @@ fn request_from(json: &Json) -> Result<Request, DataError> {
         .long_poll_refusal()
         .or(request.upload_progress_refusal())
         .or(request.stream_open_refusal())
+        .or(request.body_from_refusal())
     {
         Some(why) => Err(unavailable(format!("turn reply: {why}"))),
         None => Ok(request),
@@ -693,6 +690,39 @@ mod tests {
             request_from(&wire).unwrap(),
             request.preload("feed-2").unwrap()
         );
+    }
+
+    #[test]
+    fn a_file_range_crosses_a_module_turn_without_rounding() {
+        let path = "app:/data/video";
+        let post = Request::post_json("https://example.test", "");
+        let start = (1 << 53) - 4;
+        let end = (1 << 53) - 1;
+        for (end, file) in [
+            (
+                Some(end),
+                json!({ "path": path, "start": start, "end": end }),
+            ),
+            (None, json!({ "path": path, "start": start })),
+        ] {
+            let request = post.clone().body_from_range(path, start, end);
+            let wire = request_json(&request);
+            assert_eq!(wire["body_from"], file);
+            assert!(wire.get("body_range").is_none());
+            assert_eq!(request_from(&wire).unwrap(), request);
+        }
+        let mut wire = request_json(&post);
+        for bad in [
+            json!([0, 1]),
+            json!({ "start": 0 }),
+            json!({ "path": path }),
+            json!({ "path": path, "start": 1, "end": 0 }),
+            json!({ "path": path, "start": 0, "end": null }),
+            json!({ "path": path, "start": end + 1 }),
+        ] {
+            wire["body_from"] = bad;
+            assert!(request_from(&wire).is_err());
+        }
     }
 
     #[test]

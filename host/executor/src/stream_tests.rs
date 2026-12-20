@@ -1214,7 +1214,7 @@ impl Drop for AppFiles {
 /// An upload of `app:/tmp/<name>`.
 fn file_upload(ticket: u64, path: &str, name: &str) -> RequestOut {
     let mut out = upload(ticket, path, 0);
-    out.request.body_from = Some(format!("app:/tmp/{name}"));
+    out.request = out.request.body_from(format!("app:/tmp/{name}"));
     out
 }
 
