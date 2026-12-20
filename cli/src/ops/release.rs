@@ -639,14 +639,21 @@ fn build_mobile(
     if ios && release && request.string("sdk").is_some_and(|sdk| sdk != "device") {
         return usage("An iOS release requires --sdk device.");
     }
-    let pack = request.string("host-pack").filter(|_| !ios);
-    let stage = pack.map(|dir| request.cwd.join(dir));
-    if stage.is_some() && (!cfg!(windows) || release || profile != DistributionProfile::Direct) {
-        return usage("Use an Android host pack only for a Windows development build with the direct profile.");
-    }
-    if stage.is_some() && request.cwd.join("app.ts").exists() {
-        return usage("Android host packs do not support TypeScript builds.");
-    }
+    let stage = if let Some(dir) = request.string("host-pack").filter(|_| !ios) {
+        if !cfg!(windows) || release || profile != DistributionProfile::Direct {
+            return usage("Use an Android host pack only for a Windows development build with the direct profile.");
+        }
+        if request.cwd.join("app.ts").exists() {
+            return usage("Android host packs do not support TypeScript builds.");
+        }
+        match exact_android_tool::parse_app_worlds(&request.cwd) {
+            Ok(None) => Some(request.cwd.join(dir)),
+            Ok(Some(_)) => return usage("Android host packs do not support embedded worlds."),
+            Err(error) => return usage(error),
+        }
+    } else {
+        None
+    };
     if !ios
         && (request.flag("unsigned")
             || request.flag("allow-unpinned-host-pack")
@@ -833,7 +840,7 @@ fn build_android(
         else {
             return Err("Android host packs require a plain Contract app.".into());
         };
-        exact_android_tool::package_hybrid_to(&root, app, &apk, Some(plan.encode()))?;
+        exact_android_tool::package_hybrid_to(&root, app, &apk, Some(&plan))?;
     }
     #[cfg(unix)]
     {

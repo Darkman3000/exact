@@ -873,6 +873,49 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     assert!(!scratch.path().join("jdk/invoked").exists());
 }
 
+#[test]
+fn android_host_pack_refuses_unsupported_inputs_before_packaging() {
+    let app = tempfile::tempdir().unwrap();
+    let refuse = |args: &[&str], reason: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(app.path())
+            .args(["build", "android", "--json", "--host-pack", "missing"])
+            .args(args)
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{json}");
+        assert!(
+            json["findings"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{json}"
+        );
+    };
+    for option in ["--store-input", "--expect"] {
+        refuse(&[option, "input"], "store exports");
+    }
+    if cfg!(windows) {
+        refuse(&["--profile", "app-drop"], "direct profile");
+        refuse(&["--release"], "development build");
+        std::fs::write(
+            app.path().join("app.contract"),
+            include_str!("../../apps/hello/app.contract"),
+        )
+        .unwrap();
+        let manifest = app.path().join("app.json");
+        std::fs::write(&manifest, include_bytes!("../../apps/plant-life/app.json")).unwrap();
+        refuse(&["--plan"], "embedded worlds");
+        refuse(&[], "embedded worlds");
+        std::fs::write(manifest, "{}").unwrap();
+        std::fs::write(app.path().join("app.ts"), "").unwrap();
+        refuse(&[], "TypeScript");
+    } else {
+        refuse(&[], "Windows development build");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "requires the Android SDK, JDK and EXACT_ANDROID_HELLO_STAGE"]
@@ -907,7 +950,6 @@ fn windows_android_host_pack_preserves_last_apk_on_stale_plan() {
     };
     let out = app.join("APK output");
     assert_eq!(build(&["--plan"], 0)["result"]["state"], "prepared");
-    build(&["--release"], 2);
     assert!(!out.exists());
     let result = build(&[], 0);
     let path = out.join("app.apk");

@@ -12,7 +12,7 @@ pub fn package_hybrid_to(
     stage: &Path,
     app: &Path,
     output: &Path,
-    plan: Option<Vec<u8>>,
+    plan: Option<&exact_plan::Plan>,
 ) -> Result<HybridSizes> {
     let sdk = Sdk::for_verification(None)?;
     let scratch = io(
@@ -26,11 +26,9 @@ pub fn package_hybrid_to(
     let apk = sign_aligned(&sdk, dir, &key)?;
     let opts = HybridVerifyOptions {
         apk,
-        expected_plan: plan,
         app_dir: Some(app.into()),
         unstripped_android: Some(dir.join("host.so")),
-        expect_native_views: Some(false),
-        ..Default::default()
+        ..HybridVerifyOptions::for_host_pack(plan)
     };
     let sizes = verify_hybrid_apk(&opts)?;
     io(fs::rename(opts.apk, output), "publish verified APK")?;

@@ -87,7 +87,7 @@ const BUILT_IN_WORLDS: [&str; 5] = [
 #[derive(Clone, Debug, Default)]
 pub struct HybridVerifyOptions {
     pub apk: PathBuf,
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub expected_plan: Option<Vec<u8>>,
     pub app_dir: Option<PathBuf>,
     pub package_override: Option<String>,
@@ -97,6 +97,18 @@ pub struct HybridVerifyOptions {
     pub allow_cleartext: bool,
     pub expect_dynamic_colours: bool,
     pub expect_native_views: Option<bool>,
+}
+
+#[cfg(any(windows, test))]
+impl HybridVerifyOptions {
+    pub(crate) fn for_host_pack(plan: Option<&exact_plan::Plan>) -> Self {
+        Self {
+            expected_plan: plan.map(exact_plan::Plan::encode),
+            expect_dynamic_colours: plan.is_some_and(exact_core_link::plan_uses_colour_roles),
+            expect_native_views: Some(false),
+            ..Self::default()
+        }
+    }
 }
 
 /// Verified byte breakdown of a signed hybrid or embedded-world APK.
@@ -995,7 +1007,7 @@ pub(crate) fn verify_hybrid_with(
         validate_vectors_bin(vb)?;
     }
     let raw_plan = plan_bytes.ok_or("required hybrid APK entries are missing")?;
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     if options
         .expected_plan
         .as_deref()
