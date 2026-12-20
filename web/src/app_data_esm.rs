@@ -1308,7 +1308,10 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
             "function snapshot(){return {",
             "function snapshot(){return {jobs:$appPending,",
         )?;
-        runtime.patch("release();", "release();$appPending=saved?.jobs??[];")?;
+        runtime.patch(
+            crate::resource::sources::RESTORE_JOBS,
+            "$appPending=saved?.jobs??[];",
+        )?;
         // Loaded exports can reject even when rollback discards their replies.
         runtime.patch(
             "function putBack(saved){",

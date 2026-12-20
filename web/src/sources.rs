@@ -271,12 +271,14 @@ fn spent(
     } else {
         "scan(true);schedule();"
     };
+    // The account fence also calls release(), but has no turn snapshot to restore.
+    let jobs = pick(crate::app_data::esm::enabled(plan), RESTORE_JOBS);
     // Replaying the failure through the ordinary turn also releases the
     // queued writes and timers it makes ready. A read never needs a scan.
     let release = if !recovery || reuse {
-        format!("{scan}{clock}release();verdict='Accepted';")
+        format!("{scan}{clock}release();{jobs}verdict='Accepted';")
     } else {
-        format!("if(!retry){{{scan}{clock}release();}}verdict='Accepted';")
+        format!("if(!retry){{{scan}{clock}release();{jobs}}}verdict='Accepted';")
     };
     let preserve_refresh =
         recovery && reuse && plan.mutations.iter().any(|m| !m.refreshes.is_empty());
@@ -395,6 +397,7 @@ fn spent(
     Ok(runtime)
 }
 
+pub(crate) const RESTORE_JOBS: &str = "/*resource.restore-jobs*/";
 pub(crate) const GATES_END: &str = "/*resource.gates.end*/";
 
 pub(crate) fn request_mount(template: &str, plan: &Plan) -> Checked<String> {

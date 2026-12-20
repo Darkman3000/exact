@@ -4,6 +4,42 @@ const SOURCE: &str = include_str!("../tests/auth-cookie/app.contract");
 const MANIFEST: &str = include_str!("../tests/auth-cookie/app.json");
 
 #[test]
+fn account_subject_can_feed_a_typescript_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    std::fs::write(app.join("app.json"), MANIFEST).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r#"type Account = { state: string, subject: string, error: string }
+type Greeting = { words: string }
+component App:
+  resource account = exactAccount() as shape Account
+  resource hello = greet(account.subject) as shape Greeting
+  view:
+    column:
+      text account.state
+      text hello.words
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.ts"),
+        "export function greet(subject: string) { return { words: `Hello ${subject}` } }",
+    )
+    .unwrap();
+    for development in [false, true] {
+        let out = app.join(if development { "dev" } else { "release" });
+        let mut request = crate::tests::options(app, &out);
+        request.development = development;
+        let result = crate::build_unmeasured(&request);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(html.contains("/auth/session"));
+        assert!(html.contains("/assets/app."));
+    }
+}
+
+#[test]
 fn account_hooks_leave_button_captions_intact() {
     let caption = "function turn(";
     let source = SOURCE
