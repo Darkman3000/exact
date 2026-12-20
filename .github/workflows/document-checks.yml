@@ -1,4 +1,4 @@
-name: Click and switch to the signed windows
+name: Record the first frame of Shelf
 on:
   push:
     branches: [checks/settings-on-its-own-056e3a]
@@ -59,7 +59,7 @@ jobs:
           git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
           git log -1 --format='%H %T' "$GITHUB_SHA" >"$out/recipe"
           { sw_vers; uname -m; xcodebuild -version; } >"$out/machine"
-          xcrun swiftc -parse-as-library "$d/"*.swift -o "$d/observe"
+          xcrun swiftc -O -parse-as-library "$d/"*.swift -o "$d/observe"
           failed=0
           for step in 1-sizes 2-files 3-main; do
             mode=${step#*-}

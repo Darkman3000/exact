@@ -44,10 +44,31 @@ func screens() -> [Display] {
 }
 
 @MainActor
+private func freshUsableRects() throws -> [CGRect] {
+  let pipe = Pipe()
+  let observer = Process()
+  observer.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+  observer.arguments = ["usable-frame"]
+  observer.standardOutput = pipe
+  try observer.run()
+  let result = pipe.fileHandleForReading.readDataToEndOfFile()
+  observer.waitUntilExit()
+  try require(observer.terminationStatus == 0, "failed to read the screen")
+  return try JSONDecoder().decode([CGRect].self, from: result)
+}
+
+private func modes() throws -> [[Int]] {
+  guard let display = CGDisplayCopyAllDisplayModes(CGMainDisplayID(), nil) as? [CGDisplayMode]
+  else { throw Failure(message: "no display modes") }
+  let sizes = Set(display.map { [$0.width, $0.height, $0.pixelWidth, $0.pixelHeight] })
+  return sizes.sorted { $0.lexicographicallyPrecedes($1) }
+}
+
+@MainActor
 final class Visit {
-  let start = ProcessInfo.processInfo.systemUptime
+  let began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
   let bundle: URL
-  var ms: Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1_000) }
+  var ms: Int { Int((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1_000_000) }
   init(_ at: URL) { bundle = at.resolvingSymlinksInPath() }
 
   func open(_ file: URL?, in current: NSRunningApplication? = nil) async throws -> NSRunningApplication {
@@ -119,10 +140,20 @@ final class Visit {
       if visible(s) && s.launched && s.policy == policy && ms - since >= 250 {
         let v = try ViewOfApp(step, app)
         let inDock = v.dock.contains { $0.running == true }
-        if inDock == (policy == "regular"), verify(v), try state(of: app, file: file) == s {
-          try emit(sample)
+        let focused = inDock == (policy == "regular") && verify(v)
+        let now = try state(of: app, file: file)
+        let final = Sample(step: step, pid: app.processIdentifier, ms: ms, state: now)
+        if now != s {
+          try emit(final)
+          previous = now
+          since = ms
+        } else if focused {
+          try emit(final)
           try emit(v)
           try emit(["settled": step])
+          if ["trayOnly", "firstSettings", "hello"].contains(step) {
+            try emit(["usableAfter_" + step: freshUsableRects()])
+          }
           return s
         }
       }
@@ -173,7 +204,13 @@ enum CheckOpenedApp {
   @MainActor
   static func run() async throws {
     let args = CommandLine.arguments
-    guard args.count == 6, ["stock", "settings", "both"].contains(args[5]),
+    if args.count == 2 && args[1] == "usable-frame" {
+      _ = NSApplication.shared
+      NSApp.setActivationPolicy(.prohibited)
+      try emit(NSScreen.screens.map { $0.visibleFrame })
+      return
+    }
+    guard args.count == 7, ["stock", "settings", "both"].contains(args[5]),
       ["hello", "sequence", "sizes", "files", "main"].contains(args[4]), ["regular", "accessory"].contains(args[3]) else {
       throw Failure(message: "expected apps directory, document, policy with a file open")
     }
@@ -186,6 +223,7 @@ enum CheckOpenedApp {
     let policy = args[3]
     try emit(["accessibility": AXIsProcessTrusted(), "screenRecording": CGPreflightScreenCaptureAccess()])
 
+    try emit(["availableDisplays": modes()])
     let hello = Visit(apps.appendingPathComponent("Hello.app", isDirectory: true))
     if args[4] == "hello" {
       try await openExample(hello)
@@ -197,12 +235,17 @@ enum CheckOpenedApp {
         let app = try await shelf.open(nil)
         let visit = Windows(shelf: shelf, app: app, file: file, policy: policy, namedSizes: args[5] != "stock")
         do {
-          switch args[4] {
-          case "sizes": try await visit.sizes(hello)
-          case "files":
-            _ = try await visit.namedWindow()
-            try await visit.fileAndSettings()
-          default: try await visit.mainWindow(hello)
+          let output = URL(fileURLWithPath: args[6], isDirectory: true)
+          try emit(["shelfBeganNS": shelf.began])
+          try await visit.statusPopover(main: args[4] == "main")
+          try await Camera.film(app, into: output) {
+            switch args[4] {
+            case "sizes": try await visit.sizes(hello)
+            case "files":
+              _ = try await visit.openSettings("firstSettings")
+              try await visit.fileAndSettings()
+            default: try await visit.mainWindow(hello)
+            }
           }
         } catch {
           try await shelf.quit(app)

@@ -55,6 +55,7 @@
   ],
   "main": [
     "beforeFocus",
+    "trayOnly",
     "openByFocus",
     "primaryMinimized",
     "focusMinimizedWindow",

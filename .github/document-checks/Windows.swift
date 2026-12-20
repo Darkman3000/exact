@@ -148,7 +148,6 @@ struct Windows {
   }
 
   func mainWindow(_ hello: Visit) async throws {
-    try await noWindows("beforeFocus")
     let initial = try await focusPrimary("openByFocus")
     let primary = try window(containing: { $0.names.contains("Shelf width") }, in: pid)
     try titleBarButton(kAXMinimizeButtonAttribute, of: primary, in: pid)
@@ -162,18 +161,17 @@ struct Windows {
     try await noWindows("primaryClosed")
   }
 
-  func namedWindow() async throws -> Frame {
-    try await noWindows("beforeTray")
-    _ = try await showTrayLink("Settings", in: pid)
+  func statusPopover(main: Bool) async throws {
+    let choice = main ? "Open Shelf" : "Settings"
+    try await noWindows(main ? "beforeFocus" : "beforeTray")
+    _ = try await showTrayLink(choice, in: pid)
     try await shelf.settled("trayOnly", app, "accessory", verify: {
-      $0.extras.contains { $0.names.contains("Settings") }
-    }) { _ in true }
-
-    return try await openSettings("firstSettings")
+      $0.extras.contains { $0.names.contains(choice) }
+    }) { $0.windows.isEmpty }
   }
 
   func sizes(_ hello: Visit) async throws {
-    let first = try await namedWindow()
+    let first = try await openSettings("firstSettings")
     let rect = try first.rect()
     func fullSize(_ height: CGFloat) -> CGSize {
       NSWindow.frameRect(

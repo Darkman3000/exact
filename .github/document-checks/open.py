@@ -87,7 +87,7 @@ def main(mode, shelf_arm, hello_arm, path, observer, results_dir):
     policy = "regular" if shelf_arm == "both" else "accessory"
     log = results / "states.ndjson"
     with log.open("xb") as states:
-        step = subprocess.run([observer, apps, train, policy, mode, shelf_arm], timeout=150, stdout=states)
+        step = subprocess.run([observer, apps, train, policy, mode, shelf_arm, results], timeout=150, stdout=states)
     verify(apps, receipt)
     assert train.read_bytes() == text, "opened file changed"
     step.check_returncode()
@@ -98,6 +98,8 @@ def main(mode, shelf_arm, hello_arm, path, observer, results_dir):
     actual = [e["settled"] for e in events if "settled" in e]
     assert actual == expected, (case, actual, expected)
     assert events[-1] == {"finished": True}
+    if mode in ("sizes", "files", "main"):
+        receipt["film"] = {f: sha((results/f).read_bytes()) for f in ("draw.ndjson", "bands.bin")}
     (results / "finished.json").write_text(json.dumps({"states": sha(log.read_bytes()), **receipt}))
 
 
