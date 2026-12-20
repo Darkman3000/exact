@@ -121,7 +121,8 @@ struct MacAppliedPlacement {
   let generation: UInt32
   var sequence: UInt32 = 0, run: UInt32 = 0, epoch: UInt32 = 0
   var total = 0.0
-  var gesture = false
+  var gestureStart: Double?
+  var departedEpoch: UInt32 = 0, departedRun: UInt32 = 0
   enum DeferredEnd { case none, held, left }
   var end = DeferredEnd.none
   /// The clip offset when a gesture deferred a displacement.

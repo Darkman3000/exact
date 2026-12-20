@@ -57,6 +57,9 @@ internal class ListPlacement {
         var scrolled = false
         var run = 0
         var applied = 0f
+        var gestureStart = 0f
+        var departedEpoch = 0
+        var departedRun = 0
         var deferredFrom: Float? = null
         var request: Request? = null
         var maximum: Float? = null
@@ -185,9 +188,11 @@ internal class ListPlacement {
         val state = mounts[id]?.takeIf { it.generation == node.generation } ?: return
         state.liveReport = null
         state.gesture = gesture
+        val start = report(scene, node)
+        state.gestureStart = start.offset
         state.scrolled = false
         state.epoch++
-        send(report(scene, node).copy(sequence = 0, epoch = state.epoch))
+        send(start.copy(sequence = 0, epoch = state.epoch))
     }
 
     fun move(scene: SceneState, node: SceneNode, force: Boolean): Boolean {
@@ -232,10 +237,14 @@ internal class ListPlacement {
         }
         val node = scene.nodes[id] ?: return
         if (node.generation != state.generation) return
+        val last = report(scene, node)
+        // The first revision of a run can still be in flight at rest.
+        if (state.deferredFrom == null && abs(last.offset - state.gestureStart) > node.height) {
+            state.departedEpoch = state.epoch
+        }
         state.gesture = null
         state.liveReport = null
         // A stationary drag still settles the planner, but has no scrollend.
-        val last = report(scene, node)
         send(last.copy(completed = state.scrolled))
         send(last.copy(sequence = 0, epoch = state.epoch))
         settle(scene, node, state)
@@ -248,9 +257,12 @@ internal class ListPlacement {
             if (request != null && !request.end && state.deferredFrom == null) state.deferredFrom = node.scrollY
             return
         }
-        val departed = state.deferredFrom?.let { abs(node.scrollY - it) > node.height } == true
+        val cancelled = if (request == null || request.end) stale else {
+            val from = state.deferredFrom
+            if (from != null && abs(node.scrollY - from) > node.height) state.departedRun = request.run
+            Integer.compareUnsigned(request.epoch, state.departedEpoch) < 0 || request.run == state.departedRun
+        }
         state.deferredFrom = null
-        val cancelled = stale || departed
         val maximum = node.maxScrollY
         val previous = state.maximum
         state.maximum = maximum

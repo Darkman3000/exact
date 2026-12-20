@@ -30,7 +30,7 @@ final class UIScrollView: UIView {
     let end = contentSize.height - bounds.height + adjustedContentInset.bottom
     contentOffset.y = min(contentOffset.y, max(-adjustedContentInset.top, end))
   }
-  let bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
+  var bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
   var adjustedContentInset = (top: CGFloat(0), bottom: CGFloat(0))
 }
 func mainAxis(_ scroll: UIScrollView) -> (offset: Double, maximum: Double) {
@@ -93,9 +93,11 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
   let view = SessionView()
   let scroll = view.views[7] as! UIScrollView
   let snapshot = view.snapshot!
-  func place(_ sequence: UInt32, kind: UInt32 = 0, run: UInt32 = 1) {
+  func place(
+    _ sequence: UInt32, kind: UInt32 = 0, run: UInt32 = 1, epoch: UInt32 = 0, total: Float = 25
+  ) {
     view.snapshot!.row = ExactSceneScrollPlacement(
-      sequence: sequence, kind: kind, input_epoch: 0, run: run)
+      sequence: sequence, kind: kind, input_epoch: epoch, run: run, total: total)
     noteListPlacementsHook(view, Revision())
     applyListPlacementsHook(view)
   }
@@ -145,6 +147,28 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
   DispatchQueue.main.drain()
   check(scroll.contentOffset.y == 75, "a fresh run inherited the previous anchor")
 
+  for rest: CGFloat in [650, 700] {
+    view.snapshot = Snapshot()
+    scroll.bounds.size.height = 200
+    scroll.contentSize.height = 2000
+    scroll.contentOffset.y = 900
+    beginListGestureHook(view, scroll)
+    scroll.contentOffset.y = rest
+    resumeListPlacementsHook(view, scroll)
+    DispatchQueue.main.drain()
+    place(1, kind: 1, total: 20)
+    let expected: CGFloat = rest == 650 ? 650 : 720
+    check(
+      scroll.contentOffset.y == expected,
+      "late correction settled at \(scroll.contentOffset.y), expected \(expected)")
+    check(
+      answers.last?.sequence == 1 && answers.last?.cancelled == (rest == 650),
+      "wrong answer for a late correction")
+    place(2, kind: 1, run: 2, epoch: 1, total: 20)
+    check(scroll.contentOffset.y == expected + 20, "a fresh anchor inherited the departure")
+  }
+  scroll.bounds.size.height = 100
+
   // The controller can change its top inset before a drag settles. The list
   // reports distance from its adjusted origin throughout the gesture.
   func move(_ from: CGFloat, _ to: CGFloat, by distance: CGFloat, expected: CGFloat) {
@@ -163,6 +187,10 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
     check(answers.last?.sequence == 2, "the latest correction was not answered")
     check(answers.last?.offset == Double(expected), "the answer used the raw origin")
     check(answers.last?.cancelled == (abs(distance) > 100), "the wrong run was retired")
+    if abs(distance) > 100 {
+      place(3, kind: 1, total: 35)
+      check(mainAxis(scroll).offset == expected, "a later total revived the departed run")
+    }
   }
   move(40, 0, by: 90, expected: 415)
   move(0, 40, by: 110, expected: 410)

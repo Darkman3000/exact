@@ -211,7 +211,10 @@ MainActor.assumeIsolated {
   center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
   precondition(offset() == 300, "a departed reader received the displacement")
   precondition(host.placed.last?.cancelled == true, "the departure was not reported")
-  host.placed.removeAll()
+  host.publish(8, kind: 1, total: 105)
+  update(40)
+  precondition(offset() == 300, "a later total revived the departed run")
+  _ = answers()
 
   // A full worker queue keeps a gesture's notices. The list's reports wait behind
   // them, so its rest report cannot reach core before the epoch it belongs to.
@@ -249,6 +252,38 @@ MainActor.assumeIsolated {
   host.views.removeValue(forKey: 8)
   host.views[9] = list
   precondition(answers().isEmpty, "a recycled view answered for its old node")
+}
+
+MainActor.assumeIsolated {
+  for rest: CGFloat in [650, 700] {
+    let host = SessionView()
+    let list = SceneScrollView(nodeId: 8, frame: NSMakeRect(0, 0, 320, 200))
+    list.host = host
+    host.views[8] = list
+    host.rowCount = 100
+    list.updateExtent(CGSize(width: 320, height: 2000))
+    list.contentView.scrollToPosition(CGPoint(x: 0, y: 900))
+    host.flushMacScrollReports()
+    let epoch = host.placed.last!.epoch
+    let center = NotificationCenter.default
+    center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+    list.contentView.scrollToPosition(CGPoint(x: 0, y: rest))
+    center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+    host.run = 1
+    host.publish(8, kind: 1, total: 20, epoch: epoch)
+    list.updateExtent(CGSize(width: 320, height: 2020))
+    host.flushMacScrollReports()
+    let expected: Double = rest == 650 ? 650 : 720
+    precondition(
+      list.mainAxis().offset == expected,
+      "late correction settled at \(list.mainAxis().offset), expected \(expected)")
+    precondition(
+      host.placed.last?.sequence == host.sequence && host.placed.last?.cancelled == (rest == 650))
+    host.run = 2
+    host.publish(8, kind: 1, total: 20, epoch: epoch + 1)
+    list.updateExtent(CGSize(width: 320, height: 2040))
+    precondition(list.mainAxis().offset == expected + 20, "a fresh anchor inherited the departure")
+  }
 }
 
 enum ScenePresentation: UInt32 { case inspector = 1 }

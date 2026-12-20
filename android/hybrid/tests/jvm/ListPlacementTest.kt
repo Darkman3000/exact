@@ -62,6 +62,27 @@ object ListPlacementTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        for (restY in listOf(650f, 700f)) with(Trace()) {
+            extent = 2000f
+            publish(top = 900f)
+            val drag = Any()
+            begin(drag)
+            node.scrollY = restY
+            check(scene.placements.move(scene, node, false))
+            rest(drag)
+            // The first revision of the run was still in transit when the reader stopped.
+            extent += 20f
+            publish(1, 1, 20f, top = 900f)
+            publish(top = 900f)
+            val departed = restY == 650f
+            val expected = if (departed) restY else restY + 20f
+            check(node.scrollY == expected && answers().single().cancelled == departed) {
+                "late correction settled at ${node.scrollY}, expected $expected"
+            }
+            publish(2, 2, 20f, epoch = 1, top = 900f)
+            check(node.scrollY == expected + 20f) { "a fresh anchor inherited the departure" }
+        }
+
         with(Trace()) {
             publish(1)
             reports.clear()
@@ -307,19 +328,21 @@ object ListPlacementTest {
             node.scrollY = 201f
             rest(drag)
             check(answers().single().cancelled && writes.isEmpty())
+            publish(2, 1, 35f)
+            check(answers().last().cancelled && writes.isEmpty()) { "a later total revived the departed run" }
             begin(drag)
-            publish(2, 2, 35f)
+            publish(3, 2, 35f)
             publish()
             rest(drag)
-            check(writes.isEmpty() && answers().size == 1)
+            check(writes.isEmpty() && answers().size == 2)
             begin(drag)
             extent = 250f
-            publish(3, 3, 20f)
+            publish(4, 3, 20f)
             check(node.scrollY == 201f && writes.isEmpty())
             rest(drag)
             check(answers().last().offset == 50f && writes == listOf(50f))
             begin(drag)
-            publish(4, 4, -10f)
+            publish(5, 4, -10f)
             publish(mounted = false)
             generation++
             publish(1)

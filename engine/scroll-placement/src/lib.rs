@@ -42,8 +42,8 @@ pub enum Payload {
 pub struct Request {
     /// Strictly increasing within a mount, from 1.
     pub sequence: u32,
-    /// The host input epoch core had observed when it issued the row. A host
-    /// cancels an `End` from an earlier epoch: a gesture began since.
+    /// An end uses the current input epoch. A correction keeps the epoch
+    /// of the position that established its anchor throughout the run.
     pub input_epoch: u32,
     pub payload: Payload,
 }
@@ -148,6 +148,7 @@ const F_HAS_POS: u16 = 1 << 8;
 const F_HAS_RUN: u16 = 1 << 9;
 const F_PENDING_END: u16 = 1 << 10;
 const F_PENDING_DELTA: u16 = 1 << 11;
+const F_PRIOR_POSITION: u16 = 1 << 12;
 
 #[derive(Clone, Debug)]
 pub struct Planner {
@@ -303,13 +304,12 @@ impl Planner {
                 .then_some(self.pos[0])
                 .unwrap_or(f64::NAN);
             self.run = [0., 0., from];
+            let prior = self.has(F_PRIOR_POSITION);
+            self.epochs.1 = self.epochs.0.saturating_sub(u32::from(prior));
             self.flags |= F_HAS_RUN;
         }
         self.run[0] += turn.displacement;
-        Some(self.issue(Payload::Delta {
-            run: self.seq.2,
-            total: self.run[0],
-        }))
+        self.issue(F_PENDING_DELTA)
     }
 
     #[inline]
@@ -323,6 +323,9 @@ impl Planner {
         let prev = self.pos;
         self.pos = [report.offset, report.maximum];
         self.flags |= F_HAS_POS;
+        if !report.live || report.offset != prev[0] {
+            self.flags &= !F_PRIOR_POSITION;
+        }
         self.epochs.0 = self.epochs.0.max(report.epoch);
         self.set(F_LIVE, report.live);
         self.set(F_TOUCHED, self.has(F_TOUCHED) && report.live);
@@ -368,7 +371,8 @@ impl Planner {
         if ack.sequence == 0 {
             let live = ack.epoch > self.epochs.0;
             self.set(F_LIVE, live);
-            self.flags |= (live as u16) * F_TOUCHED;
+            // A gesture notice advances the epoch before the reader moves.
+            self.flags |= (live as u16) * (F_TOUCHED | F_PRIOR_POSITION);
             self.epochs.0 = ack.epoch;
             return self.publish_end(false);
         }
@@ -383,7 +387,7 @@ impl Planner {
                 .then_some(self.pos[1])
                 .unwrap_or(ack.offset);
             self.pos = [ack.offset, max];
-            self.flags |= F_HAS_POS;
+            self.flags = (self.flags | F_HAS_POS) & !F_PRIOR_POSITION;
         }
         if self.has(F_HAS_RUN) && self.seq.2 == ack.run {
             self.run[1] = ack.applied;
@@ -420,18 +424,13 @@ impl Planner {
             return None;
         }
         self.flags &= !(F_END_WANTED | F_HAS_RUN);
-        Some(self.issue(Payload::End))
+        self.epochs.1 = self.epochs.0;
+        self.issue(F_PENDING_END)
     }
 
-    fn issue(&mut self, payload: Payload) -> Request {
+    fn issue(&mut self, kind: u16) -> Option<Request> {
         self.seq.0 += 1;
-        self.epochs.1 = self.epochs.0;
-        let kind = [F_PENDING_DELTA, F_PENDING_END][matches!(payload, Payload::End) as usize];
         self.flags = (self.flags & !(F_PENDING_END | F_PENDING_DELTA)) | kind;
-        Request {
-            sequence: self.seq.0,
-            input_epoch: self.epochs.0,
-            payload,
-        }
+        self.pending()
     }
 }

@@ -976,8 +976,12 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   ) {
     guard var state = placement, state.generation == nodeGeneration else { return (0, false) }
     defer { placement = state }
-    if resting && state.gesture {
-      state.gesture = false
+    if resting, let start = state.gestureStart {
+      state.gestureStart = nil
+      // The first revision of a run can still be in flight at rest.
+      if state.deferred == nil, abs(mainAxis().offset - start) > contentView.bounds.height {
+        state.departedEpoch = state.epoch
+      }
       answerPlacement(state)
     }
     guard let row = appListPlacementRow(host?.snapshot, nodeId), row.sequence > state.sequence
@@ -997,8 +1001,13 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     }
     // A reader who moved more than a viewport has left the anchor's window.
     let left = leavingEnd ?? (state.end == .left)
-    let distance = state.deferred.map { abs(contentView.scrollPosition.y - $0.offset) } ?? 0
-    let cancelled = row.kind == 0 ? stale || left : distance > contentView.bounds.height
+    if let deferred = state.deferred,
+      abs(contentView.scrollPosition.y - deferred.offset) > contentView.bounds.height
+    {
+      state.departedRun = deferred.run
+    }
+    let departed = row.input_epoch < state.departedEpoch || row.run == state.departedRun
+    let cancelled = row.kind == 0 ? stale || left : departed
     state.deferred = nil
     state.end = .none
     var shift = 0.0
@@ -1018,7 +1027,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       return false
     }
     state.epoch &+= 1
-    state.gesture = live
+    state.gestureStart = live ? mainAxis().offset : nil
     state.end = .none
     placement = state
     answerPlacement(state)

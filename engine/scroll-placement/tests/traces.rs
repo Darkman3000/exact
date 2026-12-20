@@ -936,6 +936,45 @@ fn a_deferred_anchor_lapses_when_the_reader_leaves_its_window() {
 }
 
 #[test]
+fn a_correction_keeps_the_epoch_of_its_anchor_through_late_delivery() {
+    for during_drag in [false, true] {
+        let mut trace = Trace::reading(Mutant::None).unwrap();
+        let settled = trace.host.epoch;
+        trace.host.begin_drag();
+        if during_drag {
+            trace.notice();
+        }
+        let held = trace.edit(100, 4020., true, 20.).unwrap();
+        if !during_drag {
+            trace.notice();
+        }
+        let revised = trace.edit(100, 4030., true, 10.).unwrap();
+        assert_eq!((held.input_epoch, revised.input_epoch), (settled, settled));
+        assert_eq!(trace.core.pending(), Some(revised));
+        trace.host.drag(-800.);
+        let report = trace.host.rest();
+        trace.user(report);
+        assert_eq!(trace.core.pending(), None);
+        let fresh = trace.edit(100, 4050., true, 20.).unwrap();
+        assert_eq!(fresh.input_epoch, trace.host.epoch);
+    }
+}
+
+#[test]
+fn a_live_report_can_establish_a_new_anchor_before_rest() {
+    let mut trace = Trace::reading(Mutant::None).unwrap();
+    trace.host.begin_drag();
+    trace.notice();
+    let report = trace.host.drag(-800.);
+    trace.user(report);
+    let held = trace.edit(100, 4020., true, 20.).unwrap();
+    let report = trace.host.rest();
+    trace.user(report);
+    assert_eq!(trace.core.pending(), Some(held));
+    assert_eq!(held.input_epoch, trace.host.epoch);
+}
+
+#[test]
 fn an_old_gesture_notice_cannot_release_a_new_drag() {
     let mut trace = Trace::opened(Mutant::None).unwrap();
     let notice = |epoch| Ack {

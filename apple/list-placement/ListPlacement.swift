@@ -6,7 +6,8 @@ import UIKit
   let generation: UInt32
   var sequence: UInt32 = 0, run: UInt32 = 0, epoch: UInt32 = 0
   var total: Double = 0
-  var gesture = false
+  var gestureStart: Double?
+  var departedEpoch: UInt32 = 0, departedRun: UInt32 = 0
   var deferred: (run: UInt32, offset: Double)?
   var pendingHeight: CGFloat?
   private var shifted: [(layer: CALayer, y: CGFloat)] = []
@@ -124,7 +125,13 @@ extension SessionView {
     return CGSize(width: size.width, height: scroll.contentSize.height)
   }
 
-  /// A gesture begins a new input epoch for its list, which core stamps on later requests.
+  // Match the offset of a scroll report, excluding elastic overscroll.
+  private func placementOffset(_ scroll: UIScrollView) -> Double {
+    let axis = mainAxis(scroll)
+    return max(0, min(axis.maximum, axis.offset))
+  }
+
+  /// A gesture begins a new input epoch for its list.
   func beginListGesture(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll, let session, let snapshot, let node = snapshot.node(id) else {
@@ -132,8 +139,9 @@ extension SessionView {
     }
     let state = ListPlacementHost.on(snapshot).state(id, node.generation)
     state.epoch &+= 1
-    state.gesture = true
-    answer(session, snapshot, scroll, state, epoch: state.epoch)
+    let start = placementOffset(scroll)
+    state.gestureStart = start
+    answer(session, snapshot, scroll, state, offset: start)
   }
 
   /// Deliver rest after the last report. The same scroll view can start another drag
@@ -150,9 +158,14 @@ extension SessionView {
         let state, state.epoch == epoch, self.views[id] === scroll, let session = self.session,
         !scroll.isDragging, !scroll.isDecelerating
       else { return }
-      if state.gesture {
-        state.gesture = false
-        self.answer(session, snapshot, scroll, state, epoch: epoch)
+      if let start = state.gestureStart {
+        state.gestureStart = nil
+        let rest = self.placementOffset(scroll)
+        // The first revision of a run can still be in flight at rest.
+        if state.deferred == nil, abs(rest - start) > Double(scroll.bounds.height) {
+          state.departedEpoch = epoch
+        }
+        self.answer(session, snapshot, scroll, state, offset: rest)
       }
       self.applyListPlacements()
     }
@@ -178,10 +191,9 @@ extension SessionView {
         if row.kind == 1 { state.shiftRows(scroll, self, by: -state.remainder(row)) }
         continue
       }
-      let epoch = state.epoch
       // A resting touch has no drag-end callback to retry a deferred request.
-      let live = state.gesture || scroll.isDragging || scroll.isDecelerating
-      let stale = row.kind == 0 && row.input_epoch < epoch
+      let live = state.gestureStart != nil || scroll.isDragging || scroll.isDecelerating
+      let stale = row.kind == 0 && row.input_epoch < state.epoch
       if state.deferred?.run != row.run { state.deferred = nil }
       if live && !stale {
         guard row.kind == 1 else { continue }
@@ -189,11 +201,13 @@ extension SessionView {
         continue
       }
       // Measure from UIKit’s adjusted origin at both ends, as in a scroll report.
-      let departed =
-        state.deferred.map {
-          abs(mainAxis(scroll).offset - $0.offset) > Double(scroll.bounds.height)
-        } ?? false
+      if let deferred = state.deferred,
+        abs(mainAxis(scroll).offset - deferred.offset) > Double(scroll.bounds.height)
+      {
+        state.departedRun = deferred.run
+      }
       state.deferred = nil
+      let departed = row.input_epoch < state.departedEpoch || row.run == state.departedRun
       let cancelled = stale || (row.kind == 1 && departed)
       let target = scroll.contentOffset.y + state.remainder(row)
       state.settle(scroll)
@@ -209,7 +223,8 @@ extension SessionView {
       }
       state.sequence = row.sequence
       answer(
-        session, snapshot, scroll, state, epoch: epoch, sequence: row.sequence, cancelled: cancelled
+        session, snapshot, scroll, state, offset: placementOffset(scroll), sequence: row.sequence,
+        cancelled: cancelled
       )
       answered = true
     }
@@ -223,16 +238,14 @@ extension SessionView {
 
   private func answer(
     _ session: UnsafeMutableRawPointer, _ snapshot: Snapshot, _ scroll: UIScrollView,
-    _ state: AppliedPlacement, epoch: UInt32, sequence: UInt32 = 0, cancelled: Bool = false
+    _ state: AppliedPlacement, offset: Double, sequence: UInt32 = 0, cancelled: Bool = false
   ) {
     let h = snapshot.header
     var target = ExactSceneTarget(
       revision: h.revision, node: UInt32(clamping: scroll.tag), generation: state.generation)
-    // The offset a report of this position carries, so its echo is recognised.
-    let axis = mainAxis(scroll)
-    let offset = max(0, min(axis.maximum, axis.offset))
     if !exact_session_placed(
-      session, h.session, h.generation, &target, sequence, epoch, sequence == 0 ? 0 : state.run,
+      session, h.session, h.generation, &target, sequence, state.epoch,
+      sequence == 0 ? 0 : state.run,
       sequence == 0 ? 0 : state.total, offset, cancelled)
     {
       refuse(sessionError())
