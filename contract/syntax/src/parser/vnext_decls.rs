@@ -529,6 +529,9 @@ impl Parser<'_> {
         let value = self.attr_value()?;
         let value = self.apply_physical_unit(value)?;
         self.unquoted_unit(&aname, &value)?;
+        if aname == "-exact-exit-animation" {
+            self.names.exits.push(aspan);
+        }
         if !allow_expr {
             let timeline = matches!(aname.as_str(), "animation-timeline" | "animationTimeline")
                 && matches!(value, Expr::Ident(..));

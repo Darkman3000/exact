@@ -9,7 +9,7 @@
 //! class when every recorded reading gives the same answer for both, so a
 //! page rendered for one is the page for the other.
 
-use crate::viewport::{FIELDS, SOURCE, Viewport};
+use crate::viewport::{Viewport, FIELDS, SOURCE};
 use exact_plan::bytecode::instructions;
 use exact_plan::{Code, HandlersId, Opcode, Plan, ResourcesId, StrId, TypeKind, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,21 +89,31 @@ impl Reads {
     /// Walk every code body: each `exactViewport` resource's field read is a
     /// comparison with a constant, or not.
     pub fn of(plan: &Plan) -> Reads {
-        let mut codes = Vec::new();
-        plan.each_code(&mut |code| codes.push(code));
-        for row in &plan.derives {
-            if let Some(at) = codes.iter().position(|code| *code == row.body) {
-                codes.remove(at);
-            }
-        }
-        let handlers = (0..plan.handlers.len())
-            .map(|id| HandlersId(id as u32))
-            .collect::<Vec<_>>();
-        Self::of_codes(plan, &codes, &handlers)
+        Self::for_resource(plan, &crate::demand::roots(plan, &[]), |_| true)
     }
 
     /// Classify one publication, preserving its selected action/argument pairs.
     pub fn of_codes(plan: &Plan, codes: &[Code], handlers: &[HandlersId]) -> Reads {
+        Self::selected(plan, codes, handlers, |_| true)
+    }
+
+    pub(crate) fn for_resource(
+        plan: &Plan,
+        codes: &[Code],
+        include: impl Fn(usize) -> bool,
+    ) -> Reads {
+        let handlers = (0..plan.handlers.len())
+            .map(|id| HandlersId(id as u32))
+            .collect::<Vec<_>>();
+        Self::selected(plan, codes, &handlers, include)
+    }
+
+    fn selected(
+        plan: &Plan,
+        codes: &[Code],
+        handlers: &[HandlersId],
+        include: impl Fn(usize) -> bool,
+    ) -> Reads {
         let mut reads = Reads {
             facts: vec![None; FIELDS.len()],
         };
@@ -112,7 +122,7 @@ impl Reads {
             .resources
             .iter()
             .enumerate()
-            .filter(|(_, row)| plan.str(row.source) == SOURCE)
+            .filter(|(i, row)| include(*i) && plan.str(row.source) == SOURCE)
             .map(|(i, row)| {
                 let ty = plan.type_(row.ty);
                 let names = if ty.kind == TypeKind::Record {
@@ -140,19 +150,7 @@ impl Reads {
         for code in codes {
             *entries.entry((code.offset, code.len)).or_insert(0_usize) += 1;
         }
-        let mut reachable = BTreeSet::new();
-        let mut pending = entries
-            .iter()
-            .filter(|(_, count)| **count > 0)
-            .map(|(&(offset, len), _)| Code { offset, len })
-            .collect::<Vec<_>>();
-        while let Some(body) = pending.pop() {
-            for i in instructions(plan.code(body)).flatten() {
-                if i.op == Opcode::LoadDerive && reachable.insert(i.args[0] as usize) {
-                    pending.push(plan.derives[i.args[0] as usize].body);
-                }
-            }
-        }
+        let reachable = crate::demand::dependencies(plan, codes);
         for (at, row) in plan.derives.iter().enumerate() {
             if reachable.contains(&at) {
                 returned[at] = reads.scan(plan, row.body, &fields, &returned, &[]);

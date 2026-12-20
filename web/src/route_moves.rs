@@ -27,7 +27,7 @@ pub(crate) fn operations(plan: &Plan) -> Operations {
     let calls = plan.facts.route_ops.get_or_init(|| {
         let mut ops = Operations::default();
         let router = plan.router.map(|id| u64::from(id.0));
-        plan.each_code(&mut |code| {
+        for code in plan.resources.bodies() {
             let instructions = exact_plan::bytecode::instructions(plan.code(code))
                 .flatten()
                 .collect::<Vec<_>>();
@@ -51,7 +51,7 @@ pub(crate) fn operations(plan: &Plan) -> Operations {
                     !ops.shorten && stores_live(plan, &instructions, router, false).is_none();
                 ops.saved |= !ops.saved && stores_live(plan, &instructions, router, true).is_none();
             }
-        });
+        }
         ops
     });
     // Development can invoke route operations without an authored call.

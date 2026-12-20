@@ -57,6 +57,12 @@ pub struct BindingSpans {
 /// Where every row the map describes came from, in plan order.
 #[derive(Debug, Clone)]
 pub struct Sites {
+    /// One range per declaration, including those that never won a binding.
+    pub exits: Vec<Span>,
+    /// The viewport that supplies generated media guards.
+    pub media_viewport: Option<String>,
+    /// Nodes positioned only to retain a departing layer.
+    pub exit_positions: std::collections::BTreeSet<u32>,
     pub(crate) capture_omissions: bool,
     pub(crate) capture_uses: bool,
     /// Checked argument types keyed by the plan's surface row index.
@@ -246,6 +252,26 @@ impl Origin {
 }
 
 impl Sites {
+    pub(crate) fn finish_node(
+        &mut self,
+        site: &mut NodeSite,
+        omitted_readers: Vec<(StyleId, Span, String)>,
+        mut look_omissions: Vec<(StyleId, Span, String)>,
+        exit_position: bool,
+    ) {
+        if exit_position {
+            self.exit_positions.insert(self.nodes.len() as u32);
+        }
+        site.omitted = if look_omissions.is_empty() {
+            omitted_readers
+        } else {
+            // A base omission explains a default before a state-only omission.
+            look_omissions.extend(omitted_readers);
+            look_omissions
+        };
+        site.end = self.extents.get(&site.span).copied().unwrap_or(site.span);
+    }
+
     pub(crate) fn record_bindings(
         &mut self,
         node: exact_plan::NodesId,
@@ -423,6 +449,9 @@ impl Sites {
             pending: Vec::new(),
             #[cfg(test)]
             authored_attribute_entries: 0,
+            exits: file.names.exits.clone(),
+            media_viewport: file.media_viewport().map(|(_, r)| r.name.clone()),
+            exit_positions: Default::default(),
             extents: file.names.extents.clone(),
             instances: ex.instances.clone(),
             component_uses: Vec::new(),

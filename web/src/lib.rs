@@ -467,6 +467,7 @@ fn prepare_inner(
         census.additional_refusals = addresses;
         return Err(last.into());
     }
+    let exit_notes = admission::exits(compiled, map, &app)?;
     let authored = compiled;
     let mut compiled = compiled.clone();
     admission::auth::lower(&mut compiled, manifest);
@@ -559,7 +560,7 @@ fn prepare_inner(
     let pointer_local_insets = projection::styles::reads_local_inset(&census.pointer.css);
     resource::sources::omit_unread_viewport(&mut compiled);
     census.row_markup = None;
-    let readers_plan = plan::Plan::new(&compiled);
+    let readers_plan = plan::Plan::mapped(&compiled, map);
     let mut replies = live_replies::Replies::read(manifest, &readers_plan, map).map_err(|why| {
         refusal(
             INPUT,
@@ -594,7 +595,7 @@ fn prepare_inner(
     let location_params = routes::location_params(&compiled);
     let location_rows = routes::location_rows(&compiled, &location_params);
     let locations = routes::CheckedLocations::new(&location_rows);
-    let mut plan = plan::Plan::new(&compiled);
+    let mut plan = plan::Plan::mapped(&compiled, map);
     readers.check_baked(&plan, &mut replies, map, &app)?;
     plan.facts.replies = replies;
     plan.locations = Some(&locations);
@@ -812,6 +813,7 @@ fn prepare_inner(
         paint.draft = Some((compiled.clone(), environment, census.pointer.css.clone()));
         if paint.delta.is_some() {
             return Ok(Prepared {
+                warnings: exit_notes,
                 inputs_sha256: hash,
                 assets: collected.fingerprints,
                 ..Prepared::default()
@@ -1150,6 +1152,7 @@ fn prepare_inner(
     }
     let mut ranges = provenance::NodeRanges::new(map);
     let mut warnings = collected.warnings;
+    warnings.extend(exit_notes);
     for site in readonly_sites {
         warnings.push(control::readonly_diagnostic(ranges.range(site, &app).ok()));
     }

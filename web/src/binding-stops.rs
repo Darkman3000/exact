@@ -116,7 +116,7 @@ impl Stops {
                 .transpose()
                 .map_err(Refusal::message),
             Some((Opcode::LoadResource, id))
-                if plan.type_(plan.resources[id as usize].ty).kind == TypeKind::Number =>
+                if plan.type_(plan.resources.raw()[id as usize].ty).kind == TypeKind::Number =>
             {
                 Err(Refusal::Delivery.message())
             }

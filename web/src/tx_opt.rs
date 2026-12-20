@@ -280,7 +280,7 @@ fn mutation_row(
         });
         let refs = refresh
             .iter()
-            .map(|r| r.resource.0.to_string())
+            .map(|r| plan.resources.output(r.resource.0).to_string())
             .collect::<Vec<_>>()
             .join(",");
         format!(
@@ -1089,7 +1089,7 @@ pub(crate) fn emit_source_tables(
     }
     js.push_str("],resources=[");
     for (i, row) in plan.resources.iter().enumerate() {
-        let special = if let Some(page) = plan.pagination(exact_plan::ResourcesId(i as u32)) {
+        let special = if let Some(page) = plan.pagination(plan.resources.original(i)) {
             reply_source |= !crate::app_data::esm::resource(plan, row);
             Some(crate::resource::sources::paginated_row(plan, page)?)
         } else if crate::resource::sources::platform(plan, row) {

@@ -723,7 +723,7 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
     }
     for (use_idx, u) in plan.component_uses.iter().enumerate() {
         if included(plan, u.parent, u.arm) {
-            codes.extend(u.args.iter().map(|a| plan.arg(a).expr));
+            codes.extend(plan.resources.arguments(u).map(|(_, code)| code));
             if let Some(uf) = plan.use_frame(exact_plan::ComponentUsesId(use_idx as u32)) {
                 for act_id in uf.action_args.iter() {
                     let ua = plan.component_use_action(act_id);

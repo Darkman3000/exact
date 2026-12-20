@@ -394,7 +394,7 @@ fn check_expr_reason_inner(
     let reads = crate::active::walk(plan, vec![code]);
     if let Some(i) = reads.iter().find(|i| crate::active::reads_resource(i.op)) {
         return Some(Reason::Resource {
-            resource: authored_name(plan.str(plan.resources[i.args[0] as usize].name)),
+            resource: authored_name(plan.str(plan.resources.raw()[i.args[0] as usize].name)),
         });
     }
     if let Some(i) = reads.iter().find(|i| crate::active::reads_mutation(i.op)) {

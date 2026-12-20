@@ -854,7 +854,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
 
     fn resource(&mut self, mut id: u32, projection: Projection) {
         while self.seen_resources.insert((id, projection.clone())) {
-            let Some(r) = self.plan.resources.get(id as usize) else {
+            let Some(r) = self.plan.resources.raw().get(id as usize) else {
                 break;
             };
             for bytes in [r.initial, r.placeholder_value] {

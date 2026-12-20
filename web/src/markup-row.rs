@@ -282,10 +282,13 @@ fn live_row<'a>(body: &'a [Node], var: &str) -> Result<&'a Node, String> {
             children,
             ..
         }] if matches!(tag.as_str(), "column" | "row")
-            && attrs.iter().all(|attr| {
-                matches!(attr.name.as_str(), "gap" | "padding")
-                    && matches!(attr.value, Expr::Number(..))
-            }) =>
+            && attrs
+                .iter()
+                .filter(|a| a.name != "-exact-exit-animation")
+                .all(|attr| {
+                    matches!(attr.name.as_str(), "gap" | "padding")
+                        && matches!(attr.value, Expr::Number(..))
+                }) =>
         {
             children
         }
@@ -294,7 +297,7 @@ fn live_row<'a>(body: &'a [Node], var: &str) -> Result<&'a Node, String> {
     let plain_text = |node: &Node, row: Option<&str>| {
         matches!(node,
             Node::Element { tag, positional, attrs, children, .. }
-            if tag == "text" && attrs.is_empty() && children.is_empty()
+            if tag == "text" && attrs.iter().all(|a| a.name == "-exact-exit-animation") && children.is_empty()
                 && matches!(positional.as_slice(), [expr] if row.is_none()
                     || matches!(expr, Expr::Str(..)) || written_path(expr) == row)
         )
@@ -318,9 +321,12 @@ fn live_row<'a>(body: &'a [Node], var: &str) -> Result<&'a Node, String> {
         else {
             return false;
         };
-        let mut actions = attrs
-            .iter()
-            .filter(|a| !matches!(a.name.as_str(), "aria-expanded" | "disabled"));
+        let mut actions = attrs.iter().filter(|a| {
+            !matches!(
+                a.name.as_str(),
+                "aria-expanded" | "disabled" | "-exact-exit-animation"
+            )
+        });
         let (Some(press), None, [label]) = (actions.next(), actions.next(), children.as_slice())
         else {
             return false;
@@ -442,19 +448,20 @@ fn inspect(
         return Err(KEY.into());
     }
     let index = base.args[0] as usize;
+    let resource = || &plan.resources.raw()[index];
     match base.op {
         Opcode::LoadSlot => Err("list comes from state".into()),
         Opcode::LoadDerive => Err(derive_refusal(plan.str(plan.derives[index].name))),
         Opcode::LoadBound => Err("list comes from a match binding".into()),
-        Opcode::LoadResource if !authored.live && !plan.resources[index].gate.is_empty() => {
+        Opcode::LoadResource if !authored.live && !resource().gate.is_empty() => {
             Err("resource has a gate".into())
         }
         Opcode::LoadResource if !list.is_empty() => Ok(Reader {
-            live_only: live_only || !plan.resources[index].gate.is_empty(),
+            live_only: live_only || !resource().gate.is_empty(),
             region,
             key,
             field,
-            resource: plan.resources[index].name,
+            resource: resource().name,
             text,
         }),
         _ => Err("list is not a direct resource field path".into()),

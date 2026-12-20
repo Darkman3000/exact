@@ -569,7 +569,7 @@ fn viewport_inputs(plan: &crate::plan::Plan, codes: &mut Vec<exact_plan::Code>) 
             for (operand, id) in i.op.operands().iter().zip(i.args) {
                 if *operand == Operand::Idx("resources") && resources.insert(id) {
                     codes.extend(
-                        plan.resources[id as usize]
+                        plan.resources.raw()[id as usize]
                             .gate
                             .iter()
                             .map(|a| plan.arg(a).expr),

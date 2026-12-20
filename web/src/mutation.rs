@@ -26,8 +26,11 @@ pub(crate) fn large_view(shell: &Plan) -> bool {
         + shell
             .bindings
             .iter()
-            .filter(|b| !crate::projection::props::hatch(b))
+            .filter(|b| {
+                !crate::projection::props::hatch(b) && !crate::projection::styles::unplayed(b)
+            })
             .count()
+        - shell.facts.view.exit_positions.len()
         >= COLD_TRANSPORT_MIN_VIEW_ROWS
 }
 

@@ -154,7 +154,7 @@ fn resource_may_be_long(plan: &Plan, code: Code, visited: &mut BTreeSet<u32>) ->
     while i < ops.len() {
         match ops[i].op {
             Opcode::LoadResource => {
-                let Some(res) = plan.resources.get(ops[i].args[0] as usize) else {
+                let Some(res) = plan.resources.raw().get(ops[i].args[0] as usize) else {
                     i += 1;
                     continue;
                 };

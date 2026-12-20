@@ -918,6 +918,16 @@ pub(crate) fn encode_arg(
     value: &str,
     depth: usize,
 ) -> Result<String, String> {
+    encode_fields(plan, ty, value, depth, None)
+}
+
+pub(crate) fn encode_fields(
+    plan: &Plan,
+    ty: TypesId,
+    value: &str,
+    depth: usize,
+    fields: Option<&[Option<u32>]>,
+) -> Result<String, String> {
     if depth > 32 {
         return Err("JavaScript argument type nests deeper than 32".into());
     }
@@ -952,7 +962,9 @@ pub(crate) fn encode_arg(
                 .fields
                 .iter()
                 .enumerate()
+                .filter(|(idx, _)| fields.is_none_or(|f| f[*idx].is_some()))
                 .map(|(idx, fid)| {
+                    let idx = fields.map_or(idx, |f| f[idx].unwrap() as usize);
                     let f = plan.field(fid);
                     let k = quote(plan.str(f.name));
                     let v = encode_arg(plan, f.ty, &format!("v[{idx}]"), depth + 1)?;

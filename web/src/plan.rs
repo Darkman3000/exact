@@ -44,7 +44,10 @@ pub(crate) fn bindings<'a>(
     plan: &'a RawPlan,
     node: &NodesRow,
 ) -> impl Iterator<Item = BindingsRow> + 'a {
-    node.bindings.iter().map(move |id| plan.binding(id))
+    node.bindings
+        .iter()
+        .map(move |id| plan.binding(id))
+        .filter(|b| !crate::projection::styles::unplayed(b))
 }
 
 pub(crate) fn decode(
@@ -92,6 +95,7 @@ pub(crate) struct Plan<'p> {
     pub(crate) idref_sources: Option<&'p contract::SourceMap>,
     pub(crate) router_cache: Option<&'p RouterCache>,
     pub(crate) timers: Timers<'p>,
+    pub(crate) resources: exact_plan_analysis::demand::Resources<'p>,
     pub(crate) locations: Option<&'p dyn crate::routes::LocationLookup>,
     pub(crate) facts: Facts,
 }
@@ -174,6 +178,8 @@ type ChildrenIndex = BTreeMap<(Option<exact_plan::NodesId>, Option<ArmsId>), Chi
 
 #[derive(Default)]
 pub(crate) struct ViewIndex {
+    pub(crate) media_viewport: Option<String>,
+    pub(crate) exit_positions: BTreeSet<u32>,
     pub(crate) url_prelude: [OnceLock<String>; 2],
     pub(crate) has_navigate_handler: OnceLock<bool>,
     pub(crate) has_href: OnceLock<bool>,
@@ -523,6 +529,14 @@ impl<'p> Plan<'p> {
         })
     }
 
+    pub(crate) fn mapped(plan: &'p RawPlan, map: &contract::SourceMap) -> Self {
+        let mut facts = Facts::default();
+        let view = std::sync::Arc::get_mut(&mut facts.view).unwrap();
+        view.media_viewport = map.media_viewport().map(str::to_owned);
+        view.exit_positions.clone_from(map.exit_positions());
+        Self::with_facts(plan, facts)
+    }
+
     pub(crate) fn new(plan: &'p exact_plan::Plan) -> Self {
         Self::with_facts(plan, Facts::default())
     }
@@ -532,6 +546,13 @@ impl<'p> Plan<'p> {
             plan,
             idref_sources: None,
             router_cache: None,
+            resources: exact_plan_analysis::demand::Resources::select(
+                plan,
+                crate::projection::styles::unplayed,
+                crate::resource::sources::platform,
+                contract_syntax::EXACT_RM_RESOURCE,
+                facts.view.media_viewport.as_deref(),
+            ),
             timers: Timers {
                 rows: &plan.timers,
                 selected: None,
@@ -543,7 +564,13 @@ impl<'p> Plan<'p> {
 
     /// Index reads depend on the underlying bytecode, even in an isolated ID proof.
     pub(crate) fn unselected(&self) -> Plan<'p> {
-        let mut plan = Plan::new(self.plan);
+        let mut plan = Plan::with_facts(
+            self.plan,
+            Facts {
+                view: self.facts.view.clone(),
+                ..Default::default()
+            },
+        );
         plan.facts.effects.clone_from(&self.facts.effects);
         plan.facts.indexed.clone_from(&self.facts.indexed);
         plan.facts.url_input.clone_from(&self.facts.url_input);
@@ -569,8 +596,9 @@ impl<'p> Plan<'p> {
     }
 
     pub(crate) fn for_projection<'a>(source: &Plan<'a>, booted: &'a exact_plan::Plan) -> Plan<'a> {
-        let mut out = Plan::new(booted);
-        source.facts.share_view_with(&mut out.facts);
+        let mut facts = Facts::default();
+        source.facts.share_view_with(&mut facts);
+        let mut out = Plan::with_facts(booted, facts);
         out.facts.tx_split = source.facts.tx_split;
         out.facts.release_single_session = source.facts.release_single_session;
         out.facts
@@ -681,7 +709,7 @@ impl<'p> Plan<'p> {
     pub(crate) fn viewport_reads(&self) -> &exact_plan_analysis::viewport_reads::Reads {
         self.facts
             .viewport_reads
-            .get_or_init(|| exact_plan_analysis::viewport_reads::Reads::of(self))
+            .get_or_init(|| self.resources.viewport())
     }
 
     pub(crate) fn evaluation_router(&self) -> Result<Option<Rc<Routes>>, String> {

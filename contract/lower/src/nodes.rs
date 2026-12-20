@@ -435,14 +435,21 @@ impl Lowerer<'_> {
         let expanded = audio.as_deref().unwrap_or(expanded);
         // @ref LLP 1074 T1 — a box that contains its absolutely positioned
         // descendants on every host is lowered `position: relative`.
-        let relative = contain::positioned(
-            &t,
-            expanded,
-            in_svg,
-            *span,
-            self.host_transforms.contains(&(*span, *instance)),
-            || !self.may_hold_absolute(children),
-        )?;
+        let positioned = |exits| {
+            contain::positioned(
+                &t,
+                expanded,
+                in_svg,
+                *span,
+                self.host_transforms.contains(&(*span, *instance)),
+                exits,
+                || !self.may_hold_absolute(children, exits),
+            )
+        };
+        let relative = positioned(true)?;
+        let exit_position = relative.is_some()
+            && self.sites.as_ref().is_some_and(|s| !s.exits.is_empty())
+            && positioned(false)?.is_none();
         let expanded = relative.as_deref().unwrap_or(expanded);
         let first = parent_tag.is_none() && arm.is_none() && order == 0;
         let back = self.nav_place.unnamed(first, expanded, *span);
@@ -1411,14 +1418,7 @@ impl Lowerer<'_> {
             );
             site.component_def = self.components.active_def;
             site.slot_hosts = self.site_slot_hosts.clone();
-            site.omitted = if look_omissions.is_empty() {
-                omitted_readers
-            } else {
-                // A base omission explains a default before a state-only omission.
-                look_omissions.extend(omitted_readers);
-                look_omissions
-            };
-            site.end = sites.extents.get(span).copied().unwrap_or(*span);
+            sites.finish_node(&mut site, omitted_readers, look_omissions, exit_position);
             site.part = self
                 .part_names
                 .iter()

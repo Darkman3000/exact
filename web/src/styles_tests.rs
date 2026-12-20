@@ -654,6 +654,7 @@ fn styles_cases_for_the_browser() {
     let unprinted: Vec<_> = StyleId::ALL
         .iter()
         .filter_map(|id| match disposition(*id) {
+            Disposition::AdmittedNotPlayed => Some(json!({"style": id.name(), "behaviour": "immediate removal"})),
             Disposition::Behaviour(why) => Some(json!({"style": id.name(), "behaviour": why})),
             Disposition::NotYet(why) => Some(json!({"style": id.name(), "not_yet": why})),
             Disposition::MergedInto(owner) => Some(json!({"style": id.name(), "behaviour": format!("printed with {}", super::styles::css_name(owner))})),

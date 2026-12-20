@@ -45,7 +45,11 @@ pub(crate) fn capture_thunk(plan: &Plan, derive: &exact_plan::DerivesRow) -> boo
 /// Each region is a frame, including branches that bind no row index.
 pub(crate) fn indexed(plan: &Plan) -> bool {
     *plan.facts.indexed.get_or_init(|| {
-        let bindings = plan.bindings.iter().map(|b| b.expr);
+        let bindings = plan
+            .bindings
+            .iter()
+            .filter(|b| !crate::projection::styles::unplayed(b))
+            .map(|b| b.expr);
         let regions = plan.regions.iter().flat_map(|r| [r.subject, r.key]);
         let handlers = plan
             .handlers

@@ -126,6 +126,11 @@ fn svg_tint_style(
                 .map(|(k, css)| format!("{k}:{css}"))
                 .collect::<Vec<_>>()
                 .join(",");
+            let start = plan
+                .component_def(exact_plan::ComponentDefsId(def))
+                .props
+                .start;
+            let index = plan.resources.prop_index(start, start + index);
             Some(format!("({{{entries}}}[$p[{index}]])"))
         }
     })
@@ -159,7 +164,7 @@ pub(crate) fn ensure_factory(
     census.emitted_component_defs.insert(idx);
     let def = plan.component_def(def_id);
     let df = plan.def_frame(def_id);
-    let has_props = def.props.len > 0;
+    let has_props = plan.resources.has_props(def.props);
     let has_actions = df.is_some_and(|f| f.action_props.len > 0);
     let has_slot = def_has_slot(plan, def_id);
     let carrier_region = plan.arm(def.arm).region.0;
@@ -286,15 +291,14 @@ pub(crate) fn emit_use_call(
     } else {
         format!("k+':u{}'", use_id.0)
     };
-    let has_props = def.props.len > 0;
+    let has_props = plan.resources.has_props(def.props);
     let has_actions = df.is_some_and(|f| f.action_props.len > 0);
     let has_slot = def_has_slot(plan, u.def);
 
     let mut call_args = vec![key_expr];
     if has_props {
         let mut args = Vec::with_capacity(u.args.len as usize);
-        for (i, arg_id) in u.args.iter().enumerate() {
-            let expr: Code = plan.arg(arg_id).expr;
+        for (i, expr) in plan.resources.arguments(u) {
             let site = format!("use:{}:{i}", use_id.0);
             let js = census.expression(plan, expr, scope, &site);
             args.push(js);

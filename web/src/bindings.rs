@@ -312,7 +312,8 @@ fn is_dynamic(plan: &Plan, code: Code) -> bool {
 }
 
 fn skipped_runtime_binding(plan: &Plan, binding: &exact_plan::BindingsRow) -> bool {
-    crate::projection::props::hatch(binding)
+    crate::projection::styles::unplayed(binding)
+        || crate::projection::props::hatch(binding)
         || (binding.kind == exact_plan::BindingKind::Style
             && matches!(
                 exact_kernel_style::StyleId::from_bit(u32::from(binding.id)),
@@ -327,10 +328,25 @@ fn skipped_runtime_binding(plan: &Plan, binding: &exact_plan::BindingsRow) -> bo
 pub(crate) fn runtime_id(plan: &Plan, id: BindingsId) -> usize {
     let index = id.0 as usize;
     let skipped = plan.facts.hatch_bindings.get_or_init(|| {
+        let positions = &plan.facts.view.exit_positions;
+        let generated = positions
+            .iter()
+            .flat_map(|&i| plan.node(exact_plan::NodesId(i)).bindings.iter());
+        let implicit = generated
+            .filter(|&id| {
+                let b = plan.binding(id);
+                b.kind == exact_plan::BindingKind::Style
+                    && b.id == exact_kernel_style::StyleId::PositionType as u16
+            })
+            .map(|id| id.0 as usize)
+            .collect::<std::collections::BTreeSet<_>>();
         plan.bindings
             .iter()
             .enumerate()
-            .filter_map(|(index, binding)| skipped_runtime_binding(plan, &binding).then_some(index))
+            .filter_map(|(index, binding)| {
+                (skipped_runtime_binding(plan, &binding) || implicit.contains(&index))
+                    .then_some(index)
+            })
             .collect()
     });
     index - skipped.partition_point(|&skip| skip < index)
@@ -435,7 +451,7 @@ fn version_inputs(
                     if matches!(operand, exact_plan::Operand::Idx("resources")) {
                         pending.extend(crate::active::resource_inputs(
                             plan,
-                            &plan.resources[id as usize],
+                            &plan.resources.raw()[id as usize],
                         ));
                     }
                 }
@@ -535,10 +551,7 @@ pub(crate) fn node_inputs<'a>(
     plan: &'a Plan<'_>,
     site: NodesId,
 ) -> impl Iterator<Item = Code> + 'a {
-    let bindings = plan.node(site).bindings;
-    bindings
-        .iter()
-        .map(|id| plan.binding(id))
+    crate::plan::bindings(plan, &plan.node(site))
         .filter(|b| !crate::mode::pin(b) && !crate::projection::props::inert_binding(b))
         .map(|b| b.expr)
         .chain(crate::mode::inputs(plan, site))
@@ -588,9 +601,7 @@ fn codes_where(
         }
     }
     for (use_idx, u) in plan.uses_at(parent, arm) {
-        for arg_id in u.args.iter() {
-            all.push(plan.arg(arg_id).expr);
-        }
+        all.extend(plan.resources.arguments(u).map(|(_, code)| code));
         if let Some(uf) = plan.use_frame(exact_plan::ComponentUsesId(use_idx as u32)) {
             for act_id in uf.action_args.iter() {
                 for curried in plan.component_use_action(act_id).curried.iter() {

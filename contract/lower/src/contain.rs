@@ -66,6 +66,7 @@ pub(crate) fn positioned(
     in_svg: bool,
     span: contract_syntax::Span,
     host_transform: bool,
+    exits: bool,
     holds_nothing: impl FnOnce() -> bool,
 ) -> Result<Option<Vec<contract_syntax::Attr>>, crate::LowerError> {
     use contract_syntax::Expr;
@@ -74,7 +75,10 @@ pub(crate) fn positioned(
     let contains = !in_svg
         && !tag.node_type.is_svg_element()
         && (host_transform
-            || attrs.iter().any(|a| contains_absolute(&a.name, &a.value))
+            || attrs
+                .iter()
+                .filter(|a| exits || a.name != "-exact-exit-animation")
+                .any(|a| contains_absolute(&a.name, &a.value))
             || tag.node_type.scrolls_by_default()
             || tag.node_type == NodeType::Canvas
             || attrs

@@ -2,7 +2,7 @@
 use crate::events::Template;
 use crate::{census::Census, plan::Plan};
 use base64::Engine;
-use exact_plan::{ActionsId, Code, Opcode, ResourcesId, StrId};
+use exact_plan::{ActionsId, Code, Opcode, StrId};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[cfg(test)]
@@ -117,7 +117,7 @@ impl Replies {
                     "event_streams.{name} must select one declared resource"
                 ));
             };
-            if plan.pagination(ResourcesId(i as u32)).is_some() {
+            if plan.pagination(plan.resources.original(i)).is_some() {
                 return Err(format!("{name} is paginated and needs one reply per page"));
             }
             let fetch = plan

@@ -115,6 +115,28 @@ most 2,401 keyframes and makes zero script writes per animation frame. A new
 contact takes over the height currently shown. A later write to the bound height
 restarts the settle from the displayed height with zero velocity. [CSS Transitions Level 1](https://www.w3.org/TR/css-transitions-1/), [CSS Easing Level 2](https://www.w3.org/TR/css-easing-2/#the-linear-easing-function), [Web Animations Level 1](https://www.w3.org/TR/web-animations-1/)
 
+## Exit animations
+
+The web checks that `-exact-exit-animation` selects a finite animation or
+`none`. An unmounted element disappears and its siblings move into place
+in the same update, under either motion preference. The exit adds no browser
+code, timer, listener, CSS rule, resource or read of its own. The web still
+refuses `-exact-layout-transition`.
+
+`exact check web`, web builds and `exact dev web --once` report
+`web.exit-skipped` at each written name, including unused and overridden
+declarations. Reusing a style or component repeats no note.
+
+In this beta, adding an exit can change the following details of a build.
+
+- The plan digest changes. Persisted state and kept replies keyed by that
+  digest start in a new storage namespace.
+- A component that takes its exit from a prop can expand at each call. The
+  note reports repeated expansion so you can check its effect on page size.
+- Media queries can use a different viewport declaration. The number of
+  resources, reads and listeners stays the same.
+- The compiler can renumber bindings, derives, resources, fields and nodes.
+
 ## Deployment
 
 Publish content-hashed files before publishing documents that reference them.
@@ -215,6 +237,7 @@ buttons that can use it. An authored button color supplies its own ink.
 | `web.static-required`: effects | For a build-time resource snapshot, declare its answers in app.json and keep its inputs independent of handler-written state. Use a supported live resource or deadline when the inputs can change. For an unsupported effect, use the alternative named in the diagnostic. |
 | `web.static-required`: URL inputs | Declare finite `web.url_states` for build-time query snapshots. Live URL bindings can read queries and fragments at activation. |
 | `web.static-required`: element projection | Use an admitted element or property, or add a disposition to its projection table. |
+| `web.exit-skipped` | The element disappears immediately. See [exit animations](#exit-animations) for the effect on sharing and stored values. |
 | `web.static-required`: style projection | Use an admitted style and value form, or add a disposition to the style table. |
 | `web.static-required`: settlement and provenance | Repair a runner settlement failure or restore a node's plan site and compiler source range before projection. |
 | `web.static-required`: route enumeration | Declare supported build routes. A parameterized route can publish to a host configured to match patterns. |

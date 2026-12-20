@@ -374,9 +374,10 @@ fn worth_splitting(plan: &Plan) -> bool {
         let (mut weight, mut code_bytes) = (guarded_nodes.len(), 0usize);
         for &nid in &guarded_nodes {
             let node = plan.node(exact_plan::NodesId(nid));
-            weight += node.bindings.len as usize + node.handlers.len as usize;
-            for b in node.bindings.iter() {
-                code_bytes += code_weight(plan.binding(b).expr, &mut derive_mark, gen);
+            weight += node.handlers.len as usize;
+            for b in crate::plan::bindings(plan, &node) {
+                weight += 1;
+                code_bytes += code_weight(b.expr, &mut derive_mark, gen);
             }
         }
         for r in &plan.regions {

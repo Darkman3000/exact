@@ -38,6 +38,7 @@ fn notes(report: &Value, source: &str) {
         assert_eq!(note["severity"], "warning");
         let range = &note["range"];
         assert!(Path::new(range["file"].as_str().unwrap()).ends_with("app.contract"));
+        assert_eq!(range["end"], range["start"].as_u64().unwrap() + 21);
         starts.push(range["start"].as_u64().unwrap() as usize);
     }
     starts.sort_unstable();
@@ -73,7 +74,6 @@ component App:
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn check_counts_authored_exits_across_class_choices_and_expansions() {
     let source = expanded();
     let app = app(&source);
@@ -81,7 +81,6 @@ fn check_counts_authored_exits_across_class_choices_and_expansions() {
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn build_counts_authored_exits_across_class_choices_and_expansions() {
     let source = expanded();
     let app = app(&source);
@@ -92,7 +91,6 @@ fn build_counts_authored_exits_across_class_choices_and_expansions() {
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn once_reports_an_expanded_exit_once() {
     let source = expanded();
     let app = app(&source);
@@ -106,6 +104,9 @@ fn unused(args: &[&str]) {
     let report = run(app.path(), args);
     notes(&report, &source);
     let message = report["findings"][0]["message"].as_str().unwrap();
+    if args[0] == "build" {
+        fs::remove_dir_all(app.path().join("site")).unwrap();
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_exact"))
         .current_dir(app.path())
         .args(args)
@@ -117,19 +118,16 @@ fn unused(args: &[&str]) {
 }
 
 #[test]
-#[should_panic(expected = "one note per authored exit")]
 fn check_reports_an_unused_style() {
     unused(&["check", "web", "app.contract"]);
 }
 
 #[test]
-#[should_panic(expected = "one note per authored exit")]
 fn build_reports_an_unused_style() {
     unused(&["build", "web", "--release", "--out", "site"]);
 }
 
 #[test]
-#[should_panic(expected = "one note per authored exit")]
 fn once_forwards_a_successful_build_note() {
     unused(&["dev", "web", "--once"]);
 }
@@ -161,34 +159,40 @@ fn publication(args: &[&str], development: bool) {
         notes(&report, source);
         let mut files = BTreeMap::new();
         let mut input_hash = None;
-        for entry in fs::read_dir(app.path().join(out)).unwrap() {
-            let entry = entry.unwrap();
-            let mut bytes = fs::read(entry.path()).unwrap();
-            if entry.file_name() == "provenance.json" {
-                // The digest identifies the original inputs, including the exit.
-                let table: Value = serde_json::from_slice(&bytes).unwrap();
-                let digest = table["inputs_sha256"].as_str().unwrap();
-                assert_eq!(digest.len(), 64);
-                assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
-                if args[0] == "--static-web" {
-                    assert_eq!(report["receipt"]["input"]["inputs_sha256"], digest);
+        let root = app.path().join(out);
+        let mut pending = vec![root.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
                 }
-                input_hash = Some(digest.to_owned());
-                bytes = std::str::from_utf8(&bytes)
-                    .unwrap()
-                    .replacen(digest, "", 1)
-                    .into_bytes();
+                let mut bytes = fs::read(&path).unwrap();
+                let name = path.strip_prefix(&root).unwrap();
+                if name == Path::new("provenance.json") {
+                    let mut table: Value = serde_json::from_slice(&bytes).unwrap();
+                    let digest = table["inputs_sha256"].as_str().unwrap();
+                    assert_eq!(digest.len(), 64);
+                    assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+                    if args[0] == "--static-web" {
+                        assert_eq!(report["receipt"]["input"]["inputs_sha256"], digest);
+                    }
+                    input_hash = Some(digest.to_owned());
+                    table["inputs_sha256"] = Value::Null;
+                    bytes = serde_json::to_vec(&table).unwrap();
+                }
+                files.insert(name.to_owned(), bytes);
             }
-            files.insert(entry.file_name(), bytes);
         }
         assert_eq!(
-            files.contains_key(std::ffi::OsStr::new("provenance.json")),
+            files.contains_key(Path::new("provenance.json")),
             development
         );
         (files, input_hash)
     };
     let (plain, before) = build("plain", &banner(""));
-    assert!(plain.contains_key(std::ffi::OsStr::new("index.html")));
+    assert!(plain.contains_key(Path::new("index.html")));
     let (actual, after) = build("actual", &banner(EXIT));
     assert_eq!(before != after, development);
     assert!(plain.keys().eq(actual.keys()));
@@ -198,25 +202,21 @@ fn publication(args: &[&str], development: bool) {
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn release_matches_the_page_without_exits() {
     publication(&["build", "web", "--release"], false);
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn development_matches_the_page_without_exits() {
     publication(&["build", "web"], true);
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn standalone_matches_the_page_without_exits() {
     publication(&["--static-web", "build", "."], false);
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn standalone_development_matches_the_page_without_exits() {
     publication(&["--static-web", "build", ".", "--dev"], true);
 }
@@ -259,7 +259,6 @@ fn native_refusal(body: &str, key: &str, line: u64) {
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn unsupported_easing_keeps_native_admission() {
     native_refusal(
         "  view:\n    text \"Bye\" -exact-exit-animation=\"leave 1s steps(2)\"",
@@ -269,11 +268,90 @@ fn unsupported_easing_keeps_native_admission() {
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn a_computed_exit_keeps_native_admission() {
     native_refusal(
         "  state s = \"missing 1s\"\n  view:\n    text \"Bye\" -exact-exit-animation=s",
         "style-binding.computed",
         6,
+    );
+}
+
+#[test]
+fn persistent_root_slot_keeps_the_real_plan_namespace() {
+    let app = app("");
+    let build = |attr: &str| {
+        let source = banner(attr).replace("shown = true", "shown = true persist");
+        fs::write(app.path().join("app.contract"), &source).unwrap();
+        notes(
+            &run(app.path(), &["build", "web", "--release", "--out", "out"]),
+            &source,
+        );
+        let body = fs::read_to_string(app.path().join("out/index.html")).unwrap();
+        fs::remove_dir_all(app.path().join("out")).unwrap();
+        let digest = body.split_once("exact:persist:v1:").unwrap().1[..12].to_owned();
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        (body.replace(&digest, "DIGEST"), digest)
+    };
+    let (plain, a) = build("");
+    let (actual, b) = build(EXIT);
+    assert_ne!(a, b);
+    assert!(plain == actual);
+}
+
+#[test]
+fn even_a_later_or_pruned_expansion_must_have_a_valid_exit() {
+    for second in ["false", "true"] {
+        let source = format!(
+            r#"{LEAVE}component App:
+  view:
+    column:
+      Banner(show=true, motion="leave 1s")
+      Banner(show={second}, motion="leave 1s steps(2)")
+component Banner:
+  props:
+    show: bool
+    motion: string
+  view:
+    if show:
+      text "Bye" -exact-exit-animation=motion
+"#
+        );
+        let app = app(&source);
+        let entry = app.path().join("app.contract");
+        let (_, map) = contract::compile_path_mapped_with_omissions(&entry, false).unwrap();
+        assert_eq!(map.unpruned().is_some(), second == "false");
+        let report = run(app.path(), &["check", "web", "app.contract"]);
+        assert_eq!(report["exit_code"], 1);
+        assert_eq!(
+            report["findings"][0]["actual"], "value.style.exit_animation",
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn web_does_not_require_appkit_to_play_the_track() {
+    let source = banner(EXIT).replace("to opacity=0", "to scale=0.5");
+    let app = app(&source);
+    notes(
+        &run(
+            app.path(),
+            &[
+                "--static-web",
+                "build",
+                ".",
+                "--dev",
+                "--test-hooks",
+                "--out",
+                "hooks",
+            ],
+        ),
+        &source,
+    );
+    let report = run(app.path(), &["check", "macos", "app.contract"]);
+    assert_eq!(report["exit_code"], 1, "{report}");
+    assert_eq!(
+        run(app.path(), &["check", "ios", "app.contract"])["exit_code"],
+        0
     );
 }

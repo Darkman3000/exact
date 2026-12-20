@@ -70,15 +70,12 @@ pub(crate) fn reads<'a>(plan: &'a Plan) -> &'a BTreeSet<String> {
         if !plan.resources.iter().any(|r| plan.str(r.source) == SOURCE) {
             return names;
         }
-        let bytes = plan.code_bytes();
-        let mut ops = exact_plan::bytecode::instructions(&bytes)
-            .flatten()
-            .peekable();
+        let mut ops = plan.resources.instructions().peekable();
         while let Some(op) = ops.next() {
             if op.op != Opcode::LoadResource {
                 continue;
             }
-            let row = &plan.resources[op.args[0] as usize];
+            let row = &plan.resources.raw()[op.args[0] as usize];
             if plan.str(row.source) != SOURCE {
                 continue;
             }

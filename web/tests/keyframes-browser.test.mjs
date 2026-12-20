@@ -47,6 +47,38 @@ component App:
       view animation="grow 1s linear both" animation-timeline="--card" width=100 height=10 testId="bar"
 `;
 
+const exit = `component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      if shown:
+        for title in ["Banner"] key=title:
+          text title height=40 testId="banner" -exact-exit-animation="unused 2s"
+      text "After" testId="after"
+`;
+
+async function checkRemoval(page) {
+  for (const reducedMotion of ['reduce', 'no-preference']) {
+    await page.emulateMedia({reducedMotion});
+    const observed = await page.evaluate(() => {
+      const get = id => document.querySelector(`[data-testid="${id}"]`);
+      const top = () => get('after').getBoundingClientRect().top;
+      const old = get('banner');
+      const before = top();
+      get('toggle').click();
+      const removed = !old.isConnected && !get('banner');
+      const change = before - top();
+      const moving = document.getAnimations().length;
+      get('toggle').click();
+      return {removed, change, moving, restored: top() === before && get('banner') !== old && get('banner')?.textContent === 'Banner'};
+    });
+    expect(observed).toEqual({removed: true, change: 40, moving: 0, restored: true});
+  }
+}
+
 function barWidths(page, ids) {
   return page.evaluate(async ids => {
     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -88,7 +120,7 @@ test('the browser runs the document’s selected keyframes and changes animation
     browser = await suiteBrowser();
     const live = readFileSync(resolve(root, 'contract/corpus/keyframes.contract'), 'utf8');
     const cli = webPublisher(process.env.EXACT_BIN);
-    for (const [name, source] of [['live', live], ['still', still], ['scroll', scroll], ['view', view]]) {
+    for (const [name, source] of [['exit', exit], ['live', live], ['still', still], ['scroll', scroll], ['view', view]]) {
       writeFileSync(resolve(app, 'app.contract'), unused + source);
       for (const dev of [false, true]) {
         site = resolve(app, name + (dev ? '-dev' : '-release'));
@@ -102,7 +134,10 @@ test('the browser runs the document’s selected keyframes and changes animation
           const names = await page.evaluate(() => Array.from(document.styleSheets)
             .flatMap(sheet => Array.from(sheet.cssRules))
             .filter(rule => rule instanceof CSSKeyframesRule).map(rule => rule.name));
-          if (name === 'view') {
+          if (name === 'exit') {
+            expect(names).toEqual([]);
+            await checkRemoval(page);
+          } else if (name === 'view') {
             expect(names).toEqual(['grow']);
             if (!dev) expect(await page.locator('script').count()).toBe(0);
             // With a 20px inset, the card enters at 200 − 80 and leaves at 300 − 20.

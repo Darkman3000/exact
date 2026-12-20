@@ -131,7 +131,7 @@ pub(crate) fn document(
     let first_page = plan
         .resource_pages
         .iter()
-        .map(|p| p.resource.0 as usize)
+        .map(|p| plan.resources.output(p.resource.0) as usize)
         .min();
     for row in &set.rows {
         let (gate, value) = decide(&row.gate, Some(&own), name);
@@ -146,7 +146,7 @@ pub(crate) fn document(
         if first_page.is_some_and(|first| index >= first)
             || guarded
                 .as_ref()
-                .is_some_and(|allowed| !allowed.contains(&(index as u32)))
+                .is_some_and(|allowed| !allowed.contains(&plan.resources.original(index).0))
         {
             continue;
         }

@@ -460,14 +460,11 @@ pub(crate) fn request_mount(template: &str, plan: &Plan) -> Checked<String> {
 fn reads_failure(plan: &Plan) -> bool {
     use exact_plan::Opcode::{FailureMoreResource, FailureMutation, FailureResource};
     let readers = [FailureResource, FailureMutation, FailureMoreResource];
-    let mut reads = false;
-    plan.each_code(&mut |body| {
-        reads = reads
-            || exact_plan::bytecode::instructions(&plan.code_at(body))
-                .flatten()
-                .any(|i| readers.contains(&i.op));
-    });
-    reads
+    plan.resources.bodies().into_iter().any(|body| {
+        exact_plan::bytecode::instructions(&plan.code_at(body))
+            .flatten()
+            .any(|i| readers.contains(&i.op))
+    })
 }
 
 fn replace_section(runtime: &mut String, from: &str, to: &str, body: &str) -> Checked<()> {
@@ -670,23 +667,23 @@ fn unobserved_failure_resources(plan: &Plan, tail: bool) -> Vec<usize> {
         [Opcode::FailedResource, Opcode::FailureResource]
     };
     let mut observed = std::collections::BTreeSet::new();
-    plan.each_code(&mut |body| {
+    for body in plan.resources.bodies() {
         for ins in exact_plan::bytecode::instructions(&plan.code_at(body)).flatten() {
             if reads.contains(&ins.op) {
                 for (operand, arg) in ins.op.operands().iter().zip(ins.args) {
                     if *operand == Operand::Idx("resources") {
-                        observed.insert(arg as usize);
+                        observed.insert(plan.resources.output(arg as u32) as usize);
                     }
                 }
             }
         }
-    });
+    }
     (0..plan.resources.len())
         .filter(|&i| {
             !observed.contains(&i)
                 && !platform(plan, &plan.resources[i])
                 && !crate::world::resource(plan, &plan.resources[i])
-                && (plan.pagination(exact_plan::ResourcesId(i as u32)).is_some()
+                && (plan.pagination(plan.resources.original(i)).is_some()
                     || !tail && !crate::app_data::esm::resource(plan, &plan.resources[i]))
         })
         .collect()
@@ -699,7 +696,7 @@ fn wire_unhandled_failure_log(plan: &Plan, mut runtime: String) -> Checked<Strin
     if !plan.resource_pages.is_empty() {
         let (heads, ordinary): (Vec<_>, _) = silent
             .into_iter()
-            .partition(|&i| plan.pagination(exact_plan::ResourcesId(i as u32)).is_some());
+            .partition(|&i| plan.pagination(plan.resources.original(i)).is_some());
         silent = ordinary;
         let tails = unobserved_failure_resources(plan, true);
         if !heads.is_empty() || !tails.is_empty() {
@@ -1022,7 +1019,7 @@ fn state<'a>(plan: &'a Plan, index: u32) -> Checked<&'a exact_plan::SlotsRow> {
                 ),
                 LoadResource => format!(
                     "reads source `{}`",
-                    plan.str(plan.resources[i.args[0] as usize].source)
+                    plan.str(plan.resources.raw()[i.args[0] as usize].source)
                 ),
                 op => format!("uses {op:?}"),
             };

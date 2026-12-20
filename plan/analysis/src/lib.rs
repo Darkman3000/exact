@@ -7,6 +7,7 @@
 pub mod activity;
 pub mod canvas_performance;
 pub mod delivery;
+pub mod demand;
 pub mod device;
 pub mod page;
 pub mod row_deps;

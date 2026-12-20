@@ -339,7 +339,7 @@ pub(crate) fn admitted(
         ("nodes", plan.nodes.iter().all(|n| n.surface.is_none()
             && matches!(n.node_type, t if [NodeType::View, NodeType::Text, NodeType::TextInput,
                 NodeType::Pressable, NodeType::Control, NodeType::Head].iter().any(|kind| *kind as u8 == t)))),
-        ("bindings", plan.bindings.iter().all(binding)),
+        ("bindings", plan.bindings.iter().filter(|b| !crate::projection::styles::unplayed(b)).all(binding)),
         ("links", plan.nodes.iter().enumerate().all(links)),
         ("regions", plan.regions.iter().all(region)),
         ("effects", plan.resources.is_empty() && plan.mutations.is_empty() && plan.fetches.is_empty()
@@ -388,7 +388,10 @@ pub(crate) fn admitted(
     }
     // A root entry alias is total. Even if it is used only as a route guard,
     // the full session reaches it when it evaluates that guard.
-    reached_derives.len() == plan.derives.len()
+    reached_derives.len()
+        == (0..plan.derives.len())
+            .filter(|&i| plan.resources.uses_derive(i))
+            .count()
 }
 
 /// A literal document carries the full session's address rules at cold entry.

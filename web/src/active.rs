@@ -239,6 +239,9 @@ impl Active {
         }
         for id in node.bindings.iter() {
             let binding = plan.binding(id);
+            if crate::projection::styles::unplayed(&binding) {
+                continue;
+            }
             if crate::projection::props::inert_binding(&binding)
                 || crate::projection::props::dataset(&binding)
                 || crate::bindings::fixed_style(plan, &binding)
@@ -971,7 +974,7 @@ fn visit(
                 }
                 for (operand, id) in i.op.operands().iter().zip(i.args) {
                     if matches!(operand, Operand::Idx("resources")) {
-                        inputs.extend(resource_inputs(plan, &plan.resources[id as usize]));
+                        inputs.extend(resource_inputs(plan, &plan.resources.raw()[id as usize]));
                     }
                 }
             }
@@ -1017,7 +1020,7 @@ pub(crate) fn handler_codes<'a>(
 pub(crate) fn component_args<'a>(plan: &'a Plan) -> impl Iterator<Item = Code> + 'a {
     plan.component_uses
         .iter()
-        .flat_map(|u| u.args.iter().map(|a| plan.arg(a).expr))
+        .flat_map(move |u| plan.resources.arguments(u).map(|(_, code)| code))
 }
 pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     let mut reached = writable(plan).clone();
@@ -1054,8 +1057,9 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     codes.extend(
         plan.derives
             .iter()
-            .filter(|d| d.owner.is_none())
-            .map(|d| d.body),
+            .enumerate()
+            .filter(|(id, d)| d.owner.is_none() && plan.resources.uses_derive(*id))
+            .map(|(_, d)| d.body),
     );
     for r in &plan.resources {
         codes.extend(resource_inputs(plan, r));

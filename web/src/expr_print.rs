@@ -341,7 +341,7 @@ pub(super) fn has_current(plan: &Plan, id: exact_plan::ResourcesId) -> bool {
 
 pub(crate) fn page_read(plan: &Plan, op: Opcode, id: u32) -> Option<String> {
     if op == Opcode::CurrentResource
-        && crate::resource::sources::platform(plan, plan.resource(exact_plan::ResourcesId(id)))
+        && crate::resource::sources::platform(plan, &plan.resources[id as usize])
     {
         return Some(format!(
             "(resources[{id}].enabled&&resources[{id}].platform.sequence>0)"

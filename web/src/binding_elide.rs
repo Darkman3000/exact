@@ -262,8 +262,8 @@ fn scalar_text_arm(plan: &Plan, arm: Option<exact_plan::ArmsId>) -> bool {
     row.node_type == exact_kernel_style::NodeType::Text as u8
         && row.handlers.len == 0
         && matches!(plan.children(Some(child), arm), ([], []))
-        && row.bindings.iter().all(|b| {
-            let code = plan.binding(b).expr;
+        && crate::plan::bindings(plan, &row).all(|b| {
+            let code = b.expr;
             delivered::own(plan.code(code)) && is_proven_o1_scalar_leaf(plan, code)
         })
 }

@@ -624,7 +624,7 @@ fn lower_checked(
                 break;
             }
         }
-        let id = i.args[0] as u32;
+        let id = plan.resources.operand(&ops, at);
         let state = || {
             slots(plan)
                 .binary_search(&id)
@@ -818,7 +818,7 @@ fn lower_checked(
                         .is_some_and(|(_, start, len, _)| id >= start && id < start + len) =>
                 {
                     let (_, start, _, _) = scope.component_def.unwrap();
-                    let prop_idx = id - start;
+                    let prop_idx = plan.resources.prop_index(start, id);
                     let ty = plan.derives[id as usize].ty;
                     Some(Entry {
                         option: is_option(ty),
@@ -1383,7 +1383,7 @@ fn lower_checked(
                 }
                 op => {
                     let js = page_read(plan, op, id).ok_or_else(unlowered)?;
-                    let row = exact_plan::ResourcesId(id);
+                    let row = plan.resources.original(id as usize);
                     if plan.pagination(row).is_none()
                         && !(op == Opcode::CurrentResource && printer::has_current(plan, row))
                     {

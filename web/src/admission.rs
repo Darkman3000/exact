@@ -44,16 +44,15 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
     let mut findings =
         match crate::prepare_checked(&options, &mut Default::default(), Some(&compiled)) {
             Err(errors) => errors,
-            Ok(prepared) => {
-                return prepared
-                    .warnings
-                    .into_iter()
-                    .filter(|w| {
-                        w.id == crate::app_data::types::SKIPPED.name
-                            || w.id == crate::diagnostic::SHARE_TARGET.name
-                    })
-                    .collect()
-            }
+            Ok(prepared) => prepared
+                .warnings
+                .into_iter()
+                .filter(|w| {
+                    w.id == crate::app_data::types::SKIPPED.name
+                        || w.id == crate::diagnostic::SHARE_TARGET.name
+                        || w.id == crate::diagnostic::EXIT_SKIPPED.name
+                })
+                .collect(),
         };
 
     // Published provenance includes the app directory. The check API returns
@@ -78,6 +77,58 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
         }
     }
     findings
+}
+
+pub(crate) fn exits(
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+    app: &Path,
+) -> Result<Vec<Diagnostic>, Box<Diagnostic>> {
+    use crate::diagnostic::{EXIT_SKIPPED, INPUT};
+    use exact_core_link::parse_style;
+    use exact_core_plan::{bind_guarded_style, binding_literal_value};
+    for (site, node) in plan.nodes.iter().enumerate() {
+        for b in node
+            .bindings
+            .iter()
+            .map(|id| plan.binding(id))
+            .filter(crate::projection::styles::unplayed)
+        {
+            let key = if let Some(v) = binding_literal_value(plan, &b) {
+                if parse_style(plan, &b, &v).is_some() {
+                    continue;
+                }
+                "value.style.exit_animation"
+            } else {
+                if bind_guarded_style(plan, &b, parse_style).is_some() {
+                    continue;
+                }
+                "style-binding.computed"
+            };
+            let mut d = refusal(
+                INPUT,
+                format!("Web does not admit `{key}`"),
+                "Choose a finite exit from declared keyframes",
+            );
+            d.actual = Some(key.into());
+            d.range = provenance::binding(map, site, &b, app).map(|(_, r)| r);
+            return Err(d.into());
+        }
+    }
+    map.exits()
+        .map(|(file, s, count)| {
+            let mut message =
+                "Web skips `-exact-exit-animation` and removes the node immediately.".to_owned();
+            if count > 1 {
+                let cost = format!(" This component is expanded at {count} uses.");
+                message.push_str(&cost);
+                message.push_str(" An exit that depends on a prop can prevent sharing.");
+            }
+            let range = provenance::location(map, file, [s.line, s.col, s.line, s.end_col], app)
+                .map_err(|why| refusal(INPUT, why, "Rebuild with the original source files"))?;
+            Ok(Diagnostic::new(EXIT_SKIPPED, message).range(range))
+        })
+        .collect()
 }
 
 enum Source<'a> {

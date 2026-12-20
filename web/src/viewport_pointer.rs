@@ -174,7 +174,7 @@ impl Sheet {
             let expr = literal(&mut projected, value);
             projected.bindings.to_mut()[id.0 as usize].expr = expr;
         }
-        let reads = Reads::of(&projected);
+        let reads = Plan::new(&projected).resources.viewport();
         if reads.reads("width") || reads.reads("height") {
             return;
         }
@@ -481,7 +481,8 @@ fn passive(
             && node.bindings.iter().all(|id| {
                 let binding = plan.binding(id);
                 (binding.kind != BindingKind::Prop || binding.id != PropId::Id as u16)
-                    && (lowered.contains_key(&id.0)
+                    && (styles::unplayed(&binding)
+                        || lowered.contains_key(&id.0)
                         || exact_plan::bytecode::is_literal(plan, plan.code(binding.expr)))
             });
         let site = NodesId(site as u32);
@@ -558,11 +559,11 @@ fn bake_unused_derives(plan: &mut exact_plan::Plan, baked: Vec<Option<Value>>) {
             .map(|i| i.args[0] as usize)
     }
     let mut uses = vec![0; baked.len()];
-    plan.each_code(&mut |code| {
+    for code in Plan::new(plan).resources.bodies() {
         for id in references(plan, code) {
             uses[id] += 1;
         }
-    });
+    }
     for (id, value) in baked.into_iter().enumerate().rev() {
         if let Some(value) = value.filter(|_| uses[id] == 0) {
             for called in references(plan, plan.derives[id].body) {

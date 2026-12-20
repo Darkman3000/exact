@@ -56,6 +56,7 @@ component App
 - **Keyframes:** literals or app `fn` on constants.
 - **Exit:** an `if` arm or `for` row leaves layout at once, inert; siblings use their layout
   transitions. The exit must end. Unsupported in a screen being popped, and on Linux.
+  Web checks each exit and removes the element immediately. It refuses layout transitions.
 - **Layout:** moves/resizes the surface; children jump, unscaled.
   `sharedElement=` flies on iOS, macOS, Android and web, not Linux.
   Android: in-page only; no native dialogs or presentation zooms.

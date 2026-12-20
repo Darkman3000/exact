@@ -26,6 +26,8 @@ pub use spelling::{edit_distance, one_spelling_edit, suggestion};
 /// Compiler tooling consumes these; they never enter an executable plan.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NameSpans {
+    /// Exit names before media folding, overrides and component expansion.
+    pub exits: Vec<Span>,
     /// Whole declarations beside their diagnostic token positions.
     pub extents: BTreeMap<Span, Span>,
     /// Declaration, local binding, or target name, keyed by its construct.
@@ -58,6 +60,7 @@ impl NameSpans {
                 return Err(*id);
             }
         }
+        self.exits.extend(other.exits);
         self.extents.extend(other.extents);
         self.names.extend(other.names);
         self.sources.extend(other.sources);

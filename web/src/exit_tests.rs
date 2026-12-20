@@ -7,6 +7,7 @@ const LEAVE: &str = "keyframes leave:\n  to opacity=0\n";
 const EXIT: &str = r#"-exact-exit-animation="leave 1s""#;
 
 fn same_files(plain: &Prepared, actual: &Prepared) {
+    compare_work(plain, actual);
     assert!(
         plain.files.keys().eq(actual.files.keys()),
         "file set differs"
@@ -20,8 +21,29 @@ fn release(source: impl Fn(&str) -> String, declaration: &str) {
     let (_temp, mut request) = fixture(&source(""));
     request.development = false;
     let plain = prepare(&request).unwrap();
+    if source("").contains("text clock.locale") {
+        assert!(html(&plain).contains("languagechange"));
+    }
+    if source("").contains("text vp.width") {
+        assert!(html(&plain).contains("resize"));
+    }
     fs::write(request.app.join("app.contract"), source(declaration)).unwrap();
-    same_files(&plain, &prepare(&request).unwrap());
+    if source("").contains("keyframes enter") {
+        assert!(html(&plain).contains("@keyframes enter"));
+        assert_eq!(
+            html(&plain).contains("@keyframes leave"),
+            source("").contains("animation=entrance")
+        );
+    }
+    let actual = prepare(&request).unwrap();
+    assert_eq!(actual.warnings.len(), 1);
+    let range = actual.warnings[0].range.as_ref().unwrap();
+    let start = source(declaration).find("-exact-exit-animation").unwrap();
+    assert_eq!(
+        (range.start as usize, range.end as usize),
+        (start, start + 21)
+    );
+    same_files(&plain, &actual);
 }
 
 fn page(attr: &str) -> String {
@@ -29,7 +51,6 @@ fn page(attr: &str) -> String {
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn static_page_publishes_without_exit_css_or_script() {
     let (_temp, mut request) = fixture(&page(EXIT));
     request.development = false;
@@ -65,7 +86,6 @@ fn seeded_no_exit_matches_the_published_page() {
 }
 
 #[test]
-#[should_panic(expected = "one note per unused declaration")]
 fn check_counts_both_unused_declarations_in_the_editor_buffer() {
     let (_temp, request) = fixture(&page(""));
     let source = format!(
@@ -90,7 +110,6 @@ component App:
 }
 
 #[test]
-#[should_panic(expected = "Row Markdown row has a second node")]
 fn live_markdown_accepts_a_plain_sibling_with_an_exit() {
     let row = |exit: &str| {
         format!(
@@ -126,11 +145,18 @@ component App:
     .unwrap();
     let plain = prepare(&request).unwrap();
     fs::write(request.app.join("app.contract"), row(EXIT)).unwrap();
-    same_files(&plain, &prepare(&request).unwrap());
+    let actual = prepare(&request).unwrap();
+    assert_eq!(actual.warnings.len(), 1);
+    let range = actual.warnings[0].range.as_ref().unwrap();
+    let start = row(EXIT).find(EXIT).unwrap();
+    assert_eq!(
+        (range.start as usize, range.end as usize),
+        (start, start + 21)
+    );
+    same_files(&plain, &actual);
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn exit_does_not_position_a_container_or_retain_a_keyed_row() {
     release(
         |exit| {
@@ -156,7 +182,6 @@ fn exit_does_not_position_a_container_or_retain_a_keyed_row() {
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn an_entry_animation_keeps_its_own_rule() {
     release(
         |exit| {
@@ -174,7 +199,6 @@ component App:
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn a_bound_entry_animation_preserves_the_control_keyframes() {
     release(
         |exit| {
@@ -193,7 +217,6 @@ component App:
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn exit_alone_does_not_subscribe_to_the_viewport() {
     release(
         |exit| {
@@ -211,7 +234,6 @@ component App:
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn the_same_viewport_read_stays_live_in_text() {
     release(
         |exit| {
@@ -229,7 +251,6 @@ component App:
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn an_exit_can_be_the_only_use_of_a_motion_parameter() {
     let source = format!(
         r#"{LEAVE}component App:
@@ -246,7 +267,6 @@ fn an_exit_can_be_the_only_use_of_a_motion_parameter() {
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn an_exit_only_component_argument_does_not_keep_its_derive_live() {
     release(
         |exit| {
@@ -269,7 +289,6 @@ component Banner:
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn locale_does_not_gain_a_minute_timer() {
     release(
         |exit| {
@@ -286,7 +305,6 @@ fn locale_does_not_gain_a_minute_timer() {
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn the_clock_reader_can_resolve_every_resource_index() {
     release(
         |exit| {
@@ -305,7 +323,6 @@ component App:
 }
 
 #[test]
-#[should_panic(expected = "The web publisher cannot emit the exit_animation style")]
 fn an_exit_guard_keeps_width_without_a_motion_field() {
     release(
         |guard| {
@@ -345,4 +362,486 @@ fn seeded_invalid_exits_keep_the_compiler_refusal() {
         let at = error.range.as_ref().unwrap();
         assert_eq!((at.line, at.column), (5, column));
     }
+}
+
+fn html(site: &Prepared) -> &str {
+    std::str::from_utf8(&site.files["index.html"]).unwrap()
+}
+
+#[test]
+fn media_guards_do_not_add_a_viewport_or_a_width_read() {
+    for guard in ["when env.reducedMotion", "@media (min-width: 600px)"] {
+        release(
+            |extra| {
+                format!("{LEAVE}style Fade:\n  opacity=0.8\n{extra}\ncomponent App:\n  view:\n    text \"Bye\" class=Fade\n")
+            },
+            &format!("  {guard}:\n    {EXIT}"),
+        );
+    }
+}
+
+#[test]
+fn media_reuses_the_width_reader_even_when_an_exit_needs_another_field() {
+    release(
+        |guard| {
+            format!(
+                r#"{LEAVE}type VP = {{ width: number }}
+style Fade:
+  opacity=0.8
+  @media (min-width: 600px):
+    opacity=1
+{guard}
+component App:
+  resource vp = exactViewport() as shape VP
+  view:
+    text vp.width class=Fade
+"#
+            )
+        },
+        &format!("  when env.reducedMotion:\n    {EXIT}"),
+    );
+}
+
+#[test]
+fn earlier_unused_resource_does_not_shift_a_live_clock_read() {
+    release(
+        |exit| {
+            format!(
+                r#"{LEAVE}type VP = {{ prefersReducedMotion: bool }}
+component App:
+  resource vp = exactViewport() as shape VP
+  resource clock = exactTime()
+  derive locale = clock.locale
+  view:
+    text locale {exit}
+"#
+            )
+        },
+        r#"-exact-exit-animation=(vp.prefersReducedMotion ? "none" : "leave 1s")"#,
+    );
+}
+
+#[test]
+fn guarded_exit_uses_the_shared_includes_proof() {
+    release(
+        |exit| {
+            format!(
+                r#"{LEAVE}component App:
+  state returning = ["park"]
+  view:
+    text "Card" {exit}
+"#
+            )
+        },
+        r#"-exact-exit-animation=(returning.includes("park") ? "leave 1s" : "none")"#,
+    );
+}
+
+#[test]
+fn layout_motion_is_still_refused() {
+    let (_temp, request) = fixture(&page(&format!(
+        r#"{EXIT} -exact-layout-transition="320ms ease""#
+    )));
+    let Err(errors) = prepare(&request) else {
+        panic!("accepted layout motion")
+    };
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.message.contains("layout_transition")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn overlays_preserve_file_identity_for_overrides_and_equal_offsets() {
+    let (_temp, request) = fixture("");
+    let entry = request.app.join("app.contract");
+    let mut session = contract::CompileSession::new();
+    let mut expected = Vec::new();
+    for name in ["First", "Other"] {
+        let file = format!("{name}.contract");
+        let source = format!(
+            r#"// {EXIT}
+component {name}:
+  view:
+    text "-exact-exit-animation" -exact-exit-animation="none"
+"#
+        );
+        let start = source.rfind("-exact-exit-animation=").unwrap();
+        expected.push((file.clone(), start, start + 21));
+        session.set_contract_overlay(&request.app.join(file), source);
+    }
+    let source = format!(
+        r#"use First from "./First.contract"
+use Other from "./Other.contract"
+{LEAVE}style Fade:
+  {EXIT}
+component App:
+  view:
+    column:
+      First()
+      Other()
+      text "Overrides" class=Fade -exact-exit-animation="none"
+"#
+    );
+    for (start, _) in source.match_indices("-exact-exit-animation") {
+        expected.push(("app.contract".into(), start, start + 21));
+    }
+    session.set_contract_overlay(&entry, source);
+    let findings = crate::check_session(&entry, &mut session);
+    let mut actual = Vec::new();
+    for note in findings {
+        assert_eq!(note.id, "web.exit-skipped", "{note:?}");
+        let r = note.range.unwrap();
+        actual.push((r.file, r.start as usize, r.end as usize));
+    }
+    actual.sort();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn routed_kept_data_uses_one_real_plan_digest_even_at_lazy_wake() {
+    let source = |exit: &str| {
+        format!(
+            r#"{LEAVE}routes nav:
+  home "/" render=request
+  catalog "/catalog" render=request
+source fetchCart() as shape string:
+  url "https://shop.example/cart"
+component App:
+  state note = "Ready"
+  resource cart = fetchCart() as shape string else empty() keep
+  action clear:
+    note = ""
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    column navigationKey=`${{top(nav).id}}` navigate=follow:
+      if note != "":
+        text note {exit}
+      text cart
+      link href="/catalog":
+        text "Catalog"
+      button "Clear" press=clear
+{labels}"#,
+            labels = "      text cart\n".repeat(610),
+        )
+    };
+    let (_temp, mut request) = fixture("");
+    request.development = false;
+    fs::write(
+        request.app.join("app.json"),
+        r#"{"app":{"id":"test.shop","name":"Shop"},"grants":["net.fetch https://shop.example"]}"#,
+    )
+    .unwrap();
+    let publish = |exit| {
+        fs::write(request.app.join("app.contract"), source(exit)).unwrap();
+        let mut site = prepare(&request).unwrap();
+        assert_eq!(
+            site.warnings
+                .iter()
+                .filter(|d| d.id == "web.exit-skipped")
+                .count(),
+            usize::from(!exit.is_empty())
+        );
+        let (key, script) = site
+            .files
+            .iter()
+            .find(|(name, _)| name.ends_with(".js"))
+            .unwrap();
+        let script = std::str::from_utf8(script).unwrap();
+        assert!(script.contains("function _boot("));
+        let prefix = "KEPT_PRE='exact:kept:v1:";
+        let digest = script.split_once(prefix).unwrap().1[..12].to_string();
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(script.contains(&format!("startsWith('exact:kept:v1:{digest}:')")));
+        assert_eq!(
+            key,
+            &format!("regions/{}.js", crate::chunk_api::digest(script.as_bytes()))
+        );
+        let sri = crate::regions::sri_of(key);
+        let key = key.clone();
+        let js = site.files.remove(&key).unwrap();
+        site.files.insert("boot.js".into(), js);
+        for bytes in site.files.values_mut() {
+            *bytes = String::from_utf8(std::mem::take(bytes))
+                .unwrap()
+                .replace(&digest, "DIGEST")
+                .replace(&key, "boot.js")
+                .replace(&sri, "SRI")
+                .into_bytes();
+        }
+        (site, digest)
+    };
+    let (plain, a) = publish("");
+    let (actual, b) = publish(EXIT);
+    assert_ne!(a, b);
+    same_files(&plain, &actual);
+}
+
+#[test]
+fn repeated_motion_arguments_preserve_live_content_and_sites() {
+    let attr = "-exact-exit-animation=exit";
+    let source = |exit: &str| {
+        format!(
+            r#"{LEAVE}component App:
+  resource clock = exactTime()
+  state n = 1
+  action add:
+    n = n + 1
+  view:
+    column:
+      button "Add" press=add
+      Banner(label="first", exit="leave 1s")
+      Banner(label="other", exit="leave 2s")
+      text n testId="tail"
+      text clock.locale
+      Label(label="Extra")
+      Label(label="Again")
+component Label:
+  props:
+    label: string
+  view:
+    text label
+component Banner:
+  props:
+    label: string
+    exit: string
+  view:
+    text label {exit:width$} opacity=0.5 testId=label
+"#,
+            width = attr.len()
+        )
+    };
+    let (_temp, mut request) = fixture("");
+    for development in [false, true] {
+        request.development = development;
+        let publish = |exit| {
+            fs::write(request.app.join("app.contract"), source(exit)).unwrap();
+            let plan = contract::compile_path(&request.app.join("app.contract")).unwrap();
+            let site = prepare(&request).unwrap();
+            let body = html(&site);
+            for name in ["first", "other", "tail"] {
+                assert!(body.contains(&format!("data-testid=\"{name}\"")));
+            }
+            assert!(body.contains("opacity:"));
+            (site, plan.component_uses.len())
+        };
+        let (plain, shared) = publish("");
+        let (actual, retained) = publish(attr);
+        assert_eq!(shared, 4);
+        assert_eq!(retained, 2);
+        if development {
+            let elements = |site: &Prepared| {
+                let table: serde_json::Value =
+                    serde_json::from_slice(&site.files["provenance.json"]).unwrap();
+                table["elements"].clone()
+            };
+            let sites = elements(&plain);
+            assert_eq!(sites["/#0/3"]["line"], 13);
+            assert_eq!(sites["/#0/1"]["line"], 27);
+            assert_eq!(sites["/#0/5"]["line"], 21);
+            assert_eq!(sites, elements(&actual));
+        }
+        let expanded = shared - retained;
+        eprintln!("repeated dev={development} expanded={expanded}");
+        assert_eq!(actual.warnings.len(), 1);
+        assert!(actual.warnings[0].message.contains("expanded at 2 uses"));
+        compare_work(&plain, &actual);
+    }
+}
+
+fn compare_work(plain: &Prepared, actual: &Prepared) {
+    let bytes = |site: &Prepared| site.files.values().map(Vec::len).sum::<usize>();
+    eprintln!(
+        "{} plain={} exit={}",
+        std::thread::current().name().unwrap_or("page"),
+        bytes(plain),
+        bytes(actual)
+    );
+    let work = |site: &Prepared| {
+        let mut features = std::collections::BTreeSet::new();
+        let mut counts = std::collections::BTreeMap::new();
+        for (name, data) in &site.files {
+            if !name.ends_with(".js") && !name.ends_with(".html") {
+                continue;
+            }
+            let body = std::str::from_utf8(data).unwrap();
+            for style in body.split("<style").skip(1) {
+                let css = style
+                    .split_once('>')
+                    .unwrap()
+                    .1
+                    .split_once("</style>")
+                    .unwrap()
+                    .0;
+                features.extend(
+                    css.split_terminator('}')
+                        .map(|rule| ("css", rule.to_owned())),
+                );
+            }
+            for prefix in [
+                "function ",
+                "addEventListener(",
+                "setTimeout(",
+                "setInterval(",
+                "@keyframes ",
+                "@property ",
+                "matchMedia(",
+            ] {
+                for suffix in body.split(prefix).skip(1) {
+                    let key = suffix.split(['(', ')', ',', '{', ' ']).next().unwrap();
+                    if prefix == "function "
+                        && ["j", "_c"].iter().any(|name| {
+                            key.strip_prefix(name)
+                                .is_some_and(|id| id.parse::<usize>().is_ok())
+                        })
+                    {
+                        continue;
+                    }
+                    features.insert((prefix, key.to_string()));
+                }
+            }
+            for marker in [
+                "platform:{read:",
+                "resources[",
+                ".value[",
+                "addEventListener(",
+                "setTimeout(",
+                "setInterval(",
+            ] {
+                *counts.entry(marker).or_insert(0) += body.matches(marker).count();
+            }
+        }
+        (features, counts)
+    };
+    assert_eq!(work(plain), work(actual));
+}
+
+#[test]
+fn conditional_styles_keep_their_sites_on_a_generated_list() {
+    let source = |attr: &str| {
+        format!(
+            r#"{LEAVE}style Dim:
+  opacity=0.4
+  {attr:width$}
+style Bright:
+  opacity=1
+component App:
+  state dim = false
+  action toggle:
+    dim = !dim
+  view:
+    column:
+      button "Toggle" press=toggle
+      list listStyle="none" testId="wrap" class=(dim ? Dim : Bright):
+        for title in ["Banner"] key=title:
+          text title testId="row"
+"#,
+            width = EXIT.len()
+        )
+    };
+    let (_temp, request) = fixture("");
+    let publish = |attr| {
+        fs::write(request.app.join("app.contract"), source(attr)).unwrap();
+        let mut site = prepare(&request).unwrap();
+        let data = site.files.get_mut("provenance.json").unwrap();
+        let mut table: serde_json::Value = serde_json::from_slice(data).unwrap();
+        assert!(table["inputs_sha256"].is_string());
+        table["inputs_sha256"] = serde_json::Value::Null;
+        *data = serde_json::to_vec(&table).unwrap();
+        site
+    };
+    let plain = publish("");
+    assert!(html(&plain).contains("opacity"));
+    same_files(&plain, &publish(EXIT));
+}
+
+#[test]
+fn an_exit_guard_does_not_move_a_width_query_to_a_second_declared_viewport() {
+    release(
+        |guard| {
+            format!(
+                r#"{LEAVE}type Narrow = {{ width: number }}
+type Wide = {{ width: number, prefersReducedMotion: bool }}
+style Fade:
+  opacity=0.8
+  @media (min-width: 600px):
+    opacity=1
+{guard}
+component App:
+  resource vp = exactViewport() as shape Narrow
+  resource wide = exactViewport() as shape Wide
+  view:
+    text vp.width class=Fade
+"#
+            )
+        },
+        &format!("  when env.reducedMotion:\n    {EXIT}"),
+    );
+}
+
+#[test]
+fn guarded_component_arguments_do_not_add_a_viewport_read() {
+    let source = |exit: &str| {
+        format!(
+            r#"{LEAVE}type VP = {{ prefersReducedMotion: bool }}
+component App:
+  resource vp = exactViewport() as shape VP
+  view:
+    column:
+      Banner(quiet=vp.prefersReducedMotion)
+      Banner(quiet=vp.prefersReducedMotion)
+component Banner:
+  props:
+    quiet: bool
+  view:
+    text "Hi" {exit}
+"#
+        )
+    };
+    let (_temp, mut request) = fixture(&source(""));
+    request.development = false;
+    let plain = prepare(&request).unwrap();
+    fs::write(
+        request.app.join("app.contract"),
+        source(r#"-exact-exit-animation=(quiet ? "none" : "leave 1s")"#),
+    )
+    .unwrap();
+    let actual = prepare(&request).unwrap();
+    compare_work(&plain, &actual);
+}
+
+#[test]
+fn development_hooks_read_only_the_fields_used_by_the_page() {
+    let source = |guard: &str| {
+        format!(
+            r#"{LEAVE}style Fade:
+  opacity=0.8
+  @media (min-width: 600px):
+    opacity=1
+{guard}
+component App:
+  view:
+    text "Bye" class=Fade
+"#
+        )
+    };
+    let guard = format!("  when env.reducedMotion:\n    {EXIT}");
+    let (_temp, request) = fixture("");
+    let publish = |g| {
+        fs::write(request.app.join("app.contract"), source(g)).unwrap();
+        let mut census = crate::census::Census::default();
+        census.test_hooks = true;
+        crate::prepare_checked(&request, &mut census, None).unwrap()
+    };
+    let plain = publish("");
+    let actual = publish(&guard);
+    assert!(html(&plain).contains("width"));
+    assert_eq!(
+        html(&plain).matches("prefersReducedMotion").count(),
+        html(&actual).matches("prefersReducedMotion").count()
+    );
+    compare_work(&plain, &actual);
 }

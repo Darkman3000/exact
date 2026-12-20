@@ -959,6 +959,9 @@ impl Parser<'_> {
             let value = self.attr_value()?;
             let value = self.apply_physical_unit(value)?;
             self.unquoted_unit(&aname, &value)?;
+            if aname == "-exact-exit-animation" {
+                self.names.exits.push(aspan);
+            }
             // A `timeline`'s name is a constant too (LLP 1055.002 D2).
             let timeline = matches!(aname.as_str(), "animation-timeline" | "animationTimeline")
                 && matches!(value, Expr::Ident(..));
@@ -1319,6 +1322,9 @@ impl Parser<'_> {
                         .push((aspan, value_start, self.tokens[self.pos - 1].span));
                 }
                 self.unquoted_unit(&raw_name, &value)?;
+                if raw_name == "-exact-exit-animation" {
+                    self.names.exits.push(aspan);
+                }
                 let name = if raw_name == "style"
                     && !matches!(value, Expr::Str(..) | Expr::Template(..))
                 {

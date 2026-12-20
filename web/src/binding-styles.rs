@@ -137,7 +137,10 @@ impl Site<'_> {
         } = parts;
         let site = format!("binding:{}", id.0);
         let style = StyleId::from_bit(b.id.into()).expect("validated style");
-        if crate::mode::pin(b) || style == StyleId::RotateAxis {
+        if crate::projection::styles::skipped(plan, node_site as u32, style)
+            || crate::mode::pin(b)
+            || style == StyleId::RotateAxis
+        {
             return Ok(());
         }
         let mut style_scope = scope.clone();

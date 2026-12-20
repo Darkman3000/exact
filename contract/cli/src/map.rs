@@ -384,6 +384,35 @@ impl SourceMap {
         Some((self.sources.path(span), text, span))
     }
 
+    /// The viewport chosen to supply the file's media guards.
+    pub fn media_viewport(&self) -> Option<&str> {
+        self.sites.media_viewport.as_deref()
+    }
+
+    /// Nodes where only an exit required the compiler to synthesize position.
+    pub fn exit_positions(&self) -> &std::collections::BTreeSet<u32> {
+        &self.sites.exit_positions
+    }
+
+    /// Each authored exit and the number of distinct inlined uses of its component.
+    pub fn exits(&self) -> impl Iterator<Item = (&Path, Span, usize)> {
+        use exact_kernel_style::StyleId;
+        let mut instances = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+        if !self.sites.exits.is_empty() {
+            for (id, node) in self.sites.nodes.iter().enumerate() {
+                if node.component_def.is_none() && node.instance != 0 {
+                    if let Some(w) = self.written_style(id, StyleId::ExitAnimation) {
+                        instances.entry(w.span).or_default().insert(node.instance);
+                    }
+                }
+            }
+        }
+        self.sites.exits.iter().map(move |&span| {
+            let count = instances.get(&span).map_or(0, |uses| uses.len());
+            (self.sources.path(span), span, count)
+        })
+    }
+
     /// The `detents` fields of modal routes in the admission map.
     pub fn modal_detents(&self) -> impl Iterator<Item = (&Path, &str, Span)> {
         self.sites

@@ -615,9 +615,10 @@ impl Census {
         for node in plan.nodes.iter() {
             for id in node.bindings.iter() {
                 let key = format!("binding {}", id.0);
-                if (!live || self.mixed)
-                    && !self.emitted.contains_key(&key)
-                    && !active::depends(plan, plan.binding(id).expr)
+                let b = plan.binding(id);
+                if !self.emitted.contains_key(&key)
+                    && (crate::projection::styles::unplayed(&b)
+                        || (!live || self.mixed) && !active::depends(plan, b.expr))
                 {
                     self.record(key, "build");
                 }

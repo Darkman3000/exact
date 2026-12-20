@@ -78,7 +78,10 @@ pub(crate) fn class_split(
     let node = plan.node(NodesId(site as u32));
     for id in node.bindings.iter() {
         let b = plan.binding(id);
-        if b.kind != BindingKind::Style || crate::mode::pin(&b) {
+        if b.kind != BindingKind::Style
+            || crate::mode::pin(&b)
+            || crate::projection::styles::unplayed(&b)
+        {
             continue;
         }
         let Some(style) = StyleId::from_bit(b.id.into()) else {

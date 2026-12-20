@@ -435,7 +435,10 @@ pub(crate) fn node_styles(
     let mut dyn_css = String::new();
     let mut gaps = [String::new(), String::new()];
     for id in node.style.mask.union(node.style.written).iter() {
-        if id == StyleId::Mode || native_display && id == StyleId::Display {
+        if skipped(plan, site, id)
+            || id == StyleId::Mode
+            || native_display && id == StyleId::Display
+        {
             continue;
         }
         if !super::nodes::keep_style(
@@ -645,6 +648,8 @@ pub(crate) enum Printer {
 /// What the web does with one style row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Disposition {
+    /// Checked in the original plan. Removal is synchronous.
+    AdmittedNotPlayed,
     /// Printed through this printer, under the row's CSS property.
     Print(Printer),
     /// Printing it would not reproduce what it does; the reason says what does.
@@ -653,6 +658,17 @@ pub(crate) enum Disposition {
     MergedInto(StyleId),
     /// Not printed yet; the reason says what printing it waits on.
     NotYet(&'static str),
+}
+
+pub(crate) fn skipped(plan: &crate::plan::Plan, site: u32, id: StyleId) -> bool {
+    disposition(id) == Disposition::AdmittedNotPlayed
+        || id == StyleId::PositionType && plan.facts.view.exit_positions.contains(&site)
+}
+
+pub(crate) fn unplayed(b: &exact_plan::BindingsRow) -> bool {
+    b.kind == exact_plan::BindingKind::Style
+        && StyleId::from_bit(b.id.into())
+            .is_some_and(|id| disposition(id) == Disposition::AdmittedNotPlayed)
 }
 
 const MOTION: &str = "motion the engine runs; a static page carries none";
@@ -691,7 +707,8 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::PositionArea => Print(Keyword),
         S::PositionTryFallbacks => Print(Text),
         S::Transition | S::Animation => Print(Text),
-        S::ExitAnimation | S::LayoutTransition | S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
+        S::ExitAnimation => AdmittedNotPlayed,
+        S::LayoutTransition | S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
         S::PressScale | S::PressOpacity | S::PressOpacityTo | S::PressBackgroundColor | S::PressColor | S::PressCursor => Behaviour(PRESS),
         S::PressHaptic => Print(Keyword),
         S::HoverEffect | S::ScrollEdgeEffect | S::ScrollEdgeEffectHidden | S::SmartInvert | S::ContentTransition | S::GlassTint | S::TintAdjustment

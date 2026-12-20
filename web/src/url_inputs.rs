@@ -29,8 +29,8 @@ pub(crate) fn first_read(plan: &Plan, query_snapshot: bool) -> Option<Input> {
         let mut analyzer = Analyzer::new(plan, query_snapshot);
         for (site, node) in plan.nodes.iter().enumerate() {
             let arm = node.arm;
-            for binding in node.bindings.iter() {
-                if let Some(input) = analyzer.reads(plan.binding(binding).expr, arm) {
+            for binding in crate::plan::bindings(plan, &node) {
+                if let Some(input) = analyzer.reads(binding.expr, arm) {
                     return Some((input, Some(site)));
                 }
             }
@@ -268,7 +268,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     stack.push(AbsTy::Known(derive.ty));
                 }
                 Opcode::LoadResource => {
-                    stack.push(AbsTy::Known(self.plan.resources[a0 as usize].ty));
+                    stack.push(AbsTy::Known(self.plan.resources.raw()[a0 as usize].ty));
                 }
                 Opcode::LoadItem => {
                     let ty = self.resolve_frame(arm, a0, RegionKind::Each);
@@ -500,7 +500,7 @@ fn shared_href(plan: &Plan, expression: Code, arm: Option<ArmsId>) -> bool {
             for (operand, id) in op.op.operands().iter().zip(op.args) {
                 if matches!(operand, Operand::Idx("resources")) {
                     pending.extend(
-                        crate::active::resource_inputs(plan, &plan.resources[id as usize])
+                        crate::active::resource_inputs(plan, &plan.resources.raw()[id as usize])
                             .map(|code| (code, None)),
                     );
                 }

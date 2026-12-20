@@ -131,6 +131,7 @@ The [element and style reference](ELEMENTS-AND-STYLES.md) lists the HTML and CSS
 - To change a hover color with selection, declare a Forma token such as `tool-hover` with values for `selection=idle` and `selection=selected`. Set `-exact-mode=(on ? "selection=selected" : "selection=idle")` on the button and use `background-color="var(--tool-hover)"` in its `:hover` block.
 - On macOS, `-webkit-font-smoothing="antialiased"` requests grayscale smoothing. Omit it to use the browser default or set `"auto"` to reset an inherited choice. Browsers that do not support the property ignore it.
 - Use a Contract `keyframes` declaration and the `animation` shorthand on a standalone page (for example `animation="appear 200ms ease-out both"`). A state binding can switch between that shorthand and `"none"`, and a constant animation can ship zero JavaScript. See the [two-animation example](../contract/corpus/keyframes.contract).
+- You can share `-exact-exit-animation` with native views. The web checks the value and removes the element immediately. Each declaration gets one `web.exit-skipped` note. A prop used for an exit can make the build expand a component at each use. See [exit animations](README.md#exit-animations). The web still refuses `-exact-layout-transition`.
 
 ### Publish gestures
 

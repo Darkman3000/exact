@@ -152,21 +152,6 @@ fn viewport_sample(name: &str) -> Option<String> {
     }
 }
 
-fn declaration_reads(plan: &Plan, row: &exact_plan::ResourcesRow) -> Reads {
-    let Some(field) = plan.type_(row.ty).fields.iter().next() else {
-        return Reads::default();
-    };
-    // Keep resource ids and executable bodies. The reader recognizes viewport
-    // rows by source name, so it can classify this declaration in isolation.
-    let mut isolated = (**plan).clone();
-    for other in &mut isolated.resources {
-        if other.name != row.name && platform(plan, other) {
-            other.source = plan.field(field).name;
-        }
-    }
-    Reads::of(&isolated)
-}
-
 fn page_platform(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
     let shape = plan.type_(row.ty);
     if shape.kind != TypeKind::Record
@@ -248,7 +233,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     let shared = shared_viewport(plan);
     let all = plan.viewport_reads();
     let projected = projected_viewport(plan, all, !shared && gated_viewport(plan));
-    let isolated = shared.then(|| declaration_reads(plan, row));
+    let isolated = shared.then(|| plan.resources.reads_for(row));
     let reads = isolated.as_ref().unwrap_or(all);
     let baked = exact_plan_analysis::viewport::Viewport::default();
     let optional_density = plan
@@ -267,7 +252,11 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
         "devicePixelRatio" if !optional_density => Ok("1".to_owned()),
         _ => value(&baked.field(name).expect("admitted viewport fact")),
     };
-    for f in plan.type_(row.ty).fields.iter() {
+    let selected = plan.resources.selected_fields(row);
+    for (i, f) in plan.type_(row.ty).fields.iter().enumerate() {
+        if selected.is_some_and(|fields| fields[i].is_none()) {
+            continue;
+        }
         let name = plan.str(plan.field(f).name);
         names.push(name);
         if constant_field(name) {
@@ -327,7 +316,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     };
     let (initial, enabled) =
         if let Some((baked, enabled)) = plan.facts.viewport_bake.get(&row.name.0) {
-            (value(baked)?, *enabled)
+            (value(&plan.resources.project_value(row, baked))?, *enabled)
         } else {
             let values = names
                 .iter()
@@ -584,7 +573,7 @@ fn gated_viewport(plan: &Plan) -> bool {
         || plan
             .mutation_refreshes
             .iter()
-            .any(|refresh| platform(plan, &plan.resources[refresh.resource.0 as usize]))
+            .any(|refresh| platform(plan, plan.resource(refresh.resource)))
         || viewport_refresh_action(plan)
 }
 
@@ -600,7 +589,7 @@ fn viewport_refresh_action(plan: &Plan) -> bool {
             .flatten()
             .any(|i| {
                 i.op == exact_plan::Opcode::Refresh
-                    && platform(plan, &plan.resources[i.args[0] as usize])
+                    && platform(plan, &plan.resources.raw()[i.args[0] as usize])
             })
     })
 }

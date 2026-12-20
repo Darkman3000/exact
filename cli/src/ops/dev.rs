@@ -327,7 +327,11 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
         ),
         None => "exact dev --once: web build passed\n".to_string(),
     };
-    dev_result(host, None, 1, simulator.as_ref(), false, text)
+    let mut result = dev_result(host, None, 1, simulator.as_ref(), false, text);
+    if host != Some("ios") {
+        result.findings = envelope.findings;
+    }
+    result
 }
 
 // Only a cancelled picker returns no simulator.

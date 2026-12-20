@@ -311,7 +311,7 @@ under it is inert. A question with buttons only is a `dialog role="alertdialog"`
 macOS's modal `dialog`, and on iOS a sheet as tall as its content, with no bar. One whose own
 `background-color` or `background-image` you write is your box, not the platform's: on iOS it is
 HTML's top layer, over any sheet, centred, its own `animation` its entrance and, when an `if`
-removes it, its `-exact-exit-animation` its exit.
+removes it, its `-exact-exit-animation` its exit. Web checks the exit and removes the element immediately.
 `role="dialog"` on a `column` gets no Escape, focus or sheet anywhere. A `dialog` opens with
 `showModal(id)` or `commandfor=id command="show-modal"` and takes no `open`: in HTML `open` alone
 shows a dialog non-modally, and a dialog that state holds open is not available yet.

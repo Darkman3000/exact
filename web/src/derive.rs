@@ -43,8 +43,12 @@ pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> Result<St
     )
 }
 
-fn field_view(flat: PageProjection) -> String {
-    format!("pageView(resources[{}],{})", flat.resource, flat.field)
+fn field_view(plan: &Plan, flat: PageProjection) -> String {
+    format!(
+        "pageView(resources[{}],{})",
+        plan.resources.output(flat.resource as u32),
+        flat.field
+    )
 }
 
 fn loaded_view(plan: &Plan, op: Opcode, id: u32) -> Option<(String, exact_plan::TypesId)> {
@@ -53,10 +57,13 @@ fn loaded_view(plan: &Plan, op: Opcode, id: u32) -> Option<(String, exact_plan::
             let resource = exact_plan::ResourcesId(id);
             plan.pagination(resource)?;
             let item = plan.type_(plan.resource(resource).ty).elem?;
-            Some((format!("pageView(resources[{id}],-1)"), item))
+            Some((
+                format!("pageView(resources[{}],-1)", plan.resources.output(id)),
+                item,
+            ))
         }
         Opcode::LoadDerive => {
-            page_derive(plan, id as usize).map(|flat| (field_view(flat), flat.item))
+            page_derive(plan, id as usize).map(|flat| (field_view(plan, flat), flat.item))
         }
         _ => None,
     }
@@ -84,7 +91,7 @@ fn typed_view(plan: &Plan, code: Code) -> Option<(String, exact_plan::TypesId)> 
     }
     let body = plan.code(code);
     if let Some(flat) = page_projection(plan, body) {
-        return Some((field_view(flat), flat.item));
+        return Some((field_view(plan, flat), flat.item));
     }
     let first = crate::plan::direct(plan, code)?;
     loaded_view(plan, first.op, first.args[0] as u32)
@@ -109,7 +116,10 @@ pub(crate) fn length_input(
 }
 
 fn resource_input(plan: &Plan, id: u32) -> String {
-    if plan.pagination(exact_plan::ResourcesId(id)).is_some() {
+    if plan
+        .pagination(plan.resources.original(id as usize))
+        .is_some()
+    {
         format!("resources[{id}].version")
     } else {
         format!("resources[{id}].value")
@@ -117,6 +127,7 @@ fn resource_input(plan: &Plan, id: u32) -> String {
 }
 
 pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> {
+    let id = plan.resources.index(op, id);
     Some(match op {
         Opcode::LoadResource => resource_input(plan, id),
         Opcode::PendingResource => format!("resources[{id}].pending"),
@@ -158,7 +169,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                         .is_some_and(|(_, start, len, _)| id >= start && id < start + len) =>
                 {
                     let (_, start, _, _) = scope.component_def.unwrap();
-                    format!("$p[{}]", id - start)
+                    format!("$p[{}]", plan.resources.prop_index(start, id))
                 }
                 Opcode::LoadDerive
                     if !conditional
@@ -180,7 +191,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     None => continue,
                 },
             };
-            inputs.insert(projected(&ops[at + 1..], value));
+            inputs.insert(projected(plan, &ops[at..], value));
         }
     }
     // A lexical frame is an explicit input, including a row and its index.
@@ -263,8 +274,8 @@ fn check_read(plan: &Plan, id: u32) -> bool {
 
 // A direct projection carries exactly the value read. Aliases and dynamic
 // indexing retain their whole input; unioning both branches remains sound.
-fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> String {
-    let mut rest = ops;
+fn projected(plan: &Plan, ops: &[exact_plan::bytecode::Instruction], mut value: String) -> String {
+    let mut rest = &ops[1..];
     if value == "nav"
         && rest.first().is_some_and(|i| {
             i.op == Opcode::Call
@@ -274,8 +285,8 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
         value = "routeTop()".into();
         rest = &rest[1..];
     }
-    for i in rest.iter().take_while(|i| i.op == Opcode::Field) {
-        value.push_str(&format!("?.[{}]", i.args[0]));
+    for at in (ops.len() - rest.len()..ops.len()).take_while(|&at| ops[at].op == Opcode::Field) {
+        value.push_str(&format!("?.[{}]", plan.resources.operand(ops, at)));
     }
     value
 }
@@ -283,7 +294,7 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
 pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String> {
     let d = &plan.derives[id as usize];
     if let Some(flat) = page_derive(plan, id as usize) {
-        return Ok(format!("{}.value", field_view(flat)));
+        return Ok(format!("{}.value", field_view(plan, flat)));
     }
     let owner = scope.owner(plan, d.owner)?;
     let functions = &plan.facts.derive_functions;
@@ -437,7 +448,11 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
 // cycles. Pending flags, joins, pages and derive edges still impose order.
 pub(crate) fn reply_order(plan: &Plan, resources: bool) -> Result<Vec<usize>, &'static str> {
     let order = if resources {
-        exact_core_engine::resource_evaluation_order(plan)
+        exact_core_engine::resource_evaluation_order(plan).map(|ids| {
+            ids.into_iter()
+                .filter_map(|i| plan.resources.retained_index(i))
+                .collect()
+        })
     } else {
         exact_core_engine::derive_evaluation_order(plan)
     };
@@ -446,13 +461,14 @@ pub(crate) fn reply_order(plan: &Plan, resources: bool) -> Result<Vec<usize>, &'
     }
     let n = plan.derives.len();
     let ready = exact_core_engine::deferred_evaluation_order(plan, |i| {
-        crate::app_data::esm::resource(plan, &plan.resources[i])
+        crate::app_data::esm::resource(plan, &plan.resources.raw()[i])
     })?;
     Ok(ready
         .into_iter()
         .filter_map(|i| {
             if resources {
                 i.checked_sub(n)
+                    .and_then(|id| plan.resources.retained_index(id))
             } else {
                 (i < n).then_some(i)
             }
@@ -469,6 +485,9 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
     // Validation keys are settlement ranks; dN and work counters still use authored IDs.
     let ids = reply_order(plan, false)?;
     for (rank, &id) in ids.iter().enumerate() {
+        if !plan.resources.uses_derive(id) {
+            continue;
+        }
         let derive = &plan.derives[id];
         // An assertion can still read the derive after its last view unmounts.
         let observed = plan.facts.test_hooks && settled_root(plan, id);

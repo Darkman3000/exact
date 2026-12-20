@@ -270,7 +270,7 @@ pub(crate) fn sites(
                 .get(0, id as u64)
                 .ok_or("A node has no development site; rebuild the mapped plan")?;
             let mut site = serde_json::json!({"file":at.path,"position":at.position,
-            "origins":style_origins(table,map,id),
+            "origins":style_origins(plan,table,map,id),
             "site":{"source":{"file":0,"start":at.range[0],"end":at.range[1]},"tokens":[]}});
             if session_selection {
                 site["site"]["declaration"] = serde_json::json!(id);
@@ -294,6 +294,9 @@ pub(crate) fn sites(
         };
         let style = exact_kernel_style::StyleId::from_bit(key as u32)
             .ok_or("Unknown style in the selection table. Rebuild the mapped plan")?;
+        if crate::projection::styles::skipped(plan, id as u32, style) {
+            continue;
+        }
         let record = table.selection(key).ok_or("missing style selection")?;
         site["selections"][style.name()] = serde_json::json!({"candidates":record["candidates"]});
         programs
@@ -369,6 +372,7 @@ fn style_range(s: &contract::DevelopmentLocation) -> serde_json::Value {
 }
 
 fn style_origins(
+    plan: &crate::plan::Plan,
     table: &exact_style::SelectionTable,
     map: &contract::SourceMap,
     site: usize,
@@ -376,6 +380,9 @@ fn style_origins(
     use serde_json::json;
     let mut origins = json!({"bindings": {}, "tokens": {}});
     for row in map.style_rows(site) {
+        if crate::projection::styles::skipped(plan, site as u32, row) {
+            continue;
+        }
         let key = ((site as u64) << 32) | row as u64;
         match table.omitted(key) {
             Ok(Some(record)) => {

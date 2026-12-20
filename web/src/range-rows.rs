@@ -227,10 +227,7 @@ impl ButtonLabel {
 // The row makes this a flex item. Its single text run needs no flex container.
 fn native_display(plan: &Plan, button: &exact_plan::NodesRow) -> bool {
     if button.node_type != NodeType::Control as u8
-        || button.bindings.iter().any(|id| {
-            let b = plan.binding(id);
-            b.kind == BindingKind::Style && b.written
-        })
+        || crate::plan::bindings(plan, button).any(|b| b.kind == BindingKind::Style && b.written)
     {
         return false;
     }
@@ -263,7 +260,11 @@ fn fixed_label(plan: &Plan, node: &exact_plan::NodesRow, text: BindingsId) -> Op
     }
     for id in node.bindings.iter().filter(|id| *id != height) {
         let b = plan.binding(id);
-        if b.kind == BindingKind::Style && b.written && b.id != StyleId::FlexShrink as u16 {
+        if b.kind == BindingKind::Style
+            && b.written
+            && !crate::projection::styles::unplayed(&b)
+            && b.id != StyleId::FlexShrink as u16
+        {
             return None;
         }
     }
@@ -573,8 +574,7 @@ fn fixed_fields(plan: &Plan, arm: ArmsId) -> bool {
     {
         return false;
     }
-    node.bindings.iter().all(|id| {
-        let binding = plan.binding(id);
+    crate::plan::bindings(plan, &node).all(|binding| {
         if binding.kind == BindingKind::Prop {
             match PropId::from_wire(binding.id) {
                 Some(PropId::Text) => {

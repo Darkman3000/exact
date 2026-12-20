@@ -247,7 +247,7 @@ fn column(plan: &Plan, proof: &Plan, census: &Census, id: usize) -> Option<Colum
         }
         for index in node.bindings.iter() {
             let b = plan.binding(index);
-            if crate::projection::props::hatch(&b) {
+            if crate::projection::props::hatch(&b) || crate::projection::styles::unplayed(&b) {
                 continue;
             }
             if level == 2 && b.kind == BindingKind::Prop && b.id == PropId::Text as u16 {
