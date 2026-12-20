@@ -43,7 +43,7 @@ struct Control: Encodable {
     subrole = attribute(node, kAXSubroleAttribute) as? String
     let known: Set<String> = [
       "Shelf", "Train.txt", "Open Shelf", "Settings", "Shelf settings",
-      "Last train", "File format", "Plain text (UTF-8)", "Document text",
+      "Last train", "Shelf width", "File format", "Plain text (UTF-8)", "Document text",
     ]
     names = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
       .compactMap { attribute(node, $0) as? String }.filter { known.contains($0) }
@@ -60,12 +60,14 @@ struct DockEntry: Encodable, Equatable {
 }
 
 @MainActor
-func dockEntries(for app: NSRunningApplication) throws -> [DockEntry] {
+func dockState(for app: NSRunningApplication) throws -> ([DockEntry], [CGRect]) {
   let processes = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
   guard processes.count == 1, let dock = processes.first, let url = app.bundleURL
   else { throw Failure(message: "cannot find the Dock or the app") }
   let path = url.resolvingSymlinksInPath().path
-  return try accessibleElements(dock.processIdentifier).compactMap { n -> DockEntry? in
+  let tree = try accessibleElements(dock.processIdentifier)
+  let bar = tree.filter { attribute($0, kAXRoleAttribute) as? String == kAXListRole }
+  let entries = tree.compactMap { n -> DockEntry? in
     guard attribute(n, kAXRoleAttribute) as? String == "AXDockItem",
       let item = attribute(n, kAXURLAttribute) as? URL,
       item.resolvingSymlinksInPath().path == path else { return nil }
@@ -73,6 +75,7 @@ func dockEntries(for app: NSRunningApplication) throws -> [DockEntry] {
       subrole: attribute(n, kAXSubroleAttribute) as? String,
       running: attribute(n, "AXIsApplicationRunning") as? Bool)
   }
+  return (entries, bar.compactMap { try? bounds($0) })
 }
 
 struct ViewOfApp: Encodable {
@@ -80,6 +83,7 @@ struct ViewOfApp: Encodable {
   let controls: [Control]
   let extras: [Control]
   let dock: [DockEntry]
+  let dockListFrames: [CGRect]
   @MainActor
   init(_ state: String, _ app: NSRunningApplication) throws {
     inspecting = state
@@ -87,7 +91,7 @@ struct ViewOfApp: Encodable {
     controls = try accessibleElements(app.processIdentifier).map(Control.init).filter {
       $0.role == kAXWindowRole || $0.expectedText || !$0.names.isEmpty
     }
-    dock = try dockEntries(for: app)
+    (dock, dockListFrames) = try dockState(for: app)
   }
 }
 

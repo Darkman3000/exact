@@ -72,15 +72,15 @@ def main(mode, shelf_arm, hello_arm, path, observer, results_dir):
     policy = "regular" if shelf_arm == "both" else "accessory"
     log = results / "states.ndjson"
     with log.open("xb") as states:
-        step = subprocess.run([observer, apps, train, policy, mode], timeout=150, stdout=states)
+        step = subprocess.run([observer, apps, train, policy, mode, shelf_arm], timeout=150, stdout=states)
     verify(apps, receipt)
     assert train.read_bytes() == text, "opened file changed"
     step.check_returncode()
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
-    expected = ["hello"] if mode == "hello" else [
-        "statusOnly", "openInRunningApp", "openOnLaunch", "hello", "statusOnly",
-    ]
-    assert [e["settled"] for e in events if "settled" in e] == expected
+    case = "beforeSizes" if mode == "sizes" and shelf_arm == "stock" else mode
+    expected = json.loads((HERE / "scenes.json").read_bytes())[case]
+    actual = [e["settled"] for e in events if "settled" in e]
+    assert actual == expected, (case, actual, expected)
     assert events[-1] == {"finished": True}
     (results / "finished.json").write_text(json.dumps({"states": sha(log.read_bytes()), **receipt}))
 

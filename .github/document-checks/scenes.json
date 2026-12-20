@@ -1,0 +1,59 @@
+{
+  "hello": [
+    "hello"
+  ],
+  "sequence": [
+    "statusOnly",
+    "openInRunningApp",
+    "openOnLaunch",
+    "hello",
+    "statusOnly"
+  ],
+  "sizes": [
+    "beforeTray",
+    "trayOnly",
+    "firstSettings",
+    "positioned",
+    "wider",
+    "taller",
+    "minimumWidth",
+    "minimumHeight",
+    "myWidth",
+    "myHeight",
+    "reused",
+    "settingsClosed",
+    "settingsReopened",
+    "hello",
+    "commandTab"
+  ],
+  "beforeSizes": [
+    "beforeTray",
+    "trayOnly",
+    "firstSettings",
+    "reused",
+    "settingsClosed",
+    "settingsReopened",
+    "hello",
+    "commandTab"
+  ],
+  "files": [
+    "beforeTray",
+    "trayOnly",
+    "firstSettings",
+    "fileAndSettings",
+    "fileAfterSettingsClosed",
+    "fileMinimized",
+    "fileRestored",
+    "lastFileClosed",
+    "fileReopened",
+    "backToStatus"
+  ],
+  "main": [
+    "openByFocus",
+    "primaryMinimized",
+    "focusMinimizedWindow",
+    "hello",
+    "commandTab",
+    "primaryClosed"
+  ]
+}

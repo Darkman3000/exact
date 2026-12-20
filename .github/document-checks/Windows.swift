@@ -1,0 +1,165 @@
+import AppKit
+import ApplicationServices
+
+@MainActor
+struct Windows {
+  let shelf: Visit
+  let app: NSRunningApplication
+  let file: URL
+  let policy: String
+  let namedSizes: Bool
+  var pid: pid_t { app.processIdentifier }
+
+  func settings(_ node: Control) -> Bool { node.names.contains("File format") }
+  func fileContents(_ node: Control) -> Bool { node.role == kAXTextAreaRole && node.expectedText }
+  func showsSettings(_ view: ViewOfApp) -> Bool { view.controls.contains(where: settings) }
+  func showsFile(_ view: ViewOfApp) -> Bool { view.controls.contains(where: fileContents) }
+
+  func oneSettingsWindow(_ step: String) async throws -> Frame {
+    let state = try await shelf.settled(step, app, policy, verify: showsSettings) { s in
+      s.windows.count == 1 && s.active
+    }
+    return try one(state.windows, step)
+  }
+
+  func openSettings(_ step: String) async throws -> Frame {
+    _ = try await showTrayLink("Settings", in: pid)
+    let (id, start) = (pid, shelf.start)
+    let pressTimes = Task.detached {
+      try await Task.sleep(for: .milliseconds(50))
+      let link = try one(trayActions(named: "Settings", in: id), "Settings link")
+      func ms() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1_000) }
+      let begin = ms()
+      try press(link, in: id)
+      return [begin, ms()]
+    }
+    let frame = try await oneSettingsWindow(step)
+    try emit(["settingsPressMs": try await pressTimes.value])
+    return frame
+  }
+
+  func resize(_ original: Frame, toMinimum minimum: CGSize) async throws -> Frame {
+    let w = try window(containing: settings, in: pid)
+    try leaveRoomToResize(w)
+    var frame = try await oneSettingsWindow("positioned")
+    for (label, edge, delta) in [
+      ("wider", Edge.right, CGFloat(80)), ("taller", .bottom, 20),
+      ("minimumWidth", .right, -200), ("minimumHeight", .bottom, -200),
+      ("myWidth", .right, 80), ("myHeight", .bottom, 60),
+    ] {
+      let before = try frame.rect().size
+      try await drag(edge, by: delta, window: w, frame: frame)
+      frame = try await oneSettingsWindow(label)
+      var expected = before
+      if edge == .right { expected.width = max(minimum.width, before.width + delta) }
+      else { expected.height = max(minimum.height, before.height + delta) }
+      let actual = try frame.rect().size
+      try require(frame.number == original.number && actual == expected, "\(label) expected \(expected), got \(actual)")
+    }
+    return frame
+  }
+
+  func noWindows(_ step: String) async throws {
+    _ = try await shelf.settled(step, app, "accessory") { $0.windows.isEmpty }
+  }
+
+  func tabBack(from hello: Visit) async throws {
+    let other = try await hello.open(nil)
+    defer { if !other.isTerminated { other.terminate() } }
+    try await hello.measure(.hello, other, "regular")
+    try commandTab(from: other)
+    let findUs = policy == "regular"
+    try await shelf.settled("commandTab", app, policy) { s in
+      s.windows.count == 1 && s.active == findUs && !other.isActive
+    }
+    try await hello.quit(other)
+  }
+
+  func fileAndSettings() async throws {
+    let settingsWindow = try window(containing: settings, in: pid)
+    _ = try await shelf.open(file, in: app)
+    let two = try await shelf.settled(
+      "fileAndSettings", app, policy, file, verify: { showsSettings($0) && showsFile($0) }
+    ) { $0.windows.count == 2 && $0.windows.contains { $0.titleMatchesFile == true } }
+    let number = try one(two.windows.filter { $0.titleMatchesFile == true }, "file").number
+    func sameFile(_ state: State) -> Bool { state.windows.count == 1 && state.windows[0].number == number }
+    try titleBarButton(kAXCloseButtonAttribute, of: settingsWindow, in: pid)
+    try await shelf.settled("fileAfterSettingsClosed", app, policy, file, verify: showsFile, visible: sameFile)
+    let doc = try window(containing: fileContents, in: pid)
+    try titleBarButton(kAXMinimizeButtonAttribute, of: doc, in: pid)
+    try await shelf.settled("fileMinimized", app, policy) {
+      $0.windows.isEmpty && attribute(doc, kAXMinimizedAttribute) as? Bool == true
+    }
+    try ask(doc, toMinimize: false)
+    try await shelf.settled("fileRestored", app, policy, file, verify: showsFile, visible: sameFile)
+    try titleBarButton(kAXCloseButtonAttribute, of: doc, in: pid)
+    try await noWindows("lastFileClosed")
+    _ = try await shelf.open(file, in: app)
+    try await shelf.settled("fileReopened", app, policy, file, verify: showsFile) {
+      $0.windows.count == 1 && $0.windows[0].titleMatchesFile == true
+    }
+    try titleBarButton(kAXCloseButtonAttribute, of: window(containing: fileContents, in: pid), in: pid)
+    try await noWindows("backToStatus")
+  }
+
+  func focusPrimary(_ step: String) async throws -> Frame {
+    let open = try await showTrayLink("Open Shelf", in: pid)
+    try press(open, in: pid)
+    let primary = try await shelf.settled(step, app, policy, verify: {
+      $0.controls.contains { $0.names.contains("Shelf width") }
+    }) { $0.windows.count == 1 && $0.active }
+    return try one(primary.windows, "primary window")
+  }
+
+  func mainWindow(_ hello: Visit) async throws {
+    let initial = try await focusPrimary("openByFocus")
+    let primary = try window(containing: { $0.names.contains("Shelf width") }, in: pid)
+    try titleBarButton(kAXMinimizeButtonAttribute, of: primary, in: pid)
+    try await shelf.settled("primaryMinimized", app, policy) {
+      $0.windows.isEmpty && attribute(primary, kAXMinimizedAttribute) as? Bool == true
+    }
+    let next = try await focusPrimary("focusMinimizedWindow")
+    try require(next.number == initial.number, "focus made a different window")
+    try await tabBack(from: hello)
+    try titleBarButton(kAXCloseButtonAttribute, of: primary, in: pid)
+    try await noWindows("primaryClosed")
+  }
+
+  func namedWindow() async throws -> Frame {
+    try await noWindows("beforeTray")
+    _ = try await showTrayLink("Settings", in: pid)
+    try await shelf.settled("trayOnly", app, "accessory", verify: {
+      $0.extras.contains { $0.names.contains("Settings") }
+    }) { _ in true }
+
+    return try await openSettings("firstSettings")
+  }
+
+  func sizes(_ hello: Visit) async throws {
+    let first = try await namedWindow()
+    let rect = try first.rect()
+    func fullSize(_ height: CGFloat) -> CGSize {
+      NSWindow.frameRect(
+        forContentRect: CGRect(x: 0, y: 0, width: 540, height: height),
+        styleMask: [.titled, .closable, .resizable]
+      ).size
+    }
+    try emit(["wantedFirstAndMinimum": [fullSize(560), fullSize(520)]])
+    let mine: Frame
+    if namedSizes {
+      try require(rect.size == fullSize(560), "wrong Settings size at open")
+      mine = try await resize(first, toMinimum: fullSize(520))
+    } else {
+      try require(rect.width > 540, "did not reproduce the wide window")
+      mine = first
+    }
+    let reused = try await openSettings("reused")
+    try require(reused == mine, "Settings lost its window or frame")
+
+    try titleBarButton(kAXCloseButtonAttribute, of: window(containing: settings, in: pid), in: pid)
+    try await noWindows("settingsClosed")
+    let again = try await openSettings("settingsReopened")
+    try require(again.rect() == mine.rect(), "Settings lost its saved frame")
+    try await tabBack(from: hello)
+  }
+}

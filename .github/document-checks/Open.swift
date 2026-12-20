@@ -100,37 +100,49 @@ final class Visit {
     return State(launched: app.isFinishedLaunching, active: app.isActive, policy: policy, displays: screens(), windows: windows)
   }
 
-  func measure(_ step: Step, _ app: NSRunningApplication, _ policy: String, _ file: URL? = nil) async throws {
-    let end = ms + 20_000
+  @discardableResult
+  func settled(
+    _ step: String, _ app: NSRunningApplication, _ policy: String, _ file: URL? = nil,
+    verify: (ViewOfApp) -> Bool = { _ in true }, visible: (State) -> Bool
+  ) async throws -> State {
+    let end = ms + 15_000
     var since = ms
     var previous: State?
     while ms < end {
       let s = try state(of: app, file: file)
-      let sample = Sample(step: step.rawValue, pid: app.processIdentifier, ms: ms, state: s)
+      let sample = Sample(step: step, pid: app.processIdentifier, ms: ms, state: s)
       if s != previous {
         try emit(sample)
         since = ms
         previous = s
       }
-      let ready: Bool
+      if visible(s) && s.launched && s.policy == policy && ms - since >= 250 {
+        let v = try ViewOfApp(step, app)
+        let inDock = v.dock.contains { $0.running == true }
+        if inDock == (policy == "regular"), verify(v), try state(of: app, file: file) == s {
+          try emit(sample)
+          try emit(v)
+          try emit(["settled": step])
+          return s
+        }
+      }
+      try await Task.sleep(for: .milliseconds(step == "firstSettings" ? 8 : 25))
+    }
+    try emit(ViewOfApp(step, app))
+    throw Failure(message: "\(step) never settled as \(policy)")
+  }
+
+  func measure(_ step: Step, _ app: NSRunningApplication, _ policy: String, _ file: URL? = nil) async throws {
+    _ = try await settled(step.rawValue, app, policy, file) { s in
       switch step {
-      case .statusOnly: ready = s.windows.isEmpty
-      case .hello: ready = s.windows.count == 1 && s.active
+      case .statusOnly: return s.windows.isEmpty
+      case .hello: return s.windows.count == 1 && s.active
       case .openInRunningApp, .openOnLaunch:
         let bounds = s.windows.first?.bounds
-        // The NSDocument opens at 720 × 580 plus the system title bar.
         let height = bounds?["Height"] ?? 0
-        ready = s.windows.count == 1 && bounds?["Width"] == 720 && height >= 580
+        return s.windows.count == 1 && bounds?["Width"] == 720 && height >= 580
       }
-      if ready && s.launched && s.policy == policy && ms - since >= 250 {
-        try emit(sample)
-        try emit(ViewOfApp(step.rawValue, app))
-        try emit(["settled": step.rawValue])
-        return
-      }
-      try await Task.sleep(for: .milliseconds(25))
     }
-    throw Failure(message: "\(step) never settled as \(policy)")
   }
 
   func quit(_ app: NSRunningApplication) async throws {
@@ -161,9 +173,12 @@ enum CheckOpenedApp {
   @MainActor
   static func run() async throws {
     let args = CommandLine.arguments
-    guard args.count == 5, ["hello", "sequence"].contains(args[4]), ["regular", "accessory"].contains(args[3]) else {
+    guard args.count == 6, ["stock", "settings", "both"].contains(args[5]),
+      ["hello", "sequence", "sizes", "files", "main"].contains(args[4]), ["regular", "accessory"].contains(args[3]) else {
       throw Failure(message: "expected apps directory, document, policy with a file open")
     }
+    try require(NSRunningApplication.runningApplications(withBundleIdentifier: "org.example.shelf").isEmpty &&
+      NSRunningApplication.runningApplications(withBundleIdentifier: "com.exact.hello").isEmpty, "previous visit is still running")
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.prohibited)
     let apps = URL(fileURLWithPath: args[1], isDirectory: true)
@@ -176,7 +191,25 @@ enum CheckOpenedApp {
       try await openExample(hello)
     } else {
       let shelf = Visit(apps.appendingPathComponent("Shelf.app", isDirectory: true))
-      try await openInOrder(shelf, hello, file, policy)
+      if args[4] == "sequence" {
+        try await openInOrder(shelf, hello, file, policy)
+      } else {
+        let app = try await shelf.open(nil)
+        let visit = Windows(shelf: shelf, app: app, file: file, policy: policy, namedSizes: args[5] != "stock")
+        do {
+          switch args[4] {
+          case "sizes": try await visit.sizes(hello)
+          case "files":
+            _ = try await visit.namedWindow()
+            try await visit.fileAndSettings()
+          default: try await visit.mainWindow(hello)
+          }
+        } catch {
+          try await shelf.quit(app)
+          throw error
+        }
+        try await shelf.quit(app)
+      }
     }
     try emit(["finished": true])
   }
