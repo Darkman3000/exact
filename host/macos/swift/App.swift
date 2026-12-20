@@ -27,7 +27,7 @@ let macLaunchAppearance: NSAppearance? = {
 
 extension ExactWindow {
   static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
-  private static let options =
+  static let options =
     Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
   static let openingRect = NSRect(
     x: 0, y: 0, width: options["width"] as? Double ?? 900,
