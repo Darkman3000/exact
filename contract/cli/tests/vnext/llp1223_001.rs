@@ -1247,7 +1247,8 @@ component App:
         .expect("a width block reads the viewport");
     let fields: Vec<&str> = shape.fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(fields, ["width"], "only the width is read");
-    let (_plan, mut r) = boot(src, EmptySource);
+    let (plan, mut r) = boot(src, EmptySource);
+    exact_core_link::emit(&plan).expect("native links accept the synthesized viewport");
     for (width, card, narrow) in [
         (599.0, 0.2, 0.5),
         (600.0, 0.6, 1.0),

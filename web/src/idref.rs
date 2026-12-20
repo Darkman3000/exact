@@ -380,7 +380,7 @@ pub(crate) struct ComponentCopy {
     chain: Vec<serde_json::Value>,
 }
 
-fn component_copies<'a>(plan: &'a Plan<'_>) -> Result<&'a std::rc::Rc<[ComponentCopy]>, String> {
+fn component_copies<'a>(plan: &'a Plan<'_>) -> Result<&'a std::sync::Arc<[ComponentCopy]>, String> {
     if let Some(copies) = plan.facts.dialog_copies.get() {
         return Ok(copies);
     }

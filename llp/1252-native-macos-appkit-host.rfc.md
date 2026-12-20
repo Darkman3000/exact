@@ -1258,9 +1258,11 @@ height stays the same.
 
 While a gesture runs, defer the correction until release. Apply the
 remaining displacement to the final native position if the reader has
-moved no more than one viewport since the edit. Keep a reader at the
-start there to show the new first row. A held `End` moves the clip to the measured end unless
-cancelled. Discard pending movement on replacement or reuse.
+moved no more than one viewport since the edit. If the reader was already
+at the start when the edit arrived, leave the new first row in view.
+In a 200-point viewport, prepending 80 points at offset 100 and releasing
+at zero must settle at 80. A held `End` moves the clip to the measured end
+unless cancelled. Discard pending movement on replacement or reuse.
 A valid row reveal uses the current layout and supersedes prior deferred
 placement even when the clip is already at its destination. Count the
 superseded displacement toward its run so a later edit contributes only
