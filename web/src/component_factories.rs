@@ -470,6 +470,64 @@ pub(crate) mod tests {
         std::fs::read_to_string(dir.path().join("out/index.html")).unwrap()
     }
 
+    #[test]
+    fn a_conditional_slot_passes_the_callers_match_value_to_a_child() {
+        let html = component_page(
+            r#"{"app":{"id":"com.example.slots","name":"Slots"}}"#,
+            r#"type Item = { title: string }
+
+component App:
+  state selected = 0
+  derive items = [Item(title="Two"), Item(title=""), Item(title="Four")]
+  action next:
+    selected = selected + 1
+  provide:
+    active = selected == 0
+  view:
+    column:
+      button "Next" press=next
+      Frame():
+        text "One"
+      match items.at(selected):
+        some(item):
+          Frame():
+            if item.title != "":
+              Words(words=item.title)
+        none:
+          text "None"
+
+component Frame:
+  inject:
+    active: bool
+  slot
+  view:
+    column(border-width=(active ? 1 : 0)):
+      children
+
+component Words(words: string):
+  view:
+    text(words)
+"#,
+        );
+        let js = extract_scripts(&html);
+        assert!(js.contains("function _c0("), "Frame must be shared");
+        let trace = super::component_dom::run(
+            &js,
+            r#"
+const rows = [walk(root)];
+for (let i = 0; i < 3; i++) {
+  buttons(root)[0].onclick(ev());
+  rows.push(walk(root));
+}
+console.log(JSON.stringify(rows));
+"#,
+        );
+        assert_eq!(
+            trace.lines().next().unwrap(),
+            r#"[["Next","One","Two"],["Next","One"],["Next","One","Four"],["Next","One","None"]]"#
+        );
+    }
+
     fn repeated_component_app(uses: usize) -> String {
         let variants = [
             "neutral", "info", "success", "warning", "danger", "accent", "muted",

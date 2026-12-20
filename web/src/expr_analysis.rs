@@ -184,38 +184,22 @@ impl Scope {
         arm: Option<ArmsId>,
         failures: &mut [Option<bool>],
     ) -> Self {
-        let arms = plan.arm_path(arm).collect();
+        let arms = plan.lexical_arms(arm).collect();
         Self::default().with_arms(plan, arms, failures)
     }
 
-    /// A slot fill runs in its caller's scope. Its carrier arm adds no
-    /// frame, so row and match operands keep their original depths.
     pub(crate) fn at_use(plan: &Plan, caller: &exact_plan::ComponentUsesRow) -> Self {
-        let mut enclosing = plan.caller_arm(caller);
-        let mut arms = Vec::new();
+        let arms: Vec<_> = plan.lexical_arms(plan.caller_arm(caller)).collect();
         let mut scope = Self::default();
-        while let Some(arm) = enclosing {
-            let id = plan.arm(arm).region;
-            enclosing = plan.region(id).arm;
-            if enclosing.is_none() {
-                if let Some(fill) = plan
-                    .component_use_frames
-                    .iter()
-                    .find(|f| f.slot_arm == Some(arm))
-                {
-                    enclosing = plan.caller_arm(plan.component_use(fill.use_id));
-                    continue;
-                }
-                if let Some((i, d)) = plan
-                    .component_defs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, d)| d.arm == arm)
-                {
-                    scope.component_def = Some((i as u32, d.props.start, d.props.len, id.0));
-                }
+        if let Some(&(arm, id)) = arms.last() {
+            if let Some((i, d)) = plan
+                .component_defs
+                .iter()
+                .enumerate()
+                .find(|(_, d)| d.arm == arm)
+            {
+                scope.component_def = Some((i as u32, d.props.start, d.props.len, id.0));
             }
-            arms.push((arm, id));
         }
         scope.with_arms(plan, arms, &mut [])
     }

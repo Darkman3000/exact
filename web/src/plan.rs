@@ -184,6 +184,7 @@ pub(crate) struct ViewIndex {
     route_table: OnceLock<exact_route::Table>,
     route_index: OnceLock<exact_route::PatternIndex>,
     children: OnceLock<ChildrenIndex>,
+    slot_callers: OnceLock<BTreeMap<RegionsId, Option<ArmsId>>>,
     pub(crate) constant_guards: OnceLock<Vec<(u32, usize)>>,
     pub(crate) dialog_rows: OnceLock<crate::commands::DialogRows>,
     baked_arms: OnceLock<BTreeMap<exact_plan::RegionsId, usize>>,
@@ -889,6 +890,36 @@ impl<'p> Plan<'p> {
             let region = self.arm(id).region;
             arm = self.region(region).arm;
             Some((id, region))
+        })
+    }
+
+    /// A slot fill's carrier is a plan root, but it adds no lexical frame.
+    /// Continue at the call site so bytecode depths count only enclosing arms.
+    pub(crate) fn lexical_arms(
+        &self,
+        arm: Option<ArmsId>,
+    ) -> impl Iterator<Item = (ArmsId, RegionsId)> + '_ {
+        let callers = self.facts.view.slot_callers.get_or_init(|| {
+            self.component_use_frames
+                .iter()
+                .filter_map(|f| {
+                    let region = self.arm(f.slot_arm?).region;
+                    Some((region, self.caller_arm(self.component_use(f.use_id))))
+                })
+                .collect()
+        });
+        let mut path = self.arm_path(arm);
+        let mut remaining = callers.len();
+        std::iter::from_fn(move || loop {
+            let (arm, region) = path.next()?;
+            if callers.is_empty() || self.region(region).arm.is_some() {
+                return Some((arm, region));
+            }
+            let Some(&caller) = callers.get(&region) else {
+                return Some((arm, region));
+            };
+            remaining = remaining.checked_sub(1)?;
+            path = self.arm_path(caller);
         })
     }
 

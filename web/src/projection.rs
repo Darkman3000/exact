@@ -161,7 +161,7 @@ pub(crate) fn frame_region<'a>(
     arm: Option<ArmsId>,
     depth: u64,
 ) -> Option<&'a exact_plan::RegionsRow> {
-    let (_, id) = plan.arm_path(arm).nth(depth as usize)?;
+    let (_, id) = plan.lexical_arms(arm).nth(depth as usize)?;
     Some(plan.region(id))
 }
 
