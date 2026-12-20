@@ -468,6 +468,7 @@ class ExactActivity : PageActivity() {
         if (EXACT_PAGE) bindPage(owner, { sessionHandle }, { nowMs() }) { drainOwner() }
         windowInsets.attach(rootLayout)
         window.applySystemBarAppearance(darkMode)
+        if (STATUS_BAR_STYLE) scene.bindStatus(window, darkMode)
     }
 
     private fun createFieldHost(
@@ -836,6 +837,7 @@ class ExactActivity : PageActivity() {
             dialogHost.onThemeChanged(nextDark)
         }
         if (darkChanged) window.applySystemBarAppearance(nextDark)
+        if (STATUS_BAR_STYLE && darkChanged) scene.themeChanged(nextDark)
         windowInsets.padded?.let(::padSafeArea)
         owner.execute {
             val h = sessionHandle
@@ -967,6 +969,7 @@ class ExactActivity : PageActivity() {
         if (h == 0L) return DrainOutcome.IDLE
         val delta = if (SCREEN_WAKE) takeWakeDelta(h) else Native.takeDelta(h)
         val flightSeq = if (delta != null) Native.inFlightSeq(h) else 0L
+        if (STATUS_BAR_STYLE && delta != null) scene.readStatus(h, sized)
         if (flightSeq > lastIssuedFlightSeq) lastIssuedFlightSeq = flightSeq
         val err = Native.lastError(h)
         if (err.isNotEmpty()) {
@@ -1111,6 +1114,7 @@ class ExactActivity : PageActivity() {
                         windowBgCleared = true
                         window.setBackgroundDrawable(null)
                     }
+                    if (STATUS_BAR_STYLE) scene.applyStatus()
                     canvasView.onSceneUpdated()
                     if (::dialogHost.isInitialized) dialogHost.onSceneUpdated()
                     if (ExactPredictiveBack.ENABLED) {

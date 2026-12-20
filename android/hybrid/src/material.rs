@@ -347,3 +347,64 @@ impl crate::Session {
         }
     }
 }
+
+#[cfg(any(exact_status_bar, not(target_os = "android")))]
+impl crate::Session {
+    /// The status bar covers the top inset of a cover page. For an inset page
+    /// the first content edge decides. No declaration leaves the theme in charge.
+    pub fn light_status_icons(&self, width: f32, top: f32) -> Option<bool> {
+        use exact_scene::{state, Authored, Effect, SystemBars};
+
+        let scene = &self.snapshot;
+        let bottom = if self.viewport_cover() {
+            top.max(f32::EPSILON)
+        } else {
+            f32::EPSILON
+        };
+        let visible = |row: &SystemBars| {
+            let id = row.node;
+            if row.style == 0 || scene.navigation_covered(id) {
+                return false;
+            }
+            let Some((x, y, w, h)) = scene.window_frame(id) else {
+                return false;
+            };
+            let (left, upper, cw, ch) = scene.scroll_clip(id).unwrap_or((0., 0., width, bottom));
+            if x.max(left).max(0.) >= (x + w).min(left + cw).min(width)
+                || y.max(upper).max(0.) >= (y + h).min(upper + ch).min(bottom)
+            {
+                return false;
+            }
+            std::iter::successors(Some(id), |&n| scene.parent(n)).all(|n| {
+                #[cfg(exact_dialogs)]
+                if self.dialogs.hidden_roots.contains(&n) {
+                    return false;
+                }
+                scene
+                    .row::<Authored>(n)
+                    .is_none_or(|(a, _)| a.state & state::DISPLAYNONE == 0)
+                    && scene.row::<Effect>(n).is_none_or(|(e, _)| e.opacity > 0.)
+            })
+        };
+        let bars = scene.rows::<SystemBars>();
+        let mut rows = bars.values().filter(|(row, _)| visible(row));
+        let (first, _) = rows.next()?;
+        // Only competing declarations need a walk. HWUI draws siblings in child order.
+        let winner = if rows.next().is_none() {
+            first
+        } else {
+            scene
+                .all_reading_order()
+                .into_iter()
+                .rev()
+                .filter_map(|node| scene.row::<SystemBars>(node))
+                .map(|(row, _)| row)
+                .find(|row| visible(row))?
+        };
+        Some(match winner.style {
+            2 => true,
+            3 => false,
+            _ => effective_dark(scene, winner.node, self.dark, false),
+        })
+    }
+}

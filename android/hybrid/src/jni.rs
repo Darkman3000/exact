@@ -705,6 +705,21 @@ unsafe fn create_with_kept_and_ibc_inner(
     }
 }
 
+#[cfg(all(exact_native, exact_status_bar))]
+#[no_mangle]
+pub unsafe extern "C" fn Java_exact_android_StatusBarNative_icons(
+    _: JNIEnv,
+    _: JClass,
+    handle: JLong,
+    width: JFloat,
+    top: JFloat,
+) -> JInt {
+    (handle as *const Session)
+        .as_ref()
+        .and_then(|s| s.light_status_icons(width, top))
+        .map_or(-1, JInt::from)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn Java_exact_android_Native_viewportCover(
     _env: JNIEnv,

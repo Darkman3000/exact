@@ -255,6 +255,10 @@ class ExactCanvasView(
         if (!ExactPredictiveBack.ENABLED) return
         val listener = onPredictiveBackTransformChanged ?: return
         val pb = predictiveBack
+        if (STATUS_BAR_STYLE && renderRootOverride == 0) {
+            // The outgoing node is gone while the commit animation is still active.
+            scene.holdStatus(pb?.isActive == true)
+        }
         val outId = if (renderRootOverride == 0 && pb != null && pb.isActive) pb.outgoingNodeId else 0
         val frame = if (outId != 0) currentPredictiveBackFrame() else null
         if (frame != null) {

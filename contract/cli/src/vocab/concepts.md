@@ -1354,24 +1354,27 @@ An action can also report an outcome with `"success"`, `"warning"` or `"error"`.
 Use `exact check web`, `exact check ios` or `exact check android` to check the app for its host.
 
 ## status-bar: the phone's status bar icons, and hiding the system bars
-names: status bar, statusbar, setStatusBarStyle, UIStatusBarStyle, preferredStatusBarStyle, system-bars-hidden, statusBarHidden, prefersStatusBarHidden, prefersHomeIndicatorAutoHidden, autoHideHomeIndicator, immersive
+names: status-bar-style, status bar, statusbar, setStatusBarStyle, UIStatusBarStyle, preferredStatusBarStyle, system-bars-hidden, statusBarHidden, prefersStatusBarHidden, prefersHomeIndicatorAutoHidden, autoHideHomeIndicator, immersive
 
-`status-bar-style="light-content"` (light text, for a dark surface), `"dark-content"` or
-`"auto"` on any node, bound to state if it changes, sets the status bar on iOS and Android;
-of what the bar sits over, the declaration painted on top wins. `auto` follows the winner's
-scheme; no valid declaration follows the page's scheme. Android's navigation bar icons
-follow the page's scheme independently (LLP 1105 D7). Android's modal routes are covering
-pages, with no native sheet detent or transition completion; see host/android/README.md,
-Edge to edge. `status-bar-animation="fade"` fades a change on iOS alone. Other hosts ignore
-both properties.
+Use `status-bar-style="light-content"` for light icons over a dark surface or
+`"dark-content"` for dark icons over a light surface. Bind the style to state
+when the surface changes. `"auto"` follows the nearest explicit colour scheme,
+then the window theme.
 
-`system-bars-hidden=true` (or `=toyOpen`) hides the status bar and auto-hides the home
-indicator on iOS, and hides the status and navigation bars on Android (a swipe from the edge
-shows them for a moment), while that node's screen is under them, resolved the same way: a
-`fullscreen` route's wins over the stack, a `medium` sheet's does not (iOS), and a
-descendant's `false` shows them again.
+On Android 11 (API 30) and later, the last visible declaration painted in the
+status bar area wins. An inset page uses its top edge. Icons update on the
+first frame, after a state change and when navigation finishes. During
+predictive Back they keep the last settled style until the gesture and its
+animation finish. With no visible declaration they follow the system theme.
+Android 10 and earlier always use the theme. The style leaves navigation
+icons, layout and safe areas unchanged.
 
-More: docs/contract-for-agents.md (`status-bar-style`, `system-bars-hidden`)
+On iOS, each presented navigation stack resolves its own style. UIKit
+chooses which stack controls the bar as a sheet grows to fill the screen.
+`status-bar-animation="fade"` animates a change. `system-bars-hidden=true`
+requests a hidden status bar and an auto-hiding home indicator. A descendant
+can request visibility again with `false`. Android ignores both properties.
+Other hosts ignore all three properties.
 
 ## toast: a message that shows for a moment
 names: Toast, snackbar, Snackbar, burnt

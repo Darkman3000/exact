@@ -945,9 +945,20 @@ object PredictiveBackTest {
         requireEquals(ExactPredictiveBack.UNSET_VISIT, ctrl.lastInvokedExpectedVisit, "direct 3-button Back uses UNSET_VISIT (-1L)")
         ctrl.onCommitSettled(direct3BtnTok, pushedC, hasOpenDialog = false, nowMs = 3400L)
 
+        val changes = mutableListOf<Boolean>()
+        val status = StatusIcons(false) { changes.add(it) }
+        status.apply(-1)
+        status.apply(0)
+        requireEquals(listOf(false), changes, "publish the initial theme once even when the style matches")
+        changes.clear()
+        status.apply(1)
+        requireEquals(listOf(true), changes, "light icons on detail")
         // 8. Smooth 120ms SETTLING_COMMIT survives depth-2 -> depth-1 callback unregister!
         requireEquals(true, ctrl.onStarted(scene, 0, 250f, reducedMotion = false, hasOpenDialog = false), "start for commit exit")
         ctrl.onProgressed(0.65f, 0, 260f)
+        status.hold(ctrl.isActive)
+        status.apply(0)
+        requireEquals(listOf(true), changes, "a state change during Back waits for settlement")
         requireTrue(ctrl.onInvoked() > 0L) { "commit" }
         val popped = SceneState().apply {
             roots = intArrayOf(1)
@@ -964,12 +975,18 @@ object PredictiveBackTest {
         requireEquals(0, ctrl.outgoingNodeId, "outgoing node cleared during commit exit")
         requireEquals(true, ctrl.isIncomingNode(3), "incoming route eases to identity")
         requireEquals(true, ctrl.stepAnimation(5060L), "midway through 120ms commit exit")
+        status.apply(-1)
+        status.hold(ctrl.isActive)
+        requireEquals(listOf(true), changes, "the outgoing card still covers the bar")
         val midExitFrame = ctrl.currentFrame(412f, 800f, 2f)!!
         requireTrue(midExitFrame.incomingScale in 0.97f..1.0f && midExitFrame.scrimAlpha >= 0f) {
             "commit exit eases incoming route smoothly toward identity"
         }
         requireEquals(false, ctrl.stepAnimation(5120L), "commit exit finishes at 120ms")
         requireEquals(ExactPredictiveBack.Phase.IDLE, ctrl.phase, "returns to IDLE after commit exit")
+
+        status.hold(ctrl.isActive)
+        requireEquals(listOf(true, false), changes, "unconfigured home restores the theme at idle")
 
         // SETTLING_COMMIT skips when incoming route hosts a native EditText overlay.
         val poppedWithField = SceneState().apply {

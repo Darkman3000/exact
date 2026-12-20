@@ -32,7 +32,7 @@ component App:
             list id="chat-list" flex=1:
               text "First"
         if e.name == "settings":
-          column navigationKey=`${e.id}` navigationPresentation="modal" position="absolute" inset=0:
+          column navigationKey=`${e.id}` status-bar-style="light-content" navigationPresentation="modal" position="absolute" inset=0:
             header testId="settings-header":
               text "Settings" role="heading" aria-level=1
               button press=back testId="done":
@@ -62,6 +62,7 @@ component App:
             id
         };
         painted(&scene, "chats-header");
+        assert_eq!(session.light_status_icons(390., 24.), None);
         let gear = painted(&scene, "settings");
         assert!(session.press(scene.revision, gear, scene.nodes[&gear].generation, 1));
         while let Some(delta) = session.take_and_acknowledge_delta() {
@@ -69,12 +70,14 @@ component App:
         }
         painted(&scene, "settings-header");
         painted(&scene, "settings-body");
+        assert_eq!(session.light_status_icons(390., 24.), Some(true));
         let done = painted(&scene, "done");
         assert!(session.press(scene.revision, done, scene.nodes[&done].generation, 2));
         while let Some(delta) = session.take_and_acknowledge_delta() {
             scene.apply(&delta);
         }
         painted(&scene, "settings");
+        assert_eq!(session.light_status_icons(390., 24.), None);
     }
 
     /// The engine's default, for a host that puts a native bar over the header, still

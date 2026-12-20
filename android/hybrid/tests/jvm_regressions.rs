@@ -358,6 +358,7 @@ object PlainStubParityTest {
     fs::remove_file(android.join("SceneCommandsKt.class")).unwrap();
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
+    fs::remove_file(android.join("StatusBarStubKt.class")).unwrap();
     fs::remove_file(android.join("ExactGradientsStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
     assert!(!android.join("SettingsNative.class").exists());
@@ -389,6 +390,7 @@ object PlainStubParityTest {
             "GrowingEditText.class",
             "OpenUrlNative.class",
             "PageNative.class",
+            "StatusBarNative.class",
         ] {
             assert_eq!(host.join(name).exists(), selected, "{name} in {classes:?}");
         }
@@ -401,6 +403,8 @@ object PlainStubParityTest {
         );
         assert_eq!(activity.contains("OpenUrlKt.drainOpenUrls:"), selected);
         assert!(!activity.contains("OpenUrlStubKt."));
+        assert!(!activity.contains("StatusBarStubKt."));
+        assert_eq!(activity.contains("SceneState.applyStatus"), selected);
         assert_eq!(activity.contains("exact.android.PageActivity"), selected);
         assert_eq!(activity.contains("Method bindPage"), selected);
         assert!(!activity.contains("ExactPageStubKt."));

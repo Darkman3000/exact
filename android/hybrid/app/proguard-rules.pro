@@ -27,6 +27,9 @@
 -keep class exact.android.WallClockNative {
     public static native <methods>;
 }
+-keep class exact.android.StatusBarNative {
+    public static native <methods>;
+}
 -keep class exact.android.PageNative {
     public static native <methods>;
 }

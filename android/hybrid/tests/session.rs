@@ -1118,3 +1118,132 @@ fn pre_text_remeasures_when_android_wraps_at_a_narrower_width() {
         assert_eq!(&node.frame[2..], &[width, height]);
     }
 }
+
+#[cfg(exact_native)]
+mod status_bar {
+    use super::*;
+
+    fn launch(source: &str) -> (Session, wire::Mirror) {
+        let mut session = Session::boot(
+            &compile_plan(source),
+            1,
+            exact_engine_api::DEFAULT_VIEWPORT,
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let mut scene = wire::Mirror::default();
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        (session, scene)
+    }
+
+    #[test]
+    fn style_only_taps_change_contrast_and_remove_a_preference() {
+        let (mut session, mut scene) = launch(
+            r#"component App:
+  state step = 0
+  action change:
+    step = step + 1
+  view:
+    main viewport-fit="cover" width="100%" height="100%" status-bar-style=(step == 1 ? "dark-content" : step == 3 ? "invalid" : "light-content"):
+      button "Change contrast" press=change testId="change"
+"#,
+        );
+        for (step, expected) in [Some(true), Some(false), Some(true), None]
+            .into_iter()
+            .enumerate()
+        {
+            if step != 0 {
+                let id = scene.by_test_id("change").unwrap();
+                assert!(session.press(
+                    scene.revision,
+                    id,
+                    scene.nodes[&id].generation,
+                    step as u64
+                ));
+                let delta =
+                    scene.apply(&session.take_and_acknowledge_delta().expect("style update"));
+                assert!(!delta.whole);
+            }
+            assert_eq!(
+                session.light_status_icons(390., 24.),
+                expected,
+                "step {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn canvas_order_wins_over_z_index() {
+        let (session, scene) = launch(
+            r##"component App:
+  view:
+    main viewport-fit="cover" width="100%" height="100%":
+      column position="absolute" inset=0 z-index=5 background-color="#0e1418" status-bar-style="light-content" testId="first"
+      column position="absolute" inset=0 z-index=1 background-color="#ffffff" status-bar-style="dark-content" testId="second"
+"##,
+        );
+        let first = scene.by_test_id("first").unwrap();
+        let second = scene.by_test_id("second").unwrap();
+        assert!(scene.painted().ends_with(&[first, second]));
+        assert_eq!(scene.nodes[&first].frame, scene.nodes[&second].frame);
+        assert_eq!(scene.nodes[&second].background, 0xffff_ffff);
+        assert_eq!(session.light_status_icons(390., 24.), Some(false));
+    }
+
+    #[test]
+    fn later_sibling_must_paint_in_the_bar() {
+        for (box_style, expected) in [
+            ("width=0 height=20", true),
+            ("width=20 height=0", true),
+            ("width=20 height=20 opacity=0", true),
+            ("width=20 height=20 display=\"none\"", true),
+            ("width=20 height=20 left=400", true),
+            ("width=20 height=20 top=24", true),
+            ("width=20 height=20 top=23", false),
+            ("width=20 height=20", false),
+        ] {
+            let (session, _) = launch(&format!(
+                r#"component App:
+  view:
+    main viewport-fit="cover" width="100%" height="100%":
+      column position="absolute" inset=0 status-bar-style="light-content"
+      column position="absolute" {box_style} status-bar-style="dark-content"
+"#
+            ));
+            assert_eq!(
+                session.light_status_icons(390., 24.),
+                Some(expected),
+                "{box_style}"
+            );
+        }
+    }
+
+    #[test]
+    fn ancestor_clip_and_opacity_hide_the_child() {
+        for style in ["opacity=0", "overflow=\"hidden\"", "display=\"none\""] {
+            let (session, _) = launch(&format!(
+                r#"component App:
+  view:
+    main viewport-fit="cover" width="100%" height="100%" status-bar-style="light-content":
+      column width=20 height=10 {style}:
+        column position="absolute" top=12 width=20 height=10 status-bar-style="dark-content"
+"#
+            ));
+            assert_eq!(session.light_status_icons(390., 24.), Some(true), "{style}");
+        }
+    }
+
+    #[cfg(exact_scene_admission)]
+    #[test]
+    fn auto_follows_the_nearest_scheme() {
+        let (session, _) = launch(
+            r#"component App:
+  view:
+    main color-scheme="light" width="100%" height="100%":
+      column color-scheme="dark" height=24 width=100 status-bar-style="auto"
+"#,
+        );
+        assert_eq!(session.light_status_icons(390., 24.), Some(true));
+    }
+}

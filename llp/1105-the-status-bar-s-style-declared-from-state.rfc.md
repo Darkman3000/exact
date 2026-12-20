@@ -1,9 +1,9 @@
 # LLP 1105: The status bar's style, declared from state
 
 **Type:** RFC
-**Status:** Implemented for linked UIKit apps
+**Status:** Implemented for linked UIKit apps and Android status icons
 **Related:** LLP 1172.023.000, LLP 1242
-**Governs:** `apple/system-bars/SystemBars.swift`, `apple/tool/tests/navigation/system_bars.contract`
+**Governs:** `apple/system-bars/SystemBars.swift`, `apple/tool/tests/navigation/system_bars.contract`, `android/hybrid/src/material.rs`, `android/hybrid/app/src/main/java/exact/android/window/StatusBar.kt`
 
 ## 1. Declarations
 
@@ -54,7 +54,7 @@ An animation alone does not select the source.
 
 The linked app uses controller-based status bar appearance. The manifest's
 fixed `host.ios.statusBarHidden` option opts out of controller control on
-systems that honor it. Other hosts do not consume these UIKit preferences.
+systems that honor it.
 
 Run `cargo test -p exact-apple-tool --lib status_bar_declarations` to check
 link selection with and without a declaration. Run
@@ -77,3 +77,42 @@ it unchanged. The control must follow the sampled guide within half a point
 at every observation. The last sample must reach the settled guide. Run
 `cargo test -p exact-apple-tool --test navigation_phase status_bar_samples`
 to reject a missing sample, a stale endpoint or a control that moves late.
+
+## 4. Android status icons
+
+A binding for `status-bar-style` selects the reader and the window writer.
+On API 30 and later, the session owner reads the declaration from the
+snapshot in flight (LLP 1247.000 D1). The UI accepts it only after the
+corresponding scene applies successfully. No delta field changes.
+
+The last declaration in canvas order wins. Walk roots and children in
+reverse structural preorder when declarations compete. Skip covered
+routes, dialog trees, hidden or transparent branches and boxes whose
+clipped frame misses the top inset. On a page laid out inside the safe
+area, use its top edge. Resolve `auto` against the nearest colour scheme,
+then the window theme. No winner restores the theme.
+
+Apply only the status appearance bit. Navigation icons and all insets
+keep their existing owners. During predictive Back, hold the last settled
+style through the preview and exit animation. Apply the latest accepted
+scene at idle. API 29 and earlier retain the theme and window flags.
+
+Run `cargo test -p exact-core-link --test root_settings` for link selection
+and the following checks for geometry, paint order and state changes.
+The route header uses an image, so enable canvas images.
+
+```sh
+RUSTFLAGS="--cfg exact_native --cfg exact_android_canvas --cfg exact_scene_admission --cfg exact_dynamic_colours --cfg exact_canvas_images --cfg exact_typography --cfg exact_dialogs --cfg exact_transforms" \
+  cargo test -p exact-android --test session --test route_header -- status_bar route_headers
+```
+
+Run
+`RUSTFLAGS="--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence" cargo test -p exact-android --test predictive_back -- --ignored android_predictive_back_jvm_compile_and_regressions`
+to check the commit animation at 60 and 120 ms.
+
+In each system theme, switch from light content to dark content and back.
+`adb shell dumpsys window displays` must report `LIGHT_STATUS_BARS` only
+on the middle frame. Push a styled page from an unstyled one, hold Back
+and release. Check that the theme returns only after the pop. On API 29,
+compare the window flags and content frame with the theme-only host at
+all three stops.
