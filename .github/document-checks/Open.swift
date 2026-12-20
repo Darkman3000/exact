@@ -1,0 +1,178 @@
+// Open the signed app through Launch Services, as Finder would.
+// Observe only the process that came back from opening that bundle.
+import AppKit
+import ApplicationServices
+
+enum Step: String {
+  case statusOnly, openInRunningApp, openOnLaunch, hello
+}
+
+struct Failure: Error {
+  let message: String
+}
+
+struct Frame: Encodable, Equatable {
+  let number: Int
+  let bounds: [String: Double]
+  let titleMatchesFile: Bool?
+}
+
+struct State: Encodable, Equatable {
+  let launched: Bool
+  let active: Bool
+  let policy: String
+  let windows: [Frame]
+}
+
+struct Sample: Encodable {
+  let step: String
+  let pid: Int32
+  let ms: Int
+  let state: State
+}
+
+@MainActor
+final class Visit {
+  let start = ProcessInfo.processInfo.systemUptime
+  let bundle: URL
+  var ms: Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1_000) }
+  init(_ at: URL) { bundle = at.resolvingSymlinksInPath() }
+
+  func open(_ file: URL?, in current: NSRunningApplication? = nil) async throws -> NSRunningApplication {
+    let app: NSRunningApplication = try await withCheckedThrowingContinuation { cont in
+      let finish: @Sendable (NSRunningApplication?, Error?) -> Void = { app, error in
+        if let app, error == nil { cont.resume(returning: app) }
+        else { cont.resume(throwing: error ?? Failure(message: "no app")) }
+      }
+      let config = NSWorkspace.OpenConfiguration()
+      config.addsToRecentItems = false
+      config.createsNewApplicationInstance = current == nil
+      if let file {
+        NSWorkspace.shared.open([file], withApplicationAt: bundle, configuration: config, completionHandler: finish)
+      } else {
+        NSWorkspace.shared.openApplication(at: bundle, configuration: config, completionHandler: finish)
+      }
+    }
+    guard app.bundleURL?.resolvingSymlinksInPath().path == bundle.path,
+      current == nil || current?.processIdentifier == app.processIdentifier
+    else { throw Failure(message: "Launch Services opened a different app") }
+    return app
+  }
+
+  func state(of app: NSRunningApplication, file: URL?) throws -> State {
+    guard !app.isTerminated,
+      let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+    else { throw Failure(message: "cannot observe the app") }
+    var windows: [Frame] = []
+    for w in list where (w[kCGWindowOwnerPID as String] as? Int32) == app.processIdentifier {
+      guard let layer = w[kCGWindowLayer as String] as? Int,
+        let number = w[kCGWindowNumber as String] as? Int,
+        let bounds = w[kCGWindowBounds as String] as? [String: Double]
+      else { throw Failure(message: "missing window metadata") }
+      if layer == 0 {
+        let title = w[kCGWindowName as String] as? String
+        let match = file.flatMap { path in title.map { $0 == path.lastPathComponent } }
+        windows.append(Frame(number: number, bounds: bounds, titleMatchesFile: match))
+      }
+    }
+    let policy: String
+    switch app.activationPolicy {
+    case .regular: policy = "regular"
+    case .accessory: policy = "accessory"
+    case .prohibited: policy = "prohibited"
+    @unknown default: throw Failure(message: "unknown activation policy")
+    }
+    return State(launched: app.isFinishedLaunching, active: app.isActive, policy: policy, windows: windows)
+  }
+
+  func measure(_ step: Step, _ app: NSRunningApplication, _ policy: String, _ file: URL? = nil) async throws {
+    let end = ms + 20_000
+    var since = ms
+    var previous: State?
+    while ms < end {
+      let s = try state(of: app, file: file)
+      let sample = Sample(step: step.rawValue, pid: app.processIdentifier, ms: ms, state: s)
+      if s != previous {
+        try emit(sample)
+        since = ms
+        previous = s
+      }
+      let ready: Bool
+      switch step {
+      case .statusOnly: ready = s.windows.isEmpty
+      case .hello: ready = s.windows.count == 1 && s.active
+      case .openInRunningApp, .openOnLaunch:
+        let bounds = s.windows.first?.bounds
+        // The NSDocument opens at 720 × 580 plus the system title bar.
+        let height = bounds?["Height"] ?? 0
+        ready = s.windows.count == 1 && bounds?["Width"] == 720 && height >= 580
+      }
+      if ready && s.launched && s.policy == policy && ms - since >= 250 {
+        try emit(sample)
+        try emit(["settled": step.rawValue])
+        return
+      }
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    throw Failure(message: "\(step) never settled as \(policy)")
+  }
+
+  func quit(_ app: NSRunningApplication) async throws {
+    guard app.terminate() else { throw Failure(message: "could not quit") }
+    let end = ms + 10_000
+    while !app.isTerminated {
+      if ms >= end { throw Failure(message: "still running after Quit") }
+      try await Task.sleep(for: .milliseconds(25))
+    }
+  }
+}
+
+func emit<T: Encodable>(_ value: T) throws {
+  try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(value) + Data([10]))
+}
+
+@main
+enum CheckOpenedApp {
+  @MainActor
+  static func main() async {
+    do { try await run() }
+    catch {
+      try? emit(["failed": String(describing: error)])
+      exit(1)
+    }
+  }
+
+  @MainActor
+  static func run() async throws {
+    let args = CommandLine.arguments
+    guard args.count == 4, ["regular", "accessory"].contains(args[3]) else {
+      throw Failure(message: "expected apps directory, document, policy with a file open")
+    }
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.prohibited)
+    let apps = URL(fileURLWithPath: args[1], isDirectory: true)
+    let file = URL(fileURLWithPath: args[2])
+    let policy = args[3]
+    try emit(["accessibility": AXIsProcessTrusted(), "screenRecording": CGPreflightScreenCaptureAccess()])
+
+    let shelf = Visit(apps.appendingPathComponent("Shelf.app", isDirectory: true))
+    let app = try await shelf.open(nil)
+    defer { if !app.isTerminated { app.terminate() } }
+    try await shelf.measure(.statusOnly, app, "accessory")
+    let warm = try await shelf.open(file, in: app)
+    try await shelf.measure(.openInRunningApp, warm, policy, file)
+    try await shelf.quit(warm)
+
+    let launched = try await shelf.open(file)
+    defer { if !launched.isTerminated { launched.terminate() } }
+    try await shelf.measure(.openOnLaunch, launched, policy, file)
+    try await shelf.quit(launched)
+
+    let hello = Visit(apps.appendingPathComponent("Hello.app", isDirectory: true))
+    let example = try await hello.open(nil)
+    defer { if !example.isTerminated { example.terminate() } }
+    try await hello.measure(.hello, example, "regular")
+    try await hello.quit(example)
+    try emit(["finished": true])
+  }
+}

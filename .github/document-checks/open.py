@@ -1,0 +1,86 @@
+"""Run from a fresh, private temp directory on a hosted Mac."""
+import hashlib, io, json, stat, subprocess, sys, zipfile
+from pathlib import Path
+
+# signed-shelf from the release job at actions/runs/50673421835
+RELEASE = "db74d08f6b033b68995e7105113c368454d96426b858c8b1ff543e873d68fafe"
+HERE = Path(__file__).resolve().parent
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def check_files(bundle, expected):
+    found = {}
+    for path in bundle.rglob("*"):
+        assert not path.is_symlink()
+        if path.is_file():
+            found[path.relative_to(bundle).as_posix()] = sha(path.read_bytes())
+    assert expected == found, bundle.name
+
+
+def unpack(apps, arm, release):
+    pins = json.loads((HERE / "plain.json").read_bytes())
+    receipt = {"artifact": RELEASE, "arm": arm, "product": pins[arm], "apps": {}}
+    original = release.read_bytes()
+    assert sha(original) == RELEASE
+    with zipfile.ZipFile(io.BytesIO(original)) as artifact:
+        for name in ("Shelf", "Hello"):
+            folder = f"{arm}/{name}/"
+            build = json.loads(artifact.read(folder + "build.json"))
+            assert build["exit"] == 0 and build["product"] == pins[arm]
+            info = json.loads(artifact.read(folder + "mac.json"))
+            payload = artifact.read(folder + "signed.zip")
+            bundle = apps / (name + ".app")
+            exe = "MacOS/" + name
+            tails = (exe, "Info.plist", "Resources/plan.bin", "_CodeSignature/CodeResources")
+            with zipfile.ZipFile(io.BytesIO(payload)) as z:
+                assert sum(not entry.is_dir() for entry in z.infolist()) == len(tails)
+                for tail in tails:
+                    dest = bundle / "Contents" / tail
+                    entry = z.getinfo(dest.relative_to(apps).as_posix())
+                    assert stat.S_ISREG(entry.external_attr >> 16)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with dest.open("xb") as out:
+                        out.write(z.read(entry))
+                    dest.chmod(0o755 if tail == exe else 0o644)
+            check_files(bundle, info["files"])
+            receipt["apps"][bundle.name] = {"zip": sha(payload), "files": info["files"]}
+    return receipt
+
+
+def verify(apps, receipt):
+    for name, record in receipt["apps"].items():
+        bundle = apps / name
+        check_files(bundle, record["files"])
+        subprocess.run(["codesign", "--verify", "--strict", bundle], check=True)
+
+
+def main(arm, path, observer, results_dir):
+    apps = Path.cwd()
+    results = Path(results_dir)
+    receipt = unpack(apps, arm, Path(path))
+    receipt["probe"] = sha(Path(observer).read_bytes())
+    verify(apps, receipt)
+    (results / "opened.json").write_text(json.dumps(receipt))
+    train = apps / "Train.txt"
+    text = b"Last train at six.\n"
+    train.write_bytes(text)
+    policy = "regular" if arm == "both" else "accessory"
+    log = results / "states.ndjson"
+    with log.open("xb") as states:
+        step = subprocess.run([observer, apps, train, policy], timeout=150, stdout=states)
+    verify(apps, receipt)
+    assert train.read_bytes() == text, "opened file changed"
+    step.check_returncode()
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    assert [e["settled"] for e in events if "settled" in e] == [
+        "statusOnly", "openInRunningApp", "openOnLaunch", "hello",
+    ]
+    assert events[-1] == {"finished": True}
+    (results / "finished.json").write_text(json.dumps({"states": sha(log.read_bytes()), **receipt}))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
