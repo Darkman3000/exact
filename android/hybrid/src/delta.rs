@@ -38,6 +38,13 @@ pub(crate) const MASK_TEXT_STR: u8 = 1 << 6;
 pub(crate) const MASK_META_STR: u8 = 1 << 7;
 pub(crate) const MASK_ALL: u8 = 0xFF;
 
+fn mark_rows<R: exact_scene::Side>(rows: &[R], bit: u8, add_mask: &mut impl FnMut(u32, u8)) {
+    const { assert!(R::BY_NODE) }
+    for row in rows {
+        add_mask(row.key() as u32, bit);
+    }
+}
+
 #[inline]
 fn child_authored_inert(
     snapshot: &Snapshot,
@@ -368,54 +375,28 @@ impl Session {
                 self.sent_entry_nodes.clear();
             }
             #[cfg(exact_native)]
-            for row in &rev.scroll_positions {
-                add_mask(row.node, MASK_GEOM);
-            }
+            mark_rows(&rev.scroll_positions, MASK_GEOM, &mut add_mask);
             #[cfg(exact_native)]
             if crate::core_engine::SNAP {
-                for row in &rev.snapports {
-                    add_mask(row.node, MASK_GEOM);
-                }
-                for row in &rev.snapareas {
-                    add_mask(row.node, MASK_GEOM);
-                }
+                mark_rows(&rev.snapports, MASK_GEOM, &mut add_mask);
+                mark_rows(&rev.snapareas, MASK_GEOM, &mut add_mask);
             }
-            for row in &rev.roles {
-                add_mask(row.node, MASK_GEOM);
-            }
+            mark_rows(&rev.roles, MASK_GEOM, &mut add_mask);
             #[cfg(exact_native)]
             if crate::core_engine::TABS {
-                for row in &rev.tab_bar_items {
-                    add_mask(row.node, MASK_PAINT);
-                }
+                mark_rows(&rev.tab_bar_items, MASK_PAINT, &mut add_mask);
             }
-            for row in &rev.paints {
-                add_mask(row.node, MASK_PAINT);
-            }
-            for row in &rev.colours {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
-            for row in &rev.fonts {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
-            for row in &rev.headings {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
-            for row in &rev.typography {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
+            mark_rows(&rev.paints, MASK_PAINT, &mut add_mask);
+            mark_rows(&rev.colours, MASK_TEXT_STYLE, &mut add_mask);
+            mark_rows(&rev.fonts, MASK_TEXT_STYLE, &mut add_mask);
+            mark_rows(&rev.headings, MASK_TEXT_STYLE, &mut add_mask);
+            mark_rows(&rev.typography, MASK_TEXT_STYLE, &mut add_mask);
             #[cfg(exact_native)]
-            for row in &rev.effects {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
+            mark_rows(&rev.effects, MASK_TEXT_STYLE, &mut add_mask);
             #[cfg(exact_native)]
-            for row in &rev.materials {
-                add_mask(row.node, MASK_PAINT);
-            }
+            mark_rows(&rev.materials, MASK_PAINT, &mut add_mask);
             #[cfg(exact_native)]
-            for row in &rev.button_faces {
-                add_mask(row.node, MASK_PAINT | MASK_META_STR);
-            }
+            mark_rows(&rev.button_faces, MASK_PAINT | MASK_META_STR, &mut add_mask);
             #[cfg(all(exact_native, exact_scene_admission))]
             let need_scope_reparent =
                 had_sent_scopes || !self.sent_scopes.is_empty() || !rev.scopes.is_empty();
@@ -508,32 +489,20 @@ impl Session {
                 add_mask(id, MASK_PAINT | MASK_TEXT_STYLE);
             }
             #[cfg(exact_canvas_images)]
-            for row in &rev.images {
-                add_mask(row.node, MASK_META_STR | MASK_TEXT_STYLE);
-            }
+            mark_rows(&rev.images, MASK_META_STR | MASK_TEXT_STYLE, &mut add_mask);
             #[cfg(all(exact_native, exact_date_input))]
             for row in &rev.form_controls {
                 if crate::fields::is_date(snapshot, row.node) {
                     add_mask(row.node, MASK_META_STR);
                 }
             }
-            for row in &rev.clips {
-                add_mask(row.node, MASK_CLIP);
-            }
-            for row in &rev.texts {
-                add_mask(row.node, MASK_TEXT_STR);
-            }
+            mark_rows(&rev.clips, MASK_CLIP, &mut add_mask);
+            mark_rows(&rev.texts, MASK_TEXT_STR, &mut add_mask);
             #[cfg(all(exact_native, feature = "box-shadows"))]
-            for row in &rev.shadows {
-                add_mask(row.node, MASK_META_STR);
-            }
-            for row in &rev.labels {
-                add_mask(row.node, MASK_META_STR);
-            }
+            mark_rows(&rev.shadows, MASK_META_STR, &mut add_mask);
+            mark_rows(&rev.labels, MASK_META_STR, &mut add_mask);
             #[cfg(exact_native)]
-            for row in &rev.fields {
-                add_mask(row.node, MASK_META_STR);
-            }
+            mark_rows(&rev.fields, MASK_META_STR, &mut add_mask);
             #[cfg(exact_native)]
             for row in &rev.field_insets {
                 if uses_insets(snapshot, row.node) {
@@ -541,9 +510,7 @@ impl Session {
                 }
             }
             #[cfg(exact_canvas_images)]
-            for row in &rev.imagery {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
+            mark_rows(&rev.imagery, MASK_TEXT_STYLE, &mut add_mask);
             for r in &rev.removals {
                 let id = r.key as u32;
                 let bit = match Table::of(r.table) {

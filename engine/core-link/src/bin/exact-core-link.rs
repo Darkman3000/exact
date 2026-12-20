@@ -1,3 +1,4 @@
+use exact_core_plan::native_tables::node_has;
 use exact_core_plan::vocab::{NodeType, PropId};
 use std::{env, fs, process};
 
@@ -51,9 +52,7 @@ fn main() {
                 "--has-dialogs" => exact_core_link::plan_uses_dialogs(&plan),
                 "--has-field-sizing" => exact_core_link::plan_uses_growing_textarea(&plan),
                 "--has-paragraphs" => exact_core_link::plan_uses_paragraphs(&plan),
-                "--has-markdown" => {
-                    exact_core_plan::native_tables::node_has(&plan, NodeType::Text, PropId::Markup)
-                }
+                "--has-markdown" => node_has(&plan, NodeType::Text, PropId::Markup),
                 "--has-routes" => plan.router.is_some(),
                 "--has-bundle-version" => exact_core_plan::host_facts::reads_bundle_version(&plan),
                 "--has-page" => exact_core_plan::host_facts::reads_window_visibility(&plan),
