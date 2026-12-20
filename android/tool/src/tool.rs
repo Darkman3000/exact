@@ -50,7 +50,10 @@ pub struct Sizes {
 }
 
 pub fn preflight() -> Result<()> {
-    sdk::Sdk::resolve(&workspace()?, true).map(|_| ())
+    if cfg!(windows) {
+        return hybrid_preflight(false);
+    }
+    sdk::Sdk::resolve(&workspace()?, true).map(drop)
 }
 
 pub use build::build;

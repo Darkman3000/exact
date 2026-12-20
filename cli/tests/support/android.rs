@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 
 pub fn executable(path: &Path) -> PathBuf {
     #[cfg(windows)]
-    let path = &path.with_extension(match path.file_name().unwrap().to_str().unwrap() {
-        "d8" | "apksigner" => "bat",
-        "aarch64-linux-android31-clang" => "cmd",
-        _ => "exe",
-    });
+    let path = &match path.file_name().unwrap().to_str().unwrap() {
+        "d8" => path.with_file_name("lib/d8.jar"),
+        "apksigner" => path.with_file_name("lib/apksigner.jar"),
+        "aarch64-linux-android31-clang" => path.with_extension("cmd"),
+        _ => path.with_extension("exe"),
+    };
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     #[cfg(windows)]
     fs::write(path, "@echo invoked > \"%JAVA_HOME%\\invoked\"\nexit /b 82").unwrap();
@@ -22,7 +23,7 @@ pub fn executable(path: &Path) -> PathBuf {
 }
 
 /// Return one tool from each package and the remedy for its absence.
-pub fn install(root: &Path, sdk: &Path) -> [(PathBuf, &'static str); 4] {
+pub fn install(root: &Path, sdk: &Path) -> [(PathBuf, &'static str); 5] {
     let host = if cfg!(windows) {
         "windows-x86_64"
     } else if cfg!(target_os = "macos") {
@@ -49,12 +50,19 @@ pub fn install(root: &Path, sdk: &Path) -> [(PathBuf, &'static str); 4] {
         executable(&jdk.join("bin").join(name));
     }
     fs::write(jdk.join("release"), "JAVA_VERSION=\"17.0.1\"\n").unwrap();
-    executable(&root.join("bin/zip"));
+    #[cfg(windows)]
+    let archiver = (
+        executable(&tools.join("aapt")),
+        "sdkmanager 'build-tools;37.0.0'",
+    );
+    #[cfg(unix)]
+    let archiver = (executable(&root.join("bin/zip")), "install zip");
     [
         (aapt, "sdkmanager 'build-tools;37.0.0'"),
         (dex, "sdkmanager 'build-tools;37.0.0'"),
         (clang, "sdkmanager 'ndk;27.1.12297006'"),
         (javac, "JAVA_HOME"),
+        archiver,
     ]
 }
 

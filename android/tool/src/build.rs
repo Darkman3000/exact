@@ -7,8 +7,6 @@ use exact_module_schema::BundleContribution;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{ErrorKind, Write},
-    os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
     process::Command,
 };
@@ -23,7 +21,7 @@ const REMAP_WRAPPER: &str = "toolchain/device/remap-rustc";
 /// callers pass an empty slice and its manifest bytes are unchanged.
 pub fn build(product: Product, directory: &Path, modules: &[BundleContribution]) -> Result<Sizes> {
     let app = Path::new("apps/hello/app.contract");
-    let workspace = crate::workspace()?;
+    let workspace = product_workspace(product)?;
     let delivery = delivery::inputs(&workspace, product, &app_directory(&workspace, app))?;
     let opted = delivery.is_some();
     let ledger = Ledger::read(include_str!("../../ledger.toml"))?;
@@ -57,6 +55,15 @@ pub(crate) struct Inputs<'a> {
     pub(crate) modules: Vec<BundleContribution>,
 }
 
+fn product_workspace(product: Product) -> Result<PathBuf> {
+    // A standalone reference build uses the source location only to protect it from writes.
+    if cfg!(windows) && matches!(product, Product::Reference) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        return resolve(&root, "resolve the reference build location");
+    }
+    crate::workspace()
+}
+
 fn app_directory(workspace: &Path, app: &Path) -> PathBuf {
     workspace
         .join(app)
@@ -77,9 +84,12 @@ pub(crate) fn build_with(
     }: Inputs,
     link: impl FnOnce(&Path, &Sdk, &Path) -> Result<(PathBuf, String)>,
 ) -> Result<Sizes> {
-    let workspace = crate::workspace()?;
+    let workspace = product_workspace(product)?;
     let directory = output_directory(&workspace, directory)?;
-    let sdk = Sdk::resolve(&workspace, matches!(product, Product::Hello))?;
+    let sdk = match product {
+        Product::Reference if cfg!(windows) => Sdk::for_verification(None)?,
+        _ => Sdk::resolve(&workspace, matches!(product, Product::Hello))?,
+    };
     io(fs::create_dir_all(&directory), "create APK build directory")?;
     let stage = io(
         tempfile::tempdir_in(&directory),
@@ -122,12 +132,18 @@ pub(crate) fn sign_with(sdk: &Sdk, stage: &Path, files: &[&str], key: &Path) -> 
     let unsigned = stage.join("unsigned.apk");
     let aligned = stage.join("aligned.apk");
     let signed = stage.join("signed.apk");
+    let mut archive = sdk.command(&sdk.zip);
+    if cfg!(windows) {
+        // The SDK archiver can compress DEX. Native libraries must stay uncompressed.
+        if files != ["classes.dex"] {
+            return Err("Windows packaging supports only the reference activity.".into());
+        }
+        archive.arg("add");
+    } else {
+        archive.args(["-q", "-0", "-X"]);
+    }
     run(
-        sdk.command(&sdk.zip)
-            .current_dir(stage)
-            .args(["-q", "-0", "-X"])
-            .arg(&unsigned)
-            .args(files),
+        archive.current_dir(stage).arg("unsigned.apk").args(files),
         "store the dex, native library and assets in the APK",
     )?;
     run(
@@ -333,7 +349,17 @@ pub(crate) fn link_cache(mut cargo: Command) -> Result<PathBuf> {
     Ok(metadata.target_directory.join("android-link-inputs"))
 }
 
+#[cfg(windows)]
+fn link_input(_: &Path, _: &str, _: &[u8], _: u32) -> Result<PathBuf> {
+    Err("The Hello linker requires a Unix build host.".into())
+}
+
+#[cfg(unix)]
 fn link_input(directory: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<PathBuf> {
+    use std::{
+        io::{ErrorKind, Write},
+        os::unix::fs::PermissionsExt,
+    };
     let path = directory.join(format!("{name}-{:x}", Sha256::digest(bytes)));
     let publish = || -> std::io::Result<()> {
         fs::create_dir_all(directory)?;

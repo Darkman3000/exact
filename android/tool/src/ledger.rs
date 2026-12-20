@@ -18,7 +18,7 @@ struct LedgerRow {
 }
 
 impl Ledger {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn measured(&self, product: Product) -> Sizes {
         self.row(product).measured
     }
@@ -52,7 +52,7 @@ impl Ledger {
         self.hello_delivery.ceiling
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn delivery_measured(&self) -> Sizes {
         self.hello_delivery.measured
     }

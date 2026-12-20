@@ -51,6 +51,11 @@ fn only_a_source_build_or_world_verification_requires_cargo() {
 
 impl Sdk {
     pub fn resolve(workspace: &Path, needs_rust_src: bool) -> Result<Self> {
+        if cfg!(windows) {
+            return Err(
+                "Build Hello and games on Linux or macOS. On Windows use build reference.".into(),
+            );
+        }
         Self::resolve_with_platform(Some((workspace, needs_rust_src)), false)
     }
 
@@ -104,13 +109,31 @@ impl Sdk {
             ar: executable(ndk_bin.join("llvm-ar"), &ndk)?,
             strip: executable(ndk_bin.join("llvm-strip"), &ndk)?,
             nm: executable(ndk_bin.join("llvm-nm"), &ndk)?,
-            zip: on_path(&paths, "zip")?,
+            zip: if cfg!(windows) {
+                executable(tools.join("aapt"), &build_tools)?
+            } else {
+                on_path(&paths, "zip")?
+            },
             rust: rust_tools(&paths, source)?,
         })
     }
 
     pub fn command(&self, executable: &Path) -> Command {
-        let mut command = Command::new(executable);
+        // Pass paths directly to Java. The SDK batch files reinterpret command arguments.
+        let mut command =
+            if cfg!(windows) && (executable == self.d8 || executable == self.apksigner) {
+                let mut java = Command::new(self.java_home.join("bin/java.exe"));
+                if executable == self.d8 {
+                    java.arg("-cp")
+                        .arg(executable)
+                        .arg("com.android.tools.r8.D8");
+                } else {
+                    java.arg("-jar").arg(executable);
+                }
+                java
+            } else {
+                Command::new(executable)
+            };
         command.env("JAVA_HOME", &self.java_home);
         command.env("PATH", &self.child_path);
         command
@@ -133,11 +156,11 @@ fn can_execute(path: &Path) -> bool {
 
 fn executable(path: PathBuf, fix: &str) -> Result<PathBuf> {
     #[cfg(windows)]
-    let path = path.with_extension(match path.file_name().and_then(|s| s.to_str()) {
-        Some("apksigner" | "d8") => "bat",
-        Some(name) if name.ends_with("-clang") => "cmd",
-        _ => "exe",
-    });
+    let path = match path.file_name().and_then(|s| s.to_str()) {
+        Some(name @ ("apksigner" | "d8")) => path.with_file_name("lib").join(format!("{name}.jar")),
+        Some(name) if name.ends_with("-clang") => path.with_extension("cmd"),
+        _ => path.with_extension("exe"),
+    };
     if !can_execute(&path) {
         return Err(format!(
             "{} is missing or not executable; {fix}",
