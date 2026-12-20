@@ -161,7 +161,7 @@ internal fun SceneState.readMetadata(node: SceneNode, mask: Int, buf: ByteBuffer
     } else false
     node.fieldHints = when (tag) {
         0 -> null
-        1, 3, 5, 6 -> buf.readFieldHints(tag)
+        1, 3, 5, 6, 7 -> buf.readFieldHints(tag)
         2 -> {
             check(DATE_PICKERS && mask and MASK_TEXT_STR != 0)
             readPicker(node, buf)
@@ -174,6 +174,11 @@ internal fun SceneState.readMetadata(node: SceneNode, mask: Int, buf: ByteBuffer
 }
 
 internal fun ByteBuffer.readFieldHints(tag: Int): FieldHints {
+    if (tag == 7) {
+        val traits = int
+        val imagePadding = float
+        return FieldHints(traits, 0, float, float, float, float, scrollMarginTop = imagePadding)
+    }
     val traits = int
     val color = int
     val above = if (tag >= 5) float else 0f

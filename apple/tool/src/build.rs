@@ -715,6 +715,8 @@ fn build_at(
         native_hints |= main_thread_host
             || crate::selection::native_hints(&plan)
             || markdown
+            || reloadable
+            || exact_core_link::plan_uses_button_face(&plan)
             || hooks.padded_fields
             || hooks.native_views
             || hooks.hatches
@@ -1073,7 +1075,7 @@ fn build_at(
                 || hooks.window_tint,
             "swift/Control",
         );
-        sources.swift(button || hooks.material, "swift/ButtonCaption");
+        sources.swift(button, "swift/ButtonCaption");
         sources.swift(button, "swift/Button");
         sharing::emit(
             selected_inputs,
@@ -1180,6 +1182,7 @@ fn build_at(
             appearance,
             typography,
             button,
+            button_face: native_hints,
             field_input: flags.field_input || resident.is_some_and(|(_, _, kind)| kind.draws()),
             field_keys,
             textarea,

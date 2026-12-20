@@ -295,6 +295,34 @@ Keep the client public. Never put a client secret in the site.
   this tab. The provider can still have a browser session. For a login
   that survives reloads, use a cookie session.
 
+### Request two resources from one issuer
+
+For a second public client, set `auth.resource` for the first one and add
+`additionalClients` inside `auth.web`. Give each API a distinct origin.
+Both clients must register the same browser callback.
+
+```json
+"web": {
+  "kind": "oauth2-pkce",
+  "clientId": "books-browser",
+  "origin": "https://api.example.org",
+  "additionalClients": [
+    {
+      "clientId": "editor-browser",
+      "resource": "https://editor.example.org/edits",
+      "origin": "https://editor.example.org"
+    }
+  ]
+}
+```
+
+One press starts the authorizations in order in the same popup. The
+provider must return the same UserInfo `sub` for each client. A provider
+that assigns different subject identifiers per client cannot use this
+flow. The worker publishes a login only after every exchange succeeds.
+Each origin receives only its own token. Sign-out or expiration of any
+one token ends the whole login. This option applies to browser clients.
+
 ### Use an account server
 
 The account server keeps the tokens and the browser holds only an

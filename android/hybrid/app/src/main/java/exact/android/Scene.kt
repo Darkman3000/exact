@@ -35,6 +35,7 @@ const val FLAG_FIELD_FOCUS = 1 shl 12
 const val FLAG_FIELD_BLUR = 1 shl 13
 const val FLAG_FIELD_SUBMIT = 1 shl 16
 const val FLAG_FIELD_BARE = 1 shl 17
+const val FLAG_LAYOUT_RTL = 1 shl 18
 const val FLAG_FIELD_MULTILINE = 1 shl 19
 const val FLAG_AX_SELECTED = 1 shl 20
 const val FLAG_AX_CHECKED = 1 shl 21
@@ -56,8 +57,7 @@ const val AX_VALUE_MAX = 1_000_000
 const val PRESENTATION_SHEET = 1
 
 // Flags that affect HWUI canvas drawing so pure ARIA state flips do not dirty RenderNodes (P1).
-private const val VISUAL_FLAGS_MASK = FLAG_SCROLLS or FLAG_COVERED or FLAG_DIALOG_ROOT
-
+private const val VISUAL_FLAGS_MASK = FLAG_SCROLLS or FLAG_COVERED or FLAG_DIALOG_ROOT or FLAG_LAYOUT_RTL
 // Bitmask flags recorded in `SceneState.axStateChanged` for targeted virtual accessibility
 // state-change events when accessibility services are active.
 const val AX_CHANGE_EXPANDED = 1 shl 0
@@ -876,7 +876,7 @@ class SceneState : ShadowHost() {
 
             val textChanged =
                 oldText != node.text ||
-                (node.kind == KIND_TEXT && oldHints != node.fieldHints) ||
+                ((node.kind == KIND_TEXT || node.kind == KIND_BUTTON) && oldHints != node.fieldHints) ||
                 oldTextColor != node.textColor ||
                 oldFontSize != node.fontSize ||
                 oldFontWeight != node.fontWeight ||
