@@ -293,6 +293,13 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         Err(e) => return refuse(e, "Inspect host pack manifest or omit --host-pack", &help),
     };
 
+    // A source error is more specific than a list of missing host features.
+    // Ask for its location only when the stamp cannot proceed.
+    let source_errors = || {
+        let checked = super::check::check_source(request, "app.contract", false, None);
+        (exact_op::Verdict::of(&checked.findings, false) != exact_op::Verdict::Pass)
+            .then(|| Outcome::refused(checked.findings))
+    };
     let classification = match classify(&ClassifyRequest {
         app_dir: &request.cwd,
         overrides: BundleOverrides {
@@ -314,13 +321,8 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
                 e.code,
                 "stamp.compile-failed" | "stamp.invalid-manifest" | "stamp.manifest-invalid"
             ) {
-                let checked = super::check::check_source(request, "app.contract", false, None);
-                if checked
-                    .findings
-                    .iter()
-                    .any(|d| d.severity == exact_diag::Severity::Error)
-                {
-                    return Outcome::refused(checked.findings);
+                if let Some(errors) = source_errors() {
+                    return errors;
                 }
             }
             if e.code == "stamp.compile-failed" {
@@ -395,6 +397,9 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     }
 
     if !classification.stampable && !module_link {
+        if let Some(errors) = source_errors() {
+            return errors;
+        }
         let detail = classification
             .native_reasons
             .iter()

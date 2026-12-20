@@ -54,15 +54,14 @@ fn check_and_build_refusal(manifest: &serde_json::Value, grant: &str) -> exact_d
     assert_eq!(built.id, checked.id);
     assert_eq!(built.actual, checked.actual);
     assert_eq!(built.message, checked.message);
-    if manifest.get("worlds").is_none() && manifest["apple"].get("permissions").is_some() {
-        let stamp = exact_cli::run(&["build".into(), "ios".into(), "--unsigned".into()], &dir.0);
-        let [refused] = stamp.findings.as_slice() else {
-            panic!("{:?}", stamp.findings)
-        };
-        assert_eq!(refused.id, checked.id);
-        assert_eq!(refused.actual, checked.actual);
-        assert_eq!(refused.range, checked.range);
-    }
+    let stamp = exact_cli::run(&["build".into(), "ios".into(), "--unsigned".into()], &dir.0);
+    let [refused] = stamp.findings.as_slice() else {
+        panic!("{:?}", stamp.findings)
+    };
+    assert_eq!(refused.id, checked.id);
+    assert_eq!(refused.actual, checked.actual);
+    assert_eq!(refused.range, checked.range);
+    assert_eq!(refused.message, checked.message);
     checked.clone()
 }
 
