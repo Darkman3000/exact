@@ -167,12 +167,14 @@ pub fn check_macos(plan: &Plan, app: &Path) -> Result<Packages, Vec<ViewRefusal>
 }
 
 pub(crate) fn check(plan: &Plan, app: &Path, target: Target) -> Result<Packages, Vec<ViewRefusal>> {
-    check_with_requests(plan, app, target, legacy_requests(plan, target))
+    let manifest = local::read_manifest(app).map_err(|e| vec![e.into()])?;
+    check_with_requests(plan, app, &manifest, target, legacy_requests(plan, target))
 }
 
 pub(crate) fn check_with_requests(
     plan: &Plan,
     app: &Path,
+    manifest: &serde_json::Value,
     target: Target,
     LegacyRequests {
         uses,
@@ -182,7 +184,7 @@ pub(crate) fn check_with_requests(
     let general = |message: String| vec![ViewRefusal::from(message)];
     let mut result = Packages {
         calls: has_calls(plan),
-        routes: local::protocol_routes(app).map_err(general)?,
+        routes: local::routes(manifest).map_err(general)?,
         lock: app.join("modules/Package.resolved"),
         views: has_views(plan) || !uses.is_empty(),
         ..Packages::default()
@@ -214,12 +216,13 @@ pub(crate) fn check_with_requests(
                 .collect());
         }
     }
-    resolve_packages(plan, app, target, result).map_err(|error| vec![error])
+    resolve_packages(plan, app, manifest, target, result).map_err(|error| vec![error])
 }
 
 fn resolve_packages(
     plan: &Plan,
     app: &Path,
+    manifest: &serde_json::Value,
     target: Target,
     mut result: Packages,
 ) -> Result<Packages, ViewRefusal> {
@@ -230,7 +233,8 @@ fn resolve_packages(
         .filter(|id| id.starts_with("local/"))
     {
         let schemas = (exact_pkg_media::schema, exact_pkg_notifications::schema);
-        let mut provider = local::apple_provider(app, target, plan, id, &root(), schemas)?;
+        let mut provider =
+            local::apple_provider(app, manifest, target, plan, id, &root(), schemas)?;
         let schema = provider.schema;
         if cfg!(test)
             && schema.package_id == local::media::PACKAGE_ID
@@ -358,7 +362,7 @@ fn resolve_packages(
     result
         .routes
         .retain(|scheme, _| !result.callbacks.contains(scheme));
-    result.receipt = local::release(app, plan, target)?;
+    result.receipt = local::release_with_manifest(app, plan, target, Some(manifest))?;
     Ok(result)
 }
 

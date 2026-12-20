@@ -257,7 +257,13 @@ fn build_at(
         Some(dir) => dir,
         None => return Err("app source needs a parent directory".into()),
     };
-    let manifest = contract::Manifest::read(app_dir).map_err(Failure::check)?;
+    let manifest = contract::Manifest::read(app_dir).map_err(|message| {
+        let finding = crate::failure::source_finding(
+            format!("[app-manifest] {message}"),
+            &["exact", "check", "ios"],
+        );
+        Failure::Admission(vec![finding.actual("[app-manifest]")])
+    })?;
     let manifest_id = publication::manifest_id(&action, &manifest, options)?;
     let versions = manifest_id
         .as_ref()
@@ -384,7 +390,13 @@ fn build_at(
         }
         let check = ["exact", "check", "ios", &source.to_string_lossy()];
         (own.config.bar_menus, own.packages) = crate::admit::check_product(
-            &compiled, app_dir, has_canvas, has_world, refusals, &check,
+            &compiled,
+            app_dir,
+            &manifest.json,
+            has_canvas,
+            has_world,
+            refusals,
+            &check,
         )?;
         own.configure_plan_providers(
             &compiled.0,

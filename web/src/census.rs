@@ -18,6 +18,7 @@ pub(crate) struct Census {
     pub(crate) compile_session: Option<contract::CompileSession>,
     pub(crate) additional_refusals: Vec<exact_diag::Diagnostic>,
     pub(crate) agent_manifest: bool,
+    pub(crate) test_hooks: bool,
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) worlds: crate::world::Worlds,
     pub(crate) tooltips: crate::tooltip::Policy,
@@ -170,6 +171,10 @@ pub(crate) struct ShadowEdit {
 }
 
 impl Census {
+    pub(crate) fn defer_activation(&self) -> bool {
+        self.inspector_documents > 1 && self.inspector.is_some()
+    }
+
     pub(crate) fn read_settings(
         &mut self,
         manifest: &serde_json::Value,
@@ -209,6 +214,7 @@ impl Census {
         let inputs = crate::route_documents::worker_inputs!(
             self,
             agent_manifest,
+            test_hooks,
             worlds,
             tooltips,
             shortcuts,

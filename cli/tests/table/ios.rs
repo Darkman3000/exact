@@ -54,6 +54,15 @@ fn check_and_build_refusal(manifest: &serde_json::Value, grant: &str) -> exact_d
     assert_eq!(built.id, checked.id);
     assert_eq!(built.actual, checked.actual);
     assert_eq!(built.message, checked.message);
+    if manifest.get("worlds").is_none() && manifest["apple"].get("permissions").is_some() {
+        let stamp = exact_cli::run(&["build".into(), "ios".into(), "--unsigned".into()], &dir.0);
+        let [refused] = stamp.findings.as_slice() else {
+            panic!("{:?}", stamp.findings)
+        };
+        assert_eq!(refused.id, checked.id);
+        assert_eq!(refused.actual, checked.actual);
+        assert_eq!(refused.range, checked.range);
+    }
     checked.clone()
 }
 
@@ -90,6 +99,11 @@ fn ios_local_provider_requires_plist_safe_purposes() {
         manifest["apple"]["permissions"][key] = format!("Read{invalid}workouts.").into();
         let issue = check_and_build_refusal(&manifest, "device.health-read");
         assert_eq!(issue.actual.unwrap(), format!("apple.permissions.{key}"));
+    }
+    for blank in ["", "   ", "\n  "] {
+        manifest["apple"]["permissions"][key] = blank.into();
+        let issue = check_and_build_refusal(&manifest, "device.health-read");
+        assert!(issue.message.contains(key));
     }
     manifest["apple"]["permissions"][key] = "Read \"L'été\" & <운동> 🏃.\nSee workouts.".into();
     assert_eq!(probe(&manifest, "device.health-read").0.exit_code, 0);

@@ -74,8 +74,16 @@ fn seeded_stamp_rejects_purposes_that_cannot_round_trip() {
     let options = |m: &contract::Manifest| {
         options_from_manifest(m, BundleOverrides::default(), "Probe", None)
     };
-    for bad in ["\0", "\r\n", "\r", "\t", "\u{ffff}"] {
-        manifest.json["apple"]["permissions"][key] = format!("Save photos.{bad}").into();
+    for bad in [
+        "",
+        "  ",
+        "Save\0",
+        "Save\r\n",
+        "Save\r",
+        "Save\t",
+        "Save\u{ffff}",
+    ] {
+        manifest.json["apple"]["permissions"][key] = bad.into();
         let err = options(&manifest).unwrap_err();
         assert_eq!(err.code, "stamp.invalid-manifest");
         assert!(err.message.contains(key), "{err:?}");

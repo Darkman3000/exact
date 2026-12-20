@@ -157,6 +157,27 @@ fn seeded_ios_device_purposes_follow_the_selected_providers() {
             "{link:?}"
         );
         assert!(!packages.needs_capture_permission());
+
+        let admitted = contract::Manifest::read(app).unwrap();
+        let mut signing = exact_apple_stamp::plist::Entitlements::new(
+            &admitted,
+            &admitted.id,
+            exact_apple_stamp::SdkTarget::Device,
+            true,
+            true,
+            false,
+        );
+        signing.healthkit = local::ios_healthkit_for_plan(app, &plan, &admitted.json).unwrap();
+        let mut edited = manifest.clone();
+        edited["apple"]["permissions"][READ] = "Read sleep data.".into();
+        edited["apple"]["permissions"][ADD] = "Save a different image.".into();
+        fs::write(app.join("app.json"), edited.to_string()).unwrap();
+        let linked =
+            crate::build::module_pack::prepare_modules(&plan, app, &admitted, &signing).unwrap();
+        let mut packed = PlistOptions::minimal("org.example.workouts", "Workouts");
+        linked.apply_plist(&mut packed);
+        assert_eq!(packed.usage_descriptions, expected.usage_descriptions);
+        assert_eq!(linked.receipt, packages.receipt);
     }
     let plan = compile(&manifest);
     assert!(crate::admit::check_ios_plan(&plan, app, false, true)

@@ -69,6 +69,9 @@ impl Failure {
         let findings = errors
             .into_iter()
             .map(|error| {
+                if let Some(finding) = error.module_finding() {
+                    return finding;
+                }
                 if !matches!(
                     error.id.as_str(),
                     "contract-use-local" | "manifest-grant-missing"

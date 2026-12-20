@@ -522,6 +522,19 @@ Authorize the same capability in the app's `grants`. A declaration and a
 platform prompt serve different purposes. The person using the device
 can still deny access.
 
+On iOS, macOS and Android, check, module inspection and build preflight
+refuse `requires notifications.push` in a selected app-owned module.
+Registration events for these modules are deferred to 1.0. For one iOS
+registration result, remove the requirement, keep the app grant and call
+`subscribePush()` from [`@exact/notifications`](PACKAGES.md#exactnotifications).
+
+Local reminders need no push grant. On iOS and macOS, use `scheduleLocal`
+with `notifications.deliver` or request authorization directly from
+`UNUserNotificationCenter` in your provider. On Android, declare
+`android.permission.POST_NOTIFICATIONS` in the module's
+`android/AndroidManifest.xml`, approve it in the app's `android.permissions`
+and request it from a foreground `present` operation.
+
 For camera capture, supply a localized, nonblank purpose in
 `apple.permissions.NSCameraUsageDescription`. On Android, declare
 `android.permission.CAMERA` as a literal `uses-permission` in the package's
@@ -534,24 +547,26 @@ On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 
-Local Swift providers on iOS require a standalone UIKit app without a
-world or Canvas drawer. Put the same bare capability name in
-`module.contract` and the app's `grants`. For example, pair
-`requires device.photos-add` with `"device.photos-add"` in `grants`.
-Write the purpose text directly in `app.json` under `apple.permissions`.
-Use `\n` for a line break. The build rejects other control characters,
-including `\r` and tabs, and trims surrounding whitespace.
+For these local iOS providers, use the bare grant in both `module.contract`
+and `app.json`. Put the purpose text in `apple.permissions`. Use `\n` for a
+line break. The build rejects other control characters, including `\r`
+and tabs, and trims surrounding whitespace.
 
-| Capability | Purpose key |
-| --- | --- |
+| Grant | Purpose key |
+|---|---|
 | `device.photos-add` | `NSPhotoLibraryAddUsageDescription` |
 | `device.health-read` | `NSHealthShareUsageDescription` |
 | `device.health-write` | `NSHealthUpdateUsageDescription` |
 
-Saving a photo this way requests only add access. Either HealthKit grant
-requests `com.apple.developer.healthkit` for signing. If the selected
-providers need only one direction, the build uses its purpose for both
-HealthKit keys. If they need both, supply a separate purpose for each.
+Use `device.photos-add` alone to save photos without requesting library
+read access. Either HealthKit grant requests the
+[HealthKit entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.healthkit).
+If the selected providers need only one direction, the builder uses its
+purpose for both HealthKit keys. If they need both, supply a separate
+purpose for each. The provisioning profile must allow HealthKit.
+
+Local Swift providers require a standalone UIKit app without a world or
+Canvas drawer.
 
 Changing a selected purpose requires a new native release.
 

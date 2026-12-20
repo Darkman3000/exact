@@ -1,6 +1,6 @@
 //! Project only the app approvals used by a selected Apple provider.
 use super::*;
-use exact_plan_analysis::device::{Device, DEVICES};
+use exact_plan_analysis::device::DEVICES;
 
 const NOTIFICATIONS: &str = "@exact/notifications";
 const SCHEDULE: &str = "scheduleLocal";
@@ -65,14 +65,6 @@ impl From<String> for AppleAccessError {
 const RECORDING: &str = "geolocation.background-updates";
 const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
 
-fn ios_device(grant: &str) -> Option<&'static Device> {
-    let name = grant.strip_prefix("device.")?;
-    match name {
-        "health-read" | "health-write" | "photos-add" => DEVICES.iter().find(|d| d.name == name),
-        _ => None,
-    }
-}
-
 /// Fill a missing companion only after merging all selected providers.
 pub fn add_ios_companions(purposes: &mut BTreeMap<String, String>) {
     for row in DEVICES {
@@ -84,9 +76,13 @@ pub fn add_ios_companions(purposes: &mut BTreeMap<String, String>) {
 }
 
 pub fn requires_healthkit(grant: &str) -> bool {
-    ios_device(grant).is_some_and(|d| {
-        d.ios_entitlements
-            .contains(&"com.apple.developer.healthkit")
+    grant.strip_prefix("device.").is_some_and(|name| {
+        DEVICES.iter().any(|row| {
+            row.name == name
+                && row
+                    .ios_entitlements
+                    .contains(&"com.apple.developer.healthkit")
+        })
     })
 }
 
@@ -110,11 +106,13 @@ pub fn ios_healthkit_for_plan(
         .into_values()
         .filter(|id| provider_interface(id).starts_with("local/"))
     {
-        let schema = interface(app, id)?;
+        let schema = Workspace::read_with_manifest(app, id, &[], manifest)?
+            .0
+            .schema;
         if schema.slices[0].grants.iter().any(
             |grant| matches!(grant, GrantSpec::Capability { name } if requires_healthkit(name)),
         ) {
-            apple_access(app, id, Target::Ios, &schema.slices[0].grants).map_err(|e| e.message)?;
+            access(manifest, id, Target::Ios, &schema.slices[0].grants).map_err(|e| e.message)?;
             return Ok(true);
         }
     }
@@ -172,26 +170,11 @@ fn location_keys(manifest: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Reject characters forbidden in XML 1.0 property lists (P13).
-pub fn validate_plist_xml_string(key: &str, value: &str) -> Result<(), String> {
-    for c in value.chars() {
-        let code = c as u32;
-        let allowed = matches!(
-            code,
-            0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-        );
-        if !allowed {
-            return Err(format!(
-                "Remove U+{code:04X} from `{key}`. XML 1.0 forbids this character in Info.plist."
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn validate_ios_purpose(key: &str, value: &str) -> Result<(), String> {
-    validate_plist_xml_string(&format!("apple.permissions.{key}"), value)?;
-    if let Some(c) = value.chars().find(|&c| c.is_control() && c != '\n') {
+    // XML 1.0 forbids the two noncharacters and normalizes CR and CRLF to LF.
+    let invalid =
+        |c: &char| (c.is_control() && *c != '\n') || matches!(*c, '\u{fffe}' | '\u{ffff}');
+    if let Some(c) = value.chars().find(invalid) {
         return Err(format!(
             "Remove U+{:04X} from app.json apple.permissions.{key}. Use LF for line breaks.",
             c as u32
@@ -203,8 +186,12 @@ fn validate_ios_purpose(key: &str, value: &str) -> Result<(), String> {
 pub fn validate_ios_purposes(manifest: &Value) -> Result<(), String> {
     if let Some(entries) = manifest["apple"]["permissions"].as_object() {
         for (key, text) in entries {
-            if let Some(value) = text.as_str() {
-                validate_ios_purpose(key, value)?;
+            let value = text.as_str().unwrap_or_default();
+            validate_ios_purpose(key, value)?;
+            if value.trim().is_empty() {
+                return Err(format!(
+                    "Supply a nonblank purpose in app.json apple.permissions.{key}."
+                ));
             }
         }
     }
@@ -231,23 +218,31 @@ pub fn apple_access(
     target: Target,
     required: &[GrantSpec],
 ) -> Result<AppleAccess, AppleAccessError> {
-    let mut result = AppleAccess::default();
     if required.is_empty() {
-        return Ok(result);
+        return Ok(AppleAccess::default());
     }
-    let manifest = release::read_manifest(app)?;
+    access(&read_manifest(app)?, id, target, required)
+}
+
+pub(super) fn access(
+    manifest: &Value,
+    id: &str,
+    target: Target,
+    required: &[GrantSpec],
+) -> Result<AppleAccess, AppleAccessError> {
+    let mut result = AppleAccess::default();
     let permissions = &manifest["apple"]["permissions"];
     for grant in required {
         if let (Target::Ios, GrantSpec::Capability { name }) = (target, grant) {
             if matches!(name.as_str(), "fs.read" | "fs.write") {
-                if !permits_temporary_files(&manifest, name) {
+                if !permits_temporary_files(manifest, name) {
                     return Err(format!("{id} requires {name} app:/tmp in app.json grants").into());
                 }
                 result.names.push(name.clone());
                 continue;
             }
         }
-        let name = approved_capability(&manifest, id, grant)?;
+        let name = approved_capability(manifest, id, grant)?;
         result.names.push(name.clone());
         let key = match name.as_str() {
             "auth.redirect" => {
@@ -255,7 +250,7 @@ pub fn apple_access(
                 let field = format!("host.{}.urlSchemes", target.as_str());
                 if target == Target::Macos && settings.get("urlSchemes").is_none() {
                     // Older Mac apps register callback schemes as protocol handlers.
-                    result.schemes.extend(protocol_routes(app)?.into_keys());
+                    result.schemes.extend(routes(manifest)?.into_keys());
                 } else if let Some(items) = settings["urlSchemes"].as_array() {
                     for value in items {
                         let scheme = value.as_str().unwrap_or_default().to_ascii_lowercase();
@@ -279,8 +274,11 @@ pub fn apple_access(
             "speech.recognize" => "NSSpeechRecognitionUsageDescription",
             "photos.library" => "NSPhotoLibraryUsageDescription",
             "media.microphone" => "NSMicrophoneUsageDescription",
+            "device.health-read" if target == Target::Ios => "NSHealthShareUsageDescription",
+            "device.health-write" if target == Target::Ios => "NSHealthUpdateUsageDescription",
+            "device.photos-add" if target == Target::Ios => "NSPhotoLibraryAddUsageDescription",
             "geolocation" if target == Target::Ios => {
-                location_keys(&manifest)?;
+                location_keys(manifest)?;
                 PURPOSE
             }
             RECORDING => {
@@ -295,12 +293,6 @@ pub fn apple_access(
                 if target == Target::Ios =>
             {
                 return Err(format!("{id} cannot request {name} on iOS. Use geolocation for When In Use location only.").into());
-            }
-            _ if target == Target::Ios => {
-                let Some(row) = ios_device(name) else {
-                    continue;
-                };
-                row.ios[0]
             }
             _ => continue,
         };
@@ -335,6 +327,7 @@ pub struct AppleProvider {
 /// schemas because provider packages themselves depend on this crate.
 pub fn apple_provider(
     app: &Path,
+    manifest: &Value,
     target: Target,
     plan: &exact_plan::Plan,
     id: &str,
@@ -384,7 +377,8 @@ pub fn apple_provider(
         }
         (schema, folder, sources)
     } else {
-        let schema = load(app, id, target)?;
+        let (unit, _) = Workspace::read_with_manifest(app, id, &[target], manifest)?;
+        let schema = supported(unit, target)?;
         let folder = app.join("modules").join(slug(id)?);
         let sources = schema.slices[0]
             .adapter_sources(target)
@@ -399,7 +393,7 @@ pub fn apple_provider(
         .iter()
         .flat_map(|s| s.grants.iter().cloned())
         .collect();
-    let access = apple_access(app, &schema.package_id, target, &grants)?;
+    let access = access(manifest, &schema.package_id, target, &grants)?;
     let temporary_files = recording
         || (target == Target::Ios
             && access

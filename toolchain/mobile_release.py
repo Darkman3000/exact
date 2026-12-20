@@ -20,7 +20,6 @@ from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 BUNDLETOOL = "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
 LIB = "lib/arm64-v8a/libexact_android.so"
 SURFACE = "lib/arm64-v8a/libexact_surface.so"
-HEALTHKIT = "com.apple.developer.healthkit"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 
 
@@ -408,9 +407,6 @@ def profile_grants(profile, meta):
         check(permissions.get("aps-environment") == "production",
               "push requires a production aps-environment in the distribution profile")
         grants["aps-environment"] = "production"
-    if meta.get("healthkit"):
-        check(permissions.get(HEALTHKIT) is True, f"enable {HEALTHKIT} in the distribution profile")
-        grants[HEALTHKIT] = True
     if permissions.get("beta-reports-active"):
         grants["beta-reports-active"] = True
     if permissions.get("keychain-access-groups"):
@@ -489,8 +485,6 @@ def distribution(app, meta):
     if allowed is not None:
         if meta.get("push"):
             check(ent.get("aps-environment") == "production", "missing production aps-environment")
-        if meta.get("healthkit"):
-            check(ent.get(HEALTHKIT) is True, f"missing {HEALTHKIT} on signed application")
         check(all(k in allowed and value == allowed[k] for k, value in ent.items()),
               "unexpected entitlement on signed application")
     with tempfile.TemporaryDirectory() as tmp:
@@ -601,45 +595,21 @@ def apple_purposes(bundle):
     return {key: value for key, value in info.items() if key.endswith("UsageDescription")}
 
 
-def check_apple_purposes(bundle, config):
+def check_apple_purposes(archive, config):
     declared = config.get("apple", {}).get("permissions", {})
     check(isinstance(declared, dict), "Use an object for app.json apple.permissions.")
-    expected = {}
+    if not declared:
+        return
+    purposes = apple_purposes(only(archive / "Products/Applications", "*.app"))
     for key, text in declared.items():
         field = f"app.json apple.permissions.{key}"
         check(isinstance(text, str) and text.strip(), f"Supply a nonblank purpose in {field}.")
-        check(not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ufffe\uffff]", text),
-              f"Remove control characters from {field}. Use LF for line breaks.")
-        expected[key] = text.strip()
-    network = config.get("host", {}).get("ios", {}).get("localNetworking")
-    if isinstance(network, str):
-        expected.setdefault("NSLocalNetworkUsageDescription", network)
-
-    receipt = bundle / "ExactModules.json"
-    health = {"device.health-read": "NSHealthShareUsageDescription",
-              "device.health-write": "NSHealthUpdateUsageDescription"}
-    selected = set()
-    if receipt.is_file():
-        selected = {g["name"] for g in json.loads(receipt.read_bytes())["grants"]
-                    if g["kind"] == "capability"}
-    required = sorted(selected & health.keys())
-    for grant in required:
-        check(grant in config.get("grants", []) and health[grant] in expected,
-              f"Approve {grant} and supply apple.permissions.{health[grant]} in app.json.")
-    if len(required) == 1:
-        for key in health.values():
-            expected.setdefault(key, expected[health[required[0]]])
-
-    purposes = apple_purposes(bundle)
-    for key, text in expected.items():
-        if purposes.get(key) != text:
+        actual = purposes.get(key)
+        if not isinstance(actual, str) or actual.strip() != text.strip():
             reason = "differs from" if key in purposes else "is missing the purpose from"
-            raise ValueError(f"The archived app's Info.plist {reason} app.json apple.permissions.{key}. "
+            raise ValueError(f"The archived app's Info.plist {reason} {field}. "
                              "Rebuild with that purpose. For a dependency without a provider, "
                              "use ios-archive to import a signed archive that includes it.")
-    extra = sorted(purposes.keys() - expected.keys())
-    check(not extra, f"Remove undeclared usage descriptions from Info.plist: {', '.join(extra)}.")
-    return bool(required)
 
 
 def apple_resources(app):
@@ -718,13 +688,9 @@ def approve(app, root, approval, platform, version, build):
         check(all(name.startswith("App.xcarchive/") for name in meta["files"]), "extra worker files")
         check(re.fullmatch(r"[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", meta["native"]),
               "invalid archive UUID")
-        bundle = only(root / "App.xcarchive/Products/Applications", "*.app")
-        healthkit = check_apple_purposes(bundle, config)
-        if meta["product"] == "ios":
-            if "notifications.push" in config.get("grants", []):
-                meta["push"] = True
-            if healthkit:
-                meta["healthkit"] = True
+        check_apple_purposes(root / "App.xcarchive", config)
+        if meta["product"] == "ios" and "notifications.push" in config.get("grants", []):
+            meta["push"] = True
     origin = "local-unattested"
     if os.getenv("EXACT_WORKER_PUBLIC_KEY") or os.getenv("EXACT_WORKER_SIGNATURE"):
         run("openssl", "dgst", "-sha256", "-verify", require("EXACT_WORKER_PUBLIC_KEY"),

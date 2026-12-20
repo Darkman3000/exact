@@ -117,7 +117,7 @@ pub fn protocol_routes(app: &Path) -> Result<BTreeMap<String, String>, String> {
     routes(&read_manifest(app)?)
 }
 
-pub(super) fn read_manifest(app: &Path) -> Result<Value, String> {
+pub fn read_manifest(app: &Path) -> Result<Value, String> {
     let path = app.join("app.json");
     if !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(Value::Null);
@@ -126,7 +126,7 @@ pub(super) fn read_manifest(app: &Path) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
-fn routes(manifest: &Value) -> Result<BTreeMap<String, String>, String> {
+pub fn routes(manifest: &Value) -> Result<BTreeMap<String, String>, String> {
     let mut schemes = BTreeSet::new();
     let mut routes = BTreeMap::new();
     let Some(handlers) = manifest.get("protocol_handlers") else {
@@ -224,22 +224,32 @@ fn swift_pins(app: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(pins)
 }
 
+#[cfg(test)]
 pub(super) fn release_for(
     app: &Path,
     target: Target,
     artifact: &str,
     packages: &[&str],
 ) -> Result<Release, String> {
+    selected_release(app, target, artifact, packages, &read_manifest(app)?)
+}
+
+fn selected_release(
+    app: &Path,
+    target: Target,
+    artifact: &str,
+    packages: &[&str],
+    manifest: &Value,
+) -> Result<Release, String> {
     let app = app.canonicalize().map_err(|e| e.to_string())?;
     let mut schemas = Vec::new();
     let mut implementations = BTreeMap::new();
     let mut slices = vec![];
     let mut uses_swift_sdk = false;
-    let manifest = read_manifest(&app)?;
-    let mut protocol_routes = routes(&manifest)?;
+    let mut protocol_routes = routes(manifest)?;
     let mut recording = false;
     for id in packages {
-        let (unit, files) = Workspace::read_inputs(&app, id, &[target])?;
+        let (unit, files) = Workspace::read_with_manifest(&app, id, &[target], manifest)?;
         if target.is_apple() {
             let sdk = app
                 .join("modules")
@@ -254,11 +264,11 @@ pub(super) fn release_for(
         if target == Target::Linux && !grants.is_empty() {
             linux_access(&unit.schema)?;
             for grant in grants {
-                approved_capability(&manifest, id, grant)?;
+                approved_capability(manifest, id, grant)?;
             }
         }
         if target.is_apple() && !grants.is_empty() {
-            let approvals = apple_access(&app, id, target, grants).map_err(|e| e.message)?;
+            let approvals = apple::access(manifest, id, target, grants).map_err(|e| e.message)?;
             recording |= approvals.background_modes.contains("location");
             for scheme in &approvals.schemes {
                 protocol_routes.remove(scheme);
@@ -274,7 +284,7 @@ pub(super) fn release_for(
         schemas.push(unit.schema);
     }
     if target == Target::Ios {
-        check_ios_approvals(&manifest, recording)?;
+        check_ios_approvals(manifest, recording)?;
     }
     let swift_pins = if uses_swift_sdk && app.join("modules/Package.resolved").exists() {
         swift_pins(&app)?
@@ -319,17 +329,35 @@ pub fn release(
     plan: &exact_plan::Plan,
     target: Target,
 ) -> Result<Option<Vec<u8>>, String> {
-    if !plan
+    release_with_manifest(app, plan, target, None)
+}
+
+pub fn release_with_manifest(
+    app: &Path,
+    plan: &exact_plan::Plan,
+    target: Target,
+    admitted: Option<&Value>,
+) -> Result<Option<Vec<u8>>, String> {
+    let selected = plan
         .package_extensions()
         .values()
-        .any(|pkg| provider_interface(pkg).starts_with("local/"))
-    {
-        if target == Target::Ios {
-            check_ios_approvals(&read_manifest(app)?, false)?;
-        }
+        .any(|pkg| provider_interface(pkg).starts_with("local/"));
+    if !selected && target != Target::Ios {
         return Ok(None);
     }
-    let record = inspect(app, plan, target)?;
+    let loaded;
+    let manifest = match admitted {
+        Some(doc) => doc,
+        None => {
+            loaded = read_manifest(app)?;
+            &loaded
+        }
+    };
+    if !selected {
+        check_ios_approvals(manifest, false)?;
+        return Ok(None);
+    }
+    let record = inspect_with_manifest(app, plan, target, manifest)?;
     serde_json::to_vec_pretty(&record)
         .map(Some)
         .map_err(|e| e.to_string())
@@ -337,6 +365,15 @@ pub fn release(
 
 /// The empty candidate remains inspectable when an update removes its last use.
 pub fn inspect(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<Release, String> {
+    inspect_with_manifest(app, plan, target, &read_manifest(app)?)
+}
+
+pub fn inspect_with_manifest(
+    app: &Path,
+    plan: &exact_plan::Plan,
+    target: Target,
+    manifest: &Value,
+) -> Result<Release, String> {
     let packages = plan
         .package_extensions()
         .into_values()
@@ -344,10 +381,9 @@ pub fn inspect(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<Re
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let manifest = read_manifest(app)?;
     let id = manifest["app"]["id"]
         .as_str()
         .or_else(|| manifest["id"].as_str())
         .ok_or("local modules need an app.id for a release")?;
-    release_for(app, target, id, &packages)
+    selected_release(app, target, id, &packages, manifest)
 }

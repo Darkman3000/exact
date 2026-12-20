@@ -259,6 +259,32 @@ pub fn check_ios_plan(
     is_origin: bool,
     check_links: bool,
 ) -> Result<Vec<String>, Vec<IosAdmissionRefusal>> {
+    let manifest = contract::Manifest::read(app_dir).map_err(|message| {
+        vec![IosAdmissionRefusal {
+            key: None,
+            message,
+            guidance: Some("repair app.json before checking iOS".into()),
+            nodes: Vec::new(),
+            binding: None,
+        }]
+    })?;
+    let packages = check_ios_manifest(plan, app_dir, &manifest, is_origin, check_links)?;
+    Ok(manifest.json["apple"]["permissions"]
+        .as_object()
+        .into_iter()
+        .flat_map(|entries| entries.keys())
+        .filter(|key| !packages.purposes.contains_key(*key))
+        .cloned()
+        .collect())
+}
+
+pub(crate) fn check_ios_manifest(
+    plan: &Plan,
+    app_dir: &Path,
+    manifest: &contract::Manifest,
+    is_origin: bool,
+    check_links: bool,
+) -> Result<local::Packages, Vec<IosAdmissionRefusal>> {
     let app_error = |key, message, guidance| IosAdmissionRefusal {
         nodes: Vec::new(),
         binding: None,
@@ -266,13 +292,6 @@ pub fn check_ios_plan(
         message,
         guidance,
     };
-    let manifest = contract::Manifest::read(app_dir).map_err(|message| {
-        vec![app_error(
-            None,
-            message,
-            Some("repair app.json before checking iOS".into()),
-        )]
-    })?;
     let mut refusals = Vec::new();
     if let Err(message) = fresh_entry(plan, &manifest.json) {
         refusals.push(app_error(
@@ -299,9 +318,11 @@ pub fn check_ios_plan(
     if let Err(message) = manifest.admit_data_actor(standalone, true) {
         refusals.push(app_error(Some("dataActor".into()), message, None));
     }
-    if let Err(message) = crate::build::clipboard::select(plan, &manifest.json, standalone) {
-        refusals.push(app_error(Some("command.copyText".into()), message, None));
-    }
+    let clipboard = crate::build::clipboard::select(plan, &manifest.json, standalone)
+        .unwrap_or_else(|message| {
+            refusals.push(app_error(Some("command.copyText".into()), message, None));
+            false
+        });
     if let Some((key, message)) =
         crate::build::delivery::check_ios(plan, || crate::build::delivery::configured(app_dir))
     {
@@ -329,7 +350,7 @@ pub fn check_ios_plan(
             Some(message.into()),
         ));
     }
-    if let Some((node, message)) = crate::build::button_metrics::target_error(plan, &manifest) {
+    if let Some((node, message)) = crate::build::button_metrics::target_error(plan, manifest) {
         let binding = plan
             .node(node)
             .bindings
@@ -399,16 +420,13 @@ pub fn check_ios_plan(
             }),
         });
     }
-    let mut omitted = manifest.json["apple"]["permissions"]
-        .as_object()
-        .map(|entries| entries.keys().cloned().collect::<Vec<_>>())
-        .unwrap_or_default();
-    let mut has_hatches = false;
+    let mut packages = local::Packages::default();
     let legacy = local::legacy_requests(plan, exact_module_schema::Target::Ios);
     let check_packages = if is_origin {
         !legacy.hatches.is_empty()
     } else {
-        !legacy.uses.is_empty()
+        clipboard
+            || !legacy.uses.is_empty()
             || !legacy.hatches.is_empty()
             || exact_core_link::plan_uses_native_views(plan)
             || local::has_calls(plan)
@@ -423,12 +441,16 @@ pub fn check_ios_plan(
         } else {
             legacy
         };
-        match local::check_with_requests(plan, app_dir, exact_module_schema::Target::Ios, requests)
-        {
-            Ok(packages) => {
-                omitted.retain(|key| !packages.purposes.contains_key(key));
-                has_hatches = packages.has_hatches();
-                if has_hatches && !standalone {
+        match local::check_with_requests(
+            plan,
+            app_dir,
+            &manifest.json,
+            exact_module_schema::Target::Ios,
+            requests,
+        ) {
+            Ok(selected) => {
+                packages = selected;
+                if packages.has_hatches() && !standalone {
                     refusals.push(app_error(
                         Some("host.ios.hatches.standalone".into()),
                         "UIKit element hatches require a standalone UIKit app".into(),
@@ -444,14 +466,10 @@ pub fn check_ios_plan(
     } else if let Err(message) =
         exact_module_schema::local::check_ios_approvals(&manifest.json, false)
     {
-        refusals.push(app_error(None, message, None));
+        refusals.push(local::ViewRefusal::from(message).into());
     }
-    if is_origin {
-        return refusals.is_empty().then_some(omitted).ok_or(refusals);
-    }
-
-    if !check_links {
-        return refusals.is_empty().then_some(omitted).ok_or(refusals);
+    if is_origin || !check_links {
+        return refusals.is_empty().then_some(packages).ok_or(refusals);
     }
     let vectors = crate::selection::native(plan, "Svg");
     let images = crate::selection::native(plan, "Image") || vectors;
@@ -481,7 +499,7 @@ pub fn check_ios_plan(
         || exact_core_plan::native_tables::uses_audio(plan)
         || exact_core_link::plan_uses_video(plan)
         || exact_core_link::plan_uses_native_views(plan)
-        || has_hatches
+        || packages.has_hatches()
         || exact_core_link::plan_uses_refresh(plan)
         || crate::selection::viewport(plan);
 
@@ -516,7 +534,7 @@ pub fn check_ios_plan(
         refusals.push(app_error(key, message, guidance));
     }
 
-    refusals.is_empty().then_some(omitted).ok_or(refusals)
+    refusals.is_empty().then_some(packages).ok_or(refusals)
 }
 
 struct SceneAdmission {
@@ -761,17 +779,10 @@ impl From<local::ViewRefusal> for IosAdmissionRefusal {
     }
 }
 
-pub(crate) fn ios_packages(
-    plan: &Plan,
-    app_dir: &Path,
-) -> Result<local::Packages, Vec<IosAdmissionRefusal>> {
-    local::check(plan, app_dir, exact_module_schema::Target::Ios)
-        .map_err(|errors| errors.into_iter().map(IosAdmissionRefusal::from).collect())
-}
-
 pub(crate) fn check_product(
     (plan, map): &(Plan, contract::SourceMap),
     app_dir: &Path,
+    manifest: &serde_json::Value,
     canvas: bool,
     has_world: bool,
     other: Vec<String>,
@@ -783,12 +794,16 @@ pub(crate) fn check_product(
         }
     }
     let mut scene = inspect_scene(plan, canvas, has_world);
-    match ios_packages(plan, app_dir) {
+    let ios = exact_module_schema::Target::Ios;
+    let requests = local::legacy_requests(plan, ios);
+    match local::check_with_requests(plan, app_dir, manifest, ios, requests) {
         Ok(packages) if scene.refusals.is_empty() && other.is_empty() => {
             return Ok((scene.bar_menus, packages));
         }
         Ok(_) => {}
-        Err(errors) => scene.refusals.extend(errors),
+        Err(errors) => scene
+            .refusals
+            .extend(errors.into_iter().map(IosAdmissionRefusal::from)),
     }
     Err(product_failure(map, scene.refusals, other, fix))
 }

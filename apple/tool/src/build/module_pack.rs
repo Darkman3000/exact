@@ -102,6 +102,33 @@ fn checked_dir(root: &Path, host: &HostPackManifest) -> Result<PathBuf> {
     Ok(dir)
 }
 
+pub(super) fn prepare_modules(
+    plan: &exact_plan::Plan,
+    app: &Path,
+    manifest: &contract::Manifest,
+    entitlements: &exact_apple_stamp::plist::Entitlements,
+) -> Result<native_views::local::Packages> {
+    let mut packages =
+        crate::admit::check_ios_manifest(plan, app, manifest, false, true).map_err(|errs| {
+            errs.into_iter()
+                .map(|e| e.message)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+    if crate::selection::needs_tier2_text(plan) {
+        return Err("the installed module host cannot present Tier-2 text".into());
+    }
+    if packages.healthkit != entitlements.healthkit {
+        return Err("HealthKit selection changed during the build. Rebuild the app.".into());
+    }
+    if packages.receipt.is_none() {
+        use exact_module_schema::{local, Target};
+        let record = local::inspect_with_manifest(app, plan, Target::Ios, &manifest.json)?;
+        packages.receipt = Some(serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?);
+    }
+    Ok(packages)
+}
+
 /// Xcode compiles the selected Swift providers and registration in a fresh
 /// directory. Only the compiler's import cache lives across builds.
 pub fn link(input: LinkInput<'_>) -> std::result::Result<(), StampError> {
@@ -121,24 +148,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     let simulator = request.sdk == SdkTarget::Simulator;
     let app = request.app_dir;
     let dir = checked_dir(request.host_pack_dir, host)?;
-    crate::admit::admit_ios_plan(plan, app, false).map_err(|errs| {
-        errs.into_iter()
-            .map(|e| e.message)
-            .collect::<Vec<_>>()
-            .join("\n")
-    })?;
-    if crate::selection::needs_tier2_text(plan) {
-        return Err("the installed module host cannot present Tier-2 text".into());
-    }
-    let mut packages = native_views::local::ios(plan, app)?;
-    if packages.healthkit != entitlements.healthkit {
-        return Err("HealthKit selection changed during the build. Rebuild the app.".into());
-    }
-    if packages.receipt.is_none() {
-        use exact_module_schema::{local, Target};
-        let record = local::inspect(app, plan, Target::Ios)?;
-        packages.receipt = Some(serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?);
-    }
+    let packages = prepare_modules(plan, app, manifest, entitlements)?;
     let (triple, minimum) = swift_link::deployment_target(simulator, Some(manifest))?;
     plist.minimum_os = minimum;
     packages.apply_plist(plist);

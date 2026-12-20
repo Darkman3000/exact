@@ -313,42 +313,6 @@ class Products(unittest.TestCase):
                     release.distribution(self.root, meta)
                 source["get-task-allow"] = False
 
-    def test_healthkit_follows_the_archived_provider_through_signing(self):
-        root, meta, app, info = self.unsigned_archive()
-        self.declare_apple_purposes(meta, {"NSHealthShareUsageDescription": "Read workouts."},
-                                    ["device.health-read"])
-        info.update(NSHealthShareUsageDescription="Read workouts.")
-        (app / "Info.plist").write_bytes(release.plistlib.dumps(info))
-        self.assertNotIn("healthkit", self.preview(root, meta))
-        receipt = app / "ExactModules.json"
-        receipt.write_bytes(release.encode({"grants": [{"kind": "capability", "name": "device.health-read"}]}))
-        companion = "NSHealthUpdateUsageDescription"
-        for text in [None, "Write your workout.", " Read workouts. "]:
-            if text is not None:
-                info[companion] = text
-            (app / "Info.plist").write_bytes(release.plistlib.dumps(info))
-            with self.subTest(text=text), self.assertRaisesRegex(ValueError, companion):
-                self.preview(root, meta)
-        info[companion] = "Read workouts."
-        (app / "Info.plist").write_bytes(release.plistlib.dumps(info))
-        plan = self.preview(root, meta)
-        self.assertIs(plan.get("healthkit"), True)
-        key = "com.apple.developer.healthkit"
-        grants = {"application-identifier": "T.dev.exact.shop",
-                  "com.apple.developer.team-identifier": "T", "get-task-allow": False}
-        profile = dict(TeamIdentifier=["T"], UUID="U", Entitlements=grants,
-                       ExpirationDate=release.datetime.datetime(2099, 1, 1))
-        with patch.dict(release.os.environ, dict(EXACT_APPLE_TEAM="T", EXACT_APPLE_PROFILE="U")):
-            with self.assertRaisesRegex(ValueError, key):
-                release.profile_grants(profile, plan)
-            profile["Entitlements"] = {**grants, key: True}
-            self.assertIs(release.profile_grants(profile, plan)[key], True)
-            self.assertNotIn(key, release.profile_grants(profile, meta))
-            with patch.object(release, "read_profile", return_value=profile), \
-                 patch.object(release, "run", return_value=release.plistlib.dumps(grants)), \
-                 self.assertRaisesRegex(ValueError, key):
-                release.distribution(app, plan)
-
     def test_distribution_certificate_uses_the_common_name(self):
         for label in ("Apple Distribution", "iPhone Distribution"):
             subject = f"subject=\n    CN={label}: Example (T)\n    OU=T"
@@ -785,12 +749,10 @@ class Products(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "world differs"):
                 self.preview(root, {k: v for k, v in meta.items() if k not in ("surface", "world")})
 
-    def declare_apple_purposes(self, meta, purposes, grants=()):
+    def declare_apple_purposes(self, meta, purposes):
         manifest = self.app / "app.json"
         config = json.loads(manifest.read_bytes())
         config["apple"] = {"permissions": purposes}
-        if grants:
-            config["grants"] = grants
         manifest.write_bytes(release.encode(config))
         meta["source"] = release.source_id(self.app)
 
@@ -832,10 +794,6 @@ class Products(unittest.TestCase):
                 self.preview(root, meta)
             path.write_bytes(content)
         (app / "launch.exls").unlink()
-        (app / "Info.plist").write_bytes(plist(dict(info, NSCameraUsageDescription="Scan items.")))
-        with self.assertRaisesRegex(ValueError, "undeclared.*NSCameraUsageDescription"):
-            self.preview(root, meta)
-        (app / "Info.plist").write_bytes(plist(info))
         self.declare_apple_purposes(meta, {"NSCameraUsageDescription": " Scan items. "})
         with self.assertRaisesRegex(ValueError, "NSCameraUsageDescription"):
             self.preview(root, meta)
@@ -890,23 +848,6 @@ class Products(unittest.TestCase):
         info[key] = "Record a probe note."
         plist.write_bytes(release.plistlib.dumps(info))
         self.assertIn("bundle-metadata", self.preview(root, meta)["checked"])
-
-    def test_unsigned_archive_requires_the_exact_set_of_usage_descriptions(self):
-        root, meta, app, info = self.unsigned_archive()
-        add = "NSPhotoLibraryAddUsageDescription"
-        text = 'Save "L’été" & <사진> 📷.\nSave a photo.'
-        self.declare_apple_purposes(meta, {add: text}, ["device.photos-add"])
-        receipt = {"grants": [{"kind": "capability", "name": "device.photos-add"}]}
-        (app / "ExactModules.json").write_bytes(release.encode(receipt))
-        info[add] = text
-        plist = app / "Info.plist"
-        plist.write_bytes(release.plistlib.dumps(info))
-        self.assertIn("bundle-metadata", self.preview(root, meta)["checked"])
-        for key in ("NSPhotoLibraryUsageDescription", "NSCameraUsageDescription",
-                    "NSLocationWhenInUseUsageDescription", "NSHealthUpdateUsageDescription", add):
-            plist.write_bytes(release.plistlib.dumps({**info, key: "Another purpose."}))
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
-                self.preview(root, meta)
 
     def test_unsigned_archive_has_its_own_inspection_and_cannot_sign_a_rehearsal(self):
         root, meta, app, info = self.unsigned_archive()

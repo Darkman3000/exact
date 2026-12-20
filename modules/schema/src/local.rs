@@ -13,7 +13,7 @@ mod apple;
 pub use apple::{
     add_ios_companions, apple_access, apple_provider, bind_apple_calls, check_ios_approvals,
     ios_healthkit_for_plan, provider_interface, requires_healthkit, validate_ios_purposes,
-    validate_plist_xml_string, AppleAccess, AppleAccessError, AppleProvider,
+    AppleAccess, AppleAccessError, AppleProvider,
 };
 pub mod install;
 mod linux;
@@ -22,7 +22,10 @@ mod parse;
 mod release;
 #[cfg(test)]
 use release::release_for;
-pub use release::{inspect, protocol_routes, release, Release};
+pub use release::{
+    inspect, inspect_with_manifest, protocol_routes, read_manifest, release, release_with_manifest,
+    routes, Release,
+};
 
 fn valid_scheme(scheme: &str) -> bool {
     scheme
@@ -52,6 +55,14 @@ struct Interface {
     schema: ModuleSchema,
     origins: BTreeMap<String, String>,
     defaults: BTreeMap<String, BTreeMap<String, Value>>,
+    push_line: Option<u32>,
+}
+
+pub const PUSH_REQUIREMENT: &str = "requires notifications.push";
+pub const PUSH_REFUSAL: &str = "Push registration events for app-owned modules are deferred to 1.0. Remove `requires notifications.push` from the module. On iOS, call `subscribePush()` from `@exact/notifications` for one registration result.";
+
+pub fn refuses_local_push(target: &str) -> bool {
+    matches!(target, "ios" | "macos" | "android")
 }
 
 /// Map a local export to a host tag without collisions between hyphenated slugs.
@@ -379,9 +390,9 @@ fn add_sources(
     Ok(())
 }
 
-struct Workspace {
+struct Workspace<'a> {
     app: PathBuf,
-    manifest: Value,
+    manifest: &'a Value,
     stack: Vec<String>,
     consulted: BTreeSet<PathBuf>,
     cache: BTreeMap<String, Interface>,
@@ -425,7 +436,7 @@ fn import_shapes(dst: &mut Interface, src: &Interface, name: &str) -> Result<(),
     Ok(())
 }
 
-impl Workspace {
+impl Workspace<'_> {
     fn read(app: &Path, id: &str) -> Result<(Interface, Vec<PathBuf>), String> {
         Self::read_inputs(app, id, &Target::ALL)
     }
@@ -434,10 +445,20 @@ impl Workspace {
         id: &str,
         targets: &[Target],
     ) -> Result<(Interface, Vec<PathBuf>), String> {
-        let app = app.canonicalize().map_err(|e| e.to_string())?;
-        let file = child(&app, "app.json")?;
+        let file = child(app, "app.json")?;
         let manifest = serde_json::from_slice(&fs::read(&file).map_err(|e| e.to_string())?)
             .map_err(|e| format!("app.json: {e}"))?;
+        Self::read_with_manifest(app, id, targets, &manifest)
+    }
+
+    fn read_with_manifest(
+        app: &Path,
+        id: &str,
+        targets: &[Target],
+        manifest: &Value,
+    ) -> Result<(Interface, Vec<PathBuf>), String> {
+        let app = app.canonicalize().map_err(|e| e.to_string())?;
+        child(&app, "app.json")?;
         let mut ws = Workspace {
             app,
             manifest,
@@ -447,7 +468,15 @@ impl Workspace {
         };
         ws.visit(id)?;
         let mut unit = ws.cache.remove(id).unwrap();
-        let root = ws.app.join("modules").join(slug(id)?);
+        let slug = slug(id)?;
+        let root = ws.app.join("modules").join(slug);
+        if let (Some(line), [target]) = (unit.push_line, targets) {
+            if refuses_local_push(target.as_str()) {
+                return Err(format!(
+                    "modules/{slug}/module.contract:{line}:3: {PUSH_REFUSAL}"
+                ));
+            }
+        }
         if !targets.is_empty() {
             unit.schema.providers[0].targets.clear();
             add_sources(&root, targets, &mut unit.schema, &mut ws.consulted)?;
@@ -463,7 +492,7 @@ impl Workspace {
             return Ok(());
         }
         let slug = slug(id)?;
-        if !listed(&self.manifest, id) {
+        if !listed(self.manifest, id) {
             return Err(format!("app.json: add {id} to packages"));
         }
         if self.stack.iter().any(|p| p == id) {
@@ -528,6 +557,9 @@ pub fn declaration(app: &Path, package_id: &str) -> Result<String, String> {
     let mut doc: Value = serde_json::from_str(&export::export_declaration_json(&unit.schema)?)
         .map_err(|e| e.to_string())?;
     doc["shapeOrigins"] = serde_json::json!(unit.origins);
+    if let Some(line) = unit.push_line {
+        doc["pushRequirementLine"] = line.into();
+    }
     for (tag, props) in unit.defaults {
         doc["views"][tag]["defaults"] = serde_json::json!(props);
     }
@@ -584,6 +616,10 @@ pub fn android_permissions(
 
 pub fn load(app: &Path, package_id: &str, target: Target) -> Result<ModuleSchema, String> {
     let (unit, _) = Workspace::read_inputs(app, package_id, &[target])?;
+    supported(unit, target)
+}
+
+fn supported(unit: Interface, target: Target) -> Result<ModuleSchema, String> {
     let support = unit.schema.providers[0]
         .targets
         .iter()
