@@ -67,6 +67,28 @@ fn plist_xml_validation_rejects_illegal_xml_scalars_and_keeps_valid_punctuation(
 }
 
 #[test]
+fn seeded_stamp_rejects_purposes_that_cannot_round_trip() {
+    let mut manifest = contract::Manifest::default();
+    manifest.id = "org.example.probe".into();
+    let key = "NSPhotoLibraryAddUsageDescription";
+    let options = |m: &contract::Manifest| {
+        options_from_manifest(m, BundleOverrides::default(), "Probe", None)
+    };
+    for bad in ["\0", "\r\n", "\r", "\t", "\u{ffff}"] {
+        manifest.json["apple"]["permissions"][key] = format!("Save photos.{bad}").into();
+        let err = options(&manifest).unwrap_err();
+        assert_eq!(err.code, "stamp.invalid-manifest");
+        assert!(err.message.contains(key), "{err:?}");
+    }
+    let text = "Save \"L'été\" & <사진> 📷.\nSave a photo.";
+    manifest.json["apple"]["permissions"][key] = text.into();
+    let mut opts = options(&manifest).unwrap();
+    opts.usage_descriptions.insert(key.into(), text.into());
+    assert!(render_info_plist(&opts)
+        .contains("Save &quot;L&apos;été&quot; &amp; &lt;사진&gt; 📷.\nSave a photo."));
+}
+
+#[test]
 fn manifest_display_name_skips_blank_short_name() {
     let mut manifest = contract::Manifest::default();
     manifest.name = "App Fallback".into();

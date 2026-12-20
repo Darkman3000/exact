@@ -315,17 +315,22 @@ class Products(unittest.TestCase):
 
     def test_healthkit_follows_the_archived_provider_through_signing(self):
         root, meta, app, info = self.unsigned_archive()
-        manifest = self.app / "app.json"
-        config = json.loads(manifest.read_bytes())
-        config["grants"] = ["device.health-read"]
-        manifest.write_bytes(release.encode(config))
-        self.declare_apple_purposes(meta, {"NSHealthShareUsageDescription": "Read workouts."})
-        info.update(NSHealthShareUsageDescription="Read workouts.",
-                    NSHealthUpdateUsageDescription="Read workouts.")
+        self.declare_apple_purposes(meta, {"NSHealthShareUsageDescription": "Read workouts."},
+                                    ["device.health-read"])
+        info.update(NSHealthShareUsageDescription="Read workouts.")
         (app / "Info.plist").write_bytes(release.plistlib.dumps(info))
         self.assertNotIn("healthkit", self.preview(root, meta))
         receipt = app / "ExactModules.json"
         receipt.write_bytes(release.encode({"grants": [{"kind": "capability", "name": "device.health-read"}]}))
+        companion = "NSHealthUpdateUsageDescription"
+        for text in [None, "Write your workout.", " Read workouts. "]:
+            if text is not None:
+                info[companion] = text
+            (app / "Info.plist").write_bytes(release.plistlib.dumps(info))
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, companion):
+                self.preview(root, meta)
+        info[companion] = "Read workouts."
+        (app / "Info.plist").write_bytes(release.plistlib.dumps(info))
         plan = self.preview(root, meta)
         self.assertIs(plan.get("healthkit"), True)
         key = "com.apple.developer.healthkit"
@@ -780,10 +785,12 @@ class Products(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "world differs"):
                 self.preview(root, {k: v for k, v in meta.items() if k not in ("surface", "world")})
 
-    def declare_apple_purposes(self, meta, purposes):
+    def declare_apple_purposes(self, meta, purposes, grants=()):
         manifest = self.app / "app.json"
         config = json.loads(manifest.read_bytes())
         config["apple"] = {"permissions": purposes}
+        if grants:
+            config["grants"] = grants
         manifest.write_bytes(release.encode(config))
         meta["source"] = release.source_id(self.app)
 
@@ -825,6 +832,10 @@ class Products(unittest.TestCase):
                 self.preview(root, meta)
             path.write_bytes(content)
         (app / "launch.exls").unlink()
+        (app / "Info.plist").write_bytes(plist(dict(info, NSCameraUsageDescription="Scan items.")))
+        with self.assertRaisesRegex(ValueError, "undeclared.*NSCameraUsageDescription"):
+            self.preview(root, meta)
+        (app / "Info.plist").write_bytes(plist(info))
         self.declare_apple_purposes(meta, {"NSCameraUsageDescription": " Scan items. "})
         with self.assertRaisesRegex(ValueError, "NSCameraUsageDescription"):
             self.preview(root, meta)
@@ -879,6 +890,23 @@ class Products(unittest.TestCase):
         info[key] = "Record a probe note."
         plist.write_bytes(release.plistlib.dumps(info))
         self.assertIn("bundle-metadata", self.preview(root, meta)["checked"])
+
+    def test_unsigned_archive_requires_the_exact_set_of_usage_descriptions(self):
+        root, meta, app, info = self.unsigned_archive()
+        add = "NSPhotoLibraryAddUsageDescription"
+        text = 'Save "L’été" & <사진> 📷.\nSave a photo.'
+        self.declare_apple_purposes(meta, {add: text}, ["device.photos-add"])
+        receipt = {"grants": [{"kind": "capability", "name": "device.photos-add"}]}
+        (app / "ExactModules.json").write_bytes(release.encode(receipt))
+        info[add] = text
+        plist = app / "Info.plist"
+        plist.write_bytes(release.plistlib.dumps(info))
+        self.assertIn("bundle-metadata", self.preview(root, meta)["checked"])
+        for key in ("NSPhotoLibraryUsageDescription", "NSCameraUsageDescription",
+                    "NSLocationWhenInUseUsageDescription", "NSHealthUpdateUsageDescription", add):
+            plist.write_bytes(release.plistlib.dumps({**info, key: "Another purpose."}))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self.preview(root, meta)
 
     def test_unsigned_archive_has_its_own_inspection_and_cannot_sign_a_rehearsal(self):
         root, meta, app, info = self.unsigned_archive()

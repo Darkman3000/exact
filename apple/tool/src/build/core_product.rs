@@ -226,11 +226,7 @@ impl Selected {
         if self.config.button_metrics && !per_app {
             return Err(super::button_metrics::UNSUPPORTED.into());
         }
-        let local = super::native_views::local::has_calls(plan)
-            || super::native_views::local::has_views(plan);
-        if local && !standalone {
-            return Err("Local Swift providers require a standalone UIKit app".into());
-        }
+        let local = crate::admit::local_providers(plan, standalone)?;
         self.config.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
         self.background_tasks = manifest
             .get("background_tasks")

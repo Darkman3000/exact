@@ -204,6 +204,30 @@ pub(crate) fn audio(
     Ok(true)
 }
 
+pub(crate) fn local_providers(plan: &Plan, standalone: bool) -> Result<bool, &'static str> {
+    let selected = local::has_calls(plan) || local::has_views(plan);
+    if selected && !standalone {
+        return Err("Local Swift providers require a standalone UIKit app");
+    }
+    Ok(selected)
+}
+
+/// Locate the authored key in the compiled manifest, even when a nested object repeats it.
+pub fn provider_range(map: &contract::SourceMap, key: &str) -> Option<Range> {
+    let field = match key {
+        "worlds" => "worlds",
+        key if key.starts_with("apple.permissions.") => "apple",
+        _ => return None,
+    };
+    let text = std::str::from_utf8(map.admitted_manifest()?.1).ok()?;
+    let keys: BTreeMap<&str, serde::de::IgnoredAny> = serde_json::from_str(text).ok()?;
+    let (&name, _) = keys
+        .get_key_value(field)
+        .or_else(|| keys.get_key_value("grants"))?;
+    let span = text.substr_range(name)?;
+    Some(Range::in_text("app.json", text, span.start, span.end))
+}
+
 /// Checks whether `plan` is admitted for native iOS without spawning Cargo or Swift.
 pub fn admit_ios_plan(
     plan: &Plan,
@@ -404,7 +428,7 @@ pub fn check_ios_plan(
             Err(errors) => refusals.extend(errors.into_iter().map(IosAdmissionRefusal::from)),
         }
     } else if let Err(message) =
-        exact_module_schema::local::check_ios_location(&manifest.json, false)
+        exact_module_schema::local::check_ios_approvals(&manifest.json, false)
     {
         refusals.push(app_error(None, message, None));
     }
@@ -491,6 +515,22 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     use exact_plan::EventKind::{Pan, Pancancel, Panrelease};
 
     let mut refusals = Vec::new();
+    if let Err(message) = local_providers(plan, !canvas && !has_world) {
+        let key = if has_world {
+            "worlds"
+        } else {
+            "host.ios.native-views.standalone"
+        };
+        refusals.push(IosAdmissionRefusal {
+            key: Some(key.into()),
+            message: message.into(),
+            guidance: Some(
+                "Remove the world or Canvas drawer, or remove the local Swift provider.".into(),
+            ),
+            nodes: Vec::new(),
+            binding: None,
+        });
+    }
     // Keep the more specific guidance for controls refused by the scene catalogue.
     let mut catalogued = BTreeSet::new();
     for r in crate::selection::kind_refusals(plan, canvas || has_world) {
@@ -754,7 +794,18 @@ fn product_failure(
     let failed = |message| crate::failure::check_failed(message, fix);
     let mut findings = Vec::new();
     for refusal in refusals {
-        let mut finding = failed(refusal.message);
+        let mut finding = match refusal.key.as_deref() {
+            Some(key)
+                if key == "worlds"
+                    || key.starts_with("apple.permissions.")
+                    || key.starts_with("host.ios.native-views.") =>
+            {
+                let mut diagnostic = crate::failure::source_finding(refusal.message, fix);
+                diagnostic.range = provider_range(map, key);
+                diagnostic
+            }
+            _ => failed(refusal.message),
+        };
         finding.actual = refusal.key;
         finding.expected = refusal.guidance;
         let sites: BTreeSet<_> = refusal

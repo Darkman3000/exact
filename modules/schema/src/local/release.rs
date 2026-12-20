@@ -274,7 +274,7 @@ pub(super) fn release_for(
         schemas.push(unit.schema);
     }
     if target == Target::Ios {
-        check_ios_location(&manifest, recording)?;
+        check_ios_approvals(&manifest, recording)?;
     }
     let swift_pins = if uses_swift_sdk && app.join("modules/Package.resolved").exists() {
         swift_pins(&app)?
@@ -325,7 +325,7 @@ pub fn release(
         .any(|pkg| provider_interface(pkg).starts_with("local/"))
     {
         if target == Target::Ios {
-            check_ios_location(&read_manifest(app)?, false)?;
+            check_ios_approvals(&read_manifest(app)?, false)?;
         }
         return Ok(None);
     }

@@ -246,22 +246,7 @@ fn apfs_fold(s: &str) -> String {
         .into_owned()
 }
 
-/// Reject characters forbidden in XML 1.0 property lists (P13).
-pub fn validate_plist_xml_string(key: &str, value: &str) -> Result<(), String> {
-    for c in value.chars() {
-        let code = c as u32;
-        let allowed = matches!(
-            code,
-            0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-        );
-        if !allowed {
-            return Err(format!(
-                "manifest field `{key}` contains U+{code:04X}, which XML 1.0 forbids in Info.plist; remove non-XML control or noncharacter scalars from `{key}`"
-            ));
-        }
-    }
-    Ok(())
-}
+pub use exact_module_schema::local::validate_plist_xml_string;
 
 /// Derive Xcode's `PRODUCT_NAME` for `.app`, `CFBundleName`, and `CFBundleExecutable`.
 /// Strips control characters and Apple path/colon separators, bounds filename length for
@@ -981,6 +966,8 @@ pub(crate) fn options_from_manifest(
 
     let ios = &manifest.json["host"]["ios"];
     let (display_key, display_raw) = manifest_display_entry(manifest);
+    exact_module_schema::local::validate_ios_purposes(&manifest.json)
+        .map_err(|msg| StampError::new("stamp.invalid-manifest", msg))?;
     validate_plist_xml_string(display_key, display_raw)
         .map_err(|msg| StampError::new("stamp.invalid-manifest", msg))?;
     validate_plist_xml_string(manifest_name_key(manifest), &manifest.name)

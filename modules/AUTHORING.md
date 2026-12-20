@@ -534,10 +534,13 @@ On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 
-For a local Swift provider on iOS, put the same bare capability name in
+Local Swift providers on iOS require a standalone UIKit app without a
+world or Canvas drawer. Put the same bare capability name in
 `module.contract` and the app's `grants`. For example, pair
 `requires device.photos-add` with `"device.photos-add"` in `grants`.
 Write the purpose text directly in `app.json` under `apple.permissions`.
+Use `\n` for a line break. The build rejects other control characters,
+including `\r` and tabs, and trims surrounding whitespace.
 
 | Capability | Purpose key |
 | --- | --- |

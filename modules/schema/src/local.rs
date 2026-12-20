@@ -11,9 +11,9 @@ pub mod test_permission;
 
 mod apple;
 pub use apple::{
-    add_ios_companions, apple_access, apple_provider, bind_apple_calls, check_ios_location,
-    ios_healthkit_for_plan, provider_interface, requires_healthkit, AppleAccess, AppleAccessError,
-    AppleProvider,
+    add_ios_companions, apple_access, apple_provider, bind_apple_calls, check_ios_approvals,
+    ios_healthkit_for_plan, provider_interface, requires_healthkit, validate_ios_purposes,
+    validate_plist_xml_string, AppleAccess, AppleAccessError, AppleProvider,
 };
 pub mod install;
 mod linux;

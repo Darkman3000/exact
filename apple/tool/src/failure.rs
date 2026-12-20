@@ -61,10 +61,36 @@ impl Failure {
         Failure::Findings(vec![check_failed(message, rerun)])
     }
 
-    pub fn compilation_refusals(errors: Vec<contract::CompileError>, rerun: &[&str]) -> Self {
+    pub fn compilation_refusals(
+        errors: Vec<contract::CompileError>,
+        app_dir: &std::path::Path,
+        rerun: &[&str],
+    ) -> Self {
         let findings = errors
             .into_iter()
-            .map(|error| check_failed(format!("app compilation refused: {error}"), rerun))
+            .map(|error| {
+                if !matches!(
+                    error.id.as_str(),
+                    "contract-use-local" | "manifest-grant-missing"
+                ) {
+                    return check_failed(format!("app compilation refused: {error}"), rerun);
+                }
+                let code = format!("[{}]", error.id);
+                let mut finding =
+                    source_finding(format!("{code} {}", error.message), rerun).actual(code);
+                finding.range = error.file.as_deref().and_then(|path| {
+                    let text = std::fs::read_to_string(path).ok()?;
+                    let (start, end) = contract::edits::span_byte_range(&text, error.span)?;
+                    let file = path.strip_prefix(app_dir).unwrap_or(path);
+                    Some(exact_diag::Range::in_text(
+                        file.to_string_lossy(),
+                        &text,
+                        start,
+                        end,
+                    ))
+                });
+                finding
+            })
             .collect();
         Failure::Admission(findings)
     }
@@ -131,6 +157,14 @@ pub fn check_failed(message: impl Into<String>, rerun: &[&str]) -> Diagnostic {
             Applicability::None,
             rerun.iter().copied(),
         ))
+}
+
+pub(crate) fn source_finding(message: String, rerun: &[&str]) -> Diagnostic {
+    Diagnostic::new(ids::CHECK_FINDING, message).fix(Fix::command(
+        "Repair the declaration and rerun the check",
+        Applicability::None,
+        rerun.iter().copied(),
+    ))
 }
 
 impl fmt::Display for Failure {

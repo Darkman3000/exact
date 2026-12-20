@@ -172,8 +172,48 @@ fn location_keys(manifest: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Reject characters forbidden in XML 1.0 property lists (P13).
+pub fn validate_plist_xml_string(key: &str, value: &str) -> Result<(), String> {
+    for c in value.chars() {
+        let code = c as u32;
+        let allowed = matches!(
+            code,
+            0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+        );
+        if !allowed {
+            return Err(format!(
+                "Remove U+{code:04X} from `{key}`. XML 1.0 forbids this character in Info.plist."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_ios_purpose(key: &str, value: &str) -> Result<(), String> {
+    validate_plist_xml_string(&format!("apple.permissions.{key}"), value)?;
+    if let Some(c) = value.chars().find(|&c| c.is_control() && c != '\n') {
+        return Err(format!(
+            "Remove U+{:04X} from app.json apple.permissions.{key}. Use LF for line breaks.",
+            c as u32
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_ios_purposes(manifest: &Value) -> Result<(), String> {
+    if let Some(entries) = manifest["apple"]["permissions"].as_object() {
+        for (key, text) in entries {
+            if let Some(value) = text.as_str() {
+                validate_ios_purpose(key, value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// App approvals cover the union of selected providers, including an empty selection.
-pub fn check_ios_location(manifest: &Value, recording: bool) -> Result<(), String> {
+pub fn check_ios_approvals(manifest: &Value, recording: bool) -> Result<(), String> {
+    validate_ios_purposes(manifest)?;
     location_keys(manifest)?;
     if !recording
         && manifest["grants"]
@@ -264,16 +304,20 @@ pub fn apple_access(
             }
             _ => continue,
         };
-        let purpose = permissions[key]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| AppleAccessError {
-                message: format!(
-                    "{id} requires a purpose for {name} in app.json apple.permissions.{key}"
-                ),
-                missing_purpose: Some(key),
-            })?;
+        let invalid = |message| AppleAccessError {
+            message,
+            missing_purpose: Some(key),
+        };
+        let purpose = permissions[key].as_str().unwrap_or_default();
+        if target == Target::Ios {
+            validate_ios_purpose(key, purpose).map_err(invalid)?;
+        }
+        let purpose = purpose.trim();
+        if purpose.is_empty() {
+            return Err(invalid(format!(
+                "{id} requires a purpose for {name} in app.json apple.permissions.{key}"
+            )));
+        }
         result.purposes.insert(key.into(), purpose.into());
     }
     Ok(result)

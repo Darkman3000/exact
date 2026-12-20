@@ -98,8 +98,11 @@ the store. Android checks the base module, 16 KiB alignment and matching
 native symbols. The linked manifest and bundle validation wait for export.
 iOS checks the archive path, bundle metadata, plan, launch data, icon,
 privacy manifest, executable, expected signing state and dSYM.
-Each purpose string in `app.json` under `apple.permissions` must match the
-app's `Info.plist` in the archive. If a dependency needs a purpose string
+The publisher refuses missing, extra or changed usage descriptions in
+the archived app's `Info.plist`. It compares the trimmed text from
+`apple.permissions` in `app.json`, the local network purpose from
+`host.ios.localNetworking` and any required HealthKit companion.
+If a dependency needs a purpose string
 without a local provider, include it in a signed archive and import it
 with [`ios-archive`](#prepare-on-a-mac). The string grants no access.
 The Mac publisher verifies the device platform, UUIDs, profile and signer.

@@ -1,5 +1,103 @@
 use super::{finding, finding_sites, run};
 
+fn probe(manifest: &serde_json::Value, grant: &str) -> (exact_op::Envelope, super::Scratch) {
+    let module = format!("module:\n  requires {grant}\n  async inspectKeys() -> string\n");
+    run(
+        "exact check ios --strict",
+        &[
+            ("app.json", manifest.to_string().as_bytes()),
+            ("modules/probe/module.contract", module.as_bytes()),
+            ("modules/probe/ios/Probe.swift", b""),
+            (
+                "app.contract",
+                br#"use inspectKeys from "local/probe"
+component App:
+  mutation result as shape string
+  action inspect:
+    send result = inspectKeys()
+  view:
+    button "Inspect" press=inspect
+"#,
+            ),
+        ],
+    )
+}
+
+fn health_manifest() -> serde_json::Value {
+    serde_json::json!({
+        "app": {"name": "Probe", "id": "org.example.probe"},
+        "packages": ["local/probe"],
+        "grants": ["device.health-read"],
+        "apple": {"permissions": {"NSHealthShareUsageDescription": "Read workouts."}}
+    })
+}
+
+fn check_and_build_refusal(manifest: &serde_json::Value, grant: &str) -> exact_diag::Diagnostic {
+    use exact_apple_tool::build::{build_path, Options};
+    let (check, dir) = probe(manifest, grant);
+    assert_eq!(check.exit_code, 1, "{manifest}");
+    let options = Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    };
+    let build = build_path(options, "probe", &dir.0.join("app.contract"), true)
+        .unwrap_err()
+        .outcome();
+    let [checked] = check.findings.as_slice() else {
+        panic!("{:?}", check.findings)
+    };
+    let [built] = build.findings.as_slice() else {
+        panic!("{:?}", build.findings)
+    };
+    assert_eq!(built.range, checked.range);
+    assert_eq!(built.id, checked.id);
+    assert_eq!(built.actual, checked.actual);
+    assert_eq!(built.message, checked.message);
+    checked.clone()
+}
+
+#[test]
+fn ios_local_provider_refuses_worlds_at_the_manifest_declaration() {
+    let mut manifest = health_manifest();
+    assert_eq!(probe(&manifest, "device.health-read").0.exit_code, 0);
+    manifest["worlds"] = serde_json::json!({"world": "chronobounce"});
+    let issue = check_and_build_refusal(&manifest, "device.health-read");
+    assert!(issue.message.contains("standalone UIKit"));
+    let site = issue.range.unwrap();
+    assert_eq!(site.file, "app.json");
+    assert_eq!(&manifest.to_string()[site.start..site.end], "worlds");
+}
+
+#[test]
+fn ios_local_provider_keeps_the_import_range_for_a_keyed_requirement() {
+    let issue = check_and_build_refusal(&health_manifest(), "device.health-read readPurpose");
+    assert!(issue.message.contains("expected a capability name"));
+    let site = issue.range.unwrap();
+    assert_eq!(site.file, "app.contract");
+    assert_eq!((site.line, site.column, site.start, site.end), (1, 1, 0, 3));
+    let mut manifest = health_manifest();
+    manifest["grants"] = serde_json::json!(["device.health-read readPurpose"]);
+    let issue = check_and_build_refusal(&manifest, "device.health-read");
+    assert_eq!(issue.actual.as_deref(), Some("[manifest-grant-missing]"));
+}
+
+#[test]
+fn ios_local_provider_requires_plist_safe_purposes() {
+    let mut manifest = health_manifest();
+    let key = "NSHealthShareUsageDescription";
+    for invalid in ["\0", "\r\n", "\r", "\t", "\u{85}", "\u{ffff}"] {
+        manifest["apple"]["permissions"][key] = format!("Read{invalid}workouts.").into();
+        let issue = check_and_build_refusal(&manifest, "device.health-read");
+        assert_eq!(issue.actual.unwrap(), format!("apple.permissions.{key}"));
+    }
+    manifest["apple"]["permissions"][key] = "Read \"L'été\" & <운동> 🏃.\nSee workouts.".into();
+    assert_eq!(probe(&manifest, "device.health-read").0.exit_code, 0);
+    manifest["apple"] = serde_json::json!({});
+    let issue = check_and_build_refusal(&manifest, "device.health-read");
+    assert_eq!(issue.actual.unwrap(), format!("apple.permissions.{key}"));
+}
+
 #[test]
 fn intersect_refusal_points_to_an_admitted_list_edge() {
     let source = r#"component App:
