@@ -98,6 +98,7 @@ pub struct Applied {
 pub struct Mirror {
     pub revision: u64,
     pub roots: Vec<u32>,
+    pub light_status_icons: Option<bool>,
     pub nodes: HashMap<u32, Node>,
     pub entries: Vec<Entry>,
     pub reveals: Vec<[u32; 6]>,
@@ -169,7 +170,14 @@ impl Mirror {
         let mut r = Reader { bytes, at: 0 };
         let revision = r.u64();
         let _generation = r.u32();
-        let whole = r.u8() != 0;
+        let flags = r.u8();
+        let whole = flags & 1 != 0;
+        self.light_status_icons = match flags & !1 {
+            0 => None,
+            2 => Some(true),
+            4 => Some(false),
+            _ => panic!("invalid delta flags {flags}"),
+        };
         if whole {
             self.nodes.clear();
             self.glyph_lines.clear();

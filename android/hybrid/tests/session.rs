@@ -1118,3 +1118,78 @@ fn pre_text_remeasures_when_android_wraps_at_a_narrower_width() {
         assert_eq!(&node.frame[2..], &[width, height]);
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn status_bar_follows_the_visible_declaration_on_style_only_updates() {
+    let plan = compile_plan(
+        r#"component App:
+  state step = 0
+  action change:
+    step = step + 1
+  view:
+    main viewport-fit="cover" status-bar-style=(step == 1 ? "dark-content" : step == 3 ? "invalid" : "light-content"):
+      button "Change contrast" press=change testId="change"
+      if step >= 4:
+        column opacity=(step == 5 ? 0 : 1):
+          text "Header" status-bar-style="dark-content"
+"#,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = wire::Mirror::default();
+    let light = Some(true);
+    let dark = Some(false);
+    for (step, expected) in [light, dark, light, None, dark, light]
+        .into_iter()
+        .enumerate()
+    {
+        if step != 0 {
+            let button = scene.by_test_id("change").unwrap();
+            let generation = scene.nodes[&button].generation;
+            assert!(session.press(scene.revision, button, generation, step as u64));
+        }
+        let bytes = session.take_and_acknowledge_delta().expect("style update");
+        let delta = scene.apply(&bytes);
+        assert_eq!(scene.light_status_icons, expected, "step {step}");
+        assert_eq!(delta.whole, step == 0);
+    }
+}
+
+#[cfg(all(exact_native, exact_scene_admission))]
+#[test]
+fn automatic_status_bar_tracks_the_nearest_colour_scheme() {
+    let plan = compile_plan(
+        r#"component App:
+  state night = true
+  action change:
+    night = !night
+  view:
+    main color-scheme=(night ? "dark" : "light"):
+      button "Change" status-bar-style="auto" press=change testId="change"
+"#,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(scene.light_status_icons, Some(true));
+    assert!(session.set_dark(true));
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let id = scene.by_test_id("change").unwrap();
+    assert!(session.press(scene.revision, id, scene.nodes[&id].generation, 1));
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(scene.light_status_icons, Some(false));
+}

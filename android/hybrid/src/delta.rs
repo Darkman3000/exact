@@ -58,37 +58,6 @@ fn update_inert(sent: &mut BTreeSet<u32>, id: u32, inert: bool) -> bool {
 }
 
 impl Session {
-    fn rebuild_sent_inert(&mut self) {
-        self.sent_inert.clear();
-        self.sent_entry_nodes.clear();
-        if !self.snapshot.has_authored_inert() {
-            return;
-        }
-        for (e, _) in self.snapshot.entries() {
-            self.sent_entry_nodes.insert(e.node);
-        }
-        let mut stack: Vec<(u32, bool)> = self
-            .snapshot
-            .roots()
-            .iter()
-            .rev()
-            .map(|&id| (id, false))
-            .collect();
-        while let Some((id, parent_inert)) = stack.pop() {
-            let Some(item) = self.snapshot.item(id) else {
-                continue;
-            };
-            let eff =
-                child_authored_inert(&self.snapshot, &self.sent_entry_nodes, id, parent_inert);
-            if eff {
-                self.sent_inert.insert(id);
-            }
-            for &cid in item.children.iter().rev() {
-                stack.push((cid, eff));
-            }
-        }
-    }
-
     #[inline]
     pub(crate) fn default_on_surface_argb(&self, dark: bool) -> u32 {
         #[cfg(exact_dynamic_colours)]
@@ -121,12 +90,27 @@ impl Session {
         self.sent_scopes.clear();
         #[cfg(exact_dynamic_colours)]
         self.dynamic_colours.clear_accent_text();
-        self.rebuild_sent_inert();
         let snapshot = &self.snapshot;
+        self.sent_inert.clear();
+        self.sent_entry_nodes.clear();
+        let track_inert = snapshot.has_authored_inert();
+        if track_inert {
+            self.sent_entry_nodes
+                .extend(snapshot.entries().iter().map(|(e, _)| e.node));
+        }
         let order = snapshot.all_reading_order();
         let mut node_ids = Vec::with_capacity(order.len());
         for id in order {
             node_ids.push((id, MASK_ALL));
+            // Preorder gives us the parent's inherited state before any of its children.
+            if track_inert {
+                let inherited = snapshot
+                    .parent(id)
+                    .is_some_and(|p| self.sent_inert.contains(&p));
+                if child_authored_inert(snapshot, &self.sent_entry_nodes, id, inherited) {
+                    self.sent_inert.insert(id);
+                }
+            }
             #[cfg(exact_native)]
             if let Some((_, spec)) = snapshot.row::<Gesture>(id) {
                 if !spec.is_empty() {
@@ -374,51 +358,34 @@ impl Session {
             if self.sent_inert.is_empty() && !snapshot.has_authored_inert() {
                 self.sent_entry_nodes.clear();
             }
-            #[cfg(exact_native)]
-            for row in &rev.scroll_positions {
-                add_mask(row.node, MASK_GEOM);
+            macro_rules! mark_rows {
+                ($rows:ident, $mask:expr) => {
+                    for row in &rev.$rows {
+                        add_mask(row.node, $mask);
+                    }
+                };
             }
+            #[cfg(exact_native)]
+            mark_rows!(scroll_positions, MASK_GEOM);
             #[cfg(exact_native)]
             if crate::core_engine::SNAP {
-                for row in &rev.snapports {
-                    add_mask(row.node, MASK_GEOM);
-                }
-                for row in &rev.snapareas {
-                    add_mask(row.node, MASK_GEOM);
-                }
+                mark_rows!(snapports, MASK_GEOM);
+                mark_rows!(snapareas, MASK_GEOM);
             }
-            for row in &rev.roles {
-                add_mask(row.node, MASK_GEOM);
-            }
+            mark_rows!(roles, MASK_GEOM);
             #[cfg(exact_native)]
             if crate::core_engine::TABS {
-                for row in &rev.tab_bar_items {
-                    add_mask(row.node, MASK_PAINT);
-                }
+                mark_rows!(tab_bar_items, MASK_PAINT);
             }
-            for row in &rev.paints {
-                add_mask(row.node, MASK_PAINT);
-            }
-            for row in &rev.colours {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
-            for row in &rev.fonts {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
-            for row in &rev.headings {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
-            for row in &rev.typography {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
+            mark_rows!(paints, MASK_PAINT);
+            mark_rows!(colours, MASK_TEXT_STYLE);
+            mark_rows!(fonts, MASK_TEXT_STYLE);
+            mark_rows!(headings, MASK_TEXT_STYLE);
+            mark_rows!(typography, MASK_TEXT_STYLE);
             #[cfg(exact_native)]
-            for row in &rev.effects {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
+            mark_rows!(effects, MASK_TEXT_STYLE);
             #[cfg(exact_native)]
-            for row in &rev.materials {
-                add_mask(row.node, MASK_PAINT);
-            }
+            mark_rows!(materials, MASK_PAINT);
             #[cfg(all(exact_native, exact_scene_admission))]
             let need_scope_reparent =
                 had_sent_scopes || !self.sent_scopes.is_empty() || !rev.scopes.is_empty();
@@ -511,28 +478,18 @@ impl Session {
                 add_mask(id, MASK_PAINT | MASK_TEXT_STYLE);
             }
             #[cfg(exact_canvas_images)]
-            for row in &rev.images {
-                add_mask(row.node, MASK_META_STR | MASK_TEXT_STYLE);
-            }
+            mark_rows!(images, MASK_META_STR | MASK_TEXT_STYLE);
             #[cfg(all(exact_native, exact_date_input))]
             for row in &rev.form_controls {
                 if crate::fields::is_date(snapshot, row.node) {
                     add_mask(row.node, MASK_META_STR);
                 }
             }
-            for row in &rev.clips {
-                add_mask(row.node, MASK_CLIP);
-            }
-            for row in &rev.texts {
-                add_mask(row.node, MASK_TEXT_STR);
-            }
-            for row in &rev.labels {
-                add_mask(row.node, MASK_META_STR);
-            }
+            mark_rows!(clips, MASK_CLIP);
+            mark_rows!(texts, MASK_TEXT_STR);
+            mark_rows!(labels, MASK_META_STR);
             #[cfg(exact_native)]
-            for row in &rev.fields {
-                add_mask(row.node, MASK_META_STR);
-            }
+            mark_rows!(fields, MASK_META_STR);
             #[cfg(exact_native)]
             for row in &rev.field_insets {
                 if uses_insets(snapshot, row.node) {
@@ -540,9 +497,7 @@ impl Session {
                 }
             }
             #[cfg(exact_canvas_images)]
-            for row in &rev.imagery {
-                add_mask(row.node, MASK_TEXT_STYLE);
-            }
+            mark_rows!(imagery, MASK_TEXT_STYLE);
             for r in &rev.removals {
                 let id = r.key as u32;
                 let bit = match Table::of(r.table) {
@@ -687,7 +642,10 @@ impl Session {
         buf.clear();
         buf.extend_from_slice(&revision.to_le_bytes());
         push_u32(&mut buf, generation);
-        buf.push(u8::from(whole));
+        let flags = u8::from(whole);
+        #[cfg(all(exact_native, any(exact_status_bar, not(target_os = "android"))))]
+        let flags = flags | self.status_bar_flags().unwrap_or_default();
+        buf.push(flags);
 
         push_ids(&mut buf, &self.roots);
         push_ids(&mut buf, removed);

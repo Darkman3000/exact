@@ -450,7 +450,7 @@ class SceneState : PlacementOwner() {
             scrollRequests = null
         }
         generation = incomingGeneration
-        val whole = buf.get().toInt() != 0
+        val whole = buf.get().toInt() and 1 != 0
 
         val rootCount = buf.int
         check(rootCount >= 0 && rootCount <= buf.remaining() / 4) {

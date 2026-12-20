@@ -26,7 +26,7 @@ fn delta_header(bytes: &[u8]) -> (u64, u32, bool) {
     assert!(bytes.len() >= 13, "delta too short");
     let rev = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
     let gen = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-    let whole = bytes[12] != 0;
+    let whole = bytes[12] & 1 != 0;
     (rev, gen, whole)
 }
 

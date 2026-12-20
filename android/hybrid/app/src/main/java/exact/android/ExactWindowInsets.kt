@@ -20,7 +20,7 @@ internal class ExactWindowInsets(
     private val activity: Activity,
     val density: Float,
     private val onResize: (WindowSample) -> Unit,
-) {
+) : StatusBarOwner() {
     private var top = 0f
     private var right = 0f
     private var bottom = 0f
@@ -113,7 +113,13 @@ internal class ExactWindowInsets(
 
 @Suppress("DEPRECATION")
 internal fun Window.applyEdgeToEdge(background: Int) {
-    if (Build.VERSION.SDK_INT >= 30) setDecorFitsSystemWindows(false)
+    if (Build.VERSION.SDK_INT >= 30) {
+        setDecorFitsSystemWindows(false)
+    } else if (STATUS_BAR_STYLE) {
+        // API 29 otherwise puts the window background behind the requested icons.
+        decorView.systemUiVisibility = decorView.systemUiVisibility or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+    }
     if (Build.VERSION.SDK_INT < 35) {
         statusBarColor = Color.TRANSPARENT
         navigationBarColor = Color.TRANSPARENT
@@ -125,12 +131,13 @@ internal fun Window.applyEdgeToEdge(background: Int) {
 @Suppress("DEPRECATION")
 internal fun Window.applySystemBarAppearance(dark: Boolean) {
     if (Build.VERSION.SDK_INT >= 30) {
-        val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        val mask = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS or
+            (if (STATUS_BAR_STYLE) 0 else WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
         insetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
     } else {
         val decor = decorView
-        val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        val mask = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR or
+            (if (STATUS_BAR_STYLE) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
         val flags = decor.systemUiVisibility
         decor.systemUiVisibility = if (dark) flags and mask.inv() else flags or mask
     }

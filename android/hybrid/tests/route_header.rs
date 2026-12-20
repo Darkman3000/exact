@@ -25,7 +25,7 @@ component App:
       for e in stack(nav) key=e.id:
         if e.name == "chats":
           column navigationKey=`${e.id}` navigationScroll="chat-list" position="absolute" inset=0:
-            header testId="chats-header":
+            header testId="chats-header" status-bar-style="light-content":
               text "Chats" role="heading" aria-level=1
               button press=openSettings aria-label="Settings" testId="settings":
                 text "Settings"
@@ -62,12 +62,14 @@ component App:
             id
         };
         painted(&scene, "chats-header");
+        assert_eq!(scene.light_status_icons, Some(true));
         let gear = painted(&scene, "settings");
         assert!(session.press(scene.revision, gear, scene.nodes[&gear].generation, 1));
         while let Some(delta) = session.take_and_acknowledge_delta() {
             scene.apply(&delta);
         }
         painted(&scene, "settings-header");
+        assert_eq!(scene.light_status_icons, None, "covered header");
         painted(&scene, "settings-body");
         let done = painted(&scene, "done");
         assert!(session.press(scene.revision, done, scene.nodes[&done].generation, 2));
@@ -75,6 +77,7 @@ component App:
             scene.apply(&delta);
         }
         painted(&scene, "settings");
+        assert_eq!(scene.light_status_icons, Some(true), "revealed header");
     }
 
     /// The engine's default, for a host that puts a native bar over the header, still

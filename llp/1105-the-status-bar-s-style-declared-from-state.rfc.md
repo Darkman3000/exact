@@ -1,9 +1,9 @@
 # LLP 1105: The status bar's style, declared from state
 
 **Type:** RFC
-**Status:** Implemented for linked UIKit apps
+**Status:** Implemented for linked UIKit apps and Android status icons
 **Related:** LLP 1172.023.000, LLP 1242
-**Governs:** `apple/system-bars/SystemBars.swift`, `apple/tool/tests/navigation/system_bars.contract`
+**Governs:** `apple/system-bars/SystemBars.swift`, `apple/tool/tests/navigation/system_bars.contract`, `android/hybrid/app/src/main/java/exact/android/window/StatusBar.kt`, `android/hybrid/src/material.rs`
 
 ## 1. Declarations
 
@@ -54,7 +54,7 @@ An animation alone does not select the source.
 
 The linked app uses controller-based status bar appearance. The manifest's
 fixed `host.ios.statusBarHidden` option opts out of controller control on
-systems that honor it. Other hosts do not consume these UIKit preferences.
+systems that honor it.
 
 Run `cargo test -p exact-apple-tool --lib status_bar_declarations` to check
 link selection with and without a declaration. Run
@@ -77,3 +77,26 @@ it unchanged. The control must follow the sampled guide within half a point
 at every observation. The last sample must reach the settled guide. Run
 `cargo test -p exact-apple-tool --test navigation_phase status_bar_samples`
 to reject a missing sample, a stale endpoint or a control that moves late.
+
+## 4. Android status icons
+
+A plan that binds `status-bar-style` selects the Android reader and window
+writer. Resolve the preference from the applied scene. The last declaration
+in paint order wins. Skip covered routes, native dialog trees and branches
+hidden by `display: none` or zero opacity. For `auto`, use the nearest
+explicit colour scheme, then the window theme.
+
+The delta header keeps bit 0 for a whole scene. Bit 1 requests light icons
+and bit 2 requests dark icons. With both clear the status bar follows the
+window theme. Apply the choice after UI synchronization succeeds. A change
+to the icons affects only the status bar mask. On API 29, lay out
+the page behind the transparent status bar so its background reaches the
+icons. The navigation bar continues to follow the window theme. Visibility
+and animation remain UIKit requests.
+
+Run `cargo test -p exact-core-link --test root_settings` to check plan
+selection. Check the scene updates and navigation with
+`RUSTFLAGS="--cfg exact_native --cfg exact_android_canvas --cfg exact_scene_admission --cfg exact_typography --cfg exact_canvas_images --cfg exact_dynamic_colours --cfg exact_dialogs" cargo test -p exact-android --test session --test route_header`.
+On a light Android window, switch from light content to dark content and
+back. In `adb shell dumpsys window displays`, expect `LIGHT_STATUS_BARS`
+only in the middle frame and `LIGHT_NAVIGATION_BARS` in all three.

@@ -468,6 +468,7 @@ class ExactActivity : PageActivity() {
         if (EXACT_PAGE) bindPage(owner, { sessionHandle }, { nowMs() }) { drainOwner() }
         windowInsets.attach(rootLayout)
         window.applySystemBarAppearance(darkMode)
+        if (STATUS_BAR_STYLE) windowInsets.syncStatusBar(window, darkMode)
     }
 
     private fun createFieldHost(
@@ -835,7 +836,10 @@ class ExactActivity : PageActivity() {
         if (::dialogHost.isInitialized) {
             dialogHost.onThemeChanged(nextDark)
         }
-        if (darkChanged) window.applySystemBarAppearance(nextDark)
+        if (darkChanged) {
+            window.applySystemBarAppearance(nextDark)
+            if (STATUS_BAR_STYLE) windowInsets.syncStatusBar(window, nextDark)
+        }
         windowInsets.padded?.let(::padSafeArea)
         owner.execute {
             val h = sessionHandle
@@ -1035,7 +1039,7 @@ class ExactActivity : PageActivity() {
             val headerBuf = ByteBuffer.wrap(delta).order(ByteOrder.LITTLE_ENDIAN)
             val rev = if (delta.size >= 13) headerBuf.long else 0L
             val gen = if (delta.size >= 13) headerBuf.int else 0
-            val whole = if (delta.size >= 13) headerBuf.get().toInt() != 0 else true
+            val whole = delta.size < 13 || headerBuf.get().toInt() and 1 != 0
             postOwnerResult {
                 if (activityDestroyed) return@postOwnerResult
                 canvasView.syncAccessibilityTrackingBeforeDelta()
@@ -1107,6 +1111,7 @@ class ExactActivity : PageActivity() {
                             canvas?.revealRows(commands, true)
                         }
                     }
+                    if (STATUS_BAR_STYLE) windowInsets.syncStatusBar(window, darkMode, delta[12].toInt())
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true
                         window.setBackgroundDrawable(null)

@@ -238,6 +238,52 @@ pub(crate) fn apply_material_fallback(
 }
 
 impl crate::Session {
+    // Bit zero marks a whole scene. The other bits describe the status icons
+    // for this frame, including a return to the window theme (both clear).
+    #[cfg(any(exact_status_bar, not(target_os = "android")))]
+    pub(crate) fn status_bar_flags(&self) -> Option<u8> {
+        use exact_scene::{state, Authored, Effect, SystemBars};
+
+        let scene = &self.snapshot;
+        let visible = |row: &SystemBars| {
+            row.style != 0
+                && std::iter::successors(Some(row.node), |&id| scene.parent(id)).all(|id| {
+                    #[cfg(exact_dialogs)]
+                    if self.dialogs.hidden_roots.contains(&id) {
+                        return false;
+                    }
+                    !self.cover_roots.contains(&id)
+                        && scene
+                            .row::<Authored>(id)
+                            .is_none_or(|(a, _)| a.state & state::DISPLAYNONE == 0)
+                        && scene.row::<Effect>(id).is_none_or(|(e, _)| e.opacity > 0.)
+                })
+        };
+        let mut rows = scene
+            .rows::<SystemBars>()
+            .values()
+            .filter(|(row, _)| visible(row));
+        let (first, _) = rows.next()?;
+        // A single visible declaration needs no walk of unrelated content.
+        let top = if rows.next().is_none() {
+            first
+        } else {
+            scene
+                .paint_order()
+                .into_iter()
+                .rev()
+                .filter_map(|id| scene.row::<SystemBars>(id))
+                .find(|(row, _)| visible(row))
+                .map_or(first, |(row, _)| row)
+        };
+        Some(match top.style {
+            2 => 2,
+            3 => 4,
+            _ if effective_dark(scene, top.node, self.dark, false) => 2,
+            _ => 4,
+        })
+    }
+
     pub(crate) fn apply_choice_paint(
         &self,
         node: &exact_scene::Node,

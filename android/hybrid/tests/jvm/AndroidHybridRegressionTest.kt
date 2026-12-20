@@ -70,6 +70,7 @@ object AndroidHybridRegressionTest {
         testNativeButtonCaption()
         testPickerButtons { emptyScene().bytes() }
         testListReveals { emptyScene() }
+        testStatusBarUpdateKeepsMountedNodes()
         testRecycledNodeDropsText()
         testTruncatedEntriesTailThrowsFailClosed()
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
@@ -451,6 +452,16 @@ object AndroidHybridRegressionTest {
         requireHybridEquals("", scene.buttonCaption(button).title.toString(), "field subtree excluded from paint")
         scene.descendantText(field, name.clear())
         requireHybridEquals("", name.toString(), "field root excluded from descendant text")
+    }
+
+    private fun testStatusBarUpdateKeepsMountedNodes() {
+        val scene = SceneState()
+        val node = SceneNode(1)
+        scene.nodes[1] = node
+        for (flags in listOf(2, 4, 0)) {
+            scene.applyDelta(emptyScene().put(12, flags.toByte()).bytes())
+            requireHybridTrue(scene.nodes[1] === node) { "Status icon update reset the scene" }
+        }
     }
 
     private fun testRecycledNodeDropsText() {
