@@ -110,9 +110,9 @@ final class Camera: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     throw Failure(message: "never got an image of the app")
   }
 
-  @MainActor static func film(
-    _ app: NSRunningApplication, into folder: URL, visit: () async throws -> Void
-  ) async throws {
+  @MainActor static func film<T>(
+    _ app: NSRunningApplication, into folder: URL, visit: @MainActor () async throws -> T
+  ) async throws -> T {
     try require(CGPreflightScreenCaptureAccess() && app.bundleIdentifier == "org.example.shelf", "cannot film Shelf")
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
     let shelf = try one(content.applications.filter { $0.processID == app.processIdentifier }, "Shelf process")
@@ -146,11 +146,10 @@ final class Camera: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     let stream = SCStream(filter: filter, configuration: options, delegate: camera)
     try stream.addStreamOutput(camera, type: .screen, sampleHandlerQueue: camera.queue)
     try await stream.startCapture()
-    var result: Result<Void, Error>
+    var result: Result<T, Error>
     do {
       try await camera.awaitFirstImage()
-      try await visit()
-      result = .success(())
+      result = .success(try await visit())
     } catch { result = .failure(error) }
     try await stream.stopCapture()
     try stream.removeStreamOutput(camera, type: .screen)
@@ -160,6 +159,6 @@ final class Camera: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
       try camera.binary.close()
       try emit(["capturedSamples": camera.count])
     }
-    try result.get()
+    return try result.get()
   }
 }

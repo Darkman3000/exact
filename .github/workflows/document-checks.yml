@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [stock, settings, both, previous-recorder]
+        arm: [stock, settings, both]
     needs: fetch
     runs-on: macos-26
     timeout-minutes: 12
@@ -59,23 +59,12 @@ jobs:
           git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
           git log -1 --format='%H %T' "$GITHUB_SHA" >"$out/recipe"
           { sw_vers; uname -m; xcodebuild -version; } >"$out/machine"
-          steps=(1-sizes 2-files 3-main)
-          camera_pin=$GITHUB_SHA
-          control=0
-          if [ "$ARM" = previous-recorder ]; then
-            camera_pin=371fccc8b80facf9a628f072c0e3d69c177a3425
-            test "$(git rev-parse "$GITHUB_SHA^")" = "$camera_pin"
-            git show "$camera_pin:.github/document-checks/Camera.swift" >"$d/Camera.swift"
-            ARM=stock
-            steps=(1-sizes)
-            control=1
-          fi
-          source=$(git hash-object "$d/Camera.swift")
-          test "$source" = "$(git rev-parse "$camera_pin:.github/document-checks/Camera.swift")"
-          printf '%s %s\n' "$camera_pin" "$source" >"$out/recorder"
+          camera=$(git hash-object "$d/Camera.swift")
+          test "$camera" = "$(git rev-parse "$GITHUB_SHA:.github/document-checks/Camera.swift")"
+          printf '%s %s\n' "$GITHUB_SHA" "$camera" >"$out/recorder"
           xcrun swiftc -O -parse-as-library "$d/"*.swift -o "$d/observe"
           failed=0
-          for step in "${steps[@]}"; do
+          for step in 1-sizes 2-files 3-main; do
             mode=${step#*-}
             visit="$step-$ARM-$ARM"
             echo "$visit"
@@ -83,18 +72,10 @@ jobs:
             cd "$d/apps/$visit"
             if ! python3 -I "$d/open.py" "$mode" "$ARM" "$ARM" "$RUNNER_TEMP/release/apps.zip" "$d/observe" "$out/$visit"; then
               echo "$mode failed"
-              crash="$out/$visit/crash.json"
-              if [ "$control" = 1 ] && [ -s "$crash" ] && jq -e '.exit == -5' "$crash"; then
-                echo 'The old recorder stopped with the same SIGTRAP.'
-                break
-              fi
               failed=1
-              if [ -s "$crash" ]; then break; fi
+              if [ -f "$out/$visit/crash.json" ]; then break; fi
             fi
           done
-          if [ "$control" = 1 ] && [ -f "$out/$visit/finished.json" ]; then
-            echo 'The old recorder completed on this run.'
-          fi
           exit "$failed"
       - name: Keep this Mac's observations
         if: always()

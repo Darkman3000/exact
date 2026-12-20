@@ -157,7 +157,7 @@ final class Visit {
           return s
         }
       }
-      try await Task.sleep(for: .milliseconds(step == "firstSettings" ? 8 : 25))
+      try await Task.sleep(for: .milliseconds(step.hasPrefix("drawing") ? 8 : 25))
     }
     try emit(ViewOfApp(step, app))
     throw Failure(message: "\(step) never settled as \(policy)")
@@ -238,14 +238,11 @@ enum CheckOpenedApp {
           let output = URL(fileURLWithPath: args[6], isDirectory: true)
           try emit(["shelfBeganNS": shelf.began])
           try await visit.statusPopover(main: args[4] == "main")
-          try await Camera.film(app, into: output) {
-            switch args[4] {
-            case "sizes": try await visit.sizes(hello)
-            case "files":
-              _ = try await visit.openSettings("firstSettings")
-              try await visit.fileAndSettings()
-            default: try await visit.mainWindow(hello)
-            }
+          let first = try await visit.recordFirstChoice(main: args[4] == "main", in: output)
+          switch args[4] {
+          case "sizes": try await visit.sizes(hello, first: first)
+          case "files": try await visit.fileAndSettings()
+          default: try await visit.mainWindow(hello, initial: first)
           }
         } catch {
           try await shelf.quit(app)

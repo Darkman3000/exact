@@ -49,16 +49,59 @@ struct Windows {
     }
   }
 
+  struct Surface: Encodable {
+    let subrole: String?
+    let bounds: CGRect?
+    let chosen: Bool
+  }
+
+  func recordFirstChoice(main: Bool, in folder: URL) async throws -> Frame {
+    let step = main ? "openByFocus" : "firstSettings"
+    let drawing = main ? "drawingMain" : "drawingSettings"
+    func content(_ node: Control) -> Bool {
+      main ? node.names.contains("Shelf width") : settings(node)
+    }
+    func verify(_ app: ViewOfApp) -> Bool { app.controls.contains(where: content) }
+
+    let document = try await Camera.film(app, into: folder) {
+      try await whileOpening(main ? "Open Shelf" : "Settings") {
+        // A recording can add a system control over the traffic lights.
+        // Keep every surface and identify the document by its content and frame.
+        let shown = try await shelf.settled(drawing, app, policy, verify: verify) {
+          !$0.windows.isEmpty && (!main || $0.active)
+        }
+        let page = try window(containing: content, in: pid)
+        let surfaces = try accessibleElements(pid)
+          .filter { Control($0).role == kAXWindowRole }
+          .map { Surface(subrole: Control($0).subrole, bounds: try? bounds($0), chosen: CFEqual(page, $0)) }
+        try emit(["surfaces": surfaces])
+        let standard = try one(surfaces.filter { $0.subrole == kAXStandardWindowSubrole }, "standard window")
+        guard standard.chosen, let rect = standard.bounds else { throw Failure(message: "no matching window") }
+        return try one(shown.windows.filter { try $0.rect() == rect }, "visible frame")
+      }
+    }
+    // Confirm the same document is now the only window before using its controls.
+    try await shelf.settled(step, app, policy, verify: verify) {
+      $0.windows == [document] && (!main || $0.active)
+    }
+    return document
+  }
+
   func openSettings(_ step: String) async throws -> Frame {
-    let link = try await showTrayLink("Settings", in: pid)
+    try await whileOpening("Settings") { try await oneSettingsWindow(step) }
+  }
+
+  func whileOpening(_ title: String, read: () async throws -> Frame) async throws -> Frame {
+    let link = try await showTrayLink(title, in: pid)
     let pressTimes = Task {
       try await Task.sleep(for: .milliseconds(50))
       let begin = shelf.ms
-      try await choose(link, named: "Settings")
-      try emit(["settingsPressMs": [begin, shelf.ms]])
+      try await choose(link, named: title)
+      let when = title == "Settings" ? "settingsPressMs" : "focusPressMs"
+      try emit([when: [begin, shelf.ms]])
     }
     do {
-      let frame = try await oneSettingsWindow(step)
+      let frame = try await read()
       try await pressTimes.value
       return frame
     } catch {
@@ -147,8 +190,7 @@ struct Windows {
     return try one(primary.windows, "primary window")
   }
 
-  func mainWindow(_ hello: Visit) async throws {
-    let initial = try await focusPrimary("openByFocus")
+  func mainWindow(_ hello: Visit, initial: Frame) async throws {
     let primary = try window(containing: { $0.names.contains("Shelf width") }, in: pid)
     try titleBarButton(kAXMinimizeButtonAttribute, of: primary, in: pid)
     try await shelf.settled("primaryMinimized", app, policy) {
@@ -170,8 +212,7 @@ struct Windows {
     }) { $0.windows.isEmpty }
   }
 
-  func sizes(_ hello: Visit) async throws {
-    let first = try await openSettings("firstSettings")
+  func sizes(_ hello: Visit, first: Frame) async throws {
     let rect = try first.rect()
     func fullSize(_ height: CGFloat) -> CGSize {
       NSWindow.frameRect(

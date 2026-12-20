@@ -12,6 +12,7 @@
   "sizes": [
     "beforeTray",
     "trayOnly",
+    "drawingSettings",
     "firstSettings",
     "readyToResize",
     "positioned",
@@ -31,6 +32,7 @@
   "beforeSizes": [
     "beforeTray",
     "trayOnly",
+    "drawingSettings",
     "firstSettings",
     "reused",
     "settingsClosed",
@@ -42,6 +44,7 @@
   "files": [
     "beforeTray",
     "trayOnly",
+    "drawingSettings",
     "firstSettings",
     "fileAndSettings",
     "fileInFront",
@@ -56,6 +59,7 @@
   "main": [
     "beforeFocus",
     "trayOnly",
+    "drawingMain",
     "openByFocus",
     "primaryMinimized",
     "focusMinimizedWindow",
