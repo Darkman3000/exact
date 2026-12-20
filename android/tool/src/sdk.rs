@@ -22,6 +22,7 @@ pub(crate) struct Sdk {
     pub ar: PathBuf,
     pub strip: PathBuf,
     pub nm: PathBuf,
+    pub readelf: PathBuf,
     pub zip: PathBuf,
     pub rust: Option<RustTools>,
 }
@@ -109,6 +110,7 @@ impl Sdk {
             ar: executable(ndk_bin.join("llvm-ar"), &ndk)?,
             strip: executable(ndk_bin.join("llvm-strip"), &ndk)?,
             nm: executable(ndk_bin.join("llvm-nm"), &ndk)?,
+            readelf: executable(ndk_bin.join("llvm-readelf"), &ndk)?,
             zip: if cfg!(windows) {
                 executable(tools.join("aapt"), &build_tools)?
             } else {

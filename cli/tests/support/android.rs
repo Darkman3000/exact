@@ -22,8 +22,8 @@ pub fn executable(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-/// Return one tool from each package and the remedy for its absence.
-pub fn install(root: &Path, sdk: &Path) -> [(PathBuf, &'static str); 5] {
+/// Return the tools under test and the remedy for its absence.
+pub fn install(root: &Path, sdk: &Path) -> [(PathBuf, &'static str); 6] {
     let host = if cfg!(windows) {
         "windows-x86_64"
     } else if cfg!(target_os = "macos") {
@@ -45,6 +45,7 @@ pub fn install(root: &Path, sdk: &Path) -> [(PathBuf, &'static str); 5] {
     for name in ["llvm-ar", "llvm-strip", "llvm-nm"] {
         executable(&ndk.join(name));
     }
+    let readelf = executable(&ndk.join("llvm-readelf"));
     let javac = executable(&jdk.join("bin/javac"));
     for name in ["java", "keytool"] {
         executable(&jdk.join("bin").join(name));
@@ -61,6 +62,7 @@ pub fn install(root: &Path, sdk: &Path) -> [(PathBuf, &'static str); 5] {
         (aapt, "sdkmanager 'build-tools;37.0.0'"),
         (dex, "sdkmanager 'build-tools;37.0.0'"),
         (clang, "sdkmanager 'ndk;27.1.12297006'"),
+        (readelf, "sdkmanager 'ndk;27.1.12297006'"),
         (javac, "JAVA_HOME"),
         archiver,
     ]

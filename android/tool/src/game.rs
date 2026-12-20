@@ -330,7 +330,7 @@ impl Tools for Signed<'_> {
         )?;
         let dynamic = run(
             self.sdk
-                .command(&self.sdk.nm.with_file_name("llvm-readelf"))
+                .command(&self.sdk.readelf)
                 .arg("--dynamic")
                 .arg(&library),
             "read libexact_surface.so dynamic section",

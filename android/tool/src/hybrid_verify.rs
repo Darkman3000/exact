@@ -161,7 +161,7 @@ impl HybridTools for LiveTools<'_> {
         let path = self.extract(entry_name, library)?;
         run(
             self.sdk
-                .command(&self.sdk.nm.with_file_name("llvm-readelf"))
+                .command(&self.sdk.readelf)
                 .arg("--dynamic")
                 .arg(&path),
             &format!("read {entry_name} dynamic section"),

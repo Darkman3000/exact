@@ -830,10 +830,15 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
         let mut setup: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         setup["result"]["targets"]["android"].take()
     };
-    let missing_zip = installed("empty");
-    assert_eq!(missing_zip["ready"], false, "{missing_zip}");
-    let remedy = missing_zip["remedy"].as_str().unwrap();
-    assert!(remedy.contains("install zip"), "{remedy}");
+    let empty_path = installed("empty");
+    #[cfg(windows)]
+    assert_eq!(empty_path["ready"], true, "{empty_path}");
+    #[cfg(unix)]
+    {
+        assert_eq!(empty_path["ready"], false, "{empty_path}");
+        let remedy = empty_path["remedy"].as_str().unwrap();
+        assert!(remedy.contains("install zip"), "{remedy}");
+    }
     assert_eq!(installed("bin")["ready"], true);
     android_builder_prerequisites(scratch.path(), &tools, &run);
     assert_eq!(
