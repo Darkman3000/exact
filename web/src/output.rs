@@ -215,7 +215,13 @@ pub(crate) fn open_document(
     } else {
         r#"<link rel="icon" href="data:,">"#
     };
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\">{icon}{preconnect}{preloads}{order}<style{editable}>{css}{DOCUMENT_BASE_CSS}</style>{sizes}{metadata}{}{app_head}</head><body{mode}{root}>{markup}{launch}{scripts}", escape(lang), escape(title), page.host_head)
+    let mut html = format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\">{icon}{preconnect}{preloads}{order}<style{editable}>{css}{DOCUMENT_BASE_CSS}</style>{sizes}{metadata}{}{app_head}</head><body{mode}{root}>", escape(lang), escape(title), page.host_head);
+    // Leave room for the closing tags before retaining the document for assembly.
+    html.reserve_exact(page.html.len() + launch.len() + DOCUMENT_END.len());
+    html.push_str(markup);
+    html.push_str(launch);
+    html.push_str(scripts);
+    html
 }
 
 #[cfg(test)]
@@ -348,7 +354,7 @@ pub(crate) fn publish_recorded(
     for (name, bytes) in &files {
         let revision = assets.get(name).map_or_else(
             || format!("{:x}", Sha256::digest(bytes)),
-            |asset| asset.digest.clone(),
+            |asset| asset.published_digest().to_owned(),
         );
         if measure == Measure::ExactBrotli {
             distinct_blobs.entry(revision.clone()).or_insert(bytes);
@@ -403,7 +409,7 @@ pub(crate) fn publish_recorded(
                 (_, Some(size)) => Some(size),
                 (_, None) => Some(brotli_bytes(&std::fs::read(&path).map_err(write_refusal)?)?),
             };
-            (raw, brotli, asset.digest.clone())
+            (raw, brotli, asset.published_digest().to_owned())
         };
         if let Some(asset) = asset {
             asset
@@ -449,6 +455,67 @@ pub(crate) fn publish_recorded(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn appending_tab_keys_does_not_double_a_large_document() {
+        let size = 256 * 1024;
+        let mut html = vec![b'x'; size];
+        crate::tab_keys::emit(&mut html, None, crate::tab_keys::Script::Tabs);
+        html.extend_from_slice(super::DOCUMENT_END.as_bytes());
+        assert!(html.capacity() < 2 * size);
+    }
+
+    #[test]
+    fn development_documents_share_one_large_inspector_table() {
+        let mut source = String::from(
+            "routes nav:\n  home \"/\" render=build\n  about \"/about\" render=build\n\
+             component App:\n  view:\n    column:\n      text top(nav).url\n",
+        );
+        source.push_str(&"      text \"Row\"\n".repeat(1024));
+        let (_temp, request) = crate::regressions_tests::fixture(&source);
+        let mut census = crate::census::Census::default();
+        let site = crate::prepare_recorded(&request, &mut census).unwrap();
+        let copies = |bytes: &[u8]| {
+            std::str::from_utf8(bytes)
+                .unwrap()
+                .matches(r#""origins":"#)
+                .count()
+        };
+        let rows = census.sites.len();
+        assert_eq!(rows, 1026);
+        assert_eq!(site.files.values().map(|b| copies(b)).sum::<usize>(), rows);
+        let (path, script) = site.files.iter().find(|(_, b)| copies(b) == rows).unwrap();
+        assert_eq!(
+            path,
+            &format!("regions/{}.js", crate::chunk_api::digest(script))
+        );
+        for file in ["index.html", "about/index.html"] {
+            let html = std::str::from_utf8(&site.files[file]).unwrap();
+            let (before, after) = html.split_once(&format!(r#"src="/{path}""#)).unwrap();
+            assert!(!before.contains("let hostSites="));
+            assert!(after.contains("let hostSites="));
+        }
+    }
+
+    #[test]
+    fn web_open_reports_publication_progress_without_measuring_compression() {
+        use exact_session_host::stage;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("web");
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
+        let mut design = crate::Design::read_session(
+            app.canonicalize().unwrap(),
+            std::fs::read_to_string(app.join("app.contract")).unwrap(),
+            None,
+            String::new(),
+            Default::default(),
+        );
+        stage::write(&dir, "compile").unwrap();
+        let result = design.publish(&dir.join("publication"));
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        assert_eq!(result.result["compression_work"]["bytes"], 0);
+        assert_eq!(stage::read(&dir).unwrap().name, "publish");
+    }
+
     #[test]
     fn identical_artifacts_share_brotli_measurement() {
         use super::{brotli_bytes, publish};

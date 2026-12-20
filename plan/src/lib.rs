@@ -1399,6 +1399,33 @@ impl Plan {
             .find(|f| self.str(self.sources[f.source.0 as usize].name) == name)
     }
 
+    /// A second top-level string to try after `reason` on HTTP failure.
+    pub fn refusal_field(&self, source: SourcesId) -> Option<&str> {
+        self.refusals
+            .binary_search_by_key(&source.0, |row| row.source.0)
+            .ok()
+            .map(|i| self.str(self.refusals[i].field))
+    }
+
+    fn validate_refusals(&self) -> Result<(), PlanError> {
+        let mut fetches = self.fetches.iter();
+        let mut previous = None;
+        for (i, row) in self.refusals.iter().enumerate() {
+            if previous.is_some_and(|id| id >= row.source.0)
+                || !fetches.any(|f| f.source == row.source)
+                || matches!(self.str(row.field), "" | "reason")
+            {
+                return Err(PlanError::BadReference {
+                    table: "refusals",
+                    row: i as u32,
+                    field: "source or field",
+                });
+            }
+            previous = Some(row.source.0);
+        }
+        Ok(())
+    }
+
     /// A declared source's parts in `range`, each as `(name, value)`.
     pub fn fetch_parts(&self, range: FetchPartsRange) -> impl Iterator<Item = (&str, &str)> {
         let start = range.start as usize;

@@ -135,6 +135,8 @@ pub struct Expanded {
     /// Non-empty only when closed-interface components bypass full expansion to prevent
     /// $O(2^D)$ `slot` blowup or $O(U \cdot |C|)$ frontend work.
     pub unexpanded: BTreeSet<String>,
+    /// A literal argument rules out a nonempty arm that [`expand_pruned`] can omit.
+    pub decided_arms: bool,
 }
 
 /// A component-owned resource's row in the expanded root.
@@ -238,7 +240,7 @@ fn first((expanded, mut errors): (Expanded, Vec<SyntaxError>)) -> Result<Expande
 
 /// Expand a verification program with its declaration identities and no caller locations.
 pub fn expand_for_verification(file: &File) -> Result<Expanded, SyntaxError> {
-    first(expand_hygienic(file, false))
+    first(expand_hygienic(file, (false, Expansion::Full)))
 }
 
 /// Expand, recording every use that cannot be expanded and going on: a use
@@ -248,11 +250,18 @@ pub fn expand_for_verification(file: &File) -> Result<Expanded, SyntaxError> {
 /// when no error is returned; a file without a component returns an empty
 /// expansion and a refusal. Instance ownership is preserved for lowering.
 pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
-    expand_hygienic(file, true)
+    expand_hygienic(file, (true, Expansion::Full))
 }
 
-fn expand_hygienic(file: &File, capture_callers: bool) -> (Expanded, Vec<SyntaxError>) {
-    let (mut expanded, errors) = expand_with_sites(file, capture_callers, false, None);
+#[derive(Clone, Copy)]
+enum Expansion {
+    Full,
+    Typed,
+    Pruned,
+}
+
+fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<SyntaxError>) {
+    let (mut expanded, errors) = expand_with_sites(file, flags, None);
     hygiene(&mut expanded, file);
     (expanded, errors)
 }
@@ -260,7 +269,7 @@ fn expand_hygienic(file: &File, capture_callers: bool) -> (Expanded, Vec<SyntaxE
 /// [`expand_all`] before [`hygiene`]: what the type pass checks, so a
 /// caller's own names are still the author's when a `let` is refused.
 pub fn expand_checked(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
-    expand_with_sites(file, true, false, None)
+    expand_with_sites(file, (true, Expansion::Full), None)
 }
 
 /// [`expand_checked`] keeping closed-interface components in `unexpanded` uninlined so
@@ -271,17 +280,16 @@ pub fn expand_checked_selective(
     capture_callers: bool,
     unexpanded: &BTreeSet<String>,
 ) -> (Expanded, Vec<SyntaxError>) {
-    if unexpanded.is_empty() {
-        return expand_with_sites(file, capture_callers, false, None);
-    }
-    let (mut expanded, errors) = expand_with_sites(file, capture_callers, false, Some(unexpanded));
+    let compiled = (!unexpanded.is_empty()).then_some(unexpanded);
+    let flags = (capture_callers, Expansion::Full);
+    let (mut expanded, errors) = expand_with_sites(file, flags, compiled);
     expanded.unexpanded = unexpanded.clone();
     (expanded, errors)
 }
 
 /// Expand with ownership identities but without retaining component caller spans.
 pub fn expand_checked_for_verification(file: &File) -> (Expanded, Vec<SyntaxError>) {
-    expand_with_sites(file, false, false, None)
+    expand_with_sites(file, (false, Expansion::Full), None)
 }
 
 /// [`expand_all`] with every typed prop's and inject's argument ascribed
@@ -290,38 +298,37 @@ pub fn expand_checked_for_verification(file: &File) -> (Expanded, Vec<SyntaxErro
 /// semantics' checker to judge. The plan compiler expands without it.
 /// Its calls are renamed apart as the plan's are ([`hygiene`]).
 pub fn expand_typed(file: &File) -> (Expanded, Vec<SyntaxError>) {
-    let (mut expanded, errors) = expand_with_sites(file, true, true, None);
-    hygiene(&mut expanded, file);
-    (expanded, errors)
+    expand_hygienic(file, (true, Expansion::Typed))
 }
 
-/// Expand everything except uses of components in `compiled`, keeping those
-/// uses intact for compiled-once lowering while returning call-expanded,
-/// hygiene-renamed child components alongside the selectively expanded root.
-pub fn expand_selective(
-    file: &File,
-    compiled: &BTreeSet<String>,
-    capture_callers: bool,
-) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
-    expand_selective_sites(file, compiled, None, capture_callers)
+/// Expand for publication, omitting arms excluded by literal arguments.
+pub fn expand_pruned(file: &File, capture_callers: bool) -> (Expanded, Vec<SyntaxError>) {
+    expand_hygienic(file, (capture_callers, Expansion::Pruned))
 }
 
 /// Filter calls by name, span and whether the nearest element is a popover.
 /// An inlined helper can put one call in both contexts.
 pub type KeepSite<'a> = dyn Fn(&str, crate::Span, bool) -> bool + 'a;
 
-/// Like [`expand_selective`], expanding calls rejected by the site filter
-/// inline (LLP 1243.002 D4).
+/// Retain calls to `compiled` components that pass the site filter and inline
+/// the rest (LLP 1243.002 D4). For validation, `keep_decided` preserves the
+/// arms [`expand_pruned`] omits in the root and in shared component bodies.
 pub fn expand_selective_sites(
     file: &File,
     compiled: &BTreeSet<String>,
     sites: Option<&KeepSite<'_>>,
-    capture_callers: bool,
+    (capture_callers, keep_decided): (bool, bool),
 ) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
     let (called, called_errors) = calls::expand_file(file);
     let mut called = called.into_owned();
+    let mode = if keep_decided {
+        Expansion::Full
+    } else {
+        Expansion::Pruned
+    };
+    let flags = (capture_callers, mode);
     let (body_instances, body_errors) =
-        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, capture_callers);
+        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags);
     let records = record_constructors(&called);
     let declarations: BTreeMap<_, _> = file
         .components
@@ -336,8 +343,7 @@ pub fn expand_selective_sites(
             ascribe_use_args(&mut c.view, file, &declarations);
         }
     }
-    let (mut expanded, mut errors) =
-        expand_prepared(&called, capture_callers, false, Some(compiled), sites);
+    let (mut expanded, mut errors) = expand_prepared(&called, flags, Some(compiled), sites);
     expanded.body_instances = body_instances;
     ascribe_use_args(&mut expanded.root.view, file, &declarations);
     calls::hygiene(&mut expanded.root.actions, &records);
@@ -416,23 +422,20 @@ fn absent(span: crate::Span) -> Expr {
 
 fn expand_with_sites(
     file: &File,
-    capture_callers: bool,
-    typed_props: bool,
+    flags: (bool, Expansion),
     compiled: Option<&BTreeSet<String>>,
 ) -> (Expanded, Vec<SyntaxError>) {
     // Same-component calls first, each in its own component's scope (LLP
     // 1089 D7): lifting then substitutes caller and callee alike.
     let (called, mut called_errors) = calls::expand_file(file);
-    let (expanded, mut errors) =
-        expand_prepared(&called, capture_callers, typed_props, compiled, None);
+    let (expanded, mut errors) = expand_prepared(&called, flags, compiled, None);
     called_errors.append(&mut errors);
     (expanded, called_errors)
 }
 
 fn expand_prepared(
     file: &File,
-    capture_callers: bool,
-    typed_props: bool,
+    (capture_callers, mode): (bool, Expansion),
     compiled: Option<&BTreeSet<String>>,
     compiled_sites: Option<&KeepSite<'_>>,
 ) -> (Expanded, Vec<SyntaxError>) {
@@ -518,12 +521,7 @@ fn expand_prepared(
         discarded_slots: &discarded_slots,
         counter: &mut counter,
         depth: 0,
-        path: file
-            .components
-            .first()
-            .map(|c| c.name.clone())
-            .into_iter()
-            .collect(),
+        path: vec![source.name.clone()],
         site_depth: 0,
         provides: Vec::new(),
         fill: None,
@@ -548,14 +546,15 @@ fn expand_prepared(
         route_entry: None,
         instance: 0,
         capture_callers,
-        typed_props,
+        mode,
+        decided_arms: false,
         compiled,
         compiled_sites,
         popover_child: false,
         errors: Vec::new(),
         missing_injects: HashMap::new(),
         instances: vec![Instance {
-            component: file.components[0].name.clone(),
+            component: source.name.clone(),
             parent: None,
             span: None,
         }],
@@ -577,17 +576,9 @@ fn expand_prepared(
             implicit_notfound_view(routes, view_after_outlet)
         })
         .flatten();
-    let written;
-    let source_view = match screen {
-        Some(view) => {
-            written = view;
-            &written
-        }
-        None => view_after_outlet,
-    };
+    let source_view = screen.as_deref().unwrap_or(view_after_outlet);
     let renamed = rename_nodes(source_view, &BTreeMap::new(), 0, &discarded_slots);
-    let view = inline_nodes(&renamed, &mut subst, &mut ctx).unwrap_or_default();
-    root.view = view;
+    root.view = inline_nodes(&renamed, &mut subst, &mut ctx).unwrap_or_default();
     let mut owners = vec![Owner::Root; root.states.len()];
     let mut state_instances = vec![0; root.states.len()];
     for (b, owner, instance) in ctx.extra_states {
@@ -627,6 +618,7 @@ fn expand_prepared(
         requests: ctx.requests,
         early,
         unexpanded: BTreeSet::new(),
+        decided_arms: ctx.decided_arms,
     };
     (expanded, errors)
 }
@@ -698,8 +690,8 @@ struct Ctx<'a> {
     /// The instantiation whose view is being inlined: 0 at the root.
     instance: u32,
     capture_callers: bool,
-    /// Ascribe every typed prop's and inject's argument (`expand_typed`).
-    typed_props: bool,
+    mode: Expansion,
+    decided_arms: bool,
     /// Components kept as `Node::Use` for compiled-once lowering.
     compiled: Option<&'a BTreeSet<String>>,
     compiled_sites: Option<&'a KeepSite<'a>>,
@@ -807,11 +799,9 @@ impl Ctx<'_> {
         gate: Option<Expr>,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        self.arms.push(Owner::Arm { tag, arm });
-        self.gates.push(gate);
+        self.push_arm(tag, arm, gate);
         let out = f(self);
-        self.gates.pop();
-        self.arms.pop();
+        self.pop_arm();
         out
     }
 
@@ -891,8 +881,17 @@ fn inline_when(
             depth: ctx.gates.len() + 1,
         })
     });
+    let written = cond;
     let cond = subst_expr(cond, subst);
     let negated = Expr::Unary(crate::ast::UnOp::Not, Box::new(cond.clone()), span);
+    let decided = use_node::decided_arm(written, &cond, then, otherwise);
+    let prune = matches!(ctx.mode, Expansion::Pruned);
+    ctx.decided_arms |= !prune && decided.is_some();
+    let (then, otherwise): (&[Node], &[Node]) = match decided.filter(|_| prune) {
+        Some(true) => (then, &[]),
+        Some(false) => (&[], otherwise),
+        None => (then, otherwise),
+    };
     ctx.push_arm(tag, 0, Some(cond.clone()));
     let then = inline_nodes(then, subst, ctx);
     ctx.pop_arm();

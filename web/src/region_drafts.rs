@@ -101,6 +101,7 @@ pub(super) fn split_drafts(
         }
         local.length_stops = census.length_stops.clone();
         local.literal_regions = literal_build;
+        local.sdui_document = census.sdui_document;
         local.region_template = true;
         local.shared_region_url = shared_url.is_some();
         local.member_tables = (!literal_build).then(String::new);
@@ -593,7 +594,7 @@ fn navigation_manifest(plan: &Plan, paths: &str) -> String {
         .map(|r| {
             [
                 serde_json::json!(plan.str(r.name)),
-                serde_json::json!(plan.str(r.pattern)),
+                serde_json::json!(crate::routes::codec::pattern_literals(plan.str(r.pattern))),
                 serde_json::json!(r.notfound),
             ]
         })

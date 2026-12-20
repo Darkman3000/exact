@@ -4,7 +4,7 @@ pub(crate) mod local;
 use crate::{plan::Plan, projection::props, resource::quote, ResolveInput};
 use exact_kernel_style::{NodeType, PropId};
 use exact_pkg_clipboard::PACKAGE_ID as CLIPBOARD;
-use exact_plan::{NodesRow, Opcode, ResourcesRow, StrId};
+use exact_plan::{EventKind, NodesRow, Opcode, ResourcesRow, StrId};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,7 @@ pub(crate) struct Modules {
     clipboard: Option<String>,
     needs_activation: bool,
     pub(crate) file_picker: bool,
+    file_drop: bool,
     /// Native view tag -> `(extension, view_name)` for both package views and app-owned `modules/web/`.
     pub(crate) views: BTreeMap<String, (String, String)>,
 }
@@ -92,6 +93,7 @@ impl Modules {
             && !copy_text
             && app_web_entry(app).is_none()
             && !app_sources(manifest)
+            && !plan.handlers.iter().any(|h| h.event == EventKind::Drop)
         {
             return Ok(());
         }
@@ -198,11 +200,15 @@ impl Modules {
         }
 
         let trusted = app_sources(manifest);
-        let file_picker = trusted
-            && plan.view_nodes().any(|(site, node)| {
-                node.node_type == NodeType::Control as u8
-                    && props::literal(plan, site, PropId::Type).as_deref() == Some("file")
-            });
+        let file_drop = plan
+            .view_handlers()
+            .any(|h| h.event == EventKind::Drop && plan.action(h.action).params.len > h.args.len);
+        let file_picker = file_drop
+            || trusted
+                && plan.view_nodes().any(|(site, node)| {
+                    node.node_type == NodeType::Control as u8
+                        && props::literal(plan, site, PropId::Type).as_deref() == Some("file")
+                });
 
         if let Some(entry_rel) = app_web_entry(app) {
             let app_tags: BTreeSet<_> = plan
@@ -243,6 +249,12 @@ impl Modules {
             }
         }
 
+        if file_drop && !(trusted && loaders.contains_key("app")) {
+            return Err(
+                "a drop action taking DragEvent needs an app-sources web module with pickFiles"
+                    .into(),
+            );
+        }
         if loaders.is_empty() {
             return Ok(Self::default());
         }
@@ -286,6 +298,7 @@ impl Modules {
 
         Ok(Self {
             file_picker: file_picker && loaders.contains_key("app"),
+            file_drop,
             loaders,
             configs,
             grants,
@@ -439,10 +452,13 @@ pub(crate) fn handler(
     event: crate::events::Lowered,
     handler: String,
 ) -> Result<String, String> {
-    if event.carried == crate::events::Carried::Files
-        && plan.action(h.action).params.len > h.args.len
-    {
-        return Ok(format!("fileChange({handler})"));
+    use crate::events::Carried;
+    if plan.action(h.action).params.len > h.args.len {
+        match event.carried {
+            Carried::Files => return Ok(format!("fileChange({handler})")),
+            Carried::Drag => return Ok(format!("fileChange({handler},readDrop)")),
+            _ => {}
+        }
     }
     local::handler(plan, h, handler)
 }
@@ -483,9 +499,9 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
     let grants = quote(&m.grants);
     let host_url = import("exact-modules.mjs");
     let picker = if m.file_picker {
-        include_str!("file-picker.js")
+        crate::routes::select_template(include_str!("file-picker.js"), "drop", m.file_drop)
     } else {
-        ""
+        String::new()
     };
     let view_helpers = if m.has_views() {
         "function $modDispatch(node,name,payload){const h=node._modEvents?.[name];if(h){const args=h.moduleArgs?$modHost.decode(payload,h.moduleArgs):null;if(h.moduleArgs&&!args)return;h({args,target:node,key:payload,data:payload,value:payload,payload,type:name==='hover'?(payload?'pointerenter':'pointerleave'):name,stopPropagation(){}});}}\
@@ -509,7 +525,7 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
 }
 
 pub(crate) fn native_view_tag<'a>(plan: &'a exact_plan::Plan, node: &NodesRow) -> Option<&'a str> {
-    use exact_plan::{BindingKind, Opcode, StrId};
+    use exact_plan::BindingKind;
     if node.node_type != NodeType::NativeView as u8 {
         return None;
     }
@@ -518,11 +534,7 @@ pub(crate) fn native_view_tag<'a>(plan: &'a exact_plan::Plan, node: &NodesRow) -
         if b.kind != BindingKind::Prop || b.id != PropId::NativeViewModuleName as u16 {
             return None;
         }
-        let mut ops = exact_plan::bytecode::instructions(plan.code(b.expr));
-        let first = ops.next()?.ok()?;
-        let second = ops.next()?.ok()?;
-        (first.op == Opcode::Str && second.op == Opcode::Return && ops.next().is_none())
-            .then(|| plan.str(StrId(first.args[0] as u32)))
+        crate::plan::literal_string(plan, b.expr)
     })
 }
 

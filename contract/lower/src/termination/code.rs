@@ -502,7 +502,8 @@ impl Pass<'_> {
                     self.record_write(SlotsId(a), v);
                     continue;
                 }
-                Opcode::Command | Opcode::Send => {
+                // The pass visits a bound action at its declaration.
+                Opcode::Command | Opcode::Send | Opcode::CallActionProp => {
                     work.discard(if ins.op == Opcode::Send {
                         c as usize
                     } else {

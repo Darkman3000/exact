@@ -1069,7 +1069,9 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         .links
                         .fetches
                         .and_then(|link| link.failure)
-                        .map_or_else(String::new, |failure| (failure.http_reason)(&body));
+                        .map_or_else(String::new, |failure| {
+                            (failure.http_reason)(&self.plan, row, &body)
+                        });
                     let message = format!("{source}: HTTP {status} from {origin}");
                     Err(WorkFailure::new("error", &message, &reason))
                 }

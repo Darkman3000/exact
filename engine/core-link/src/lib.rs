@@ -135,7 +135,8 @@ pub const DYNAMIC: Links = Links {
         u32::MAX,
         exact_plan::code_pool::PAGING_AVAILABLE,
         true,
-    ),
+    )
+    .with_refusals(),
     product: None,
     clipboard: Some(exact_core_plan::admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -181,7 +182,7 @@ pub const DYNAMIC: Links = Links {
     clips: Some(exact_core_plan::bound_clips::<true>()),
     data: Some(&development::DATA),
     fetches: Some(exact_core_fetch::listing(
-        exact_core_fetch::with_pages(exact_core_fetch::FAILURE_RECORDS),
+        exact_core_fetch::with_pages(exact_core_fetch::REFUSAL_FIELDS),
         |p, row, ty, body, held| {
             exact_core_fetch::listed(p, row, ty, body, held, |p, resource| {
                 delivered(p).any(|fed| fed.1 == resource)
@@ -678,6 +679,7 @@ fn emit_for_with_sites(
     }
     let failures = exact_core_plan::needs_failure_records(used);
     let link = match failures {
+        true if !p.refusals.is_empty() => "exact_core_fetch::REFUSAL_FIELDS",
         true => "exact_core_fetch::FAILURE_RECORDS",
         false => "exact_core_fetch::FETCHES",
     };
@@ -700,9 +702,16 @@ fn emit_for_with_sites(
         }
     };
     let theme = selected(!p.theme.is_empty(), "Some(exact_core_plan::THEME)");
-    let native_mask = match native_target.and_then(|target| target.scene_admission) {
-        Some(admission) => exact_core_plan::native_tables::selection_for_native(p, admission),
-        None => exact_core_plan::native_tables::selection(p),
+    use exact_core_plan as plan;
+    let (native_mask, property_words) = match native_target.and_then(|t| t.scene_admission) {
+        Some(admission) => (
+            plan::native_tables::selection_for_native(p, admission),
+            plan::needs_property_words_for(p, true),
+        ),
+        None => (
+            plan::native_tables::selection(p),
+            plan::needs_property_words(p),
+        ),
     };
     let selection = has("style.user_select");
     let paragraphs = selection && exact_core_plan::uses_selectable_paragraph(p);
@@ -731,7 +740,6 @@ fn emit_for_with_sites(
     );
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    use exact_core_plan as plan;
     use exact_plan::EventKind::{Scroll, Scrolldragstart, Scrollend};
     let mut property_mask = layout_mask
         | (choices & DISPLAY_CHOICES)
@@ -744,7 +752,7 @@ fn emit_for_with_sites(
             property_mask |= bit;
         }
     };
-    select(plan::PROPERTY_WORDS, plan::needs_property_words(p));
+    select(plan::PROPERTY_WORDS, property_words);
     select(plan::LISTS, has("node.List"));
     select(plan::CENTERED_CAPTION, has("layout.button-text-direction"));
     select(plan::WINDOWS, windows);
@@ -774,12 +782,15 @@ fn emit_for_with_sites(
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let failures = !p.mutation_failures.is_empty();
-    let decoder = if !p.has_timer_delays() {
+    let mut decoder = if !p.has_timer_delays() {
         let name = if failures { "with_failures" } else { "new" };
         format!("{name}({property_mask}, PAGED_CODE)")
     } else {
         format!("with_timer_delays({property_mask}, PAGED_CODE, {failures})")
     };
+    if !p.refusals.is_empty() {
+        decoder.push_str(".with_refusals()");
+    }
     writeln!(
         out,
         "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder},\n    style_column: {style_column},\n    uikit_row_inset: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
@@ -1034,6 +1045,9 @@ fn style_entries(
                     "{{ use exact_core_plan::presentation::{{CssList, TransitionTiming}}; Transition(CssList(std::borrow::Cow::Borrowed(&{:?}))) }}", list.0
                 ),
                 Declaration::EmptyShadow => "EmptyShadow".into(),
+                Declaration::KeyframeAnims(a) if host == AdmissionHost::AndroidCanvas => {
+                    format!("EmptyAnim({})", a.is_exit())
+                }
                 Declaration::KeyframeAnims(a) => style::paint_values::render_anim_list(&a),
                 Declaration::EmptyAnim(is_exit) => format!("EmptyAnim({is_exit})"),
                 Declaration::PlaceholderColour(pair) => format!("PlaceholderColour({pair:?})"),

@@ -34,6 +34,7 @@ pub(crate) enum Carried {
     Mouse,
     Focus,
     Message,
+    Drag,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attachment {
@@ -120,7 +121,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Selectionchange => Disposition::Lowered(Lowered { dom: "selectionchange", inline: false, carried: Carried::Selection, attachment: Attachment::Listener }),
         E::Beforeunload => Disposition::Lowered(Lowered { dom: "beforeunload", inline: false, carried: Carried::None, attachment: Attachment::Window }),
         E::Wheel => Disposition::Lowered(Lowered { dom: "wheel", inline: false, carried: Carried::Wheel, attachment: Attachment::Listener }),
-        E::Drop => Disposition::Refused("drop needs its own web delivery mechanism"),
+        E::Drop => Disposition::Lowered(Lowered { dom: "drop", inline: false, carried: Carried::Drag, attachment: Attachment::Listener }),
         E::Resize => Disposition::Lowered(Lowered { dom: "resize", inline: false, carried: Carried::Resize, attachment: Attachment::Resize }),
         E::Seekbackward => Disposition::Refused("seekbackward needs its own web delivery mechanism"),
         E::Seekforward => Disposition::Refused("seekforward needs its own web delivery mechanism"),
@@ -260,6 +261,7 @@ pub(crate) fn arguments(
         Carried::Focus => &["[e.target.id??'',e.relatedTarget?.id||null]"],
         Carried::Toggle => &["[e.oldState,e.newState]"],
         Carried::Message => &["e.data==null?'':String(e.data)"],
+        Carried::Drag => &["[e.offsetX,e.offsetY,e.picked.map(f=>f.path),e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.clientX,e.clientY,e.types,[]]"],
         Carried::Pointer => &["pointerPayload(e)"],
         Carried::Wheel => &["wheelPayload(e)"],
         Carried::Resize => &["e.width", "e.height"],
@@ -298,9 +300,6 @@ pub(crate) fn handles(plan: &Plan, node: &NodesRow, kind: EventKind) -> bool {
 pub(crate) fn form(plan: &Plan, node: &NodesRow) -> bool {
     node.node_type == exact_kernel_style::NodeType::TextInput as u8
         && handles(plan, node, EventKind::Submit)
-}
-pub(crate) fn multiple(plan: &Plan) -> bool {
-    plan.nodes.iter().any(|n| n.handlers.len > 1)
 }
 pub(crate) fn extended_events(
     mut nodes: impl Iterator<Item = NodesRow>,
@@ -398,9 +397,6 @@ pub(crate) fn refresh_style(plan: &Plan, css: &mut String) {
         css.push_str("[data-exact-pull]{overscroll-behavior-y:contain}[data-exact-pull=ready],[data-exact-refreshing=true]{box-shadow:inset 0 3px currentColor}");
     }
 }
-pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
-    runtime_for_plan(plan, multiple(plan), input)
-}
 pub(crate) fn direct_form_runtime() -> String {
     runtime_for(
         &[EventKind::Submit],
@@ -411,7 +407,7 @@ pub(crate) fn direct_form_runtime() -> String {
         &Default::default(),
     )
 }
-fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
+pub(crate) fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
     runtime_for(
         &kinds(plan),
         multi,
@@ -686,6 +682,10 @@ fn runtime_for(
         // A detached document can miss the row retirement walk.
         out.push_str("if(row.event[1]==='Window'){const type=row.event[0],h=e=>n.isConnected?run(e):n._offWindow();n._offWindow=()=>removeEventListener(type,h);addEventListener(type,h);return;}");
     }
+    if kinds.contains(&EventKind::Drop) {
+        // During dragover the browser exposes the types but protects the files.
+        out.push_str("if(row.event[0]==='drop'){n.addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('Files'))e.preventDefault()});n.addEventListener('drop',e=>{if(e.dataTransfer?.files.length){e.preventDefault();run(e)}});return;}");
+    }
     if kinds.contains(&EventKind::Intersect) {
         out.push_str("if(row.event[1]==='Intersection'){windowObserveIntersection(n,run);return;}");
     }
@@ -778,8 +778,12 @@ pub(crate) fn retirement_turn(
 }
 
 /// Keep press/input output byte-identical when a plan reaches no new mechanism.
-pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, String> {
-    let multi = multiple(plan);
+pub(crate) fn wire(
+    plan: &Plan,
+    multi: bool,
+    runtime: &str,
+    anchor: &str,
+) -> Result<String, String> {
     let helper = runtime_for_plan(plan, multi, true);
     if helper.is_empty() {
         return Ok(runtime.into());

@@ -1011,7 +1011,7 @@ class ExactCanvasView(
                 val scSave = target.save()
                 target.clipRect(0f, 0f, wPx, hPx)
                 val scrollX = node.scrollX
-                val scrollY = node.scrollY
+                val scrollY = scene.shownScrollY(node)
                 target.translate(-(scrollX * density).roundToInt().toFloat(), -(scrollY * density).roundToInt().toFloat())
                 val visLeft = scrollX - 64f
                 val visRight = scrollX + node.shownWidth + 64f

@@ -89,6 +89,7 @@ pub use world::{link_swift_product, world_surface_selector};
 pub use world_target::{build_target_world_archive, build_target_world_archive_with_options};
 pub(crate) mod button_metrics;
 mod captured_inputs;
+use captured_inputs::emit_installers;
 pub use captured_inputs::{CapturedInputs, LinkSelection};
 #[cfg_attr(not(unix), path = "build/catalogue_remote.rs")]
 mod catalogue;
@@ -114,6 +115,9 @@ pub use origin_product::{
     origin_session_links,
 };
 mod app_bytecode;
+
+pub mod actor;
+
 mod products;
 pub(crate) use products::build_preparing;
 use products::{app_product, app_product_at};
@@ -195,6 +199,7 @@ enum BuildAction<'a> {
     LinkOwn(core_product::Own),
     LinkPath {
         core: bool,
+        out: Option<&'a Path>,
     },
     LinkSimulatorApp,
     ModuleHost(&'a Path),
@@ -288,7 +293,7 @@ fn build_at(
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
             BuildAction::ModuleHost(_)
-            | BuildAction::LinkPath { core: true }
+            | BuildAction::LinkPath { core: true, .. }
             | BuildAction::LinkSimulatorApp
             | BuildAction::LinkOwn(core_product::Own::Core | core_product::Own::DynamicCore)
             | BuildAction::LinkObserved(core_product::Own::Core) => origin::Target::Core,
@@ -305,6 +310,17 @@ fn build_at(
         haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
         origin = selected;
+        manifest
+            .admit_data_actor(
+                resident.is_none()
+                    && !own.is_shared_host()
+                    && selected_canvas.is_none()
+                    && app_worlds.is_empty()
+                    && !crate::selection::app_drawers_requested(&compiled.0, app_dir, compile_only),
+                development,
+            )
+            .map_err(|why| Failure::finding(why, &fix))?;
+        own.config.data_actor = manifest.data_actor().map(str::to_owned);
         let bytes = compiled.0.encode();
         if origin.as_ref().is_none_or(|o| o.account_sources) {
             app_bytecode = app_bytecode::resolve(
@@ -421,6 +437,10 @@ fn build_at(
     let out = resident
         .map(|(_, out, _)| out.to_path_buf())
         .or_else(|| matrix.as_ref().map(|root| root.join(&name)))
+        .or_else(|| match action {
+            BuildAction::LinkPath { out, .. } => out.map(Path::to_owned),
+            _ => None,
+        })
         .unwrap_or_else(|| product_directory(&name));
     #[cfg(test)]
     let out = match &action {
@@ -613,7 +633,8 @@ fn build_at(
         hooks.textarea_selection =
             textarea && (reloadable || crate::selection::textarea_selection(&plan));
         own.config.selection_events = hooks.textarea_selection;
-        flags.field_policy = reloadable || crate::selection::field_policy(&plan);
+        let policy = reloadable || crate::selection::field_policy(&plan);
+        flags.field_policy = policy;
         let resident_submit = is_resident && !canvas;
         let field_submit = resident_submit
             || canvas_config.map_or_else(
@@ -655,44 +676,39 @@ fn build_at(
             hooks.slider || hooks.switch_control || hooks.file_picker || hooks.date_picker.any();
         let native_interactions = hooks.alerts
             || hooks.hrefs
-            || keys
             || hover
-            || gesture_commits
-            || search
-            || hooks.refresh;
+            || hooks.refresh
+            || input_controls
+            || image_events.any();
         captured_inputs::add_event_sources(
             &mut sources,
             &plan,
             field && origin.is_none(),
             reloadable || canvas_field_events,
             native_interactions
+                || keys
+                || gesture_commits
+                || search
                 || hooks.textarea_selection
                 || hooks.growing_textarea
                 || canvas_field_events
-                || hooks.native_views
-                || image_events.any()
-                || input_controls,
+                || hooks.native_views,
         );
         let markdown = swift_hooks::markdown_source(&plan, textarea, reloadable);
-        let main_thread_host = flags.scene_admission
-            || hooks.alerts
+        let main_thread_host = native_interactions
+            || flags.scene_admission
             || hooks.visual_effects
             || hooks.snap
             || flags.nav_chrome
-            || hooks.hrefs
             || hooks.viewport
-            || flags.field_policy
-            || hover
+            || policy
             || gestures
             || media
             || hooks.select_control
-            || input_controls
             || hooks.box_shadow
             || hooks.scroll_edge
-            || hooks.refresh
             || hooks.motion
-            || hooks.native_tab_bar
-            || image_events.any();
+            || hooks.native_tab_bar;
         native_hints |= main_thread_host
             || crate::selection::native_hints(&plan)
             || markdown
@@ -902,16 +918,17 @@ fn build_at(
             &mut header,
             &mut registry,
         );
-        let captured = selected_inputs.is_some() && origin.is_none();
-        let placement = list_placement::select(&plan, captured, is_resident, &mut sources)?;
-        if let Some(selected) = selected_inputs.filter(|_| origin.is_none()) {
+        let captured = selected_inputs.filter(|_| origin.is_none());
+        let placement =
+            list_placement::select(&plan, captured.is_some(), is_resident, &mut sources)?;
+        if let Some(selected) = captured {
             if !app_worlds.is_empty() {
                 selected.emit_worlds(&mut header, &mut registry);
             }
             selected.emit(
                 &mut header,
                 &mut registry,
-                captured_inputs::LinkSelection {
+                LinkSelection {
                     native: native_hints && !worker_engine,
                     reports,
                     development,
@@ -940,17 +957,15 @@ fn build_at(
                 selected.emit_identifiers(&mut header, &mut registry, worker_engine);
             }
         }
-        let mut create = match (is_resident, selected_inputs, text_styles) {
-            (true, _, true) => "exact_host_styled_session".to_owned(),
-            (true, _, false) => "exact_host_session".to_owned(),
-            (false, Some(_), _) => {
-                let prefix = CapturedInputs::publisher(companion);
-                let style = if text_styles { "_styled" } else { "" };
-                let scroll = if scroll || reports { "_inputs" } else { "" };
-                format!("{prefix}create{style}{scroll}")
-            }
-            (false, None, true) => "exact_session_create_styled".to_owned(),
-            (false, None, false) => "exact_session_create".to_owned(),
+        let style = swift_hooks::swift(text_styles, "_styled", "");
+        let mut create = if is_resident {
+            format!("exact_host{style}_session")
+        } else if selected_inputs.is_some() {
+            let prefix = CapturedInputs::publisher(companion);
+            let inputs = swift_hooks::swift(scroll || reports, "_inputs", "");
+            format!("{prefix}create{style}{inputs}")
+        } else {
+            format!("exact_session_create{style}")
         };
         if let Some(dialogs) = dialogs {
             dialogs.emit(&mut create, &mut header, &mut registry);
@@ -981,7 +996,7 @@ fn build_at(
             images::attach_sources(&mut sources, image_events.any());
         }
         let (measure_type, measure) = swift_hooks::measurement(text_styles);
-        if !is_resident && selected_inputs.is_some() && origin.is_none() && !worker_engine {
+        if !is_resident && captured.is_some() && !worker_engine {
             header += &format!(
                 "void *{create}(const uint8_t *, size_t, uint64_t, float, float, float, {measure_type}, void *);\n"
             );
@@ -1015,10 +1030,8 @@ fn build_at(
         if has_buttons && !accessibility {
             registry += "@inline(__always) func hasButtonCaptions(_: Snapshot) -> Bool { true }\n";
         }
-        if reports {
-            sources.push(root().join("apple/swift/Reports.swift"));
-            sources.push(root().join("apple/swift/RowRecycle.swift"));
-        }
+        sources.swift(reports, "swift/Reports");
+        sources.swift(reports, "swift/RowRecycle");
         sources.swift(clock, "swift/Wake");
         sources.swift(
             button
@@ -1063,24 +1076,12 @@ fn build_at(
                         || is_resident || crate::selection::secure_field_text(&plan),
                         |product| product.secure_field,
                     ),
-                    shown: (origin.is_none() && selected_inputs.is_some_and(|inputs| inputs.shown))
-                        || canvas_field_events,
+                    shown: captured.is_some_and(|inputs| inputs.shown) || canvas_field_events,
                 },
             );
         }
-        captured_inputs::emit_installers(
-            &mut header,
-            &mut registry,
-            canvas,
-            resident_submit,
-            [
-                flags.field_policy,
-                field_submit,
-                keys,
-                hover,
-                gesture_commits,
-            ],
-        );
+        let inputs = [policy, field_submit, keys, hover, gesture_commits];
+        emit_installers(&mut header, &mut registry, canvas, resident_submit, inputs);
         hooks.fields_acceptance = development && app == "apple-fields";
         sources.swift(field_keys, "swift/FieldKeys");
         sources.swift(hover, "swift/Hover");
@@ -1159,11 +1160,10 @@ fn build_at(
             worker_engine,
             scroll,
             fold_env,
-            captured_shown: ordinary_resident
-                || (origin.is_none() && selected_inputs.is_some_and(|s| s.shown)),
+            captured_shown: ordinary_resident || captured.is_some_and(|s| s.shown),
             captured_clock: ordinary_resident
                 || canvas_config.is_some_and(|c| c.clock)
-                || (origin.is_none() && selected_inputs.is_some_and(|s| s.clock)),
+                || captured.is_some_and(|s| s.clock),
             canvas,
             world_selector: world_surface_selector(&plan, default_world),
             contact_surfaces: contact_surfaces.clone(),
@@ -1179,21 +1179,13 @@ fn build_at(
         };
         hooks.prepare_background(&identifier, &manifest, &plan, app_bytecode.as_deref())?;
         hooks.select_editors(search && origin.is_none(), keyboard_host, &mut sources);
-        hooks.select_chrome_extras(flags.nav_chrome, &plan, reloadable, &mut sources);
-        hooks.select_menus(
-            &mut registry,
-            &mut sources,
-            flags.nav_chrome,
-            own.config.bar_menus && hooks.alerts,
-            hooks.hrefs
-                && (is_resident
-                    || dynamic_core
-                    || crate::selection::native_property(
-                        &plan,
-                        &[exact_schema::PropId::ContextPopover],
-                    )),
-            images,
-        );
+        let chrome = flags.nav_chrome;
+        let menus = own.config.bar_menus && hooks.alerts;
+        let popover = [exact_schema::PropId::ContextPopover];
+        let contexts =
+            hooks.hrefs && (reloadable || crate::selection::native_property(&plan, &popover));
+        hooks.select_chrome_extras(chrome, &plan, reloadable, &mut sources);
+        hooks.select_menus(&mut registry, &mut sources, chrome, menus, contexts);
         hooks.select_list_paint(&plan, dynamic_core || ordinary_resident, &mut sources);
         if own.packages.push_notifications() {
             let environment = if simulator || development {

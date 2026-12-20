@@ -118,19 +118,25 @@ type StyleRows<'a> =
 /// The design's family tokens, folded only when a shared component's font needs them.
 type FamilyTokens<'f> = dyn Fn() -> &'f BTreeMap<String, Vec<String>> + 'f;
 
-fn literal_inputs<'a>(
+#[derive(Default)]
+struct SharedInputs<'a> {
+    styles: StyleRows<'a>,
+    tint_props: BTreeSet<&'a str>,
+    hidden_prop: bool,
+}
+
+fn shared_inputs<'a>(
     c: &'a Component,
     types: &contract_types::ComponentTypes,
     file: &contract_syntax::File,
     family_tokens: &FamilyTokens<'_>,
-    style_rows: &mut StyleRows<'a>,
-    svg_tint_props: &mut BTreeSet<&'a str>,
-) -> bool {
+) -> Option<SharedInputs<'a>> {
     use crate::{
         tags::{self, AttrTarget},
-        values,
+        values::{self, PropSyntax},
     };
     use contract_types::Ty;
+    let mut inputs = SharedInputs::default();
     let props: BTreeMap<_, _> = component_inputs(c)
         .zip(&types.props)
         .map(|(p, ty)| (p.name.as_str(), ty))
@@ -156,17 +162,15 @@ fn literal_inputs<'a>(
             tags::tag(tag)
                 .and_then(|tag| tag.positional)
                 .is_some_and(|prop| match values::prop_syntax(tag, prop) {
-                    values::PropSyntax::Value => false,
-                    values::PropSyntax::Symbol => {
-                        !crate::components_frames::is_non_literal_symbol_expr(
-                            value, &props, &derives,
-                        )
-                    }
+                    PropSyntax::Value => false,
+                    PropSyntax::Symbol => !crate::components_frames::is_non_literal_symbol_expr(
+                        value, &props, &derives,
+                    ),
                     _ => true,
                 })
                 && reads_input(value)
         }) {
-            return true;
+            return None;
         }
         for a in attrs {
             if matches!(
@@ -177,14 +181,14 @@ fn literal_inputs<'a>(
             }
             let name = if let Some((state, row)) = contract_syntax::state::state_of(&a.name) {
                 if crate::states::literal_rows(state) && reads_input(&a.value) {
-                    return true;
+                    return None;
                 }
                 row
             } else {
                 &a.name
             };
             if tags::requires_authored_value(name) && reads_input(&a.value) {
-                return true;
+                return None;
             }
             let Some(target) = tags::attr(name) else {
                 continue;
@@ -192,10 +196,29 @@ fn literal_inputs<'a>(
             let operands = || style_results(&a.value).flat_map(Expr::walk);
             match target {
                 AttrTarget::Prop(prop) | AttrTarget::InvertedBoolProp(prop) => {
-                    if values::prop_syntax(name, prop) != values::PropSyntax::Value
-                        && operands().any(|e| matches!(e, Expr::Ident(..)))
+                    let syntax = values::prop_syntax(name, prop);
+                    if syntax == PropSyntax::Value
+                        || !operands().any(|e| matches!(e, Expr::Ident(..)))
                     {
-                        return true;
+                        continue;
+                    }
+                    match syntax {
+                        PropSyntax::AriaBool => {}
+                        PropSyntax::AriaWords(_, words) if values::aria_takes_bool(words) => {}
+                        _ => return None,
+                    }
+                    // A constant derive can inline to a string that needs checking or rewriting.
+                    let reads = style_prop_reads(&a.value, &derives)?;
+                    if reads.is_empty()
+                        || !reads
+                            .iter()
+                            .all(|id| matches!(props.get(id), Some(Ty::Bool)))
+                    {
+                        return None;
+                    }
+                    // Label extraction skips a literal aria-hidden=true after substitution.
+                    if name == "aria-hidden" && matches!(a.value, Expr::Ident(..)) {
+                        inputs.hidden_prop = true;
                     }
                     continue;
                 }
@@ -206,16 +229,14 @@ fn literal_inputs<'a>(
             if (syntax != values::StyleSyntax::Value || !props.is_empty())
                 && operands().any(|e| matches!(e, Expr::Ident(..)))
             {
-                let Some(read) = style_prop_reads(&a.value, &derives) else {
-                    return true;
-                };
+                let read = style_prop_reads(&a.value, &derives)?;
                 if syntax != values::StyleSyntax::Value
                     && !(syntax == values::StyleSyntax::Sides
                         && crate::components_frames::is_numeric_only_sides_expr(
                             &a.value, &props, &read,
                         ))
                 {
-                    return true;
+                    return None;
                 }
                 if read
                     .iter()
@@ -226,12 +247,12 @@ fn literal_inputs<'a>(
                         if let Some(prop) = crate::components_svg_tint::direct_svg_tint_prop(
                             tag, a, rows, &props, &derives,
                         ) {
-                            svg_tint_props.insert(prop);
+                            inputs.tint_props.insert(prop);
                         } else {
-                            return true;
+                            return None;
                         }
                     } else {
-                        return true;
+                        return None;
                     }
                 }
             }
@@ -245,21 +266,29 @@ fn literal_inputs<'a>(
                         .any(|row| matches!(row, StyleId::FontWeight | StyleId::FontStyle))
                     && bundled_family(file, family_tokens(), attrs)
                 {
-                    return true;
+                    return None;
                 }
-                style_rows.insert(a.span, (&c.name, rows, false));
+                inputs.styles.insert(a.span, (&c.name, rows, false));
             }
             // Inline lowering checks each part of a shorthand chosen by a branch; a branch on
             // the system's scheme is refused there as it is for a longhand colour.
             if let (AttrTarget::Shorthand, Expr::Ternary(..)) = (target, &a.value) {
                 let rows = crate::shorthands::rows(name);
                 if values::scheme_colours(rows) {
-                    style_rows.insert(a.span, (&c.name, rows, true));
+                    inputs.styles.insert(a.span, (&c.name, rows, true));
                 }
             }
         }
     }
-    !svg_tint_props.is_empty() && !crate::components_svg_tint::is_self_contained_svg_component(c)
+    if inputs.hidden_prop && crate::a11y_merge::needs_pass(&c.view) {
+        return None;
+    }
+    if !inputs.tint_props.is_empty()
+        && !crate::components_svg_tint::is_self_contained_svg_component(c)
+    {
+        return None;
+    }
+    Some(inputs)
 }
 
 /// Group expansions by their literals and names. Only equal expressions
@@ -611,7 +640,7 @@ pub(crate) fn prepare_with_expanded_tier(
         })
     };
     let mut keep = BTreeSet::new();
-    let mut framed_set = BTreeSet::new();
+    let mut no_label_template = BTreeSet::new();
     let mut candidates = BTreeMap::new();
     let mut svg_tint_props: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (ci, c) in file.components.iter().enumerate().skip(1) {
@@ -662,30 +691,26 @@ pub(crate) fn prepare_with_expanded_tier(
         } else {
             Err("non-display-view")
         };
-        let mut rows = BTreeMap::new();
-        let mut tint_props = BTreeSet::new();
         let admission = candidate.and_then(|framed| {
             if derive_depth(c) > DERIVE_DEPTH {
-                Err("derive-depth-exceeded")
-            } else if literal_inputs(c, ct, file, &family_tokens, &mut rows, &mut tint_props) {
-                Err("literal-input")
-            } else {
-                Ok(framed)
+                return Err("derive-depth-exceeded");
             }
+            let inputs = shared_inputs(c, ct, file, &family_tokens).ok_or("literal-input")?;
+            Ok((framed, inputs))
         });
         match admission {
-            Ok(framed) => {
+            Ok((framed, mut inputs)) => {
                 keep.insert(c.name.clone());
-                if framed {
-                    framed_set.insert(c.name.clone());
+                if framed || inputs.hidden_prop {
+                    no_label_template.insert(c.name.as_str());
                 }
-                if !tint_props.is_empty() {
+                if !inputs.tint_props.is_empty() {
                     svg_tint_props.insert(
                         c.name.clone(),
-                        tint_props.into_iter().map(str::to_owned).collect(),
+                        inputs.tint_props.into_iter().map(str::to_owned).collect(),
                     );
                 }
-                candidates.append(&mut rows);
+                candidates.append(&mut inputs.styles);
             }
             Err(reason) => {
                 if let Some(cs) = census.as_deref_mut() {
@@ -731,7 +756,7 @@ pub(crate) fn prepare_with_expanded_tier(
     // `a11y-merge=true` can compile once when extraction succeeds cleanly.
     let mut a11y_templates: BTreeMap<String, Option<Expr>> = BTreeMap::new();
     for c in file.components.iter().skip(1) {
-        if !keep.contains(&c.name) || framed_set.contains(&c.name) {
+        if !keep.contains(&c.name) || no_label_template.contains(c.name.as_str()) {
             continue;
         }
         if let Ok(tmpl) = crate::a11y_merge::component_template(c) {
@@ -758,7 +783,7 @@ pub(crate) fn prepare_with_expanded_tier(
             file,
             &keep,
             Some(&retain),
-            capture_callers,
+            (capture_callers, expanded.decided_arms),
         );
         // Collect use contexts from the expanded root AND from kept component bodies (for nested DAG uses).
         let mut contexts = use_contexts(&ex.root.view, &style_map, allow_frames, &svg_tint_props);

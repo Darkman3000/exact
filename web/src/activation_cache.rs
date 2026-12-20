@@ -128,8 +128,7 @@ pub(crate) struct ActivationCache {
 
 impl ActivationCache {
     /// Whether `resource::script` can be safely memoized for this build mode.
-    /// Development / paint-edit / provenance / fragment-embed builds record per-document
-    /// mutable site maps (`census.sites`, `census.paint`, `census.styles`), so stay uncached.
+    /// Development builds collect inspector and edit records while emitting the view.
     pub(crate) fn eligible(plan: &Plan, census: &Census) -> bool {
         !census.development
             && census.paint.is_none()
@@ -382,7 +381,7 @@ impl TxRouteCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{census::Census, drawing, plan::ConstantDerives, prepare_for, Build, ColdEntries};
+    use crate::{census::Census, drawing, plan::ConstantDerives, prepare_for, ColdEntries};
 
     #[test]
     fn seeded_activation_cache_tx_split_constant_derives_matches_uncached() {
@@ -456,42 +455,26 @@ mod tests {
         .unwrap();
         std::fs::write(app.join("app.contract"), &src).unwrap();
 
+        let prepare = |out: &str, census: &mut Census| {
+            prepare_for(
+                &crate::tests::options(&app, &dir.path().join(out)),
+                census,
+                None,
+                ColdEntries::Automatic,
+                drawing::Transport::Worker,
+                None,
+                &mut std::path::Path::canonicalize,
+            )
+            .unwrap()
+        };
         let mut c_on = Census::default();
-        let on = prepare_for(
-            &Build {
-                app: app.clone(),
-                out: dir.path().join("on"),
-                development: false,
-                fragment: None,
-            },
-            &mut c_on,
-            None,
-            ColdEntries::Automatic,
-            drawing::Transport::Worker,
-            None,
-            &mut std::path::Path::canonicalize,
-        )
-        .unwrap();
+        let on = prepare("on", &mut c_on);
 
         let mut c_off = Census::default();
         std::rc::Rc::get_mut(&mut c_off.publication_work)
             .unwrap()
             .disable_activation_cache = true;
-        let off = prepare_for(
-            &Build {
-                app,
-                out: dir.path().join("off"),
-                development: false,
-                fragment: None,
-            },
-            &mut c_off,
-            None,
-            ColdEntries::Automatic,
-            drawing::Transport::Worker,
-            None,
-            &mut std::path::Path::canonicalize,
-        )
-        .unwrap();
+        let off = prepare("off", &mut c_off);
 
         assert_eq!(c_on.publication_work.row_label_scans.get(), 1);
         assert_eq!(c_off.publication_work.row_label_scans.get(), 1);

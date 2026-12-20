@@ -18,7 +18,7 @@ pub(super) fn inline_non_compiled_body_uses(
     called: &mut File,
     compiled: &BTreeSet<String>,
     sites: Option<&super::KeepSite<'_>>,
-    capture_callers: bool,
+    flags: (bool, super::Expansion),
 ) -> (BTreeMap<String, Vec<Instance>>, Vec<SyntaxError>) {
     let mut errors = Vec::new();
     let mut instances = BTreeMap::new();
@@ -35,8 +35,7 @@ pub(super) fn inline_non_compiled_body_uses(
         }
         let body = c.clone();
         let root = std::mem::replace(&mut called.components[0], body);
-        let (sub_ex, mut sub_err) =
-            expand_prepared(called, capture_callers, false, Some(compiled), sites);
+        let (sub_ex, mut sub_err) = expand_prepared(called, flags, Some(compiled), sites);
         called.components[0] = root;
         let c = &mut called.components[idx];
         if sub_err.is_empty()

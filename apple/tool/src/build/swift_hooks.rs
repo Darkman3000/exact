@@ -70,29 +70,26 @@ impl SwiftSource for String {
     }
 
     fn view_test(&mut self, name: &str, expression: &str) {
-        let result = swift(expression.is_empty(), "false", expression);
-        writeln!(
-            self,
-            "@inline(__always) func {name}(_ view: UIView) -> Bool {{ {result} }}"
-        )
-        .unwrap();
+        self.view_test_any(name, "", &[(!expression.is_empty(), expression)], "");
     }
 
     fn view_test_any(&mut self, name: &str, prefix: &str, cases: &[(bool, &str)], suffix: &str) {
-        let mut active = cases.iter().filter(|(selected, _)| *selected);
-        let Some(&(_, first)) = active.next() else {
-            return self.view_test(name, "");
-        };
         write!(
             self,
-            "@inline(__always) func {name}(_ view: UIView) -> Bool {{ {prefix}{first}"
+            "@inline(__always) func {name}(_ view: UIView) -> Bool {{ "
         )
         .unwrap();
-        for &(_, test) in active {
-            self.push_str(" || ");
-            self.push_str(test);
+        let mut active = cases.iter().filter(|(selected, _)| *selected);
+        if let Some((_, first)) = active.next() {
+            write!(self, "{prefix}{first}").unwrap();
+            for (_, test) in active {
+                write!(self, " || {test}").unwrap();
+            }
+            self.push_str(suffix);
+        } else {
+            self.push_str("false");
         }
-        writeln!(self, "{suffix} }}").unwrap();
+        self.push_str(" }\n");
     }
 }
 
@@ -256,19 +253,6 @@ impl SwiftHooks {
             || self.app_modules
             || self.worlds
             || self.resident
-    }
-
-    pub(super) fn select_menus(
-        &mut self,
-        out: &mut String,
-        sources: &mut Vec<std::path::PathBuf>,
-        chrome: bool,
-        menus: bool,
-        contexts: bool,
-        images: bool,
-    ) {
-        self.menu_interactions |= menus && contexts;
-        window_hooks::select_menus(out, sources, chrome, menus, contexts, images);
     }
 }
 
@@ -448,14 +432,13 @@ pub(super) struct SwiftHooks {
 
 // A resident session keeps its turn records inside the constructor.
 fn session_links(resident: bool) -> (&'static str, &'static str) {
-    if resident {
-        ("appLinks()", "")
-    } else {
-        (
-            "appLinks(openAtCreation)",
-            "if let made { keepTurnRecords(made) }; ",
-        )
-    }
+    let links = swift(resident, "appLinks()", "appLinks(openAtCreation)");
+    let keep = swift(resident, "", "if let made { keepTurnRecords(made) }; ");
+    (links, keep)
+}
+
+pub(super) fn in_app_constructor(styled: bool) -> &'static str {
+    swift(styled, "create_styled_in_app", "create_in_app")
 }
 
 pub(super) fn measurement(styled: bool) -> (&'static str, &'static str) {
@@ -621,14 +604,15 @@ impl SwiftHooks {
             }
         );
         if !self.text_styles {
-            out.push_str("  @inline(__always) func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }\n");
-            out.push_str("  @inline(__always) func styleText(_ label: UILabel, _ id: UInt32) {}\n");
-            out.push_str("  @inline(__always) func applyLabel(_ label: UILabel, _ id: UInt32) {\n");
-            out.push_str("    let f = platformFont(id); if label.font != f { label.font = f }\n");
-            out.push_str(
-                "    let t = snapshot?.text(id) ?? \"\"; if label.text != t { label.text = t }\n",
-            );
-            out.push_str("  }\n");
+            // NSString compares UTF-16 code units literally and keeps the UTF-8 iterator out of Hello.
+            *out += r#"  @inline(__always) func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
+  @inline(__always) func styleText(_ label: UILabel, _ id: UInt32) {}
+  @inline(__always) func applyLabel(_ label: UILabel, _ id: UInt32) {
+    let f = platformFont(id); if label.font != f { label.font = f }
+    let t = snapshot?.text(id) ?? ""
+    if (label.text as NSString?)?.isEqual(to: t) != true { label.text = t }
+  }
+"#;
         }
         if !self.appearance {
             out.push_str("  @inline(__always) func style(_ id: UInt32) {}\n");

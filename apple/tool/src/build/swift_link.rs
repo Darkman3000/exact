@@ -108,33 +108,21 @@ pub(super) fn text_sources(
     plan: &exact_plan::Plan,
     reloadable: bool,
 ) -> bool {
-    if text_styles {
-        sources.extend(
-            ["TextStyle", "TextMeasurement"]
-                .map(|name| root().join(format!("apple/swift/{name}.swift"))),
-        );
-        let sizing = if typography {
-            "TextMeasureTypography"
-        } else {
-            "TextMeasureLabel"
-        };
-        sources.push(root().join(format!("apple/swift/{sizing}.swift")));
-    }
-    if typography {
-        sources.push(root().join("apple/swift/Typography.swift"));
-        if reloadable || crate::selection::markdown_labels(plan) {
-            sources.push(root().join("apple/scene/MarkdownWire.swift"));
-            sources.push(root().join("apple/fonts/MarkdownText.swift"));
-        }
-        if reloadable
+    let markdown = typography && (reloadable || crate::selection::markdown_labels(plan));
+    let trim = typography
+        && (reloadable
             || plan.bindings.iter().any(|b| {
                 b.kind == exact_plan::BindingKind::Style
                     && b.id == exact_schema::StyleId::TextBoxTrim as u16
-            })
-        {
-            sources.push(root().join("apple/swift/TextBox.swift"));
-        }
-    }
+            }));
+    sources.swift(text_styles, "swift/TextStyle");
+    sources.swift(text_styles, "swift/TextMeasurement");
+    sources.swift(text_styles && typography, "swift/TextMeasureTypography");
+    sources.swift(text_styles && !typography, "swift/TextMeasureLabel");
+    sources.swift(typography, "swift/Typography");
+    sources.swift(markdown, "scene/MarkdownWire");
+    sources.swift(markdown, "fonts/MarkdownText");
+    sources.swift(trim, "swift/TextBox");
     let text = exact_schema::NodeType::Text as u8;
     let controls = reloadable
         || plan.nodes.iter().filter(|n| n.node_type == text).any(|n| {
@@ -427,7 +415,6 @@ pub(super) fn compile_and_link(
         bridge.push_str(native_views::calls::HEADER);
         if ctx.hooks.ibex_carrier {
             bridge.push_str(native_views::calls::WORKER);
-            sources.retain(|p| !p.ends_with("apple/swift/IbexCarrier.swift"));
             sources.push(root().join("apple/native-views/ModuleCarrier.swift"));
         }
     }
@@ -1220,10 +1207,6 @@ impl CapturedInputs {
     }
 
     pub fn publisher(companion: bool) -> &'static str {
-        if companion {
-            "exact_images_clock_shown_"
-        } else {
-            "exact_clock_shown_"
-        }
+        swift_hooks::swift(companion, "exact_images_clock_shown_", "exact_clock_shown_")
     }
 }

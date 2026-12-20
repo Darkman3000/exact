@@ -148,6 +148,7 @@ pub const TEXT_ROOT_TABLES: u128 = {
 
 /// The Format 7 table groups a product can decode. The wire reader and the
 /// validation pass must select the same groups for a given plan.
+#[derive(Clone, Copy)]
 pub struct Tables {
     /// Component and frame records for typed routes or compiled components.
     pub components: bool,
@@ -155,6 +156,8 @@ pub struct Tables {
     pub paginated: bool,
     /// Private failure actions for mutations.
     pub failures: bool,
+    /// Fallback JSON members for failed HTTP requests.
+    pub refusals: bool,
     /// Expressions read when gated or keyed one-shots arm.
     pub timer_delays: bool,
 }
@@ -185,6 +188,9 @@ impl Tables {
         if self.failures {
             mask |= crate::table_id::FAILURE_MASK;
         }
+        if self.refusals {
+            mask |= crate::table_id::REFUSAL_MASK;
+        }
         if self.timer_delays {
             mask |= crate::table_id::TIMER_MASK;
         }
@@ -193,7 +199,7 @@ impl Tables {
 
     /// Choose a specialized entry so unused tables have no validation code.
     pub const fn validator(&self) -> Validator {
-        use crate::table_id::{FAILURE_MASK, TIMER_MASK};
+        use crate::table_id::{FAILURE_MASK, REFUSAL_MASK, TIMER_MASK};
         macro_rules! select {
             ($extra:expr) => {{
                 const BASE: u128 = Tables::base(false, false) | $extra;
@@ -208,11 +214,20 @@ impl Tables {
                 }
             }};
         }
+        macro_rules! failures {
+            ($extra:expr) => {{
+                if self.refusals {
+                    select!($extra | REFUSAL_MASK)
+                } else {
+                    select!($extra)
+                }
+            }};
+        }
         match (self.timer_delays && TIMER_MASK != 0, self.failures) {
-            (false, false) => select!(0),
-            (true, false) => select!(TIMER_MASK),
-            (false, true) => select!(FAILURE_MASK),
-            (true, true) => select!(TIMER_MASK | FAILURE_MASK),
+            (false, false) => failures!(0),
+            (true, false) => failures!(TIMER_MASK),
+            (false, true) => failures!(FAILURE_MASK),
+            (true, true) => failures!(TIMER_MASK | FAILURE_MASK),
         }
     }
 

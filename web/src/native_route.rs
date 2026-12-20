@@ -192,7 +192,11 @@ fn node_location(site: exact_plan::NodesId, map: &contract::SourceMap, app: &Pat
 }
 
 fn authored_name(name: &str) -> String {
-    name.split_once('#').map_or(name, |(name, _)| name).into()
+    // A leading # belongs to a synthetic slot such as #locale.
+    name.split_once('#')
+        .filter(|(base, _)| !base.is_empty())
+        .map_or(name, |(base, _)| base)
+        .into()
 }
 
 fn persist_tainted_slots(plan: &Plan) -> BTreeSet<u32> {
@@ -335,7 +339,11 @@ fn invariants<'a>(plan: &'a Plan) -> &'a Invariants {
             .map(|e| e.action.0)
             .chain(plan.tools.iter().map(|t| t.action.0))
             .chain(plan.sequences.iter().filter_map(|s| s.ended).map(|a| a.0));
-        let boot = extend_written(plan, &persisted, Written::default(), boot_actions);
+        let mut written = Written::default();
+        if let Some(locale) = plan.locale.filter(|_| crate::texts::enabled(plan)) {
+            written.slots.insert(locale.0);
+        }
+        let boot = extend_written(plan, &persisted, written, boot_actions);
         let resources = plan
             .resources
             .iter()
@@ -639,7 +647,7 @@ pub(crate) fn prove(
         let site = runner.view_site(id).unwrap();
         let row = plan.node(site);
         let node = runner.view_node(id).unwrap();
-        let arm = crate::projection::enclosing_arm(plan, site);
+        let arm = row.arm;
         for binding in row.bindings.iter().map(|b| plan.binding(b)) {
             if let Some(reason) = check_expr_reason(
                 plan,
@@ -677,7 +685,7 @@ pub(crate) fn prove(
             && region.arm.is_none_or(|arm| active_arms.contains(&arm))
         {
             let location = region.parent.map(|site| node_location(site, map, app));
-            let arm = crate::projection::enclosing_region_arm(plan, region);
+            let arm = region.arm;
             for code in [region.subject, region.key] {
                 if let Some(reason) =
                     check_expr_reason(plan, code, arm, persisted, written, location.clone())

@@ -220,25 +220,11 @@ pub struct Bodies {
 #[derive(Clone, Copy)]
 pub struct Decoder {
     validate: exact_plan::input::Validator,
+    tables: exact_plan::input::Tables,
     paged: bool,
-    #[cfg(not(exact_literal_timers))]
-    timer_delays: bool,
 }
 
 impl Decoder {
-    const fn tables(
-        properties: u32,
-        failures: bool,
-        timer_delays: bool,
-    ) -> exact_plan::input::Tables {
-        exact_plan::input::Tables {
-            components: properties & DECODE_COMPONENTS != 0,
-            paginated: properties & PAGINATED != 0,
-            failures,
-            timer_delays,
-        }
-    }
-
     pub const fn new(properties: u32, paged: bool) -> Self {
         Self::select(properties, paged, false, false)
     }
@@ -252,23 +238,24 @@ impl Decoder {
     }
 
     const fn select(properties: u32, paged: bool, failures: bool, timer_delays: bool) -> Self {
+        let tables = exact_plan::input::Tables {
+            components: properties & DECODE_COMPONENTS != 0,
+            paginated: properties & PAGINATED != 0,
+            failures,
+            timer_delays: timer_delays && !cfg!(exact_literal_timers),
+            refusals: false,
+        };
         Self {
-            validate: Self::tables(properties, failures, timer_delays).validator(),
+            validate: tables.validator(),
+            tables,
             paged,
-            #[cfg(not(exact_literal_timers))]
-            timer_delays,
         }
     }
 
-    const fn reads_timer_delays(&self) -> bool {
-        #[cfg(exact_literal_timers)]
-        {
-            false
-        }
-        #[cfg(not(exact_literal_timers))]
-        {
-            self.timer_delays
-        }
+    pub const fn with_refusals(mut self) -> Self {
+        self.tables.refusals = true;
+        self.validate = self.tables.validator();
+        self
     }
 }
 
@@ -316,16 +303,24 @@ pub struct Links {
     pub native: Option<&'static native_tables::NativeTables>,
 }
 
-fn word_property(b: &exact_plan::BindingsRow) -> bool {
-    use crate::vocab::PropId;
-    b.kind == BindingKind::Prop
-        && (b.id == PropId::AccessibilityRole as u16
-            || b.id == PropId::SemanticTag as u16
-            || b.id == PropId::Type as u16
-            || cfg!(exact_native) && b.id == PropId::NavigationBar as u16)
+fn word_binding(b: &exact_plan::BindingsRow, native: bool) -> bool {
+    use crate::{sites::BindingKey, vocab::PropId::*};
+    button_size_binding(b)
+        || b.is_style(vocab::StyleId::PressHaptic)
+        || b.is_prop(Type)
+        || b.is_prop(SemanticTag)
+        || b.is_prop(AccessibilityRole)
+        || (native && b.is_prop(NavigationBar))
+        || (!native && (b.is_prop(NavigationDetent) || b.is_prop(NavigationGrabber)))
 }
+
 pub fn needs_property_words(p: &Plan) -> bool {
-    p.bindings.iter().any(|b| word_property(&b))
+    needs_property_words_for(p, cfg!(exact_native))
+}
+
+/// Native archives validate sheet words through their dialog table.
+pub fn needs_property_words_for(p: &Plan, native: bool) -> bool {
+    p.bindings.iter().any(|b| word_binding(&b, native))
 }
 
 fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
@@ -388,11 +383,13 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        Decoder::tables(
-            self.property_mask,
-            matches!(self.data, Some(d) if d.failures),
-            self.property_mask & TIMERS != 0 && self.decoder.reads_timer_delays(),
-        )
+        exact_plan::input::Tables {
+            components: self.property_mask & DECODE_COMPONENTS != 0,
+            paginated: self.property_mask & PAGINATED != 0,
+            failures: matches!(self.data, Some(d) if d.failures),
+            timer_delays: self.property_mask & TIMERS != 0 && self.decoder.tables.timer_delays,
+            ..self.decoder.tables
+        }
         .mask()
     }
 
@@ -497,7 +494,7 @@ impl Links {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let apple = appkit || uikit;
-        let rotation = apple || preview || host == AdmissionHost::AndroidCanvas;
+        let rotation_and_gradient = apple || preview || host == AdmissionHost::AndroidCanvas;
         let clipboard_writer = self.property_mask & CLIPBOARD_WRITER != 0
             && (host.supports_clipboard()
                 || host == AdmissionHost::Portable && self.clipboard.is_some());
@@ -556,7 +553,7 @@ impl Links {
             }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
-                    (rotation || !matches!(key, "style.rotate" | "style.rotate_axis"))
+                    (rotation_and_gradient || !matches!(key, "style.rotate" | "style.rotate_axis" | "style.background_image"))
                         && (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
                         && (host != AdmissionHost::Portable || uikit || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
@@ -584,7 +581,8 @@ impl Links {
                     .then_some(Lower::Metadata)
                 })
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
-                .or_else(|| metadata(self.decoder.reads_timer_delays() && selected & TIMERS != 0 && key == "table.timer_delays"))
+                .or_else(|| metadata(self.decoder.tables.timer_delays && selected & TIMERS != 0 && key == "table.timer_delays"))
+                .or_else(|| metadata(key == "table.refusals" && self.decoder.tables.refusals))
                 .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
                 .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())

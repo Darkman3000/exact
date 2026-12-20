@@ -9,7 +9,7 @@ function $symbolRow(row,tinted){
     return row;
   }
   row.tag='svg';
-  row.ns='http://www.w3.org/2000/svg';
+  row.ns='http://www.w3.org/2000/svg';/*methods*/
   // The keyed writer must replace an HTML image if its namespace changes.
   row.key='svg:'+row.key;
   if(alt!=null){

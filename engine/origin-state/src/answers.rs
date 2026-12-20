@@ -574,7 +574,7 @@ impl OriginState {
             }
             OriginAnswer::Served(Err(why)) => {
                 let released = self.ask == Ask::Replacing;
-                let unstored = released && why.code != RECOVERY;
+                let unstored = released && why.code != Some(RECOVERY);
                 read = unstored;
                 self.unshown_refusal = unstored;
                 if released && self.page_links.is_some() {
@@ -585,7 +585,7 @@ impl OriginState {
                     self.fence = self.reads;
                 }
                 writes.push((pending, Value::Bool(false)));
-                if why.code == RECOVERY && retakes {
+                if why.code == Some(RECOVERY) && retakes {
                     self.retake = Retake::Owed;
                 }
                 writes.push((failure, refusal_value(&why)));

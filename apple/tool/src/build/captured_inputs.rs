@@ -95,7 +95,7 @@ impl CapturedInputs {
         let owner = "void *, ExactContentOwnerId, const ExactOwnerSample *";
         let controller_args = format!("{owner}, float, float, const float *");
         let regions = format!("{controller_args}, const ExactLayoutRegions *");
-        let create = link_or(links.styled, "create_styled_in_app", "create_in_app");
+        let create = super::swift_hooks::in_app_constructor(links.styled);
         let (measure, _) = super::swift_hooks::measurement(links.styled);
         let create_args = format!(
             "void *, uint64_t, bool, bool, float, float, float, {measure}, void *, const uint8_t *, \
@@ -174,15 +174,10 @@ impl CapturedInputs {
             if !selected {
                 continue;
             }
-            let mut symbol = format!("{prefix}{name}");
-            if publishes_images && name == "take" {
-                if links.accessible {
-                    symbol += "_accessible";
-                }
-                if links.reports {
-                    symbol += "_paired";
-                }
-            }
+            let take = publishes_images && name == "take";
+            let access = link_or(take && links.accessible, "_accessible","");
+            let pair = link_or(take && links.reports, "_paired","");
+            let symbol = format!("{prefix}{name}{access}{pair}");
             *header += &format!("{result} {symbol}({args});\n");
             *swift += &format!("let exact_{namespace}_{name} = {symbol}\n");
         }
@@ -195,6 +190,13 @@ pub(super) struct DialogEntries {
     pub commands: bool,
     pub guards: bool,
     resident: bool,
+}
+
+pub(super) fn dialog_header(header: &mut String, prefix: &str) {
+    header.push_str(&format!(
+        "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t));\n\
+         void {prefix}set_presented_dialogs(void *, const uint32_t *, size_t);\n"
+    ));
 }
 
 impl DialogEntries {
@@ -225,10 +227,7 @@ impl DialogEntries {
             create.push_str(link_or(self.commands, "_dialogs", "_back_guards"));
         }
         if self.commands {
-            *header += &format!(
-                "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, bool));\n\
-                 void {prefix}set_presented_dialogs(void *, const uint32_t *, size_t);\n"
-            );
+            dialog_header(header, prefix);
             *swift += &format!(
                 "let takeDialogCommands = {prefix}acknowledge_dialogs\n\
                  let publishDialogStack = {prefix}set_presented_dialogs\n"

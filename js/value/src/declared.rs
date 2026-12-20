@@ -15,12 +15,12 @@ pub enum Error {
 
 const READ_SERDE_FLOAT: fn(&str) -> Option<f64> = |text| serde_json::from_str(text).ok();
 
-enum Text {
-    Member(&'static str),
+enum Text<'a, const FALLBACK: bool = false> {
+    Member(&'static str, Option<&'a str>),
     Value,
 }
 
-impl Visit for Text {
+impl<const FALLBACK: bool> Visit for Text<'_, FALLBACK> {
     type Out = Option<String>;
     const READ_FLOAT: fn(&str) -> Option<f64> = READ_SERDE_FLOAT;
 
@@ -41,26 +41,42 @@ impl Visit for Text {
         Ok(None)
     }
     fn object(self, members: &mut Members<'_, '_>) -> Result<Self::Out, ParseError> {
-        let Self::Member(name) = self else {
+        let Self::Member(name, field) = self else {
             members.skip_remaining(Self::READ_FLOAT)?;
             return Ok(None);
         };
         let mut text = None;
+        let mut fallback = None;
         while let Some(key) = members.key()? {
             if key == name {
                 text = members.value(Self::Value)?;
+            } else if FALLBACK && Some(key) == field {
+                fallback = members.value(Self::Value)?;
             } else {
                 members.skip_value(Self::READ_FLOAT)?;
             }
         }
-        Ok(text)
+        Ok(if FALLBACK && text.as_deref().unwrap_or("").is_empty() {
+            fallback
+        } else {
+            text
+        })
     }
 }
 
 /// A failed HTTP status keeps its diagnostic even when the body is malformed.
 pub fn http_reason(body: &[u8]) -> String {
+    read_reason::<false>(body, None)
+}
+
+/// Read the last occurrence of each key, as JSON.parse does, in one pass.
+pub fn http_refusal(plan: &Plan, row: &FetchesRow, body: &[u8]) -> String {
+    read_reason::<true>(body, plan.refusal_field(row.source))
+}
+
+fn read_reason<const FALLBACK: bool>(body: &[u8], field: Option<&str>) -> String {
     let mut parser = Parser::new(body);
-    let Ok(Some(reason)) = parser.value(Text::Member("reason")) else {
+    let Ok(Some(reason)) = parser.value(Text::<FALLBACK>::Member("reason", field)) else {
         return String::new();
     };
     if parser.end().is_ok() {
@@ -437,9 +453,9 @@ impl Visit for GqlFirstError {
         let mut code = None;
         while let Some(key) = members.key()? {
             if key == "message" {
-                message = members.value(Text::Value)?;
+                message = members.value(Text::<false>::Value)?;
             } else if key == "extensions" {
-                code = members.value(Text::Member("code"))?;
+                code = members.value(Text::<false>::Member("code", None))?;
             } else {
                 members.skip_value(Self::READ_FLOAT)?;
             }

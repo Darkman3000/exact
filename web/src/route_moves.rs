@@ -128,7 +128,7 @@ pub(super) fn stores_live(
         }
         values.truncate(first);
         values.extend(push);
-        if matches!(inst.op, O::StoreSlot | O::Command | O::Send | O::Refresh | O::MoreResource | O::RetryResource) {
+        if matches!(inst.op, O::StoreSlot | O::Command | O::CallActionProp | O::Send | O::Refresh | O::MoreResource | O::RetryResource) {
             values.fill(Other);
         }
         if matches!(

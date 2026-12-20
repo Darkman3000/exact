@@ -96,6 +96,7 @@ pub(crate) const fn opcode(op: Opcode) -> Disposition {
         | O::FailureMoreResource | O::MoreResource | O::RetryResource
         | O::CurrentResource => Elsewhere("the paginated source schedule and its host differential"),
         O::Command => Elsewhere("the declared browser command table, released after commit"),
+        O::CallActionProp => Elsewhere("the component factory callback, checked by the framed press fixture"),
         O::NativeProps => Refused(NATIVE),
     }
 }
@@ -146,7 +147,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::FormatDay => Lowered("$day({0},{1},{2},{3})"),
         F::FormatNumber => Lowered("$decimal({0})"),
         F::FormatDecimal | F::CalendarDiff => Refused(INTL),
-        F::T => Refused("the plan's localized strings are not carried to the page"),
+        F::T => Lowered("$t({0},{1},{2})"),
         F::PerformanceNow => Elsewhere("the elapsed time sampled once for an admitted timer action"),
         F::Frame | F::Measure | F::RangeFrame | F::ElementFromPoint | F::ElementsFromPoint => Refused(GEOMETRY),
         F::QuerySelectorAll => Elsewhere("a mounted data selector scoped to the action root"),
@@ -252,7 +253,11 @@ impl Scope {
         if (self.instances || self.component_def.is_some())
             && plan.slots[id as usize].owner.is_some()
         {
-            format!("(routeLocal({index},k).value)")
+            if self.flat || self.component_def.is_some() {
+                format!("(routeLocal({index},k).value)")
+            } else {
+                format!("routeLocal({index},k).value")
+            }
         } else {
             format!("s{index}")
         }
@@ -498,7 +503,7 @@ fn lower_checked(
     let ops = instructions(plan.code(code))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("{e:?}"))?;
-    let action = plan.actions.iter().any(|a| a.body == code);
+    let action = plan.is_action_body(code);
     let format_numbers = !scope.gesture
         && ops
             .iter()
@@ -1324,6 +1329,18 @@ fn lower_checked(
                     None
                 }
                 Opcode::Return => None,
+                // The use's callback for the prop runs the caller's action inside this turn.
+                Opcode::CallActionProp => {
+                    let (_, prop) = plan
+                        .component_action_prop(exact_plan::ActionsId(id))
+                        .filter(|(def, _)| scope.component_def.is_some_and(|d| d.0 == def.0))
+                        .ok_or("action prop outside its component")?;
+                    let at = (stack.len().checked_sub(i.args[1] as usize))
+                        .ok_or("action prop arguments")?;
+                    let args: Vec<String> = stack.split_off(at).into_iter().map(|v| v.js).collect();
+                    statements.push_str(&format!("$f[{prop}]({});", args.join(",")));
+                    None
+                }
                 Opcode::Command => {
                     let count = i.args[1] as usize;
                     let command = plan.str(exact_plan::StrId(id));
@@ -1398,6 +1415,7 @@ fn lower_checked(
                         | Opcode::MoreResource
                         | Opcode::RetryResource
                         | Opcode::Send
+                        | Opcode::CallActionProp
                         | Opcode::Command => {
                             statements.push(';');
                             None
@@ -1433,7 +1451,7 @@ fn lower_checked(
     }
     match (statements.is_empty(), stack.len()) {
         (true, 0)
-            if plan.actions.iter().any(|a| a.body == code)
+            if action
                 && instructions(plan.code(code)).all(|i| {
                     i.is_ok_and(|i| {
                         matches!(

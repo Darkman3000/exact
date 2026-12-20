@@ -1,6 +1,7 @@
 //! The development host runtime: the host template of a development page, its reply hook,
 //! and the omitted-style and member-target hooks it places in that template.
 use super::*;
+use crate::control_emission::pick;
 use std::fmt::Write;
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
 pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
@@ -138,11 +139,10 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         });
         runtime.push_str(include_str!("host-mode-stamp-end.js"));
         runtime.push_str(include_str!("host-mode-trace.js"));
-        let tuple = if census.sites.iter().any(|s| s.get("tuple").is_some()) {
-            "hostSites[node.dataset.site].tuple??"
-        } else {
-            ""
-        };
+        let tuple = pick(
+            census.sites.iter().any(|s| s.get("tuple").is_some()),
+            "hostSites[node.dataset.site].tuple??",
+        );
         let _ = writeln!(runtime, "    const node=nodes[row.node], tuple={tuple}node.closest('[data-exact-mode]')?.dataset.exactMode;");
         runtime.push_str(include_str!("host-mode.js"));
     }
@@ -220,11 +220,7 @@ pub(super) fn reply_recovery(
     reply_cause: bool,
 ) -> Checked<String> {
     let recovery = "turn(apply({failure:['error',turn.error.message,'']}))";
-    let observe = if reply_cause {
-        "reply.refused?.(turn.error),"
-    } else {
-        ""
-    };
+    let observe = pick(reply_cause, "reply.refused?.(turn.error),");
     let with_verdict = format!("({observe}{recovery},verdict=result)");
     crate::active::events::replace_once(
         template,
@@ -361,13 +357,14 @@ pub(super) fn transaction_with_requests(
     keep_headers: bool,
     drawing_runtime: Option<(&str, bool)>,
 ) -> Checked<String> {
+    let source = crate::routes::select_template(source, "hydrate", keep_headers);
     if DELIVERY_MARKERS
         .iter()
         .any(|marker| source.matches(marker).count() != 32)
     {
         return Err("Restore the delivery alternatives in the transaction template".into());
     }
-    let source = crate::drawing::turn(source, drawing_runtime)?;
+    let source = crate::drawing::turn(&source, drawing_runtime)?;
     let source = crate::routes::requests::wire_transport(
         &source,
         launch,
@@ -383,10 +380,82 @@ pub(super) fn transaction_with_requests(
     Ok(crate::routes::select_template(&source, "delivery", !local))
 }
 
+const LARGE_TABLE: usize = 128 * 1024;
+
+pub(crate) struct Inspector {
+    declarations: String,
+    pub(crate) asset: Option<(String, Vec<u8>)>,
+}
+
+pub(super) fn install_inspector(
+    census: &mut Census,
+    js: &mut String,
+    inline: usize,
+) -> Option<std::ops::Range<usize>> {
+    let inspector = census.inspector.get_or_insert_with(|| {
+        Inspector::new(
+            &census.sites,
+            &census.styles,
+            census.inspector_documents,
+            census.edit_only,
+        )
+    });
+    // A failed fetch must disable the session surface after its hooks are installed.
+    let at = if inspector.asset.is_some() {
+        js.len()
+    } else {
+        inline
+    };
+    js.insert_str(at, &inspector.declarations);
+    census
+        .edit_scripts
+        .as_ref()
+        .map(|_| at..at + inspector.declarations.len())
+}
+
+impl Inspector {
+    fn new(
+        sites: &[serde_json::Value],
+        styles: &std::collections::BTreeMap<usize, String>,
+        documents: usize,
+        edit_only: bool,
+    ) -> Self {
+        if edit_only {
+            return Self {
+                declarations: String::new(),
+                asset: None,
+            };
+        }
+        let sites = crate::sanitize::escape_inline_script(&serde_json::to_string(sites).unwrap());
+        let styles = crate::sanitize::escape_inline_script(&serde_json::to_string(styles).unwrap());
+        // Bound the extra copies in a publication, including many small documents.
+        let repeated = (sites.len() + styles.len()).saturating_mul(documents.saturating_sub(1));
+        let sites = inspector_sites(sites);
+        if repeated >= LARGE_TABLE {
+            let script = format!("document.currentScript.parentElement.exactInspector={{sites:{sites},styles:{styles}}};document.currentScript.remove();");
+            let path = format!("regions/{}.js", crate::chunk_api::digest(script.as_bytes()));
+            Self {
+                declarations: concat!(
+                    "let hostSites=r.exactInspector?.sites;const hostStyles=r.exactInspector?.styles;",
+                    "delete r.exactInspector;",
+                    "if(!hostStyles){delete r.sessionHost;",
+                    "hostBindStyle=(node,site,suffix)=>{if(suffix)node.style.cssText=suffix;};}",
+                ).into(),
+                asset: Some((path, script.into_bytes())),
+            }
+        } else {
+            Self {
+                declarations: format!("let hostSites={sites};const hostStyles={styles};"),
+                asset: None,
+            }
+        }
+    }
+}
+
 /// Large development pages load the site table as data. The compact JSON
 /// has already been escaped for an inline script, including line separators.
 pub(super) fn inspector_sites(json: String) -> String {
-    if json.len() < 128 * 1024 {
+    if json.len() < LARGE_TABLE {
         return json;
     }
     let mut out = String::with_capacity(json.len() + 16);
@@ -418,11 +487,7 @@ pub(super) fn route_turn(
     };
     let commit = crate::routes::commit_body(plan, true);
     let blur = plan.facts.route_blur.get();
-    let paint = if blur {
-        "function routePaint(){patch(r,prepared);}"
-    } else {
-        ""
-    };
+    let paint = pick(blur, "function routePaint(){patch(r,prepared);}");
     runtime = hook(&runtime, prepare_hook, gates)?;
     if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
     {
@@ -438,11 +503,10 @@ pub(super) fn route_turn(
             )?;
             ("const {timing}=routeBlur;", "routeBlur.timing=timing;")
         };
-        let jobs = if !local && crate::app_data::esm::enabled(plan) {
-            "$appPending=saved.jobs.concat($appPending);"
-        } else {
-            ""
-        };
+        let jobs = pick(
+            !local && crate::app_data::esm::enabled(plan),
+            "$appPending=saved.jobs.concat($appPending);",
+        );
         runtime = hook(
             &runtime,
             "/*clock.release*/",

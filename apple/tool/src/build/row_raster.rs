@@ -7,7 +7,9 @@ void *exact_ibex_carrier_create(const uint8_t *, size_t, const uint8_t *, size_t
 bool exact_ibex_carrier_call(void *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t **, size_t *);\n\
 const uint8_t *exact_ibex_carrier_error(void *, size_t *);\n\
 void exact_ibex_carrier_free(void *);\n\
-bool exact_ibex_carrier_pump_session(void *, void *);\n";
+void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
+bool exact_mac_calls_pump(void *, void *);\n\
+void exact_mac_calls_close(void *);\n";
 
 /// Off-main `CoreEngine` worker C header declarations (`LLP 1250.001`, `P2`, `P9`).
 pub const WORKER_ENGINE_C_HEADER: &str = "\
@@ -249,7 +251,7 @@ pub fn emit_row_raster_list_links(row_raster: bool) -> String {
     out += "func appLinks(_ openAtCreation: Bool) -> UnsafeMutableRawPointer? { nil }\n";
     out += "func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool { true }\n";
     out += &super::create_app_session("exact_session_create", "measureText", false);
-    super::window_hooks::select_menus(&mut out, &mut Vec::new(), false, false, false, false);
+    super::window_hooks::no_menus(&mut out);
     super::SwiftHooks {
         row_recycle: true,
         row_raster,

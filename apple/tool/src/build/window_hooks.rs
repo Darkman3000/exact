@@ -364,15 +364,12 @@ pub(super) fn emit_session_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         split, "disposeSplitHost()" => "(splitHost as? SplitHost)?.dispose(); splitHost = nil";
     }
     if hooks.window_host && hooks.in_app_abi {
-        let (create_in_app, measure) = if hooks.in_app_styled {
-            ("exact_session_create_styled_in_app", "measureStyledText")
-        } else {
-            ("exact_session_create_in_app", "measureText")
-        };
+        let create = super::in_app_constructor(hooks.in_app_styled);
+        let (_, measure) = super::measurement(hooks.in_app_styled);
         let (links, keep) = super::session_links(hooks.resident);
         let _ = writeln!(
             out,
-            "  func createSessionInApp(_ app: UnsafeMutableRawPointer, _ id: UInt64, _ primary: Bool, _ rooted: Bool, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool) -> UnsafeMutableRawPointer? {{\n    let box = Unmanaged.passRetained(WeakSessionBox(self)).toOpaque()\n    let made = {create_in_app}(app, id, primary, rooted, w, h, font, {measure}, {links}, nil, 0, box, exactWakeSessionBox, exactDropSessionBox)\n    {keep}return made\n  }}"
+            "  func createSessionInApp(_ app: UnsafeMutableRawPointer, _ id: UInt64, _ primary: Bool, _ rooted: Bool, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool) -> UnsafeMutableRawPointer? {{\n    let box = Unmanaged.passRetained(WeakSessionBox(self)).toOpaque()\n    let made = exact_session_{create}(app, id, primary, rooted, w, h, font, {measure}, {links}, nil, 0, box, exactWakeSessionBox, exactDropSessionBox)\n    {keep}return made\n  }}"
         );
     } else {
         out.push_str("  @inline(__always) func createSessionInApp(_ app: UnsafeMutableRawPointer, _ id: UInt64, _ primary: Bool, _ rooted: Bool, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool) -> UnsafeMutableRawPointer? { nil }\n");
@@ -853,12 +850,10 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         }
     }
     if owner && hooks.scroll {
-        let active = if live_only && hooks.live_routes() {
-            "usesLoadedOwners(view)"
-        } else if live_only {
-            "readsNativeHierarchy(view)"
-        } else {
-            "true"
+        let active = match (live_only, hooks.live_routes()) {
+            (false, _) => "true",
+            (true, true) => "usesLoadedOwners(view)",
+            (true, false) => "readsNativeHierarchy(view)",
         };
         writeln!(
             out,
@@ -933,11 +928,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         );
     }
     if owner {
-        let active = if live_only {
-            " && usesLoadedOwners(view)"
-        } else {
-            ""
-        };
+        let active = super::swift(live_only, " && usesLoadedOwners(view)", "");
         writeln!(out, "@MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool {{ route != 0{active} }}").unwrap();
     }
 }
@@ -1229,36 +1220,43 @@ pub(crate) fn attach_effect_hosts(
     (box_shadow, transform, scroll_edge)
 }
 
-pub(crate) fn select_menus(
-    out: &mut String,
-    sources: &mut Vec<PathBuf>,
-    chrome: bool,
-    menus: bool,
-    contexts: bool,
-    images: bool,
-) {
-    if chrome && menus {
-        sources.push(crate::root().join("apple/swift/BarMenu.swift"));
-        sources.push(crate::root().join("apple/swift/BarSelection.swift"));
-        out.push_str("@MainActor @inline(__always) func settleBarSelection(_ host: SessionView, _ accepted: Bool) { BarPop.settle(host, accepted) }\n");
-    } else if chrome {
-        out.push_str("@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n");
-    }
-    if menus {
+const NO_LINK_MENU: &str = "@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n";
+pub(in crate::build) fn no_menus(out: &mut String) {
+    out.push_str("@inline(__always) func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
+    out.push_str(NO_LINK_MENU);
+}
+
+impl super::SwiftHooks {
+    pub(in crate::build) fn select_menus(
+        &mut self,
+        out: &mut String,
+        sources: &mut Vec<PathBuf>,
+        chrome: bool,
+        menus: bool,
+        contexts: bool,
+    ) {
+        if chrome && menus {
+            sources.push(crate::root().join("apple/swift/BarMenu.swift"));
+            sources.push(crate::root().join("apple/swift/BarSelection.swift"));
+            out.push_str("@MainActor @inline(__always) func settleBarSelection(_ host: SessionView, _ accepted: Bool) { BarPop.settle(host, accepted) }\n");
+        } else if chrome {
+            out.push_str("@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n");
+        }
+
+        if !menus {
+            return no_menus(out);
+        }
+        self.menu_interactions |= contexts;
         sources.push(crate::root().join("apple/swift/ButtonMenu.swift"));
         out.push_str("@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? {\n");
         swift_sources! { out;
-            contexts && images => ["var ids = [id] + scene.children(id)\nreturn host.buttonSymbol(scene, &ids)?.1\n"]
+            contexts && self.images => ["var ids = [id] + scene.children(id)\nreturn host.buttonSymbol(scene, &ids)?.1\n"]
                 else "return nil\n";
         }
         out.push_str("}\n");
-    } else {
-        out.push_str("@inline(__always) func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
-    }
-    if menus && contexts {
-        sources.push(crate::root().join("apple/swift/LinkMenu.swift"));
-    } else {
-        out.push_str("@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
+
+        sources.swift(contexts, "swift/LinkMenu");
+        out.when(!contexts, NO_LINK_MENU);
     }
 }
 

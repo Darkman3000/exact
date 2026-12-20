@@ -172,7 +172,7 @@ impl Host {
         if self.command_drain {
             sharing::emit_drain(Some(carrier), false, files, header, swift);
         }
-        hooks.select_menus(swift, files, false, false, false, hooks.images);
+        swift_hooks::window_hooks::no_menus(swift);
         haptics::Patterns::default().link(None, hooks.gestures, header, swift, files);
 
         Ok(bindings)

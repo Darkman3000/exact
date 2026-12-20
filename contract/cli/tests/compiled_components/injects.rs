@@ -6,6 +6,7 @@ pub(super) const BADGES: &str = r#"component App:
     dark = !dark
   provide:
     tone = dark ? "dark" : "light"
+    pressed = dark
   view:
     column:
       button "flip" press=flip testId="flip"
@@ -17,6 +18,7 @@ component Frame:
   slot
   provide:
     tone = "frame"
+    pressed = true
   view:
     row:
       children
@@ -25,10 +27,11 @@ component Badge:
     label: string
   inject:
     tone: string
+    pressed: bool
   derive caption = `${label} ${tone}`
   view:
     row gap=4:
-      text caption testId=label
+      text caption testId=label aria-pressed=pressed
 test "flip":
   expect text "a" == "a light"
   tap "flip"
@@ -57,12 +60,18 @@ component Choice(label: string):
   inject:
     pick: action(string)
     current: string
+  action select:
+    pick(label)
   view:
-    button appearance="none" press=pick(label) testId=label:
-      text `${label}/${current}` testId=`text-${label}`
+    column:
+      button appearance="none" press=pick(label) testId=label:
+        text `${label}/${current}` testId=`text-${label}`
+      button "select" appearance="none" press=select testId=`select-${label}`
 test "pick":
   tap "a"
   expect text "text-b" == "b/a"
+  tap "select-b"
+  expect text "text-c" == "c/b"
   tap "c"
   expect text "text-a" == "a/c"
 "#;

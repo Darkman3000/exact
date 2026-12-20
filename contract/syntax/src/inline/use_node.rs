@@ -3,6 +3,36 @@
 use super::*;
 use std::borrow::Cow;
 
+/// Only substitution can trigger another expansion. A constant written in
+/// the view keeps both arms, and an empty excluded arm saves no work.
+pub(super) fn decided_arm(
+    written: &Expr,
+    cond: &Expr,
+    then: &[Node],
+    otherwise: &[Node],
+) -> Option<bool> {
+    let selected = constant(cond)?;
+    let excluded = if selected { otherwise } else { then };
+    (!excluded.is_empty() && constant(written).is_none()).then_some(selected)
+}
+
+fn constant(cond: &Expr) -> Option<bool> {
+    use crate::ast::BinOp::{Eq, Ne};
+    match cond {
+        Expr::Bool(b, _) => Some(*b),
+        Expr::Typed(e, _, _) => constant(e),
+        Expr::Binary(op @ (Eq | Ne), l, r, _) => {
+            let same = match (l.as_ref(), r.as_ref()) {
+                (Expr::Str(a, _), Expr::Str(b, _)) => a == b,
+                (Expr::Bool(a, _), Expr::Bool(b, _)) => a == b,
+                _ => return None,
+            };
+            Some(same == (*op == Eq))
+        }
+        _ => None,
+    }
+}
+
 /// Inline uses substitute these values. Shared uses pass them as arguments.
 pub(super) fn bind_injects<'a>(
     c: &'a Component,
@@ -331,6 +361,7 @@ fn prepare_use<'a>(
     }) {
         refuse_missing_props(c, args, *span, ctx);
     }
+    let typed_props = matches!(ctx.mode, Expansion::Typed);
     for p in &c.props {
         let value = if let Some(a) = args.iter().find(|a| a.name == p.name) {
             // The argument is an expression in the parent's scope: substitute the parent's own substitutions first.
@@ -347,7 +378,7 @@ fn prepare_use<'a>(
             Some(ty)
                 if untyped_leaf(&value)
                     || ty.contains_enum()
-                    || (ctx.typed_props && !is_action(ty)) =>
+                    || (typed_props && !is_action(ty)) =>
             {
                 let span = value.span();
                 Expr::Typed(Box::new(value), ty.clone(), span)
@@ -356,7 +387,7 @@ fn prepare_use<'a>(
         };
         child_subst.insert(p.name.clone(), value);
     }
-    bind_injects(c, *span, ctx, ctx.typed_props, |name, value| {
+    bind_injects(c, *span, ctx, typed_props, |name, value| {
         child_subst.insert(name, value);
     });
     // The child's own `state`, `derive`, and `action` (LLP 1017 P4c):

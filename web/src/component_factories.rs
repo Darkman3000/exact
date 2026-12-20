@@ -509,6 +509,52 @@ component Badge
         s
     }
 
+    #[test]
+    fn a_framed_local_action_runs_its_action_prop_in_the_same_turn() {
+        let app_json = r#"{"name":"calls","id":"com.example.calls","app":{"id":"com.example.calls","name":"calls"}}"#;
+        let src = r##"component App
+  state total = 0
+  action add(k: number)
+    total = total + k
+  view
+    column
+      text `total:${total}`
+      Stepper(label="a", step=add)
+      Stepper(label="b", step=add)
+
+component Stepper
+  props
+    label: string
+    step: action(number)
+  state taps = 0
+  state seen = ""
+  action tap
+    let next = taps + 1
+    taps = next
+    step(next)
+    seen = `${label}${next}`
+  view
+    button appearance="none" press=tap
+      text `${label} ${taps} ${seen}`
+"##;
+        let js = extract_scripts(&component_page(app_json, src));
+        assert!(
+            js.contains("function _c0("),
+            "expected Stepper compiled once"
+        );
+        super::component_dom::run(
+            &js,
+            r#"
+buttons(root)[1].onclick(ev());
+buttons(root)[1].onclick(ev());
+const t = walk(root);
+if (JSON.stringify(t) !== JSON.stringify(['total:3', 'a 0 ', 'b 2 b2'])) {
+  throw new Error('after two taps on b: ' + JSON.stringify(t));
+}
+"#,
+        );
+    }
+
     /// Slice B framed components on web (`LLP 1243.002` D3):
     /// 1. Stateful sibling components with local state, local actions, typed curried
     ///    `action(string)` props, and nested DAG child defs compile once into top-level

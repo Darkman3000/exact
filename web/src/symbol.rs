@@ -150,9 +150,23 @@ pub(crate) fn wrap(plan: &Plan, node: &exact_plan::NodesRow, row: String) -> Str
     format!("$symbolRow({row},{tinted})")
 }
 
+pub(crate) const METHODS: &str = concat!(
+    "const $art={make(){return document.createElementNS(this.ns,this.tag)},",
+    "paint(n){const s=this.attrs['data-symbol'];if(n.innerHTML!==s)n.innerHTML=s}};"
+);
+
+pub(crate) fn namespace(ns: &str, node: &exact_plan::NodesRow, deferred: bool) -> String {
+    let methods = if deferred && node.node_type == exact_kernel_style::NodeType::Image as u8 {
+        ",...$art"
+    } else {
+        ""
+    };
+    format!(",ns:{}{methods}", quote(ns))
+}
+
 /// Only declared portable art reaches data-symbol. A live string selects an
 /// entry or takes the normal guarded browser URL path.
-pub(crate) fn runtime(plan: &Plan) -> String {
+pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
     let mut sources = BTreeMap::new();
     let mut masks = false;
     let keys =
@@ -178,6 +192,13 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     format!(
         "const $symbols={};{}",
         crate::sanitize::escape_inline_script(&urls),
-        include_str!("symbol.js").replace("/*mask*/", mask)
+        include_str!("symbol.js").replace("/*mask*/", mask).replace(
+            "/*methods*/",
+            if deferred {
+                "Object.assign(row,$art);"
+            } else {
+                ""
+            }
+        )
     )
 }

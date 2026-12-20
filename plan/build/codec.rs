@@ -15,6 +15,7 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
     let mut frames_mask: u128 = 0;
     let mut timer_mask: u128 = 0;
     let mut failure_mask: u128 = 0;
+    let mut refusal_mask: u128 = 0;
     let mut paginated_mask: u128 = 0;
     let mut core_mask: u128 = 0;
     let mut opt_mask: u128 = 0;
@@ -60,6 +61,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             timer_mask |= bit;
         } else if t.failure_extension {
             failure_mask |= bit;
+        } else if t.refusal_extension {
+            refusal_mask |= bit;
         } else if t.paginated_extension {
             paginated_mask |= bit;
         } else {
@@ -71,7 +74,14 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             core_mask |= bit;
         }
     }
-    let all_mask = base_mask | comp_mask | frames_mask | paginated_mask | failure_mask | timer_mask;
+    let all_mask = base_mask
+        | comp_mask
+        | frames_mask
+        | paginated_mask
+        | failure_mask
+        | timer_mask
+        | refusal_mask;
+    let _ = writeln!(w, "    /// HTTP refusal field selection.\n    pub const REFUSAL_MASK: u128 = {refusal_mask:#034x};");
     let _ = writeln!(w, "    /// Mask admitting delays evaluated at arm time.\n    pub const TIMER_MASK: u128 = {timer_mask:#034x};");
     let _ = writeln!(w, "    /// Mask admitting mutation failure handlers.\n    pub const FAILURE_MASK: u128 = {failure_mask:#034x};");
     let _ = writeln!(
@@ -1042,6 +1052,10 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(w, "        self.validate_rows_in::<ADMITTED>(code)?;");
     let _ = writeln!(w, "        self.validate_base_semantics_in(code)?;");
+    let _ = writeln!(
+        w,
+        "        if (ADMITTED & table_id::REFUSAL_MASK) != 0 {{ self.validate_refusals()?; }}"
+    );
     let _ = writeln!(w, "        if (ADMITTED & table_id::FAILURE_MASK) != 0 {{ self.validate_mutation_failures()?; }}");
     let _ = writeln!(
         w,

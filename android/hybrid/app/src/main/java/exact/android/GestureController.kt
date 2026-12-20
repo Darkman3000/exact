@@ -504,7 +504,7 @@ class GestureController(
             writeF32(origin[1])
             writeF32(node.width)
             writeF32(node.height)
-            writeF32(node.scrollY)
+            writeF32(scene.shownScrollY(node))
             writeF32(node.maxScrollY)
             writeF32(maxOf(node.contentHeight, node.height))
             writeStr(list.listId)
@@ -556,12 +556,12 @@ class GestureController(
             if (rootOverride != 0 && pid == rootOverride) {
                 if (p.isScrollable) {
                     x -= p.scrollX
-                    y -= p.scrollY
+                    y -= scene.shownScrollY(p)
                 }
                 break
             }
             x += p.x - if (p.isScrollable) p.scrollX else 0f
-            y += p.y - if (p.isScrollable) p.scrollY else 0f
+            y += p.y - if (p.isScrollable) scene.shownScrollY(p) else 0f
             pid = p.parentId
             steps++
         }
@@ -1067,12 +1067,12 @@ class GestureController(
             if (rootOverride != 0 && pid == rootOverride) {
                 if (p.isScrollable) {
                     ax -= p.scrollX
-                    ay -= p.scrollY
+                    ay -= scene.shownScrollY(p)
                 }
                 break
             }
             ax += p.x - if (p.isScrollable) p.scrollX else 0f
-            ay += p.y - if (p.isScrollable) p.scrollY else 0f
+            ay += p.y - if (p.isScrollable) scene.shownScrollY(p) else 0f
             pid = p.parentId
             steps++
         }

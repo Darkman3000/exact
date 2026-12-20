@@ -6,8 +6,33 @@
 mod injects;
 
 pub const PROGRAMS: &[(&str, &str)] = &[
+    ("local-action-calls-an-action-prop", super::STEPPER),
     ("uses-read-an-inject", injects::BADGES),
     ("injected-action-through-wrappers", injects::CHOICES),
+    (
+        "uses-set-aria-state-from-a-bool-prop",
+        r#"component App:
+  state open = false
+  action flip:
+    open = !open
+  view:
+    column:
+      button "flip" press=flip testId="flip"
+      Disclosure(label="a", open=open)
+      Disclosure(label="b", open=!open)
+      Disclosure(label="c", open=open)
+component Disclosure:
+  props:
+    label: string
+    open: bool
+  view:
+    row aria-expanded=open aria-hidden=!open aria-pressed=open:
+      text label testId=label
+test "flip":
+  tap "flip"
+  tap "flip"
+"#,
+    ),
     (
         "uses-under-section-containers",
         r#"component App:
@@ -73,7 +98,7 @@ component Badge:
   derive caption = on ? `${label} ${viewport.width > 600 ? "wide" : "narrow"}` : label
   view:
     row gap=4:
-      text caption testId=label
+      text caption testId=label aria-pressed=on
 test "flip":
   tap "flip"
   tap "flip"
@@ -375,6 +400,56 @@ mod checks {
     }
 
     #[test]
+    fn aria_states_from_bool_props_share_one_body() {
+        let (compiled, _) = accepted(program("uses-set-aria-state-from-a-bool-prop"));
+        assert_eq!(compiled.component_defs.len(), 1);
+        assert_eq!(compiled.component_uses.len(), 3);
+    }
+
+    #[test]
+    fn merged_label_skips_text_hidden_by_the_caller() {
+        let (compiled, inline) = accepted(
+            r#"component App:
+  view:
+    column:
+      row a11y-merge=true testId="summary":
+        Detail(label="shown", hide=false)
+        Detail(label="omitted", hide=true)
+      Detail(label="first", hide=true)
+      Detail(label="second", hide=false)
+      Summary(id="short", hide=true)
+      Summary(id="long", hide=false)
+component Detail(label: string, hide: bool):
+  view:
+    row aria-hidden=hide:
+      text label
+component Summary(id: string, hide: bool):
+  view:
+    column a11y-merge=true testId=id:
+      text "shown"
+      text "optional" aria-hidden=hide
+"#,
+        );
+        for plan in [&inline, &compiled] {
+            let runner = boot(plan.redecode().unwrap()).unwrap();
+            for (id, label) in [
+                ("summary", "shown"),
+                ("short", "shown"),
+                ("long", "shown, optional"),
+            ] {
+                let view = find_by_test_id(&runner, id).unwrap();
+                let node = runner.kernel().node(view).unwrap();
+                assert_eq!(
+                    node.props.str(PropId::AccessibilityLabel),
+                    Some(label),
+                    "{id}"
+                );
+            }
+        }
+        assert_eq!(compiled.component_uses.len(), 2, "the two unmerged details");
+    }
+
+    #[test]
     fn uses_under_section_containers_share_one_body() {
         let (compiled, _) = accepted(program("uses-under-section-containers"));
         assert_eq!(compiled.component_defs.len(), 1);
@@ -392,6 +467,8 @@ mod checks {
             runner.set_viewport(width, 800.0).unwrap();
             for (id, prop, expected) in [
                 ("b", PropId::Text, format!("b {size}")),
+                ("b", PropId::AccessibilityPressed, "true".into()),
+                ("c", PropId::AccessibilityPressed, "false".into()),
                 ("group", PropId::AccessibilityLabel, format!("d {size}, e")),
             ] {
                 let view = find_by_test_id(&runner, id).unwrap();
@@ -575,6 +652,13 @@ component Editor(key: string, submit: action()):
         let plan = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
         assert_eq!(plan.component_defs.len(), 2);
         assert_eq!(targets(&plan), ["Badge", "Badge", "Badge$pop", "Badge$pop"]);
+
+        let hidden = src.replacen("Pair(on=on", "Pair(on=false", 1);
+        let (pruned, map) =
+            contract::compile_path_source_mapped(Path::new("app.contract"), &hidden).unwrap();
+        let (full, _) = map.unpruned().unwrap();
+        assert_eq!(targets(full), targets(&plan));
+        assert_eq!(targets(&pruned), ["Badge$pop", "Badge$pop"]);
 
         let singleton = src.replace("        Pair(on=!on, id=\"d\")\n", "");
         let plan = contract::compile_at_tier(&singleton, contract::ComponentTier::Defs).unwrap();
@@ -881,6 +965,8 @@ fn unread_arguments_select_no_formatting_or_binding_work() {
 
 #[path = "generated_styles.rs"]
 mod generated_styles;
+#[path = "literal_inputs.rs"]
+mod literal_inputs;
 
 #[test]
 fn shared_body_readers_follow_the_arguments_of_each_use() {
@@ -941,94 +1027,6 @@ component Badge
         !correct(&seeded),
         "the second use read the first caller's arguments: {wrong:?}"
     );
-}
-
-#[test]
-fn prop_fed_literal_attributes_match_inline() {
-    for (name, ty, value, body, refusal) in [
-        (
-            "hover",
-            "number",
-            "0.5",
-            "text id testId=id\n      :hover\n        opacity=value",
-            None,
-        ),
-        (
-            "loading",
-            "string",
-            r#""lazy""#,
-            "column\n      image \"/sample.png\" loading=value testId=id",
-            None,
-        ),
-        (
-            "intersect-margin",
-            "string",
-            r#""20px""#,
-            "text id testId=id intersect-margin=value",
-            None,
-        ),
-        (
-            "glassGroup",
-            "number",
-            "4",
-            "column glassGroup=value testId=id",
-            None,
-        ),
-        (
-            "negative glassGroup",
-            "number",
-            "-2",
-            "column glassGroup=value testId=id",
-            Some("lower-attr-value"),
-        ),
-        (
-            "image src",
-            "string",
-            r#""symbol:gear""#,
-            "column\n      image value testId=id",
-            None,
-        ),
-        (
-            "backgroundMaterial",
-            "string",
-            r#""nope""#,
-            "column testId=id backgroundMaterial=value",
-            Some("lower-attr-value"),
-        ),
-        (
-            "markup",
-            "string",
-            r#""nope""#,
-            "text id testId=id markup=value",
-            Some("lower-attr-value"),
-        ),
-    ] {
-        let source = format!("component App\n  view\n    column\n      Badge(id=\"a\", value={value})\n      Badge(id=\"b\", value={value})\ncomponent Badge\n  props\n    id: string\n    value: {ty}\n  view\n    {body}\n");
-        let pair = super::compile_both_source(&source).unwrap();
-        match (&pair.0, &pair.1, refusal) {
-            (super::Outcome::Accepted(compiled), super::Outcome::Accepted(_), None) => {
-                assert!(compiled.component_uses.is_empty(), "{name}");
-                if name == "image src" {
-                    let runner = super::boot(compiled.redecode().unwrap()).unwrap();
-                    for id in ["a", "b"] {
-                        let node = runner
-                            .kernel()
-                            .node(super::find_by_test_id(&runner, id).unwrap())
-                            .unwrap();
-                        assert_eq!(
-                            node.props.str(exact_kernel_style::PropId::ImageSource),
-                            Some("symbol:settings")
-                        );
-                    }
-                }
-            }
-            (super::Outcome::Refused(a), super::Outcome::Refused(b), Some(id)) => {
-                assert_eq!((*a, *b), (id, id), "{name}");
-            }
-            _ => panic!("{name} has unexpected admission"),
-        }
-        super::compare(name, pair, &[]).unwrap();
-    }
 }
 
 #[test]
@@ -1225,26 +1223,6 @@ component Badge
         &[],
     )
     .unwrap();
-}
-
-#[test]
-fn shared_admission_checks_constant_style_derives() {
-    for (row, value) in [("margin-top", "nope"), ("color", "not-a-color")] {
-        let source = format!(
-            "component App\n  view\n    column\n      Badge()\n      Badge()\n\
-             component Badge\n  derive styled = {value:?}\n  view\n    text \"Badge\" {row}=styled\n"
-        );
-        assert!(
-            matches!(
-                super::compile_both_source(&source).unwrap(),
-                (
-                    super::Outcome::Refused("lower-attr-value"),
-                    super::Outcome::Refused("lower-attr-value")
-                )
-            ),
-            "{row}"
-        );
-    }
 }
 
 #[test]

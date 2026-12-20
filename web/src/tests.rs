@@ -218,17 +218,24 @@ fn shared_components_on_a_static_page_ship_no_script() {
     let source = r#"component App:
   view:
     main:
-      Badge(label="First")
+      Badge(label="First", open=false)
       section:
-        Badge(label="Second")
-component Badge(label: string):
+        Badge(label="Second", open=true)
+component Badge(label: string, open: bool):
   view:
-    text label
+    text label aria-hidden=!open aria-expanded=open aria-pressed=open
 "#;
     let (_temp, request) = crate::regressions_tests::fixture(source);
     let html = publish(&request.app, &request.out);
-    assert!(html.contains(">First</div>"));
-    assert!(html.contains(">Second</div>"));
+    for (label, open) in [("First", false), ("Second", true)] {
+        let (before, _) = html.split_once(&format!(">{label}</div>")).unwrap();
+        let (_, tag) = before.rsplit_once('<').unwrap();
+        for (name, value) in [("hidden", !open), ("expanded", open), ("pressed", open)] {
+            let attr = format!(r#"aria-{name}="{value}""#);
+            assert!(tag.contains(&attr), "{label} needs {attr} in <{tag}>");
+            assert_eq!(html.matches(&attr).count(), 1, "{attr}");
+        }
+    }
     assert!(!html.contains("<script"));
 }
 

@@ -258,6 +258,9 @@ pub fn check_ios_plan(
         .is_some_and(|worlds| !worlds.is_empty());
     let canvas = !has_world && crate::selection::app_drawers_requested(plan, app_dir, false);
     let standalone = !is_origin && !canvas && !has_world;
+    if let Err(message) = manifest.admit_data_actor(standalone, true) {
+        refusals.push(app_error(Some("dataActor".into()), message, None));
+    }
     if let Err(message) = crate::build::clipboard::select(plan, &manifest.json, standalone) {
         refusals.push(app_error(Some("command.copyText".into()), message, None));
     }
@@ -507,7 +510,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     let date_picker = crate::selection::date_picker(plan, canvas, false);
     let bridge = exact_apple_stamp::gesture::needs_gesture_bridge(plan);
     let popovers = popovers::inspect(plan, inactive_site);
-    if !popovers.refused.is_empty() {
+    if popovers.invalid_command || !popovers.refused.is_empty() {
         refusals.push(IosAdmissionRefusal {
             key: Some("host.ios.unpresented-popover".into()),
             message: popovers::MESSAGE.into(),
@@ -720,6 +723,11 @@ pub(crate) fn check_product(
     other: Vec<String>,
     fix: &[&str],
 ) -> crate::Result<(bool, local::Packages)> {
+    if let Some((full, sites)) = map.unpruned() {
+        if let Err(refusals) = admit_ios_plan(full, app_dir, false) {
+            return Err(product_failure(sites, refusals, Vec::new(), fix));
+        }
+    }
     let mut scene = inspect_scene(plan, canvas, has_world);
     match ios_packages(plan, app_dir) {
         Ok(packages) if scene.refusals.is_empty() && other.is_empty() => {
@@ -728,6 +736,15 @@ pub(crate) fn check_product(
         Ok(_) => {}
         Err(errors) => scene.refusals.extend(errors),
     }
+    Err(product_failure(map, scene.refusals, other, fix))
+}
+
+fn product_failure(
+    map: &contract::SourceMap,
+    refusals: Vec<IosAdmissionRefusal>,
+    other: Vec<String>,
+    fix: &[&str],
+) -> crate::Failure {
     let sources: BTreeMap<_, _> = map.compiled_sources().collect();
     let range = |(file, span): (&Path, _)| {
         let text = sources.get(file)?;
@@ -736,7 +753,7 @@ pub(crate) fn check_product(
     };
     let failed = |message| crate::failure::check_failed(message, fix);
     let mut findings = Vec::new();
-    for refusal in scene.refusals {
+    for refusal in refusals {
         let mut finding = failed(refusal.message);
         finding.actual = refusal.key;
         finding.expected = refusal.guidance;
@@ -758,7 +775,7 @@ pub(crate) fn check_product(
     if !other.is_empty() {
         findings.push(failed(format!("UIKit cannot present {}", other.join(". "))));
     }
-    Err(crate::Failure::Admission(findings))
+    crate::Failure::Admission(findings)
 }
 
 #[cfg(test)]

@@ -394,6 +394,30 @@ fn compile_loaded_lowered_with_holes(
             related: Box::new([]),
         }]);
     }
+    if let (Some(streams), Some(root)) =
+        (manifest.json.get("event_streams"), file.components.first())
+    {
+        for resource in root
+            .resources
+            .iter()
+            .filter(|r| streams.get(&r.name).is_some())
+        {
+            let Some(source) = file.sources.iter().find(|s| s.name == resource.source) else {
+                continue;
+            };
+            if let Some(line) = source.lines.iter().find(|l| {
+                l.key == contract_syntax::SourceForm::Refusal.word()
+                    && matches!(l.refusal_field(false), Ok(Some(_)))
+            }) {
+                let error = contract_lower::LowerError {
+                    id: "source-line",
+                    message: format!("Event stream `{}` does not read error bodies. Remove `refusal` or clear the API default with `refusal none` on `{}`.", resource.name, source.name),
+                    span: line.span,
+                };
+                return Err(vec![sources.resolve(error.into())]);
+            }
+        }
+    }
     // A target without the port refuses a collection: what it reports first is the
     // types' refusals, then the port's.
     if !port && !file.collections().is_empty() {
@@ -468,6 +492,21 @@ fn compile_loaded_lowered_with_holes(
             let options = &manifest.json["web_routes"];
             let reserved = options["reserved_literals"] == true;
             let enabled = reserved && sources.allow_web_options;
+            if sources.allow_web_options {
+                for row in routes.rows.iter().filter(|r| r.pattern.contains('%')) {
+                    if exact_route::loc::url::web_path_key(&row.pattern, true).is_none() {
+                        let err = contract_lower::LowerError {
+                            id: "route-pattern",
+                            message: format!(
+                                "Use valid UTF-8 escapes without separators or NUL in {}",
+                                row.pattern
+                            ),
+                            span: row.span,
+                        };
+                        return Err(vec![sources.resolve(err.into())]);
+                    }
+                }
+            }
             let conflict = |later, enabled| {
                 contract_types::routes::conflict(
                     &file,
@@ -630,6 +669,10 @@ fn compile_loaded_lowered_with_holes(
         }
         finish(plan)
     };
+    let mut sites = sites;
+    if let Some((plan, _)) = sites.as_mut().and_then(|s| s.unpruned.as_deref_mut()) {
+        finish_without_account(plan)?;
+    }
     let lowered = match lowered {
         LoweredPlan::Ordinary(mut plan) => {
             finish_without_account(&mut plan)?;
