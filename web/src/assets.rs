@@ -1,4 +1,4 @@
-//! Referenced local asset bytes are published under their authored names.
+//! Publish referenced local assets under content-hashed names.
 use crate::plan::Plan;
 use exact_kernel_style::PropId;
 use exact_plan::{
@@ -60,6 +60,7 @@ impl Stamp {
 pub(crate) struct Fingerprint {
     stamp: Stamp,
     pub digest: String,
+    woff2_digest: Option<String>,
     pub published_path: String,
     pub dims: Option<Option<(u32, u32)>>,
     emitted: Option<Emitted>,
@@ -73,6 +74,10 @@ struct Emitted {
 }
 
 impl Fingerprint {
+    pub fn published_digest(&self) -> &str {
+        self.woff2_digest.as_deref().unwrap_or(&self.digest)
+    }
+
     pub fn reuse(&self, to: &Path) -> std::io::Result<(u64, Option<usize>)> {
         let emitted = self
             .emitted
@@ -724,10 +729,6 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
         }
     }
 
-    fn enclosing_use_arm(&self, parent: Option<NodesId>, arm: Option<ArmsId>) -> Option<ArmsId> {
-        arm.or_else(|| parent.and_then(|n| crate::projection::enclosing_arm(self.plan, n)))
-    }
-
     /// Slot fills inherit the caller's scope. Only lexical regions consume depth.
     fn scope_region(
         &self,
@@ -743,13 +744,13 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                     return None;
                 }
                 let u = self.plan.component_use(uid);
-                arm = self.enclosing_use_arm(u.parent, u.arm);
+                arm = self.plan.caller_arm(u);
             } else if depth == 0 {
                 return Some(rid);
             } else {
                 depth -= 1;
                 hops = 0;
-                arm = crate::projection::enclosing_region_arm(self.plan, self.plan.region(rid));
+                arm = self.plan.region(rid).arm;
             }
         }
         None
@@ -786,7 +787,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                 if let Some(arg) = self.plan.handler(hid).args.iter().nth(pidx as usize) {
                     self.queue.push((
                         self.plan.arg(arg).expr,
-                        crate::projection::enclosing_arm(self.plan, site),
+                        self.plan.node(site).arm,
                         active_use,
                         projection.clone(),
                     ));
@@ -802,7 +803,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                 if let Some(arg) = ua.curried.iter().nth(pidx as usize) {
                     self.queue.push((
                         self.plan.arg(arg).expr,
-                        self.enclosing_use_arm(u.parent, u.arm),
+                        self.plan.caller_arm(u),
                         None,
                         projection.clone(),
                     ));
@@ -843,7 +844,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                 }
                 let u = plan.component_use(uid);
                 if let Some(arg) = u.args.iter().nth(index as usize) {
-                    let arm = self.enclosing_use_arm(u.parent, u.arm);
+                    let arm = self.plan.caller_arm(u);
                     self.queue
                         .push((plan.arg(arg).expr, arm, None, projection.clone()));
                 }
@@ -929,7 +930,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                         let region = self.plan.region(rid);
                         let key = (rid.0, context, projection.clone());
                         if region.kind == expected && self.seen_regions.insert(key) {
-                            let outer = crate::projection::enclosing_region_arm(self.plan, region);
+                            let outer = region.arm;
                             self.queue
                                 .push((region.subject, outer, context, projection));
                         }
@@ -975,7 +976,7 @@ pub(crate) fn collect(
     let mut result = Collected::default();
     let mut sources = Vec::new();
     let mut dynamic_seeds: Vec<(Code, Option<ArmsId>)> = Vec::new();
-    for (site, node) in plan.view_nodes() {
+    for (_, node) in plan.view_nodes() {
         for bid in node.bindings.iter() {
             let binding = plan.binding(bid);
             let is_media_src = binding.id == PropId::Src as u16
@@ -992,16 +993,18 @@ pub(crate) fn collect(
                     value: crate::lowering::Expr::Text(source),
                     ..
                 }) => sources.push(source),
-                _ => dynamic_seeds.push((
-                    binding.expr,
-                    crate::projection::enclosing_arm(plan, NodesId(site as u32)),
-                )),
+                _ => dynamic_seeds.push((binding.expr, node.arm)),
             }
         }
     }
     if !dynamic_seeds.is_empty() {
         sources.extend(dynamic_asset_sources(plan, &dynamic_seeds));
     }
+    let fonts: BTreeSet<_> = plan
+        .faces
+        .iter()
+        .filter_map(|face| local_asset(plan.str(face.source)).map(|(name, _)| name))
+        .collect();
     let mut add = |result: &mut Collected, name: &str| -> Result<(), String> {
         if result.fingerprints.contains_key(name) {
             return Ok(());
@@ -1026,7 +1029,10 @@ pub(crate) fn collect(
             format!("Cannot read local asset {name}: {error}; restore its readable bytes")
         };
         let stamp = Stamp::read(&path, true).map_err(refused)?;
-        let prior = installed.and_then(|assets| assets.get(name));
+        let font = fonts.contains(name);
+        let prior = installed
+            .and_then(|assets| assets.get(name))
+            .filter(|asset| asset.woff2_digest.is_some() == font);
         if let Some(previous) = prior.filter(|asset| {
             asset.stamp == stamp && asset.dims.is_some() && (!emit || asset.emitted.is_some())
         }) {
@@ -1042,8 +1048,23 @@ pub(crate) fn collect(
         result.reads += 1;
         result.hashed += bytes.len();
         let digest = format!("{:x}", Sha256::digest(&bytes));
-        let published_path = hashed_path(name, &digest);
         let dims = Some(crate::img_dims::decode(&bytes));
+        // The build record tracks the source. The URL and artifact identify the served bytes.
+        let (published_path, woff2_digest, bytes) = if font {
+            let encoded = crate::woff2::encode(&bytes).map_err(|why| {
+                format!("Cannot encode the font {name} as WOFF2 because {why}. Use a valid TTF or OTF file")
+            })?;
+            result.hashed += encoded.len();
+            let hash = format!("{:x}", Sha256::digest(&encoded));
+            let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+            (
+                hashed_path(&format!("{stem}.woff2"), &hash),
+                Some(hash),
+                encoded,
+            )
+        } else {
+            (hashed_path(name, &digest), None, bytes)
+        };
         let emitted = prior
             .filter(|asset| asset.digest == digest)
             .and_then(|asset| asset.emitted.clone());
@@ -1052,6 +1073,7 @@ pub(crate) fn collect(
             Fingerprint {
                 stamp,
                 digest,
+                woff2_digest,
                 published_path: published_path.clone(),
                 dims,
                 emitted,
@@ -1070,9 +1092,10 @@ pub(crate) fn collect(
             add(&mut result, &file)?;
         }
     }
-    let fonts = plan.faces.iter().map(|face| plan.str(face.source));
-    let urls = sources.iter().map(String::as_str).chain(fonts);
-    for (name, _) in urls.filter_map(local_asset) {
+    for (name, _) in sources.iter().map(String::as_str).filter_map(local_asset) {
+        add(&mut result, name)?;
+    }
+    for name in &fonts {
         add(&mut result, name)?;
     }
     Ok(result)

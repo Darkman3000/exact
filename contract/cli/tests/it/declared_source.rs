@@ -242,5 +242,54 @@ fn a_declaration_outside_the_root_file_is_refused() {
 
 #[test]
 fn a_declaration_formats_unchanged() {
-    assert_eq!(contract_syntax::fmt::format(APP).unwrap(), APP);
+    for line in ["", "  refusal \"error\"\n", "  refusal none\n"] {
+        let source = APP.replace("  pointer", &format!("{line}  pointer"));
+        assert_eq!(contract_syntax::fmt::format(&source).unwrap(), source);
+    }
+    for name in ["échec", &"é".repeat(64), "two words"] {
+        let app = APP.replace("  pointer", &format!("  refusal \"{name}\"\n  pointer"));
+        let plan = contract::compile(&app).unwrap();
+        let weather = plan.fetch_named("weather").unwrap();
+        assert_eq!(plan.refusal_field(weather.source), Some(name));
+    }
+}
+
+#[test]
+fn refusal_must_name_one_http_member_at_its_declaration() {
+    let source = "source read() -> string:\n  url \"https://posts.example\"";
+    let api = "api demo:\n  url \"https://posts.example\"";
+    let app = "\ncomponent App:\n  view:\n    text \"ok\"\n";
+    for declaration in [
+        "refusal \"\"",
+        "refusal \"reason\"",
+        "refusal \"/error\"",
+        "refusal \"data.error\"",
+        "refusal \"a/b\"",
+        "refusal \"   \"",
+        "refusal \"constructor\"",
+        "refusal \"prototype\"",
+        "refusal \"__proto__\"",
+        "refusal \"a\u{7f}\"",
+        &format!("refusal \"{}\"", "a".repeat(129)),
+        &format!("refusal \"{}a\"", "é".repeat(64)),
+        "refusal 1",
+        "refusal error",
+        "refusal \"error\" \"code\"",
+        "refusal \"error\"\n  refusal \"detail\"",
+    ] {
+        for (prefix, suffix) in [
+            (source, ""),
+            (api, "\n  source read() -> string:\n    refusal none"),
+        ] {
+            let input = format!("{prefix}\n  {declaration}{suffix}{app}");
+            let Err(e) = contract::compile(&input) else {
+                panic!("{input}")
+            };
+            assert!(e.message.contains("refusal"), "{e:?}");
+            assert_eq!(e.span.line, declaration.lines().count() as u32 + 2, "{e:?}");
+        }
+    }
+    let remote = source.replace("-> string", "as remote X3RS");
+    assert!(refused(&format!("{api}\n  refusal none{app}")).contains("refusal"));
+    assert!(refused(&format!("{remote}\n  refusal \"error\"{app}")).contains("refusal"));
 }

@@ -136,6 +136,11 @@ Without one of the two, a reviewer refuses the change.
   and defer engine admission until an operation needs it. This covers
   interactive sessions only.
 
+- **Declared HTTP refusal codes** (LLP 1172.000 E16). The panel granted
+  this beta waiver and renewed it on 2026-12-20, pending owner ratification.
+  A source can name one fallback field after `reason`. An `api` can set the
+  default. Nested paths and automatic field selection remain deferred.
+
 - **Local iPhone development signing** (LLP 1242 D3, LLP 1246 §3).
   The panel granted this beta waiver on 2026-12-19, pending owner
   ratification. It authorizes the Apple toolchain to sign a separate

@@ -59,6 +59,8 @@ struct Table {
     #[serde(default)]
     failure_extension: bool,
     #[serde(default)]
+    refusal_extension: bool,
+    #[serde(default)]
     timer_extension: bool,
     fields: Vec<Field>,
 }
@@ -293,6 +295,7 @@ fn validate(schema: &Schema) {
             usize::from(t.component_extension)
                 + usize::from(t.paginated_extension)
                 + usize::from(t.failure_extension)
+                + usize::from(t.refusal_extension)
                 + usize::from(t.timer_extension),
             usize::from(i > base_len),
             "list_maxima is the only extension in the base decoder"

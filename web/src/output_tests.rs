@@ -1,4 +1,38 @@
 #[test]
+fn native_shell_props_publish_the_authored_tree() {
+    use crate::expr_tests::build;
+
+    let plain = r#"component App:
+  view:
+    column:
+      row role="toolbar":
+        button "Save"
+"#;
+    let page = build(plain).unwrap();
+    assert!(page.contains(r#"role="toolbar""#));
+    assert!(page.contains(">Save<"));
+    assert!(!page.contains("<script"));
+    let placed = plain
+        .replace("column:", "column glassGroup=12:")
+        .replace("row ", r#"row toolbarPlacement="bottom" "#);
+    assert_eq!(build(&placed).unwrap(), page);
+
+    let live = r#"component App:
+  state saved = false
+  action save:
+    saved = !saved
+  view:
+    column:
+      row role="toolbar":
+        button (saved ? "Saved" : "Save") press=save
+"#;
+    let bound = live
+        .replace("column:", r#"column glassGroup=(saved ? "auto" : 12):"#)
+        .replace("row ", r#"row toolbarPlacement=(saved ? "" : "bottom") "#);
+    assert_eq!(build(&bound).unwrap(), build(live).unwrap());
+}
+
+#[test]
 fn reply_only_list_maximum_stays_within_its_brotli_ceiling() {
     use std::fs;
     let rows: toml::Value =
@@ -414,6 +448,9 @@ if ({browser}) {{
     println!("{}", String::from_utf8_lossy(&output.stdout));
 }
 
+#[path = "refusal_tests.rs"]
+mod refusal_tests;
+
 #[test]
 fn seeded_captions_do_not_select_startup_or_navigation_handlers() {
     let source = include_str!("../../apps/web-fixture/delivery-turn/startup/app.contract");
@@ -450,6 +487,137 @@ fn seeded_captions_do_not_select_startup_or_navigation_handlers() {
         }
     }
     assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+fn split_templates_carry_their_own_row_helpers() {
+    use std::fs;
+    let source = r#"routes nav:
+  home "/" render=build
+  catalog "/catalog" render=build
+  notfound render=build
+component App:
+  state alt = false
+  state angle = 0
+  action follow(url: string):
+    nav = go(nav, url)
+  action toggle:
+    alt = !alt
+  action rotate(dx: number, dy: number):
+    angle = angle + dx
+  view:
+    column navigationKey="main" navigate=follow:
+      link href="/catalog":
+        text "Catalog"
+      if top(nav).name == "home":
+        column:
+          button (alt ? "/*<tx.art>*/" : "Toggle") press=toggle
+          input focus=toggle aria-label="Field"
+          text "PAD"
+      elif top(nav).name == "catalog":
+        column:
+          ROWS
+      else:
+        text "Missing"
+"#;
+    // Cross the split threshold with a single static row.
+    let source = source.replace("PAD", &"x".repeat(1200));
+    let photo = r#"image (alt ? "/a.jpg" : "/b.jpg") alt="Photo""#;
+    let live = r#"image (alt ? "symbol:icon.day" : "/photo.jpg") alt="Photo"
+          video src=(alt ? "/a.mp4" : "/b.mp4")
+          head canonical=(alt ? "/a" : "/b") image=(alt ? "/a.jpg" : "/b.jpg")
+          box pan=rotate rotate=angle width=40 height=40"#;
+    let names = [
+        "$image",
+        "$media",
+        "$href",
+        "$mcss",
+        "$symbolSource",
+        "$symbolRow",
+    ];
+    for (rows, artwork, helpers) in [
+        (
+            r#"text "'data-symbol': $image( $media( $href( $mcss(""#,
+            false,
+            &[][..],
+        ),
+        (r#"image "symbol:refresh" alt="Refresh""#, true, &[][..]),
+        (photo, false, &["$image"][..]),
+        (live, true, &names[..]),
+    ] {
+        let (_temp, mut request) = crate::regressions_tests::fixture(&source.replace("ROWS", rows));
+        request.development = false;
+        if rows == live {
+            fs::write(
+                request.app.join("app.forma"),
+                "forma Sky\nicons\n  icon.day = icon(svg \"day.svg\")\n",
+            )
+            .unwrap();
+            fs::create_dir(request.app.join("assets")).unwrap();
+            fs::write(
+                request.app.join("assets/day.svg"),
+                r#"<svg viewBox="0 0 24 24"><path d="M2 2H22V22H2Z"/></svg>"#,
+            )
+            .unwrap();
+        }
+        let site = crate::prepare(&request).unwrap();
+        let regions = site.regions.as_ref().unwrap();
+        assert_eq!(regions["single_session"], true);
+        let read =
+            |file: &str| std::str::from_utf8(&site.files[file.trim_start_matches('/')]).unwrap();
+        let home = read(
+            regions["entries"]["index.html"]["boot"]
+                .as_str()
+                .unwrap_or("index.html"),
+        );
+        let catalog = read(regions["templates"]["catalog"].as_str().unwrap());
+        if helpers.is_empty() {
+            assert!(!read("catalog/index.html").contains("<script"));
+        }
+        assert!(!home.contains("Refresh"));
+        assert!(home.contains(r"/*\u003ctx.art>*/"));
+        assert!(home.contains("function patchRows("));
+        assert!(!home.contains("document.createElementNS("));
+        assert!(!home.contains("innerHTML="));
+        assert_eq!(home.contains("row.make?.()"), artwork);
+        assert_eq!(home.contains("row.paint(node)"), artwork);
+        assert_eq!(catalog.contains("document.createElementNS("), artwork);
+        assert_eq!(catalog.contains("innerHTML="), artwork);
+        let fallback = read(regions["templates"]["notfound"].as_str().unwrap());
+        assert!(!fallback.contains("document.createElementNS("));
+        for name in names {
+            let definition = format!("function {name}(");
+            assert!(!home.contains(name), "{name}");
+            assert!(!fallback.contains(name), "{name}");
+            assert_eq!(
+                catalog.matches(&definition).count(),
+                usize::from(helpers.contains(&name)),
+                "{name}"
+            );
+        }
+        let mut required = names.to_vec();
+        required.extend(["$art", "finite"]);
+        let missing = crate::chunk_api::missing_session_helpers(catalog, &required).unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+    // A helper bound in every opening document stays in the session context.
+    let shared = source.replace("ROWS", photo).replace(
+        "      if top(nav)",
+        &format!("      {photo}\n      if top(nav)"),
+    );
+    let (_temp, mut request) = crate::regressions_tests::fixture(&shared);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let regions = site.regions.as_ref().unwrap();
+    let path = regions["templates"]["catalog"].as_str().unwrap();
+    let module = std::str::from_utf8(&site.files[path.trim_start_matches('/')]).unwrap();
+    assert!(module.contains("$image("));
+    assert!(!module.contains("function $image("));
+    assert!(
+        crate::chunk_api::missing_session_helpers(module, &["$image"])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -621,4 +789,196 @@ for (const path of ['/old%2fpath', '/old+path', '/old%2bpath', '/old%7cpath',
 assert.deepEqual(await serve('/%61%20%62/%78'), {status:308, redirect:'/a%20b/x'});
 "#,
     );
+}
+
+#[test]
+fn seeded_embed_keeps_quoted_document_apis() {
+    let message = "document.currentScript";
+    let more =
+        "document.activeElement, document.addEventListener('click', scrollTo(, new ResizeObserver(";
+    let (_dir, request) = crate::regressions_tests::fixture(&format!(
+        r#"component App:
+  state message = "{more}"
+  action show:
+    message = "{message}"
+  view:
+    column:
+      text message
+      button "Show" press=show
+"#
+    ));
+    let built = crate::build_embed(&request, &Default::default());
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let js = std::fs::read_to_string(request.out.join("index.js")).unwrap();
+    for text in [message, more] {
+        assert!(js.contains(&format!(r#""{text}""#)), "{text}");
+    }
+    assert!(!js.contains("const r=document.currentScript.parentElement;"));
+}
+
+#[test]
+fn seeded_css_slots_in_manifest_text_preserve_shared_styles() {
+    let source = format!(
+        "component App:\n  view:\n    column:\n{}",
+        "      text \"Card\" padding=12 font-size=16 color=\"#1c1917\"\n".repeat(8)
+    );
+    let (_dir, mut build) = crate::regressions_tests::fixture(&source);
+    build.development = false;
+    let publish = |title: &str| {
+        let manifest = serde_json::json!({
+            "name": title, "app": {"id": "test.cards", "name": "Cards"}
+        });
+        std::fs::write(build.app.join("app.json"), manifest.to_string()).unwrap();
+        let mut site = crate::prepare(&build).unwrap();
+        String::from_utf8(site.files.remove("index.html").unwrap()).unwrap()
+    };
+    let plain = publish("Title");
+    assert_eq!(plain.matches("class=\"e0\"").count(), 8);
+    let title = "\x1dS\x1d\x1dH0\x1d &\x1dS&\x1d";
+    assert_eq!(
+        publish(title),
+        plain.replace("Title", &crate::sanitize::escape(title))
+    );
+}
+
+#[test]
+fn seeded_sdui_preserves_attribute_writer_text() {
+    let writer = "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);";
+    let (_dir, mut request) = crate::regressions_tests::fixture(&format!(
+        r#"routes nav:
+  home "/" render=build
+component App:
+  state label = "{writer}"
+  action clear:
+    label = ""
+  view:
+    column width=(label == "" ? 80 : 120):
+      text label
+      button "Clear" press=clear
+      remote-surface:
+        text "Slot"
+"#
+    ));
+    for development in [false, true] {
+        request.development = development;
+        let site = crate::prepare(&request).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(html.contains(&format!(">{writer}<")));
+        assert!(html.contains(&format!(r#""{writer}""#)));
+        assert_eq!(html.matches("node.style.setProperty(k,val)").count(), 1);
+    }
+}
+
+#[test]
+fn seeded_sdui_style_updates_cover_initial_and_continuation_scripts() {
+    let source = r#"routes nav:
+  home "/" render=build:
+    other "/other" render=request
+component App:
+  state wide = false
+  action toggle:
+    wide = !wide
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      if top(nav).name == "home":
+        column width=(wide ? 240 : 120):
+          text "Home"
+        button("Toggle", press=toggle)
+        remote-surface testId="slot":
+          text "Slot"
+        link href="/other":
+          text "Other"
+      else:
+        text "Other"
+        link href="/":
+          text "Home"
+"#;
+    fn check_script(script: &str) -> bool {
+        for guard in [
+            "if(fresh||node.getAttribute(name)",
+            "if(node.getAttribute(name)",
+        ] {
+            for (offset, _) in script.match_indices(guard) {
+                assert!(script[..offset].ends_with("}else "), "unguarded {guard}");
+            }
+        }
+        script.contains("node.style.setProperty(k,val)")
+    }
+    for render in ["request", "build"] {
+        let (_dir, mut req) = crate::regressions_tests::fixture(
+            &source.replace("render=request", &format!("render={render}")),
+        );
+        req.development = false;
+        let site = crate::prepare(&req).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(check_script(html), "{render} initial activation");
+        let mut continuation = false;
+        for (path, bytes) in &site.files {
+            if path.starts_with("regions/") && path.ends_with(".js") {
+                continuation |= check_script(std::str::from_utf8(bytes).unwrap());
+            }
+        }
+        if render == "request" {
+            assert!(continuation, "missing continuation writer");
+        }
+    }
+}
+
+#[test]
+fn seeded_kept_resource_preserves_initializer_and_timer_text() {
+    let request = "row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};";
+    let reply = "if(success)row.value=answer.value;";
+    let pointer = format!("/{reply}");
+    let (_dir, mut build) = crate::regressions_tests::fixture(&format!(
+        r#"routes nav:
+  home "/" render=build
+  catalog "/catalog" render=build
+source fetchCart() as shape string:
+  url "https://shop.example/cart"
+  pointer "{pointer}"
+component App:
+  state note = "{request}"
+  resource cart = fetchCart() as shape string else empty() keep
+  action show:
+    note = "{reply}"
+  task reveal when true:
+    after(40, show)
+  action clear:
+    note = ""
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    column navigationKey=`${{top(nav).id}}` navigate=follow:
+      text `${{note}} ${{top(nav).name}}`
+      text cart
+      link href="/catalog":
+        text "Catalog"
+      button "Clear" press=clear
+"#
+    ));
+    std::fs::write(
+        build.app.join("app.json"),
+        r#"{"app":{"id":"test.shop","name":"Shop"},"grants":["net.fetch https://shop.example"]}"#,
+    )
+    .unwrap();
+    for development in [false, true] {
+        build.development = development;
+        let site = crate::prepare(&build).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        for text in [request, reply, &pointer] {
+            assert!(html.contains(&crate::resource::quote(text)), "{text}");
+        }
+        for hook in [
+            "keptHydrate(index,row,req);",
+            "keptPersist(row.family??entry.resource,entry.request,reply);",
+        ] {
+            assert_eq!(
+                html.matches(hook).count(),
+                usize::from(!development),
+                "{hook}"
+            );
+        }
+    }
 }

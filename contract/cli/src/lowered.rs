@@ -394,6 +394,30 @@ fn compile_loaded_lowered_with_holes(
             related: Box::new([]),
         }]);
     }
+    if let (Some(streams), Some(root)) =
+        (manifest.json.get("event_streams"), file.components.first())
+    {
+        for resource in root
+            .resources
+            .iter()
+            .filter(|r| streams.get(&r.name).is_some())
+        {
+            let Some(source) = file.sources.iter().find(|s| s.name == resource.source) else {
+                continue;
+            };
+            if let Some(line) = source.lines.iter().find(|l| {
+                l.key == contract_syntax::SourceForm::Refusal.word()
+                    && matches!(l.refusal_field(false), Ok(Some(_)))
+            }) {
+                let error = contract_lower::LowerError {
+                    id: "source-line",
+                    message: format!("Event stream `{}` does not read error bodies. Remove `refusal` or clear the API default with `refusal none` on `{}`.", resource.name, source.name),
+                    span: line.span,
+                };
+                return Err(vec![sources.resolve(error.into())]);
+            }
+        }
+    }
     // A target without the port refuses a collection: what it reports first is the
     // types' refusals, then the port's.
     if !port && !file.collections().is_empty() {

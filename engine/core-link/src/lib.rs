@@ -135,7 +135,8 @@ pub const DYNAMIC: Links = Links {
         u32::MAX,
         exact_plan::code_pool::PAGING_AVAILABLE,
         true,
-    ),
+    )
+    .with_refusals(),
     product: None,
     clipboard: Some(exact_core_plan::admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -181,7 +182,7 @@ pub const DYNAMIC: Links = Links {
     clips: Some(exact_core_plan::bound_clips::<true>()),
     data: Some(&development::DATA),
     fetches: Some(exact_core_fetch::listing(
-        exact_core_fetch::with_pages(exact_core_fetch::FAILURE_RECORDS),
+        exact_core_fetch::with_pages(exact_core_fetch::REFUSAL_FIELDS),
         |p, row, ty, body, held| {
             exact_core_fetch::listed(p, row, ty, body, held, |p, resource| {
                 delivered(p).any(|fed| fed.1 == resource)
@@ -678,6 +679,7 @@ fn emit_for_with_sites(
     }
     let failures = exact_core_plan::needs_failure_records(used);
     let link = match failures {
+        true if !p.refusals.is_empty() => "exact_core_fetch::REFUSAL_FIELDS",
         true => "exact_core_fetch::FAILURE_RECORDS",
         false => "exact_core_fetch::FETCHES",
     };
@@ -774,12 +776,15 @@ fn emit_for_with_sites(
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let failures = !p.mutation_failures.is_empty();
-    let decoder = if !p.has_timer_delays() {
+    let mut decoder = if !p.has_timer_delays() {
         let name = if failures { "with_failures" } else { "new" };
         format!("{name}({property_mask}, PAGED_CODE)")
     } else {
         format!("with_timer_delays({property_mask}, PAGED_CODE, {failures})")
     };
+    if !p.refusals.is_empty() {
+        decoder.push_str(".with_refusals()");
+    }
     writeln!(
         out,
         "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder},\n    style_column: {style_column},\n    uikit_row_inset: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"

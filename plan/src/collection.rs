@@ -78,6 +78,9 @@ use alloc::{
 
 include!(concat!(env!("OUT_DIR"), "/collection.rs"));
 
+// Collection bodies inline components. A declared HTTP source may select a refusal field.
+const BODY_TABLES: u128 = table_id::BASE_MASK | table_id::REFUSAL_MASK;
+
 struct OriginOrder {
     field: FieldsId,
     descending: bool,
@@ -603,8 +606,7 @@ impl CollectionPlan {
         let at = wire.check::<EXTENDED, PROJECTED>(&declaration, COLLECTION_EACH)?;
         let mut ordinary = body.to_vec();
         ordinary[at] = RegionKind::Each as u8;
-        // A collection body is lowered with components inline: admit BASE_MASK only (`LLP 1248` D4).
-        let plan = Plan::decode_product::<{ table_id::BASE_MASK }, PAGED>(&ordinary)?;
+        let plan = Plan::decode_product::<BODY_TABLES, PAGED>(&ordinary)?;
         declaration.check_decoded::<EXTENDED>(&plan, wire.code, sets)?;
         let projected = if PROJECTED {
             declaration.projected_order()

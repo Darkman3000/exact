@@ -1015,7 +1015,7 @@ fn row_values<'a>(
 
 fn refusal(code: &'static str, message: &str, reason: &str) -> PortRefusal {
     PortRefusal {
-        code,
+        code: Some(code),
         message: message.into(),
         reason: reason.into(),
     }

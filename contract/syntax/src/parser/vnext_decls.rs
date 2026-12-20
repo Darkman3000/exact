@@ -854,11 +854,19 @@ impl Parser<'_> {
                         base_url = u.trim_end_matches('/').to_string();
                     }
                 } else {
-                    shared_lines.push(SourceLine {
-                        key,
-                        words,
-                        span: kspan,
-                    });
+                    let line = SourceLine { key, words, span: kspan };
+                    if line.key == SourceForm::Refusal.word() {
+                        let invalid = |message: &str| SyntaxError {
+                            id: "syntax-source-line",
+                            message: message.into(),
+                            span: kspan,
+                        };
+                        if shared_lines.iter().any(|l| l.key == line.key) {
+                            return Err(invalid("Keep only one `refusal` default on an `api`."));
+                        }
+                        line.refusal_field(true).map_err(invalid)?;
+                    }
+                    shared_lines.push(line);
                 }
             }
             Ok(())

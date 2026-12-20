@@ -151,7 +151,7 @@ Compiler intrinsics and special forms additionally include:
 | `pending(subject)` | Boolean. A resource or mutation request is in flight. A collection is opening. A named write has an admitted edit awaiting settlement. | `pending(saved)` is `true` from `send saved = …` until its reply |
 | `current(resourceOrCollection)` | Boolean. A resource shows an answer to its current call arguments. Placeholders and answers kept across a change of arguments or idleness (`when`) leave it false. A refresh of the same arguments, or a changed `with` value, leaves it true. A collection has a usable run for its current demand. | `if not current(detail)` shows "loading" for a newly selected item, and not after a refresh |
 | `failed(subject)` | Boolean. The subject names a resource, mutation, collection or named write. For a resource, its current request failed without an answer. | `failed(weather)` is `true` once the weather request fails |
-| `failure(subject)` | `option<Failure>` for a resource, mutation, collection or named write. It is `none` until a failure, then `some({ code, message, reason })`. For a resource, only a failed current request without an answer supplies a failure. `code` is the nonempty source `reason` when supplied, otherwise the infrastructure vocabulary below, the same on every host. `message` is the detail shown in `state.failed` and can differ by host. `reason` is the source error's string `reason` (a server refusal code such as `SLOT_FULL` or `E_RULE`), else `""`, on every host. | `match failure(weather)` with `case some(f)` reads `f.code`, `"offline"` with no connection |
+| `failure(subject)` | `option<Failure>` for a resource, mutation, collection or named write. It is `none` until a failure, then `some({ code, message, reason })`. For a resource, only a failed current request without an answer supplies a failure. `code` is the nonempty source `reason` when supplied, otherwise the infrastructure vocabulary below, the same on every host. `message` is the detail shown in `state.failed` and can differ by host. `reason` is the source's refusal string (a server refusal code such as `SLOT_FULL` or `E_RULE`), else `""`, on every host. | `match failure(weather)` with `case some(f)` reads `f.code`, `"offline"` with no connection |
 | `path("route", args…)` | Checked encoded route location | `path("item", "7")` is `"/item/7"` |
 | `empty(field=value, …)` | Resource placeholder's zero record with overrides | `resource days = loadDays() as shape Days else empty()` shows `Days`' zero until the answer |
 | `some(expr)` | Construct an option | `some(3)` is an `option<number>` holding 3 |
@@ -159,9 +159,20 @@ Compiler intrinsics and special forms additionally include:
 | `base with { field: value, … }` | Update a record | `d with { ml: d.ml + 250 }` is `d` with `ml` changed |
 
 `failure(x).code` preserves a nonempty string `reason` from a source error.
-For a declared HTTP source, a failed status outside 200–299 reads `reason`
-from the top level of the JSON body. The success `pointer` and shape do
-not apply. Without a domain code, `failure(x).code` uses one of the six
+A declared HTTP `source` or an `api` accepts one `refusal "field"` line.
+The name can include Unicode, as in `refusal "échec"`. Use 1 to 128 UTF-8
+bytes with at least one non-whitespace character. Dots, slashes, ASCII control
+characters and the names `reason`, `constructor`, `prototype` and `__proto__`
+are reserved. An `api` supplies a default. A source can override it or clear
+it with `refusal none`. Only a source accepts `none`. Clear any default on a
+source used by `event_streams`, which does not read error bodies. Binary
+`remote X3RS` sources reject `refusal`.
+
+On a status outside 200–299, Exact reads only the JSON object's own top-level
+members. A nonempty string in `reason` wins. Otherwise Exact tries the named
+field. A nonempty string supplies both `code` and `reason`. If neither qualifies,
+`code` is `"error"` and `reason` is `""`. Only successful replies use the
+`pointer` and result shape. Without a domain code, `failure(x).code` uses one of the six
 [infrastructure codes](../../../data/seam/src/failure.rs) below.
 
 | Code | When |

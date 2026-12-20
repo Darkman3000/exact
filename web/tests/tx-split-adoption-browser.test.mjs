@@ -3,6 +3,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {extname, join, resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {fixtureReady} from './support/browser.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 
@@ -515,7 +516,11 @@ test('Request/resource tx_split (control-free Home -> PDP + live resource + muta
         });
       }
       await call('Page.navigate', {url: server.url.origin + route});
-      await new Promise((res) => setTimeout(res, 200));
+      if (mockShopApi) {
+        await fixtureReady({evaluate}, 'Shop cart', `document.querySelector('[data-testid="cart-badge"]')?.textContent === 'Bag (2)'`);
+      } else {
+        await fixtureReady({evaluate}, route, `location.pathname === '${route}' && document.readyState === 'complete'`);
+      }
       return {targetId, evaluate};
     }
 
@@ -568,6 +573,44 @@ test('Request/resource tx_split (control-free Home -> PDP + live resource + muta
           path: '/products/item-1',
           title: 'Jacket 1',
         });
+      } finally {
+        await browser.cdp.send('Target.closeTarget', {targetId});
+      }
+    }
+
+    // Exercise both the writer that starts without a symbol and the one that adopts it.
+    for (const route of ['/', '/catalog']) {
+      const {targetId, evaluate} = await openPage(route, true);
+      try {
+        const checkCatalog = async () => {
+          await fixtureReady({evaluate}, 'Catalog', `location.pathname === '/catalog' && !!document.querySelector('[data-testid="sort-btn"]')`);
+          const icon = await evaluate(`(() => {
+            const svg = document.querySelector('[aria-label="Refresh"]');
+            const path = svg?.querySelector('path');
+            return {svg: svg instanceof SVGSVGElement, artwork: path instanceof SVGPathElement && path.getTotalLength() > 0};
+          })()`);
+          expect(icon, route).toEqual({svg: true, artwork: true});
+        };
+        const checkHome = async () => {
+          await fixtureReady({evaluate}, 'Home', `location.pathname === '/' && !!document.querySelector('[data-testid="home-heading"]')`);
+          expect(await evaluate("document.querySelector('[aria-label=Refresh]')")).toBeNull();
+        };
+        await evaluate('window.initialDocument = document; true');
+        if (route === '/catalog') {
+          await checkCatalog();
+          await evaluate(`document.querySelector('[data-testid="nav-home"]').click()`);
+          await checkHome();
+        }
+        await evaluate(`document.querySelector('[data-testid="nav-catalog"]').click()`);
+        await checkCatalog();
+        await evaluate('history.back()');
+        await checkHome();
+        await evaluate('history.forward()');
+        await checkCatalog();
+        expect(await evaluate('window.initialDocument === document')).toBe(true);
+        await evaluate('location.reload()');
+        await fixtureReady({evaluate}, 'reloaded cart', `!window.initialDocument && document.querySelector('[data-testid="cart-badge"]')?.textContent === 'Bag (2)'`);
+        await checkCatalog();
       } finally {
         await browser.cdp.send('Target.closeTarget', {targetId});
       }

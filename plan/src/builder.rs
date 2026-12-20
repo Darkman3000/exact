@@ -921,6 +921,12 @@ impl PlanBuilder {
         self.plan.modules.push(row);
     }
 
+    /// Select a fallback JSON member for this HTTP source's status failures.
+    pub fn refusal(&mut self, source: SourcesId, field: &str) {
+        let field = self.str(field);
+        self.plan.refusals.push(RefusalsRow { source, field });
+    }
+
     /// A source declared in Contract (LLP 1162.001): the runner answers
     /// `source` with one HTTP request. `params` are its parameters' names, in
     /// order; `headers` its request headers as written; `body` is empty,

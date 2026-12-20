@@ -15,7 +15,7 @@ use alloc::collections::BTreeMap;
 
 /// Inspect only the Format-7 sparse rows needed to resolve declaration references
 /// and locate `REGIONS` for guard rewriting (`LLP 1248` D4). The ordinary decoder
-/// still reads and validates the entire normalized body under `BASE_MASK`.
+/// still reads and validates the entire normalized body under `BODY_TABLES`.
 pub(super) struct Body<'a> {
     tables: [&'a [u8]; ROW_WIDTHS.len()],
     header_slots: [u32; HEADER_SLOT_BITS.len()],
@@ -69,7 +69,7 @@ impl<'a> Body<'a> {
             let lo = reader.u64()? as u128;
             let hi = reader.u64()? as u128;
             let req_tables = lo | (hi << 64);
-            let forbidden = req_tables & !table_id::BASE_MASK;
+            let forbidden = req_tables & !super::BODY_TABLES;
             if forbidden != 0 {
                 let id = forbidden.trailing_zeros() as u8;
                 return Err(PlanError::UnadmittedTable {
@@ -91,7 +91,7 @@ impl<'a> Body<'a> {
                     });
                 }
                 let bit = 1u128 << tid;
-                if (table_id::BASE_MASK & bit) == 0 {
+                if (super::BODY_TABLES & bit) == 0 {
                     return Err(PlanError::UnadmittedTable {
                         id: tid,
                         table: table_id::name(tid),
@@ -164,7 +164,7 @@ impl<'a> Body<'a> {
                 }
             }
             prev_id = Some(id);
-            if (table_id::BASE_MASK & (1u128 << id)) == 0 {
+            if (super::BODY_TABLES & (1u128 << id)) == 0 {
                 return Err(PlanError::UnadmittedTable {
                     id,
                     table: table_id::name(id),

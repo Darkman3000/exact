@@ -1288,6 +1288,14 @@
         {"name": "scroll_expands", "codec": "u8"},
         {"name": "width_follows", "codec": "u8"}
       ]
+    },
+    {
+      "name": "refusals", "format_extension": true, "refusal_extension": true,
+      "_comment": "LLP 1172.000 E16. One fallback JSON member per opted-in HTTP source, in source order.",
+      "fields": [
+        {"name": "source", "codec": "idx:sources"},
+        {"name": "field", "codec": "str"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

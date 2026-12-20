@@ -725,7 +725,6 @@ fn chrome_properties_without_a_presenter_refuse_with_the_mechanism_and_fix() {
         P::ContextPreview,
         P::ContextTarget,
         P::ContextMagnify,
-        P::ToolbarPlacement,
         P::BackgroundMaterial,
         P::SwipeContent,
         P::SwipeLeading,

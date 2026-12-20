@@ -220,25 +220,11 @@ pub struct Bodies {
 #[derive(Clone, Copy)]
 pub struct Decoder {
     validate: exact_plan::input::Validator,
+    tables: exact_plan::input::Tables,
     paged: bool,
-    #[cfg(not(exact_literal_timers))]
-    timer_delays: bool,
 }
 
 impl Decoder {
-    const fn tables(
-        properties: u32,
-        failures: bool,
-        timer_delays: bool,
-    ) -> exact_plan::input::Tables {
-        exact_plan::input::Tables {
-            components: properties & DECODE_COMPONENTS != 0,
-            paginated: properties & PAGINATED != 0,
-            failures,
-            timer_delays,
-        }
-    }
-
     pub const fn new(properties: u32, paged: bool) -> Self {
         Self::select(properties, paged, false, false)
     }
@@ -252,23 +238,24 @@ impl Decoder {
     }
 
     const fn select(properties: u32, paged: bool, failures: bool, timer_delays: bool) -> Self {
+        let tables = exact_plan::input::Tables {
+            components: properties & DECODE_COMPONENTS != 0,
+            paginated: properties & PAGINATED != 0,
+            failures,
+            timer_delays: timer_delays && !cfg!(exact_literal_timers),
+            refusals: false,
+        };
         Self {
-            validate: Self::tables(properties, failures, timer_delays).validator(),
+            validate: tables.validator(),
+            tables,
             paged,
-            #[cfg(not(exact_literal_timers))]
-            timer_delays,
         }
     }
 
-    const fn reads_timer_delays(&self) -> bool {
-        #[cfg(exact_literal_timers)]
-        {
-            false
-        }
-        #[cfg(not(exact_literal_timers))]
-        {
-            self.timer_delays
-        }
+    pub const fn with_refusals(mut self) -> Self {
+        self.tables.refusals = true;
+        self.validate = self.tables.validator();
+        self
     }
 }
 
@@ -388,11 +375,13 @@ impl Links {
     /// whenever `DECODE_COMPONENTS` is set on `property_mask` (typed routes OR
     /// compiled components), independently of `COMPONENTS` execution linking.
     pub const fn admitted_tables_mask(&self) -> u128 {
-        Decoder::tables(
-            self.property_mask,
-            matches!(self.data, Some(d) if d.failures),
-            self.property_mask & TIMERS != 0 && self.decoder.reads_timer_delays(),
-        )
+        exact_plan::input::Tables {
+            components: self.property_mask & DECODE_COMPONENTS != 0,
+            paginated: self.property_mask & PAGINATED != 0,
+            failures: matches!(self.data, Some(d) if d.failures),
+            timer_delays: self.property_mask & TIMERS != 0 && self.decoder.tables.timer_delays,
+            ..self.decoder.tables
+        }
         .mask()
     }
 
@@ -584,7 +573,8 @@ impl Links {
                     .then_some(Lower::Metadata)
                 })
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
-                .or_else(|| metadata(self.decoder.reads_timer_delays() && selected & TIMERS != 0 && key == "table.timer_delays"))
+                .or_else(|| metadata(self.decoder.tables.timer_delays && selected & TIMERS != 0 && key == "table.timer_delays"))
+                .or_else(|| metadata(key == "table.refusals" && self.decoder.tables.refusals))
                 .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
                 .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())
