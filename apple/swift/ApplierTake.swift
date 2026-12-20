@@ -70,6 +70,9 @@ extension SessionView {
     #else
       let taken = exact_session_take(session)
     #endif
+    #if DATE_METRICS
+      let calendar = taken == nil ? nil : calendarForRevision(session)
+    #endif
     #if FIELD
       let queuedEdits = fieldEditsQueued(session)
     #endif
@@ -117,6 +120,9 @@ extension SessionView {
       var revision = Revision(raw)
     #endif
     seedCanvasRevision(&revision)
+    #if DATE_METRICS
+      revision.calendar = calendar
+    #endif
     #if !CANVAS
       let autofocus: [UInt32]
     #endif

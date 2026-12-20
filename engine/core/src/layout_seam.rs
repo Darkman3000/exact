@@ -12,6 +12,10 @@ mod button;
 pub mod eligibility;
 #[cfg(exact_button_metrics)]
 pub use button::{ButtonMetrics, ButtonRequest};
+#[cfg(exact_date_metrics)]
+mod date;
+#[cfg(exact_date_metrics)]
+pub use date::{DateLimits, DateMeasure, DateRequest, DateWrite};
 mod kind;
 pub use kind::{form_control_size, measured_button_ordinal, native_button_size, LayoutKind};
 mod points;

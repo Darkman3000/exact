@@ -222,6 +222,7 @@ impl Selected {
         }
         self.config.button_metrics = super::button_metrics::sized(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
+        self.config.date_metrics = per_app && super::button_metrics::dates(plan);
         self.config.audio = crate::admit::audio(plan, manifest, per_app)?;
         if self.config.button_metrics && !per_app {
             return Err(super::button_metrics::UNSUPPORTED.into());
@@ -265,7 +266,7 @@ impl Selected {
             && !hatches
             && !self.config.clipboard_writer
             && !screen
-            && !self.config.button_metrics
+            && !self.config.control_metrics()
         {
             return Ok(());
         }
@@ -799,7 +800,8 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         flags.extend(cfgs([
             (plan.delivery_check, "exact_delivery_check"),
             (!plan.timer_delays, "exact_literal_timers"),
-            (plan.button_metrics, "exact_button_metrics"),
+            (plan.control_metrics(), "exact_button_metrics"),
+            (plan.date_metrics, "exact_date_metrics"),
             (plan.select_control, "exact_select_control"),
             (plan.key_routes, "exact_key_routes"),
             (plan.bar_menus, "exact_bar_menus"),
@@ -975,6 +977,7 @@ pub struct CoreArchivePlan {
     pub wall_clock: bool,
     pub bundle_version: bool,
     pub button_metrics: bool,
+    pub date_metrics: bool,
     pub root_settings: bool,
     pub timer_delays: bool,
     pub mac_store: Option<PathBuf>,
@@ -984,6 +987,10 @@ pub struct CoreArchivePlan {
 }
 
 impl CoreArchivePlan {
+    pub(super) fn control_metrics(&self) -> bool {
+        self.button_metrics || self.date_metrics
+    }
+
     /// The minimal generated session omits styled text, identifier and window entry points.
     /// Swift link selection and the archive's Rust flags must agree on this ABI.
     pub fn uses_no_std(&self) -> bool {

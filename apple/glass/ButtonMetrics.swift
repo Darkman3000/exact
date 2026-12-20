@@ -1,6 +1,13 @@
 import CoreText
 import UIKit
 
+struct ButtonLocale: Equatable {
+  let id = Locale.current.identifier
+  #if DATE_METRICS
+    let label = DateLabel()
+  #endif
+}
+
 struct ButtonFace: Hashable {
   let style, size: UInt32
 }
@@ -41,7 +48,8 @@ final class ButtonSnapshot {
   private struct Metrics {
     let minimum: CGSize
     let attributes: [NSAttributedString.Key: Any]
-    let lineHeight, leading: CGFloat
+    let lineHeight: CGFloat
+    var leading: CGFloat
     let captions: [ButtonByteKey: Caption]
     let images: [Dimensions: Symbol]
   }
@@ -60,13 +68,16 @@ final class ButtonSnapshot {
   }
 
   private let symbols: [ButtonByteKey: CGSize]
+  #if DATE_METRICS
+    let calendar: CalendarFace
+  #endif
   private let scale: CGFloat
   private let faces: [ButtonFace: Metrics]
 
   @MainActor
   init?(
     faces requested: [ButtonFace: [String]], traits: UITraitCollection,
-    symbols: [String: UIImage] = [:]
+    symbols: [String: UIImage] = [:], locale: ButtonLocale = ButtonLocale(), host: UIView? = nil
   ) {
     var byBytes: [ButtonByteKey: CGSize] = [:]
     byBytes.reserveCapacity(symbols.count)
@@ -85,6 +96,10 @@ final class ButtonSnapshot {
     guard captured.count == requested.count else { return nil }
     self.scale = scale
     faces = captured
+    #if DATE_METRICS
+      guard let calendar = CalendarFace(traits, locale.label, host) else { return nil }
+      self.calendar = calendar
+    #endif
   }
 
   func symbolSize(_ roleBytes: UnsafeBufferPointer<UInt8>) -> CGSize? {
@@ -101,13 +116,25 @@ final class ButtonSnapshot {
     let glass = (9...12).contains(face.style)
     guard face.size <= 3, glass || [1, 6, 8].contains(face.style) else { return nil }
     if #unavailable(iOS 26.0), glass, face.size != 0 { return nil }
+    let config = buttonConfiguration(style: face.style, size: face.size, traits: traits)
+    return sample(probe(traits, scale), config, scale, titles, symbols: symbols, mixed: true)
+  }
+
+  @MainActor private static func probe(_ traits: UITraitCollection, _ scale: CGFloat) -> UIButton {
     let button = UIButton(type: .system)
     if #available(iOS 17.0, *) {
       button.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory
       button.traitOverrides.legibilityWeight = traits.legibilityWeight
       button.traitOverrides.displayScale = scale
     }
-    var configuration = buttonConfiguration(style: face.style, size: face.size, traits: traits)
+    return button
+  }
+
+  @MainActor private static func sample(
+    _ button: UIButton, _ face: UIButton.Configuration, _ scale: CGFloat, _ titles: [String],
+    symbols: [String: UIImage], mixed: Bool
+  ) -> Metrics? {
+    var configuration = face
     let offer = CGSize(width: 4096, height: 4096)
     func fit() -> CGSize {
       button.configuration = configuration
@@ -157,11 +184,11 @@ final class ButtonSnapshot {
         let dimensions = Dimensions(image.size)
         if images[dimensions] != nil { continue }
         configuration.image = image
-        configuration.preferredSymbolConfigurationForImage = symbolConfig
+        if mixed { configuration.preferredSymbolConfigurationForImage = symbolConfig }
         configuration.title = nil
         let alone = fit()
-        guard let mixed = captureTitles() else { return nil }
-        images[dimensions] = Symbol(alone: alone, captions: mixed)
+        guard let captions = mixed ? captureTitles() : [:] else { return nil }
+        images[dimensions] = Symbol(alone: alone, captions: captions)
       }
     }
     let copiedParagraph = paragraph.copy() as! NSParagraphStyle
@@ -205,6 +232,13 @@ final class ButtonSnapshot {
     providedTitle: String? = nil
   ) -> (size: CGSize, baseline: CGFloat)? {
     guard let metrics = faces[face] else { return nil }
+    return Self.measure(metrics, scale, titleBytes, symbol, width, providedTitle)
+  }
+
+  private static func measure(
+    _ metrics: Metrics, _ scale: CGFloat, _ titleBytes: UnsafeBufferPointer<UInt8>,
+    _ symbol: CGSize, _ width: Int32, _ providedTitle: String?
+  ) -> (size: CGSize, baseline: CGFloat)? {
     func snap(_ value: CGFloat) -> CGFloat { ceil(value * scale) / scale }
     let hasImage = symbol.width > 0 && symbol.height > 0
     let image = metrics.images[Dimensions(symbol)]
@@ -259,3 +293,92 @@ final class ButtonSnapshot {
     return (size, max(0, min(size.height, baseline)))
   }
 }
+
+#if DATE_METRICS
+  extension ButtonSnapshot {
+    final class CalendarFace {
+      let label: DateLabel
+      private let category: UIContentSizeCategory
+      private let weight: UILegibilityWeight
+      private let scale: CGFloat
+      private let sampleTitle: String
+      private let metrics: Metrics
+      private let symbol: CGSize
+
+      @MainActor init?(_ traits: UITraitCollection, _ label: DateLabel, _ host: UIView?) {
+        category = traits.preferredContentSizeCategory
+        weight = traits.legibilityWeight
+        scale = traits.displayScale
+        self.label = label
+
+        // Only the button's insets and first line come from the sample.
+        // Core Text measures the full formatted title at each offered width.
+        guard let seed = label.read("2026-01-19", nil).1 else { return nil }
+        sampleTitle = seed
+        let words = seed.utf8.split(separator: 0x20).map { String(decoding: $0, as: UTF8.self) }
+        var captured: Metrics?
+        var iconSize = CGSize.zero
+        traits.performAsCurrent {
+          guard let icon = UIImage(systemName: "calendar") else { return }
+          let button = ButtonSnapshot.probe(traits, traits.displayScale)
+          // UIKit resolves the bold calendar symbol's width in a window.
+          // At cold start the session may not have joined its window yet.
+          let parent: UIView
+          var staging: UIWindow?
+          if let host, host.window != nil {
+            parent = host
+          } else {
+            let window = UIWindow(frame: .zero)
+            staging = window
+            window.isHidden = true
+            window.isUserInteractionEnabled = false
+            window.accessibilityElementsHidden = true
+            if #available(iOS 17.0, *) {
+              parent = window
+            } else {
+              let root = UIViewController(), child = UIViewController()
+              root.addChild(child)
+              root.view.addSubview(child.view)
+              child.didMove(toParent: root)
+              root.setOverrideTraitCollection(traits, forChild: child)
+              window.rootViewController = root
+              parent = child.view
+            }
+          }
+          button.isHidden = true
+          button.accessibilityElementsHidden = true
+          parent.addSubview(button)
+          if #available(iOS 17.0, *) { button.updateTraitsIfNeeded() }
+          defer { withExtendedLifetime((parent, staging)) { button.removeFromSuperview() } }
+          iconSize = icon.size
+          captured = ButtonSnapshot.sample(
+            button, .gray(), traits.displayScale, words, symbols: ["calendar": icon],
+            mixed: false)
+        }
+        guard var captured else { return nil }
+        captured.leading = max(0, captured.leading)
+        metrics = captured
+        symbol = iconSize
+      }
+
+      @MainActor func apply(to control: UIButton) {
+        if #available(iOS 17.0, *) {
+          control.traitOverrides.preferredContentSizeCategory = category
+          control.traitOverrides.legibilityWeight = weight
+          control.traitOverrides.displayScale = scale
+        }
+      }
+
+      func measure(_ value: String, _ bounds: ExactSceneFormControl, _ width: Int32)
+        -> (size: CGSize, baseline: CGFloat)?
+      {
+        let title = label.read(value, bounds).1
+        var key = title == nil ? "" : sampleTitle
+        return key.withUTF8 {
+          ButtonSnapshot.measure(
+            metrics, scale, $0, title == nil ? symbol : .zero, width, title)
+        }
+      }
+    }
+  }
+#endif

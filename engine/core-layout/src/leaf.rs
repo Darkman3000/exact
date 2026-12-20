@@ -16,6 +16,8 @@ use exact_layout::*;
 
 #[cfg(exact_button_metrics)]
 pub(super) mod button;
+#[cfg(exact_date_metrics)]
+pub(crate) mod date;
 mod reservation;
 #[cfg(exact_select_control)]
 mod select;
@@ -482,6 +484,12 @@ impl super::CoreLayoutDriver {
         text: &DriverText,
         markdown: bool,
     ) -> Rc<dyn MeasureLeaf> {
+        #[cfg(exact_date_metrics)]
+        if kind == LayoutKind::Date && self.native_button_sizing {
+            if let Some(leaf) = button::ButtonLeaf::date(text, &self.measurer.borrow()) {
+                return Rc::new(leaf);
+            }
+        }
         let natural = self.intrinsic.get(&id).copied();
         let reservation = self.reservations.get(&id).cloned();
         #[cfg(exact_select_control)]
@@ -542,6 +550,12 @@ impl super::CoreLayoutDriver {
 
     #[cfg(any(exact_host_appkit, exact_button_metrics))]
     pub(crate) fn refresh_text_leaves(&mut self) {
+        let native_face = |kind| match kind {
+            LayoutKind::Button => true,
+            #[cfg(exact_date_metrics)]
+            LayoutKind::Date => true,
+            _ => false,
+        };
         let leaves: alloc::vec::Vec<_> = self
             .nodes
             .iter()
@@ -549,7 +563,7 @@ impl super::CoreLayoutDriver {
                 let key = meta.key?;
                 let kind = meta.kind;
                 #[cfg(not(exact_host_appkit))]
-                if kind != LayoutKind::Button {
+                if !native_face(kind) {
                     return None;
                 }
                 if meta.is_caption
@@ -562,8 +576,9 @@ impl super::CoreLayoutDriver {
             })
             .collect();
         for (id, key, kind) in leaves {
-            if kind == LayoutKind::Button && self.native_button_sizing {
-                self.mark_button_dirty(id);
+            if native_face(kind) && self.native_button_sizing {
+                // Rebuild after flush installs the new environment.
+                self.mark_face_dirty(id);
             } else {
                 self.refresh_leaf(id, key);
             }

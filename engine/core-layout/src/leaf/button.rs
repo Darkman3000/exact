@@ -13,11 +13,19 @@ pub(crate) fn configured(
     Some(([style, size], source.buttons()?.clone()))
 }
 
+enum Face {
+    Caption {
+        configuration: [u32; 2],
+        title: String,
+        symbol: [i32; 2],
+    },
+    #[cfg(exact_date_metrics)]
+    Date(Option<Rc<super::date::Day>>),
+}
+
 pub(crate) struct ButtonLeaf {
     metrics: Rc<ButtonMetrics>,
-    configuration: [u32; 2],
-    title: String,
-    symbol: [i32; 2],
+    face: Face,
     pub(crate) first_line: Cell<i32>,
 }
 
@@ -31,22 +39,48 @@ impl ButtonLeaf {
         let (width, height) = symbol.unwrap_or_default();
         Self {
             metrics,
-            configuration,
-            title,
-            symbol: [width, height].map(|v| point_units(v).unwrap_or_default()),
+            face: Face::Caption {
+                configuration,
+                title,
+                symbol: [width, height].map(|v| point_units(v).unwrap_or_default()),
+            },
             first_line: Cell::default(),
         }
     }
 
+    #[cfg(exact_date_metrics)]
+    pub(super) fn date(text: &DriverText, source: &TextSource) -> Option<Self> {
+        let metrics = source.buttons().filter(|m| m.measures_dates())?.clone();
+        let content = match text {
+            DriverText::Date(day) => Some(day.clone()),
+            _ => None,
+        };
+        Some(Self {
+            metrics,
+            face: Face::Date(content),
+            first_line: Cell::default(),
+        })
+    }
+
     fn receipt(&self, width: Option<i32>) -> Result<Measurement, LeafFailure> {
-        self.metrics
-            .button_receipt(ButtonRequest {
-                configuration: self.configuration,
-                title: &self.title,
-                symbol: self.symbol,
+        match &self.face {
+            Face::Caption {
+                configuration,
+                title,
+                symbol,
+            } => self.metrics.button_receipt(ButtonRequest {
+                configuration: *configuration,
+                title,
+                symbol: *symbol,
                 width,
-            })
-            .map_err(|_| LeafFailure::InvalidReply)
+            }),
+            #[cfg(exact_date_metrics)]
+            Face::Date(day) => day
+                .as_deref()
+                .unwrap_or(&super::date::Day::default())
+                .read(width, |r| self.metrics.date_receipt(r)),
+        }
+        .map_err(|_| LeafFailure::InvalidReply)
     }
 }
 

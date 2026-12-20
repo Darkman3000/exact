@@ -1137,6 +1137,120 @@ mod scroll;
 #[path = "worker_placement_tests.rs"]
 mod placement;
 
+#[cfg(all(exact_date_metrics, exact_native, not(exact_host_appkit)))]
+#[test]
+fn a_date_keeps_its_calendar_until_its_frame_is_read() {
+    use exact_scene::FormControl;
+    use std::{
+        sync::mpsc::{channel, Sender},
+        thread,
+    };
+
+    struct Probe(thread::ThreadId, Sender<Option<bool>>);
+    unsafe extern "C" fn button(
+        _: *mut c_void,
+        _: u32,
+        _: u32,
+        _: *const u8,
+        _: usize,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: *mut Metrics,
+    ) {
+    }
+    unsafe extern "C" fn day(
+        ctx: *mut c_void,
+        text: *const u8,
+        len: usize,
+        limits: FormControl,
+        _: i32,
+        out: *mut Metrics,
+    ) {
+        let probe = &*ctx.cast::<Probe>();
+        let valid = thread::current().id() != probe.0
+            && std::slice::from_raw_parts(text, len) == b"1970-01-03"
+            && (limits.flags, limits.min, limits.max) == (24, 1., 3.);
+        *out = Metrics {
+            width: 152.,
+            height: 61.,
+            baseline: 39.,
+        };
+        let _ = probe.1.send(Some(valid));
+    }
+    unsafe extern "C" fn release(ctx: *mut c_void) {
+        let _ = Box::from_raw(ctx.cast::<Probe>()).1.send(None);
+    }
+    let bytes = contract::compile(
+        r#"component App:
+  view:
+    column align-items="flex-start":
+      input type="date" value="1970-01-03" min="1970-01-02" max="1970-01-04" aria-label="Due"
+"#,
+    )
+    .unwrap()
+    .encode();
+    let timeout = Duration::from_secs(4);
+    unsafe {
+        let s = exact_worker_create_inputs(
+            bytes.as_ptr(),
+            bytes.len(),
+            1,
+            390.,
+            700.,
+            16.,
+            Some(measure_fixed),
+            ptr::dangling_mut(),
+        );
+        let wake = attach_wake(s);
+        let publish = |generation| {
+            let (tx, rx) = channel();
+            let ctx = Box::into_raw(Box::new(Probe(thread::current().id(), tx))).cast();
+            assert!(exact_worker_button_metrics(
+                s, generation, ctx, button, None, day, release
+            ));
+            (ctx, rx)
+        };
+        let (a, first) = publish(1);
+        assert!(exact_worker_open(s, b"/".as_ptr(), 1));
+        assert_eq!(first.recv_timeout(timeout).unwrap(), Some(true));
+        let meta = (*s.cast::<WorkerSession>()).meta.clone();
+        let (guard, _) = meta
+            .1
+            .wait_timeout_while(meta.0.lock().unwrap(), timeout, |m| {
+                m.offered_calendar.context() != a
+            })
+            .unwrap();
+        assert_eq!(guard.offered_calendar.context(), a);
+        drop(guard);
+
+        // The new calendar gives the title the same size. The stale one must
+        // not reach layout.
+        let (b, second) = publish(2);
+        let (_, stale) = publish(1);
+        assert_eq!(stale.recv_timeout(timeout).unwrap(), None);
+        let mut scene = exact_scene::Snapshot::default();
+        for env in [a, b] {
+            let frame = take_unsettled(s, &wake);
+            assert_eq!(exact_worker_calendar_context(s), env);
+            scene.apply(&frame).unwrap();
+            let date = scene.item(scene.tables().roots[0]).unwrap().children[0];
+            let bounds = &scene.item(date).unwrap().node;
+            assert_eq!((bounds.width, bounds.height), (152., 61.));
+            assert!(exact_worker_acknowledge(s, &receipt(&frame)));
+        }
+        while let Some(valid) = first.recv_timeout(timeout).unwrap() {
+            assert!(valid);
+        }
+        assert_eq!(second.recv_timeout(timeout).unwrap(), Some(true));
+        assert!(second.try_iter().all(|e| e == Some(true)));
+        exact_worker_free(s);
+        while let Some(valid) = second.recv_timeout(timeout).unwrap() {
+            assert!(valid);
+        }
+    }
+}
+
 #[cfg(all(exact_button_metrics, exact_native, not(exact_host_appkit)))]
 #[test]
 fn button_metrics_reach_the_worker_before_its_first_open() {
@@ -1170,6 +1284,16 @@ fn button_metrics_reach_the_worker_before_its_first_open() {
                 baseline: 8.,
             };
         }
+    }
+    #[cfg(exact_date_metrics)]
+    unsafe extern "C" fn no_date(
+        _: *mut c_void,
+        _: *const u8,
+        _: usize,
+        _: exact_scene::FormControl,
+        _: i32,
+        _: *mut Metrics,
+    ) {
     }
     unsafe extern "C" fn release(ctx: *mut c_void) {
         Arc::from_raw(ctx.cast::<Probe>())
@@ -1209,6 +1333,8 @@ fn button_metrics_reach_the_worker_before_its_first_open() {
             Arc::into_raw(probe.clone()) as *mut c_void,
             measure,
             None,
+            #[cfg(exact_date_metrics)]
+            no_date,
             release
         ));
         assert!(exact_worker_open(s, b"/".as_ptr(), 1));

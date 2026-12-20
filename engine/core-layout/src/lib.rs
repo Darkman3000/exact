@@ -502,6 +502,10 @@ impl CoreLayoutDriver {
         let Some(button) = self.owning_button_slot(slot) else {
             return;
         };
+        self.mark_face_dirty(button);
+    }
+
+    fn mark_face_dirty(&mut self, button: SlotId) {
         if self.dirty_buttons.insert(button) && self.txn_active {
             self.undo.push(DriverUndo::DirtyButton(button, false));
         }
@@ -1135,6 +1139,15 @@ impl LayoutDriver for CoreLayoutDriver {
         self.nodes.find_mut(&slot_key(id)).unwrap().text = DriverText::from_owned(source.into());
         self.mark_button_dirty(id);
         Ok(true)
+    }
+
+    #[cfg(exact_date_metrics)]
+    fn set_date(
+        &mut self,
+        id: SlotId,
+        part: exact_core::layout_seam::DateWrite<'_>,
+    ) -> Result<bool, CoreFault> {
+        self.write_date(id, part)
     }
 
     fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault> {

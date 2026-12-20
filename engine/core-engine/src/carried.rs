@@ -573,17 +573,7 @@ pub(super) fn form_control_row(
                 }
             };
             let (min, max) = (bound(PropId::Min), bound(PropId::Max));
-            let flags = (u32::from(min.is_some()) << 3) | (u32::from(max.is_some()) << 4);
-            (flags != 0).then(|| {
-                FormControl::new(
-                    node,
-                    flags,
-                    0.0,
-                    min.unwrap_or(0.0),
-                    max.unwrap_or(0.0),
-                    0.0,
-                )
-            })
+            (min.is_some() || max.is_some()).then(|| FormControl::temporal_bounds(node, min, max))
         }
         Kind::Range => {
             let crate::forms::FormState::Range {

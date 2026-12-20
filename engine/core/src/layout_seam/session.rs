@@ -713,6 +713,18 @@ impl CoreSession {
             .tight_text_width(id, max_width, precision)
     }
 
+    #[cfg(exact_date_metrics)]
+    pub(crate) fn project_date(
+        &mut self,
+        id: SlotId,
+        part: DateWrite<'_>,
+    ) -> Result<(), CoreFault> {
+        if let Some(driver) = &mut self.layout_links.driver {
+            self.layout.needs_flush |= driver.set_date(id, part)?;
+        }
+        Ok(())
+    }
+
     #[cfg(exact_native)]
     pub(crate) fn project_control_content(
         &mut self,
@@ -721,6 +733,10 @@ impl CoreSession {
         value: Option<&Text>,
     ) -> Result<(), CoreFault> {
         use crate::scene_delta::StringProperty::{Placeholder, Value};
+        #[cfg(exact_date_metrics)]
+        if field == Value {
+            self.project_date(id, DateWrite::Value(value))?;
+        }
         #[cfg(exact_button_metrics)]
         if field == crate::scene_delta::StringProperty::ImageSource
             && self.layout_links.text.buttons().is_some()
