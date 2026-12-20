@@ -325,8 +325,14 @@ class ExactActivity : PageActivity() {
         }
         fieldHost = createFieldHost(rootLayout, canvasView, canvasView.isAnnouncementSurfaceActive)
         if (ExactPredictiveBack.ENABLED) {
-            canvasView.onPredictiveBackTransformChanged = { frame, outId, outX, outY ->
+            canvasView.onPredictiveBackTransformChanged = { frame, outId, outX, outY, controller ->
                 fieldHost.applyPredictiveBackTransform(frame, outId, outX, outY)
+                if (STATUS_BAR_STYLE) {
+                    val incoming = windowInsets.padded == null && controller?.exposesStatusBar(
+                        scene, frame, outY, windowInsets.current.top * density, density,
+                    ) == true
+                    windowInsets.syncStatusBar(window, darkMode, incoming = incoming)
+                }
             }
         }
         worldHost.attach(
@@ -1111,7 +1117,12 @@ class ExactActivity : PageActivity() {
                             canvas?.revealRows(commands, true)
                         }
                     }
-                    if (STATUS_BAR_STYLE) windowInsets.syncStatusBar(window, darkMode, delta[12].toInt())
+                    if (STATUS_BAR_STYLE && windowInsets.syncStatusBar(
+                            window, darkMode, delta[12].toInt(), drawsToEdge = windowInsets.padded == null,
+                        )
+                    ) {
+                        windowInsets.restoreDecorTop(rootLayout)
+                    }
                     if (!windowBgCleared && scene.roots.isNotEmpty()) {
                         windowBgCleared = true
                         window.setBackgroundDrawable(null)

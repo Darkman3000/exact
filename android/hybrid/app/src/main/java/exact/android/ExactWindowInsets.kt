@@ -104,6 +104,14 @@ internal class ExactWindowInsets(
         )
     }
 
+    // API 29 stops dispatching the top inset when decor consumes it again.
+    fun restoreDecorTop(root: View) {
+        top = 0f
+        padded = padded?.copy(top = 0f)
+        root.setPadding(root.paddingLeft, 0, root.paddingRight, root.paddingBottom)
+        resample()
+    }
+
     fun unpad(root: View) {
         padded = null
         root.background = null
@@ -115,10 +123,6 @@ internal class ExactWindowInsets(
 internal fun Window.applyEdgeToEdge(background: Int) {
     if (Build.VERSION.SDK_INT >= 30) {
         setDecorFitsSystemWindows(false)
-    } else if (STATUS_BAR_STYLE) {
-        // API 29 otherwise puts the window background behind the requested icons.
-        decorView.systemUiVisibility = decorView.systemUiVisibility or
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
     }
     if (Build.VERSION.SDK_INT < 35) {
         statusBarColor = Color.TRANSPARENT

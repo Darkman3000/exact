@@ -36,12 +36,13 @@ object PredictiveBackTest {
         testCurvesClampingAndScrim()
         testResolveStackTargetAndExactNativeHierarchy()
         testStackFrameGeometry()
+        testWindowStatusIcons()
         testSheetFrameGeometry()
         testStackControllerLifecycleAndStaleSwipeFence()
         testSheetControllerLifecycleAndStaleSwipeFence()
         testOriginSurfaceClipAndDescendantHelpers()
         testMultiOutletFoldableFencingAndCommitExit()
-        println("PredictiveBackTest: all 9 suites passed")
+        println("PredictiveBackTest: all 10 suites passed")
     }
 
     private fun entry(
@@ -348,6 +349,45 @@ object PredictiveBackTest {
         }
         requireEquals(ExactPredictiveBack.UNSET_VISIT, ExactPredictiveBack.resolveBackTopVisit(dupTop), "duplicate isBackTop fails closed")
         requireEquals(null, ExactPredictiveBack.resolveStackTarget(dupTop), "duplicate isBackTop returns null")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun testWindowStatusIcons() {
+        val navigation = android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        val darkIcons = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        val fullscreen = android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        val home = legacyStatusFlags(navigation, light = false, preference = 0, cover = false)
+        val detail = legacyStatusFlags(home, light = true, preference = 2, cover = true)
+        requireEquals(navigation or darkIcons, home, "API 29 unstyled home in a styled plan")
+        requireEquals(home, legacyStatusFlags(home, false, 0, true), "cover without an icon request")
+        requireEquals(navigation, legacyStatusFlags(home, true, 2, false), "requested icons inside safe area")
+        requireTrue(detail and fullscreen != 0 && detail and darkIcons == 0) { "cover detail draws behind light icons" }
+        requireEquals(home, legacyStatusFlags(detail, light = false, preference = 0, cover = false), "restore home layout")
+
+        val scene = buildPushedStackScene()
+        scene.nodes.getValue(2).y = 0f
+        val controller = PredictiveBackController()
+        val lightOverDark = 2
+        val darkOverWhite = 4
+        val flags = lightOverDark or (darkOverWhite shl 2)
+        fun icons(top: Float = 80f): Int {
+            val frame = controller.currentFrame(1080f, 2400f, 3f)
+            val incoming = controller.exposesStatusBar(scene, frame, 0f, top, 3f)
+            return statusPreference(flags, incoming)
+        }
+        requireTrue(controller.onStarted(scene, 0, 400f, reducedMotion = false, hasOpenDialog = false)) { "preview starts" }
+        controller.onProgressed(0.05f, 0, 400f)
+        requireEquals(lightOverDark, icons(), "outgoing detail still covers the icon band")
+        controller.onProgressed(1f, 0, 400f)
+        requireEquals(darkOverWhite, icons(), "held Back exposes white home before commit")
+        requireEquals(lightOverDark, icons(300f), "use the actual top inset")
+        controller.onProgressed(1f, 0, 225f)
+        requireEquals(darkOverWhite, icons(132f), "icons exposed before the last two pixels of the inset")
+        controller.onProgressed(1f, 0, 0f)
+        requireEquals(lightOverDark, icons(240f), "finger translation moves the card back into the bar")
+        controller.onCancelled(100L)
+        controller.stepAnimation(100L + ExactPredictiveBack.CANCEL_SETTLE_MS)
+        requireEquals(lightOverDark, icons(), "cancel restores detail")
     }
 
     private fun testStackFrameGeometry() {

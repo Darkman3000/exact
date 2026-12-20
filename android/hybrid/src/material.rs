@@ -45,9 +45,7 @@ pub(crate) fn effective_dark(
 ) -> bool {
     #[cfg(exact_scene_admission)]
     if !seed_ignore {
-        for id in
-            std::iter::successors(Some(node), |&id| snap.parent(id)).take(crate::MAX_SCENE_DEPTH)
-        {
+        for id in crate::delta::ancestors(snap, node) {
             if let Some((scope, _)) = snap.row::<ColourScope>(id) {
                 if scope.scheme == ScopeScheme::Dark as u32 {
                     return true;
@@ -296,50 +294,50 @@ pub(crate) fn apply_paint_fallbacks(
 
 #[cfg(exact_native)]
 impl crate::Session {
-    // Bit zero marks a whole scene. The other bits describe the status icons
-    // for this frame, including a return to the window theme (both clear).
+    // The same declaration rule applies to the current scene and the Back preview.
     #[cfg(any(exact_status_bar, not(target_os = "android")))]
-    pub(crate) fn status_bar_flags(&self) -> Option<u8> {
+    pub(crate) fn status_bar_flags(&self, covered: impl Fn(u32) -> bool) -> u8 {
         use exact_scene::{state, Authored, Effect, SystemBars};
 
         let scene = &self.snapshot;
         let visible = |row: &SystemBars| {
             row.style != 0
-                && std::iter::successors(Some(row.node), |&id| scene.parent(id)).all(|id| {
+                && crate::delta::ancestors(scene, row.node).all(|id| {
                     #[cfg(exact_dialogs)]
                     if self.dialogs.hidden_roots.contains(&id) {
                         return false;
                     }
-                    !self.cover_roots.contains(&id)
+                    !covered(id)
                         && scene
                             .row::<Authored>(id)
                             .is_none_or(|(a, _)| a.state & state::DISPLAYNONE == 0)
                         && scene.row::<Effect>(id).is_none_or(|(e, _)| e.opacity > 0.)
                 })
         };
-        let mut rows = scene
-            .rows::<SystemBars>()
-            .values()
-            .filter(|(row, _)| visible(row));
-        let (first, _) = rows.next()?;
+        let bars = scene.rows::<SystemBars>();
+        let mut rows = bars.values().filter(|(row, _)| visible(row));
+        let Some((first, _)) = rows.next() else {
+            return 0;
+        };
         // A single visible declaration needs no walk of unrelated content.
         let top = if rows.next().is_none() {
             first
         } else {
+            // HWUI draws the child lists in structural order, including inert nodes.
             scene
-                .paint_order()
+                .all_reading_order()
                 .into_iter()
                 .rev()
                 .filter_map(|id| scene.row::<SystemBars>(id))
                 .find(|(row, _)| visible(row))
                 .map_or(first, |(row, _)| row)
         };
-        Some(match top.style {
+        match top.style {
             2 => 2,
             3 => 4,
             _ if effective_dark(scene, top.node, self.dark, false) => 2,
             _ => 4,
-        })
+        }
     }
 
     pub(crate) fn apply_choice_paint(

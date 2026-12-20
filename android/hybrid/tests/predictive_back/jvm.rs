@@ -414,7 +414,7 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
         out.status.success()
             && stdout
                 .lines()
-                .any(|line| line == "PredictiveBackTest: all 9 suites passed"),
+                .any(|line| line == "PredictiveBackTest: all 10 suites passed"),
         "PredictiveBackTest exited with {}\nstdout: {stdout}\nstderr: {}",
         out.status,
         tools::diagnostic(&out.stderr)
@@ -1010,13 +1010,14 @@ full_sources=()
 for f in "$java_dir"/*.kt; do
     base=$(basename "$f")
     case "$base" in
-        ExactSymbolStub.kt|ImageStoreStub.kt|ImageEventsStub.kt|Tier2HostStub.kt|DeadlineWakeStub.kt|ExactVideoHostStub.kt|ExactFontRegistryStub.kt|ExactDialogHostStub.kt|ExactPredictiveBackStub.kt)
+        StatusBarStub.kt|ExactSymbolStub.kt|ImageStoreStub.kt|ImageEventsStub.kt|Tier2HostStub.kt|DeadlineWakeStub.kt|ExactVideoHostStub.kt|ExactFontRegistryStub.kt|ExactDialogHostStub.kt|ExactPredictiveBackStub.kt)
             continue
             ;;
     esac
     full_sources+=("$f")
 done
 full_sources+=(
+    "$java_dir/window/StatusBar.kt"
     "$java_dir/clock/DeadlineWake.kt"
     "$java_dir/video/VideoGeometry.kt"
     "$java_dir/video/ExactVideoHost.kt"

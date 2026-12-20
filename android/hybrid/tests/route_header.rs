@@ -70,6 +70,11 @@ component App:
         }
         painted(&scene, "settings-header");
         assert_eq!(scene.light_status_icons, None, "covered header");
+        assert_eq!(
+            scene.incoming_light_status_icons,
+            Some(true),
+            "Back preview"
+        );
         painted(&scene, "settings-body");
         let done = painted(&scene, "done");
         assert!(session.press(scene.revision, done, scene.nodes[&done].generation, 2));

@@ -259,9 +259,9 @@ class ExactCanvasView(
         val frame = if (outId != 0) currentPredictiveBackFrame() else null
         if (frame != null) {
             val origin = ExactPredictiveBack.absOriginPx(scene, outId, density)
-            listener(frame, outId, ExactPredictiveBack.unpackOriginX(origin), ExactPredictiveBack.unpackOriginY(origin))
+            listener(frame, outId, ExactPredictiveBack.unpackOriginX(origin), ExactPredictiveBack.unpackOriginY(origin), pb)
         } else {
-            listener(null, 0, 0f, 0f)
+            listener(null, 0, 0f, 0f, pb)
         }
     }
 
@@ -654,7 +654,7 @@ class ExactCanvasView(
 
     private var predictiveBack: PredictiveBackController? = null
     private var pbRender: ExactPredictiveBackRenderer? = null
-    internal var onPredictiveBackTransformChanged: ((ExactPredictiveBack.StackFrame?, Int, Float, Float) -> Unit)? = null
+    internal var onPredictiveBackTransformChanged: ((ExactPredictiveBack.StackFrame?, Int, Float, Float, PredictiveBackController?) -> Unit)? = null
     private var drawPbFrame: ExactPredictiveBack.StackFrame? = null
     private var swallowingTouchForPredictiveBack: Boolean = false
 

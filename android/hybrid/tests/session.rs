@@ -1193,3 +1193,33 @@ fn automatic_status_bar_tracks_the_nearest_colour_scheme() {
     scene.apply(&session.take_and_acknowledge_delta().unwrap());
     assert_eq!(scene.light_status_icons, Some(false));
 }
+
+#[cfg(exact_native)]
+#[test]
+fn status_bar_tracks_the_last_sibling_drawn_by_the_android_canvas() {
+    let plan = compile_plan(
+        r##"component App:
+  view:
+    main viewport-fit="cover" width="100%" height="100%":
+      column position="absolute" inset=0 z-index=5 background-color="#0e1418" status-bar-style="light-content" testId="first"
+      column position="absolute" inset=0 z-index=1 background-color="#ffffff" status-bar-style="dark-content" testId="second"
+"##,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let first = scene.by_test_id("first").unwrap();
+    let second = scene.by_test_id("second").unwrap();
+    let order = scene.painted();
+    assert!(order.ends_with(&[first, second]));
+    assert_eq!(scene.nodes[&first].frame, scene.nodes[&second].frame);
+    assert_eq!(scene.nodes[&second].background, 0xffff_ffff);
+    assert_eq!(scene.light_status_icons, Some(false));
+}

@@ -81,22 +81,34 @@ to reject a missing sample, a stale endpoint or a control that moves late.
 ## 4. Android status icons
 
 A plan that binds `status-bar-style` selects the Android reader and window
-writer. Resolve the preference from the applied scene. The last declaration
-in paint order wins. Skip covered routes, native dialog trees and branches
-hidden by `display: none` or zero opacity. For `auto`, use the nearest
-explicit colour scheme, then the window theme.
+writer. The last visible declaration wins. Follow the canvas through the
+roots and children in structural order. Skip covered routes, native dialog
+trees and branches hidden by `display: none` or zero opacity. For `auto`,
+use the nearest explicit colour scheme, then the window theme.
 
-The delta header keeps bit 0 for a whole scene. Bit 1 requests light icons
-and bit 2 requests dark icons. With both clear the status bar follows the
-window theme. Apply the choice after UI synchronization succeeds. A change
-to the icons affects only the status bar mask. On API 29, lay out
-the page behind the transparent status bar so its background reaches the
-icons. The navigation bar continues to follow the window theme. Visibility
-and animation remain UIKit requests.
+In the Android delta header, bit 0 marks a whole scene. Bits 1 and 2
+request light and dark icons respectively. With both bits clear, the window
+theme applies. Bits 3 and 4 carry the same choice for the scene that Back
+reveals, using the incoming entries from LLP 1212.003 D3. During a preview,
+switch when the outgoing card clears the centre of the status bar and an
+incoming page reaches the top. Follow the card back on cancellation.
 
-Run `cargo test -p exact-core-link --test root_settings` to check plan
-selection. Check the scene updates and navigation with
+Apply the choice after UI synchronization succeeds. On API 29, draw
+behind the transparent status bar only while the visible scene requests
+a style and the root uses `viewport-fit="cover"`. When decor takes the
+top inset back, clear the previous padding and sample because Android
+can consume the entire inset without another callback. Navigation icons
+continue to follow the window theme. Visibility and animation remain
+UIKit requests.
+
+Run `cargo test -p exact-core-link --bin exact-core-link --test root_settings`
+to check plan selection. Check scene changes and overlapping siblings with
 `RUSTFLAGS="--cfg exact_native --cfg exact_android_canvas --cfg exact_scene_admission --cfg exact_typography --cfg exact_canvas_images --cfg exact_dynamic_colours --cfg exact_dialogs" cargo test -p exact-android --test session --test route_header`.
+Check API 29 layout flags and a held and cancelled Back gesture with
+`RUSTFLAGS="--cfg exact_native --cfg exact_dialogs --cfg exact_back_fence" cargo test -p exact-android --test predictive_back -- --include-ignored`.
+
 On a light Android window, switch from light content to dark content and
 back. In `adb shell dumpsys window displays`, expect `LIGHT_STATUS_BARS`
 only in the middle frame and `LIGHT_NAVIGATION_BARS` in all three.
+On API 29, open a styled cover page from an unstyled home page and return.
+The home page must start below the status bar on both visits.

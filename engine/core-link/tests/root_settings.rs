@@ -19,6 +19,18 @@ fn android_selects_root_settings_and_status_icons_independently() {
 "#,
             "0 1",
         ),
+        (
+            r#"component App:
+  state detail = false
+  view:
+    main:
+      if detail:
+        column status-bar-style="light-content"
+      else:
+        text "Home"
+"#,
+            "0 1",
+        ),
     ] {
         std::fs::write(&path, contract::compile(source).unwrap().encode()).unwrap();
         let result = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))

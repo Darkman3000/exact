@@ -36,6 +36,10 @@ pub(crate) const MASK_TEXT_STR: u8 = 1 << 6;
 pub(crate) const MASK_META_STR: u8 = 1 << 7;
 pub(crate) const MASK_ALL: u8 = 0xFF;
 
+pub(crate) fn ancestors(scene: &Snapshot, id: u32) -> impl Iterator<Item = u32> + '_ {
+    std::iter::successors(Some(id), |&id| scene.parent(id)).take(MAX_SCENE_DEPTH)
+}
+
 #[inline]
 fn child_authored_inert(
     snapshot: &Snapshot,
@@ -299,16 +303,9 @@ impl Session {
             let mut touched_scrolls: BTreeSet<u32> = BTreeSet::new();
             if removed.is_empty() {
                 for n in &rev.nodes {
-                    let mut cur = n.node;
-                    for _ in 0..MAX_SCENE_DEPTH {
-                        if let Some(item) = snapshot.item(cur) {
-                            if item.node.flags & flag::SCROLLS != 0 {
-                                touched_scrolls.insert(cur);
-                            }
-                        }
-                        match snapshot.parent(cur) {
-                            Some(parent) if parent != 0 => cur = parent,
-                            _ => break,
+                    for item in ancestors(snapshot, n.node).filter_map(|id| snapshot.item(id)) {
+                        if item.node.flags & flag::SCROLLS != 0 {
+                            touched_scrolls.insert(item.node.node);
                         }
                     }
                 }
@@ -657,9 +654,10 @@ impl Session {
         buf.clear();
         buf.extend_from_slice(&revision.to_le_bytes());
         push_u32(&mut buf, generation);
+        // Bit 0 marks a whole scene. Bits 1–2 and 3–4 select current and Back preview icons.
         let flags = u8::from(whole);
         #[cfg(all(exact_native, any(exact_status_bar, not(target_os = "android"))))]
-        let flags = flags | self.status_bar_flags().unwrap_or_default();
+        let flags = flags | self.status_bar_flags(|id| self.cover_roots.contains(&id));
         buf.push(flags);
 
         push_ids(&mut buf, &self.roots);
@@ -1123,14 +1121,13 @@ impl Session {
                 selected_orders,
                 self.snapshot_back_top,
             );
-            #[cfg(all(exact_native, exact_dialogs))]
-            for r in &mut entry_rows {
-                if r.node_id != 0 && self.dialogs.hidden_roots.contains(&r.node_id) {
-                    r.is_back_top = false;
-                }
-            }
             #[cfg(exact_native)]
-            if let Some(top) = entry_rows.iter_mut().find(|r| r.is_back_top) {
+            for top in entry_rows.iter_mut().filter(|r| r.is_back_top) {
+                #[cfg(exact_dialogs)]
+                if self.dialogs.hidden_roots.contains(&top.node_id) {
+                    top.is_back_top = false;
+                    continue;
+                }
                 top.back_guarded = self.snapshot_back_guarded;
             }
             #[cfg(exact_native)]
@@ -1152,6 +1149,15 @@ impl Session {
                 if r.node_id != 0 && self.dialogs.hidden_roots.contains(&r.node_id) {
                     r.is_back_incoming = false;
                 }
+            }
+            #[cfg(all(exact_native, any(exact_status_bar, not(target_os = "android"))))]
+            if entry_rows.iter().any(|r| r.is_back_incoming) {
+                let covered = |id| match entry_rows.iter().find(|r| r.node_id == id) {
+                    Some(r) if r.is_back_incoming => false,
+                    Some(r) if self.snapshot_back_popped.contains(&r.visit) => true,
+                    _ => self.cover_roots.contains(&id),
+                };
+                buf[12] |= self.status_bar_flags(covered) << 2;
             }
             crate::entries_delta::encode_entries_tail(&mut buf, &entry_rows);
         }

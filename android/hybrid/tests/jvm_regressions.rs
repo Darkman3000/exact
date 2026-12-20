@@ -404,7 +404,12 @@ object PlainStubParityTest {
         assert_eq!(activity.contains("OpenUrlKt.drainOpenUrls:"), selected);
         assert!(!activity.contains("OpenUrlStubKt."));
         assert_eq!(
-            activity.contains("ExactWindowInsets.syncStatusBar:"),
+            activity.contains("StatusBarOwner.syncStatusBar$default:"),
+            selected
+        );
+        assert_eq!(activity.contains("StatusBarKt.exposesStatusBar:"), selected);
+        assert_eq!(
+            activity.contains("ExactWindowInsets.restoreDecorTop:"),
             selected
         );
         assert!(!activity.contains("StatusBarStubKt."));
