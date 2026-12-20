@@ -1,4 +1,4 @@
-name: Compare the signed windows on one display
+name: Check how much space Hello has when it opens
 on:
   push:
     branches: [checks/settings-on-its-own-056e3a]
@@ -55,10 +55,22 @@ jobs:
           git log -1 --format='%H %T' "$GITHUB_SHA" >"$out/recipe"
           { sw_vers; uname -m; xcodebuild -version; } >"$out/machine"
           xcrun swiftc -parse-as-library "$d/Open.swift" "$d/Observe.swift" -o "$d/observe"
-          for visit in 1-stock 2-settings 3-both 4-stock; do
+          for visit in \
+            01-hello-stock-stock \
+            02-hello-stock-settings \
+            03-hello-stock-both \
+            04-sequence-stock-stock \
+            05-sequence-stock-both \
+            06-sequence-both-stock \
+            07-sequence-both-both \
+            08-sequence-stock-stock \
+            09-hello-stock-both \
+            10-hello-stock-settings \
+            11-hello-stock-stock; do
+            IFS=- read -r _ mode shelf hello <<<"$visit"
             mkdir "$d/apps/$visit" "$out/$visit"
             cd "$d/apps/$visit"
-            python3 -I "$d/open.py" "${visit#*-}" "$RUNNER_TEMP/release/apps.zip" "$d/observe" "$out/$visit"
+            python3 -I "$d/open.py" "$mode" "$shelf" "$hello" "$RUNNER_TEMP/release/apps.zip" "$d/observe" "$out/$visit"
           done
       - name: Keep this Mac's observations
         if: always()

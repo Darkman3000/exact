@@ -21,6 +21,7 @@ struct State: Encodable, Equatable {
   let launched: Bool
   let active: Bool
   let policy: String
+  let displays: [Display]
   let windows: [Frame]
 }
 
@@ -31,10 +32,15 @@ struct Sample: Encodable {
   let state: State
 }
 
-struct Display: Encodable {
+struct Display: Encodable, Equatable {
   let scale: Double
   let frame: CGRect
   let usable: CGRect
+}
+
+@MainActor
+func screens() -> [Display] {
+  NSScreen.screens.map { Display(scale: $0.backingScaleFactor, frame: $0.frame, usable: $0.visibleFrame) }
 }
 
 @MainActor
@@ -91,7 +97,7 @@ final class Visit {
     case .prohibited: policy = "prohibited"
     @unknown default: throw Failure(message: "unknown activation policy")
     }
-    return State(launched: app.isFinishedLaunching, active: app.isActive, policy: policy, windows: windows)
+    return State(launched: app.isFinishedLaunching, active: app.isActive, policy: policy, displays: screens(), windows: windows)
   }
 
   func measure(_ step: Step, _ app: NSRunningApplication, _ policy: String, _ file: URL? = nil) async throws {
@@ -155,7 +161,7 @@ enum CheckOpenedApp {
   @MainActor
   static func run() async throws {
     let args = CommandLine.arguments
-    guard args.count == 4, ["regular", "accessory"].contains(args[3]) else {
+    guard args.count == 5, ["hello", "sequence"].contains(args[4]), ["regular", "accessory"].contains(args[3]) else {
       throw Failure(message: "expected apps directory, document, policy with a file open")
     }
     _ = NSApplication.shared
@@ -165,8 +171,27 @@ enum CheckOpenedApp {
     let policy = args[3]
     try emit(["accessibility": AXIsProcessTrusted(), "screenRecording": CGPreflightScreenCaptureAccess()])
 
-    try emit(["displays": NSScreen.screens.map { Display(scale: $0.backingScaleFactor, frame: $0.frame, usable: $0.visibleFrame) }])
-    let shelf = Visit(apps.appendingPathComponent("Shelf.app", isDirectory: true))
+    let hello = Visit(apps.appendingPathComponent("Hello.app", isDirectory: true))
+    if args[4] == "hello" {
+      try await openExample(hello)
+    } else {
+      let shelf = Visit(apps.appendingPathComponent("Shelf.app", isDirectory: true))
+      try await openInOrder(shelf, hello, file, policy)
+    }
+    try emit(["finished": true])
+  }
+
+  @MainActor
+  static func openExample(_ hello: Visit) async throws {
+    try emit(["beforeHello": screens()])
+    let example = try await hello.open(nil)
+    defer { if !example.isTerminated { example.terminate() } }
+    try await hello.measure(.hello, example, "regular")
+    try await hello.quit(example)
+  }
+
+  @MainActor
+  static func openInOrder(_ shelf: Visit, _ hello: Visit, _ file: URL, _ policy: String) async throws {
     let app = try await shelf.open(nil)
     defer { if !app.isTerminated { app.terminate() } }
     try await shelf.measure(.statusOnly, app, "accessory")
@@ -179,16 +204,12 @@ enum CheckOpenedApp {
     try await shelf.measure(.openOnLaunch, launched, policy, file)
     try await shelf.quit(launched)
 
-    let hello = Visit(apps.appendingPathComponent("Hello.app", isDirectory: true))
-    let example = try await hello.open(nil)
-    defer { if !example.isTerminated { example.terminate() } }
-    try await hello.measure(.hello, example, "regular")
-    try await hello.quit(example)
+    try await openExample(hello)
+
     let status = try await shelf.open(nil)
     defer { if !status.isTerminated { status.terminate() } }
     try await shelf.measure(.statusOnly, status, "accessory")
     try await openTray(status)
     try await shelf.quit(status)
-    try emit(["finished": true])
   }
 }
