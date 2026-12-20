@@ -202,34 +202,24 @@ import struct ExactModules.CallContext
 
 pub(super) fn registry(entries: &[Operation], commands: &str, separate: bool, out: &mut String) {
     let mut operations = String::new();
-    for Operation {
-        key,
-        module,
-        name,
-        grants,
-    } in entries
-    {
-        writeln!(operations, "  case {key:?}:").unwrap();
+    for op in entries {
+        let module = &op.module;
+        let grants = &op.grants;
+        writeln!(operations, "  case {:?}:", op.key).unwrap();
+        operations.push_str("    if let provider = ");
         if separate {
-            writeln!(
-                operations,
-                "    if let provider = resolve({module}Provider(), [{grants}]) {{"
-            )
-            .unwrap();
+            writeln!(operations, "resolve({module}Provider(), {grants}) {{").unwrap();
         } else {
-            writeln!(
-                operations,
-                r#"    if let provider = host.module({module}Provider()) {{
-      (host.services as? ExactSDKHost)?.bind(provider.context, context, grants: [{grants}])"#
-            )
-            .unwrap();
+            writeln!(operations, "host.module({module}Provider()) {{").unwrap();
+            writeln!(operations, "      (host.services as? ExactSDKHost)?.bind(provider.context, context, grants: {grants})").unwrap();
         }
         writeln!(
             operations,
-            r#"      return try await {module}Invoke(provider, {name:?}, context, bytes, publish)
-    }}"#
+            "      return try await {module}Invoke(provider, {:?}, context, bytes, publish)",
+            op.name
         )
         .unwrap();
+        operations.push_str("    }\n");
     }
     let (imports, access, entry, default) = if separate {
         ("import ExactModules", "@inline(never) public ",

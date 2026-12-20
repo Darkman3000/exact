@@ -716,6 +716,12 @@ pub struct Entitlements {
     associated_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aps_environment: Option<String>,
+    #[serde(
+        default,
+        rename = "com.apple.developer.healthkit",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub healthkit: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain_access_groups: Vec<String>,
 }
@@ -745,6 +751,7 @@ impl Entitlements {
             team: "$(TeamIdentifier)".into(),
             get_task_allow: device && development,
             aps_environment: None,
+            healthkit: false,
             associated_domains: strings(&manifest.json["host"]["ios"]["associatedDomains"])
                 .map(str::to_owned)
                 .collect(),
@@ -779,6 +786,9 @@ impl Entitlements {
         }
         if let Some(environment) = &self.aps_environment {
             w.str_entry("aps-environment", environment);
+        }
+        if self.healthkit {
+            w.bool_entry("com.apple.developer.healthkit", true);
         }
         w.str_array("keychain-access-groups", &self.keychain_access_groups);
         format!("{PLIST_HEADER}\n<dict>\n{}</dict>\n</plist>\n", w.0)
