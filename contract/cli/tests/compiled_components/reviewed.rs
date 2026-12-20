@@ -967,6 +967,8 @@ fn unread_arguments_select_no_formatting_or_binding_work() {
 mod generated_styles;
 #[path = "literal_inputs.rs"]
 mod literal_inputs;
+#[path = "timers.rs"]
+mod timers;
 
 #[test]
 fn shared_body_readers_follow_the_arguments_of_each_use() {

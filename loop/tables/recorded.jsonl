@@ -1515,3 +1515,4 @@
 {"command":"prepare: bun install --frozen-lockfile\ncheck: bun test web/tests/fonts-browser.test.mjs","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"prepare: bun install --frozen-lockfile\ncheck: bun test web/tests/texts-browser.test.mjs","build_prepare":"cargo build --locked -p exact-cli --bin exact","seconds":4.6,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-apple-account-origin --features account-files","seconds":3.081,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"bun test web/tests/component-timers-browser.test.mjs","seconds":1.15,"build_seconds":0.0,"evidence":"apportioned"}
