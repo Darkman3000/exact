@@ -224,3 +224,6 @@ fn exact_build_web_writes_site_and_artifacts_and_refuses_missing_app() {
         .unwrap();
     assert_ne!(refused.status.code(), Some(0), "missing app must refuse");
 }
+
+#[path = "static_web/exits.rs"]
+mod exits;

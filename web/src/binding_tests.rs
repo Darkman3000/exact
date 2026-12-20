@@ -363,3 +363,6 @@ assert.throws(() => links('blue'), /Expected #RRGGBB/);
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[path = "exit_tests.rs"]
+mod exits;
