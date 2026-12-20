@@ -3,6 +3,9 @@
 //! an envelope its schema accepts; each repaired command passes. Run with
 //! `EXACT_BLESS=1` to write the records the CLI now produces.
 
+#[path = "support/android.rs"]
+mod android;
+
 mod support;
 
 use std::collections::BTreeSet;
@@ -132,6 +135,21 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
                 .current_dir(root)
                 .env("EXACT_TOOLCHAIN_ROOT", root)
                 .env("ANDROID_HOME", root);
+            android::install(root, root);
+            android::configure(&mut build, root);
+            #[cfg(windows)]
+            {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                let dirs = std::iter::once(root.join("bin")).chain(std::env::split_paths(&path));
+                build.env("PATH", std::env::join_paths(dirs).unwrap());
+            }
+            #[cfg(unix)]
+            {
+                for tool in ["sh", "cat"] {
+                    std::os::unix::fs::symlink(format!("/bin/{tool}"), root.join("bin").join(tool))
+                        .unwrap();
+                }
+            }
             let report = std::str::from_utf8(stderr)
                 .unwrap()
                 .strip_prefix("exact-android-tool: ")
@@ -208,8 +226,20 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
             entry.record
         ));
     }
+    // These commands share the diagnostic, but require different repairs
+    // from the attribute edit in the check.finding fixture.
+    let extra = (name == "check.finding").then(|| [
+        run("exact migrate --write", &[]),
+        run("exact module inspect ios", &[
+            ("app.json", br#"{"app":{"id":"com.example.probe","name":"Probe"},"packages":["local/probe"],"grants":["notifications.push"]}"#),
+            ("app.contract", b"use probe-view from \"local/probe\"\ncomponent App:\n  view:\n    probe-view(width=350, height=140)\n"),
+            ("modules/probe/module.contract", b"module:\n  requires notifications.push\n  view probe-view:\n    prop title: string = \"APNs\"\n"),
+            ("modules/probe/ios/Probe.swift", b""),
+        ]),
+    ]);
     for envelope in envelope
         .into_iter()
+        .chain(extra.into_iter().flatten())
         .chain(lines.map(|line| run(line, &files(entry.input))))
     {
         if envelope.findings.len() != 1 || envelope.findings[0].id != name {

@@ -5,12 +5,6 @@ final class LinkMenu: UIContextMenuInteraction {
   // Two different links can produce identical visible actions. The menu
   // opened last owns those actions even when neither aim changed a row.
   private static let token = NSObject()
-  private static func begin(_ host: SessionView) -> NSObject {
-    let opening = NSObject()
-    objc_setAssociatedObject(
-      host, Unmanaged.passUnretained(token).toOpaque(), opening, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    return opening
-  }
 
   let id: UInt32
   let generation: UInt32
@@ -23,40 +17,62 @@ final class LinkMenu: UIContextMenuInteraction {
 
   // UIKit can defer the provider past a new opening or a recycled link.
   // Capture its identity at configuration, then use the same check before
-  // posting the context action, reading the menu and selecting an action.
+  // lifting the link, posting the context action and using the menu.
   typealias Provider = (@escaping ([UIMenuElement]) -> Void) -> Void
 
-  func provider(_ host: SessionView) -> Provider? {
+  // The identifier stays with this opening when UIKit copies it.
+  final class PreviewID: NSObject, NSCopying {
+    let matches: @MainActor (LinkMenu, Snapshot) -> Bool
+
+    init(_ matches: @escaping @MainActor (LinkMenu, Snapshot) -> Bool) {
+      self.matches = matches
+    }
+
+    func copy(with zone: NSZone? = nil) -> Any { self }
+  }
+
+  func opening(_ host: SessionView) -> (id: PreviewID, provider: Provider)? {
     guard let scene = host.snapshot, let menu = source(host) else { return nil }
     let before = scene.header
     let destination = scene.hrefValue(id)
-    let opening = LinkMenu.begin(host)
+    let opening = NSObject()
+    let key = Unmanaged.passUnretained(Self.token).toOpaque()
+    objc_setAssociatedObject(host, key, opening, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     let valid: @MainActor (Snapshot) -> Bool = { [weak host, weak self, weak opening] live in
       guard opening != nil, let host, let self, let root = self.source(host) else { return false }
       return before.session == live.header.session && before.generation == live.header.generation
         && live.hrefValue(self.id) == destination && root.node == menu.node
         && root.generation == menu.generation
     }
-    return { [weak host, weak self] complete in
+    let provider: Provider = { [weak host, weak self] complete in
       guard let host, let self, let current = host.snapshot, host.acknowledgement == nil,
         valid(current), let target = current.nativeTarget(self.id),
         host.postNativeInput(target, .contextmenu)
-      else {
-        complete([])
-        return
-      }
+      else { return complete([]) }
       // A repeated aim may succeed without changing any row.
-      host.runPosted(shown: true) { [weak host] delivered in
+      host.runPosted(shown: true, immediately: host.canResolveMenuNow) { [weak host] delivered in
         guard delivered, let host, let applied = host.snapshot, valid(applied) else {
-          complete([])
-          return
+          return complete([])
         }
         complete(menuElements(host, applied, menu, valid: valid))
       }
     }
+    let preview = PreviewID { [weak self] link, scene in link === self && valid(scene) }
+    return (preview, provider)
   }
 
-  func source(_ host: SessionView) -> ExactSceneNode? {
+  // A deferred placeholder changes the size of the menu during the lift.
+  // Only use one while a previous input is still in flight.
+  static func menu(_ host: SessionView, _ provider: @escaping Provider) -> UIMenu? {
+    guard host.canResolveMenuNow else {
+      return UIMenu(children: [UIDeferredMenuElement(provider)])
+    }
+    var items: [UIMenuElement] = []
+    provider { items = $0 }
+    return items.isEmpty ? nil : UIMenu(children: items)
+  }
+
+  private func source(_ host: SessionView) -> ExactSceneNode? {
     guard let control = view as? UIControl, control.window != nil, control.isEnabled,
       host.views[id] === control, let snapshot = host.snapshot,
       snapshot.acceptsTarget(id, generation: generation),
@@ -64,83 +80,81 @@ final class LinkMenu: UIContextMenuInteraction {
     else { return nil }
     return snapshot.node(binding.target)
   }
-
-  fileprivate func preview(_ host: SessionView) -> UITargetedPreview? {
-    guard source(host) != nil, let scene = host.snapshot,
-      let rowID = UInt32(exactly: scene.parent(id)), let row = host.views[rowID],
-      view?.superview === row, let parent = row.superview, let window = row.window
-    else { return nil }
-    // Only a marked grouped row or a direct list child can lift. A link that is
-    // itself a row shares its card with other rows.
-    let site: ExactSceneSite? = scene.row(rowID, .site)
-    let grouped = (site?.grouped_edges ?? 0) & 1 != 0
-    if !grouped {
-      guard let list = UInt32(exactly: scene.parent(rowID)), scene.role(list) == .list
-      else { return nil }
-    }
-    // Lift above sibling paint in the window. A fill on the row already moves
-    // with it. A second fill briefly squares the corners as the menu opens.
-    let parameters = UIPreviewParameters()
-    if row.layer.backgroundColor != nil {
-      parameters.backgroundColor = .clear
-    } else if let paint: ExactScenePaint = scene.row(rowID, .paint) {
-      let fill = host.packedControlColour(paint.background_light, paint.background_dark)
-      parameters.backgroundColor = fill.resolvedColor(with: row.traitCollection)
-    }
-    // The window does not clip the preview to the card. Keep only the part
-    // of the card mask that falls inside this row.
-    if grouped, let mask = parent.layer.mask as? CAShapeLayer, let path = mask.path {
-      let origin = row.convert(mask.frame.origin, from: parent)
-      let outline = UIBezierPath(cgPath: path)
-      outline.apply(CGAffineTransform(translationX: origin.x, y: origin.y))
-      let bounds = CGPath(rect: row.bounds, transform: nil)
-      parameters.visiblePath = UIBezierPath(cgPath: outline.cgPath.intersection(bounds))
-    }
-    let target = UIPreviewTarget(container: window, center: parent.convert(row.center, to: window))
-    return UITargetedPreview(view: row, parameters: parameters, target: target)
-  }
 }
 
 @MainActor
 func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {
   guard view is UIControl else { return }
   let current = view.interactions.first { $0 is LinkMenu } as? LinkMenu
-  guard let node, let scene = host.snapshot,
-    scene.row(node.node, .contextmenu) as ExactSceneContextMenu? != nil
-  else {
-    if let current { view.removeInteraction(current) }
-    return
-  }
-  if let current {
-    if current.id == node.node && current.generation == node.generation && current.delegate === host
-    {
-      return
-    }
-    view.removeInteraction(current)
-  }
-  view.addInteraction(LinkMenu(host, node))
+  let binding: ExactSceneContextMenu? = node.flatMap { host.snapshot?.row($0.node, .contextmenu) }
+  let sameLink = current?.id == node?.node && current?.generation == node?.generation
+  if binding != nil && sameLink && current?.delegate === host { return }
+  if let current { view.removeInteraction(current) }
+  if let node, binding != nil { view.addInteraction(LinkMenu(host, node)) }
 }
 
 extension SessionView: UIContextMenuInteractionDelegate {
-  func contextMenuInteraction(
-    _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-  ) -> UIContextMenuConfiguration? {
-    guard let link = interaction as? LinkMenu, let provider = link.provider(self) else {
-      return nil
-    }
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-      let deferred = UIDeferredMenuElement.uncached { complete in provider(complete) }
-      return UIMenu(children: [deferred])
-    }
+  fileprivate var canResolveMenuNow: Bool {
+    #if FIELD
+      postedRuns == 0
+    #else
+      true
+    #endif
   }
 
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
     highlightPreviewForItemWithIdentifier identifier: NSCopying
-  ) -> UITargetedPreview? { (interaction as? LinkMenu)?.preview(self) }
+  ) -> UITargetedPreview? {
+    guard let link = interaction as? LinkMenu, let scene = snapshot,
+      let preview = configuration.identifier as? LinkMenu.PreviewID, preview.matches(link, scene),
+      var view = link.view, !view.isHidden, !view.bounds.isEmpty
+    else { return nil }
+    let parameters = UIPreviewParameters()
+    parameters.backgroundColor = .clear
+    if let id = UInt32(exactly: scene.parent(link.id)), let row = views[id], view.superview === row,
+      let parent = UInt32(exactly: scene.parent(id))
+    {
+      let site: ExactSceneSite? = scene.row(id, .site)
+      let grouped = (site?.grouped_edges ?? 0) & 1 != 0
+      if grouped || scene.role(parent) == .list {
+        view = row
+        // Lifting above the card leaves its mask and any sibling paint behind.
+        if grouped, let mask = row.superview?.layer.mask as? CAShapeLayer, let path = mask.path {
+          let offset = row.convert(mask.frame.origin, from: row.superview)
+          let outline = UIBezierPath(cgPath: path)
+          outline.apply(CGAffineTransform(translationX: offset.x, y: offset.y))
+          let bounds = CGPath(rect: row.bounds, transform: nil)
+          parameters.visiblePath = UIBezierPath(cgPath: outline.cgPath.intersection(bounds))
+        }
+        if row.layer.backgroundColor == nil, let paint: ExactScenePaint = scene.row(id, .paint) {
+          let fill = controlColour(paint.background_light, paint.background_dark)
+          parameters.backgroundColor = fill.resolvedColor(with: row.traitCollection)
+        }
+      }
+    }
+    guard let target = linkPreviewTarget(view, inWindow: view !== link.view) else { return nil }
+    return UITargetedPreview(view: view, parameters: parameters, target: target)
+  }
 
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
     dismissalPreviewForItemWithIdentifier identifier: NSCopying
-  ) -> UITargetedPreview? { (interaction as? LinkMenu)?.preview(self) }
+  ) -> UITargetedPreview? {
+    let preview = contextMenuInteraction(
+      interaction, configuration: configuration,
+      highlightPreviewForItemWithIdentifier: identifier)
+    return preview?.view === interaction.view ? nil : preview
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+  ) -> UIContextMenuConfiguration? {
+    guard let opening = (interaction as? LinkMenu)?.opening(self) else { return nil }
+    return UIContextMenuConfiguration(identifier: opening.id, previewProvider: nil) {
+      [weak self] _ in
+      guard let self else { return nil }
+      return LinkMenu.menu(self, opening.provider)
+    }
+  }
 }

@@ -38,10 +38,24 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
             ..Default::default()
         };
         let mut no_menus = String::new();
-        hooks.select_menus(&mut no_menus, &mut sources, true, false, false, false);
+        hooks.select_menus(&mut no_menus, &mut sources, true, false, false);
         assert!(sources.is_empty() && !no_menus.contains("settleBarSelection"));
-        hooks.select_menus(&mut plain, &mut sources, false, true, false, false);
-        assert!(plain.contains("BarPop.settle(host, accepted)"));
+        assert!(no_menus.contains("func bindButtonMenu"));
+        hooks.select_menus(&mut plain, &mut sources, false, true, false);
+        assert!(!plain.contains("BarPop"));
+        assert_eq!(
+            sources,
+            [crate::root().join("apple/swift/ButtonMenu.swift")]
+        );
+        let mut routed = String::new();
+        sources.clear();
+        hooks.select_menus(&mut routed, &mut sources, true, true, false);
+        assert!(routed.contains("BarPop.settle(host, accepted)"));
+        assert!(!sources.iter().any(|s| s.ends_with("LinkMenu.swift")));
+        assert!(!routed.contains("host.buttonSymbol"));
+        for file in ["BarMenu.swift", "BarSelection.swift", "ButtonMenu.swift"] {
+            assert!(sources.iter().any(|s| s.ends_with(file)), "{file}");
+        }
         hooks.emit(&mut plain);
         assert!(plain.contains("func hasMenuInteraction(_ view: UIView) -> Bool { false }"));
         assert!(
@@ -60,7 +74,10 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
             ("context_menus", |h, _| {
                 let mut reg = String::new();
                 let mut srcs = Vec::new();
-                h.select_menus(&mut reg, &mut srcs, false, true, true, false);
+                h.images = true;
+                h.select_menus(&mut reg, &mut srcs, false, true, true);
+                assert!(srcs.iter().any(|s| s.ends_with("LinkMenu.swift")));
+                assert!(reg.contains("host.buttonSymbol"));
             }),
         ];
         for (name, enable) in cases {
