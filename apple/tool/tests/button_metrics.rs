@@ -43,6 +43,7 @@ fn button_metrics_match_independent_controls_before_mount() {
             "-target",
             &format!("{arch}-apple-ios26.0-simulator"),
         ])
+        .args(["-D", "BUTTON_METRICS"])
         .arg(apple.join("glass/ButtonConfiguration.swift"))
         .arg(apple.join("glass/ButtonEnvironment.swift"))
         .arg(apple.join("tool/tests/buttons/Startup.swift"))

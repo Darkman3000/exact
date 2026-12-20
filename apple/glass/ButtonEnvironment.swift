@@ -119,7 +119,9 @@ final class ButtonEnvironment {
       let session = view.session, let changed = environment.update(view, session)
     else { return }
     if changed {
-      view.refreshMaterialAppearance()
+      #if BUTTON_METRICS
+        view.refreshMaterialAppearance()
+      #endif
       view.take()
     } else {
       view.refuse("Could not update native button measurements")

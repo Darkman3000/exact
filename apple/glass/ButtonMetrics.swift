@@ -113,11 +113,15 @@ final class ButtonSnapshot {
   )
     -> Metrics?
   {
-    let glass = (9...12).contains(face.style)
-    guard face.size <= 3, glass || [1, 6, 8].contains(face.style) else { return nil }
-    if #unavailable(iOS 26.0), glass, face.size != 0 { return nil }
-    let config = buttonConfiguration(style: face.style, size: face.size, traits: traits)
-    return sample(probe(traits, scale), config, scale, titles, symbols: symbols, mixed: true)
+    #if BUTTON_METRICS
+      let glass = (9...12).contains(face.style)
+      guard face.size <= 3, glass || [1, 6, 8].contains(face.style) else { return nil }
+      if #unavailable(iOS 26.0), glass, face.size != 0 { return nil }
+      let config = buttonConfiguration(style: face.style, size: face.size, traits: traits)
+      return sample(probe(traits, scale), config, scale, titles, symbols: symbols, mixed: true)
+    #else
+      return nil
+    #endif
   }
 
   @MainActor private static func probe(_ traits: UITraitCollection, _ scale: CGFloat) -> UIButton {
