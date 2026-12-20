@@ -13,6 +13,7 @@
     "beforeTray",
     "trayOnly",
     "firstSettings",
+    "readyToResize",
     "positioned",
     "wider",
     "taller",
@@ -23,6 +24,7 @@
     "reused",
     "settingsClosed",
     "settingsReopened",
+    "clickedOurWindow",
     "hello",
     "commandTab"
   ],
@@ -33,6 +35,7 @@
     "reused",
     "settingsClosed",
     "settingsReopened",
+    "clickedOurWindow",
     "hello",
     "commandTab"
   ],
@@ -41,6 +44,8 @@
     "trayOnly",
     "firstSettings",
     "fileAndSettings",
+    "fileInFront",
+    "sameSettingsInFront",
     "fileAfterSettingsClosed",
     "fileMinimized",
     "fileRestored",
@@ -49,9 +54,11 @@
     "backToStatus"
   ],
   "main": [
+    "beforeFocus",
     "openByFocus",
     "primaryMinimized",
     "focusMinimizedWindow",
+    "clickedOurWindow",
     "hello",
     "commandTab",
     "primaryClosed"

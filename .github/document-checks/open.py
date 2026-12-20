@@ -58,6 +58,21 @@ def verify(apps, receipt):
         subprocess.run(["codesign", "--verify", "--strict", bundle], check=True)
 
 
+def with_switcher(steps, events, in_dock):
+    visits = [(e["tabs"], e["returnedTo"]) for e in events if "returnedTo" in e]
+    if "commandTab" not in steps:
+        assert not visits
+        return steps
+    if in_dock:
+        assert visits.pop() == (1, "shelf")
+    assert visits and visits[-1] == (len(visits), "shelf" if in_dock else "hello")
+    assert visits[:-1] == [(n, "other") for n in range(1, len(visits))]
+    i = steps.index("commandTab")
+    resumed = ["resumeHello"] * (len(visits) - 1)
+    warm = ["warmHello"] if in_dock else []
+    return steps[:i] + resumed + warm + steps[i:]
+
+
 def main(mode, shelf_arm, hello_arm, path, observer, results_dir):
     apps = Path.cwd()
     results = Path(results_dir)
@@ -79,6 +94,7 @@ def main(mode, shelf_arm, hello_arm, path, observer, results_dir):
     events = [json.loads(line) for line in log.read_bytes().splitlines()]
     case = "beforeSizes" if mode == "sizes" and shelf_arm == "stock" else mode
     expected = json.loads((HERE / "scenes.json").read_bytes())[case]
+    expected = with_switcher(expected, events, policy == "regular")
     actual = [e["settled"] for e in events if "settled" in e]
     assert actual == expected, (case, actual, expected)
     assert events[-1] == {"finished": True}
