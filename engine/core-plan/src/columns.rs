@@ -36,9 +36,33 @@ pub type Publish = fn(
     Kind,
     Option<&exact_plan::Value>,
 ) -> Result<bool, exact_core::CoreFault>;
+#[cfg(exact_date_metrics)]
+fn date_bound(
+    column: u16,
+    value: Option<&Value>,
+) -> Option<exact_core::layout_seam::DateWrite<'static>> {
+    use crate::vocab::PropId;
+    use exact_core::layout_seam::DateWrite::{Max, Min};
+    let day = || {
+        if let Some(Value::Str(text)) = value {
+            text.with_str(exact_stdlib::time::iso_day)
+                .and_then(|d| i32::try_from(d).ok())
+        } else {
+            None
+        }
+    };
+    match column {
+        x if x == PropId::Min as u16 => Some(Min(day())),
+        x if x == PropId::Max as u16 => Some(Max(day())),
+        _ => None,
+    }
+}
+
 pub const COLUMNS: ColumnLink = ColumnLink {
     store: &Link {
         line: unset_line,
+        #[cfg(exact_date_metrics)]
+        date_bound,
         ..link(exact_num::push_js)
     },
     kind: if support::WAKE_ROWS

@@ -2282,6 +2282,7 @@ dependencies = [
  "exact-scene",
  "exact-schema",
  "exact-scroll-placement",
+ "exact-stdlib",
  "libm",
  "serde_json",
 ]

@@ -166,6 +166,9 @@ pub struct Link {
     pub write: Write,
     /// A number as a string property shows it.
     pub number: fn(f64, &mut String),
+    /// Normalize either date bound before layout reads a staged column.
+    #[cfg(exact_date_metrics)]
+    pub date_bound: fn(u16, Option<&Value>) -> Option<crate::layout_seam::DateWrite<'static>>,
     /// The journal line for a column given a value of another kind, which the plan's
     /// link words with the property's name.
     pub line: fn(u16) -> String,
@@ -180,6 +183,8 @@ pub const fn link(number: fn(f64, &mut String)) -> Link {
         value,
         write,
         number,
+        #[cfg(exact_date_metrics)]
+        date_bound: |_, _| None,
         line: |_| String::new(),
         lines: |turn, lines| turn.unset_lines(lines),
     }

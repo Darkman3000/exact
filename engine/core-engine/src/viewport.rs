@@ -108,6 +108,10 @@ where
             if session.replace_button_metrics(next.clone()).is_err() {
                 return Verdict::CommitRefused;
             }
+            #[cfg(exact_date_metrics)]
+            {
+                self.view.calendar_changed = true;
+            }
             self.view.status.changed(true);
         }
         self.host.buttons = Some(next);

@@ -130,16 +130,23 @@ where
             // Direct deltas leave their tables with the projection.
             self.view.held.1 = 0;
         }
-        let next = self.with_dialog_commands(next);
+        let next = self.with_native_effects(next)?;
         self.freeze_revision(next.as_ref())?;
         Ok(next)
     }
 
     #[cfg(exact_native)]
-    fn with_dialog_commands(&mut self, next: Option<Revision>) -> Option<Revision> {
+    fn with_native_effects(&mut self, next: Option<Revision>) -> Result<Option<Revision>, String> {
         // A close must see the dialog kind and node numbers from the same walk.
         #[cfg(not(exact_core_no_std))]
         self.resolve_dialog_commands();
+        // A new locale can give a date a different title of the same size.
+        #[cfg(exact_date_metrics)]
+        let next = if self.view.calendar_changed && next.is_none() {
+            Some(self.view.scene.effect_revision()?)
+        } else {
+            next
+        };
         #[cfg(not(exact_core_no_std))]
         let next = match next {
             Some(rev) => Some(rev),
@@ -148,7 +155,7 @@ where
         };
         #[cfg(not(exact_core_no_std))]
         self.bind_dialog_revision(next.as_ref());
-        next
+        Ok(next)
     }
 
     /// A revision built from the pending delta's rows (in place or structurally, updating
@@ -447,7 +454,7 @@ where
         self.attach_row_pairs(next.as_mut(), &numbers);
         self.view.numbers = numbers;
         self.view.last = Some(projection);
-        let next = self.with_dialog_commands(next);
+        let next = self.with_native_effects(next)?;
         self.freeze_revision(next.as_ref())?;
         self.receiver.retire(retired);
         #[cfg(all(exact_native, exact_host_appkit))]
@@ -462,6 +469,10 @@ where
         session
             .taken(&mut self.view.status, next.map(|r| r.header.revision))
             .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
+        #[cfg(exact_date_metrics)]
+        if next.is_some() {
+            self.view.calendar_changed = false;
+        }
         if ROUTES || cfg!(exact_native) {
             self.view.covered.forget();
         }

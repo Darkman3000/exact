@@ -4,6 +4,9 @@ use crate::CoreFault;
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String};
 use core::cell::RefCell;
 
+#[cfg(exact_date_metrics)]
+use super::{DateLimits, DateMeasure, DateRequest};
+
 #[derive(Clone, Copy)]
 pub struct ButtonRequest<'a> {
     pub configuration: [u32; 2],
@@ -14,9 +17,15 @@ pub struct ButtonRequest<'a> {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Face {
+    Button([u32; 2], [i32; 2]),
+    #[cfg(exact_date_metrics)]
+    Date(DateLimits),
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
-    configuration: [u32; 2],
-    symbol: [i32; 2],
+    face: Face,
     width: Option<i32>,
     title: String,
 }
@@ -29,6 +38,8 @@ pub struct ButtonMetrics {
     symbol: Box<Symbol>,
     pub generation: u64,
     measure: Box<Measure>,
+    #[cfg(exact_date_metrics)]
+    date: Option<Box<DateMeasure>>,
     cache: RefCell<BTreeMap<Key, Measurement>>,
 }
 
@@ -45,10 +56,27 @@ impl ButtonMetrics {
         measure: impl Fn(ButtonRequest<'_>) -> [f32; 3] + 'static,
         symbol: impl Fn(&str) -> Option<(f32, f32)> + 'static,
     ) -> Rc<Self> {
+        Self::with_controls(
+            generation,
+            measure,
+            symbol,
+            #[cfg(exact_date_metrics)]
+            None,
+        )
+    }
+
+    pub fn with_controls(
+        generation: u64,
+        measure: impl Fn(ButtonRequest<'_>) -> [f32; 3] + 'static,
+        symbol: impl Fn(&str) -> Option<(f32, f32)> + 'static,
+        #[cfg(exact_date_metrics)] date: Option<Box<DateMeasure>>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             symbol: Box::new(symbol),
             generation,
             measure: Box::new(measure),
+            #[cfg(exact_date_metrics)]
+            date,
             cache: Default::default(),
         })
     }
@@ -58,16 +86,49 @@ impl ButtonMetrics {
     }
 
     pub fn button_receipt(&self, request: ButtonRequest<'_>) -> Result<Measurement, CoreFault> {
-        let key = Key {
-            configuration: request.configuration,
-            symbol: request.symbol,
-            width: request.width,
-            title: request.title.into(),
-        };
-        if let Some(hit) = self.cache.borrow().get(&key) {
-            return Ok(*hit);
+        self.receipt(
+            Face::Button(request.configuration, request.symbol),
+            request.title,
+            request.width,
+            || (self.measure)(request),
+        )
+    }
+
+    #[cfg(exact_date_metrics)]
+    pub fn measures_dates(&self) -> bool {
+        self.date.is_some()
+    }
+
+    #[cfg(exact_date_metrics)]
+    pub fn date_receipt(&self, request: DateRequest<'_>) -> Result<Measurement, CoreFault> {
+        let measure = self.date.as_ref().ok_or(CoreFault::OutOfBounds)?;
+        self.receipt(
+            Face::Date(request.limits),
+            request.value,
+            request.width,
+            || measure(request),
+        )
+    }
+
+    fn receipt(
+        &self,
+        face: Face,
+        title: &str,
+        width: Option<i32>,
+        measure: impl FnOnce() -> [f32; 3],
+    ) -> Result<Measurement, CoreFault> {
+        let key = (title.len() <= 4096).then(|| Key {
+            face,
+            title: title.into(),
+            width,
+        });
+        if let Some(hit) = key
+            .as_ref()
+            .and_then(|k| self.cache.borrow().get(k).copied())
+        {
+            return Ok(hit);
         }
-        let [width, height, baseline] = (self.measure)(request);
+        let [width, height, baseline] = measure();
         let receipt = Measurement {
             width: point_units(width)?,
             height: point_units(height)?,
@@ -77,7 +138,7 @@ impl ButtonMetrics {
             return Err(CoreFault::OutOfBounds);
         }
         // Keep transient labels from retaining an unbounded history of a live list.
-        if key.title.len() <= 4096 {
+        if let Some(key) = key {
             let mut cache = self.cache.borrow_mut();
             if cache.len() >= 256 {
                 cache.clear();

@@ -223,7 +223,8 @@ impl Selected {
         }
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
         self.config.button_metrics = per_app && super::button_metrics::sized(plan);
-        if self.config.button_metrics && self.own.is_none() {
+        self.config.date_metrics = per_app && super::button_metrics::dates(plan);
+        if self.config.control_metrics() && self.own.is_none() {
             self.own = Some(Own::Core);
         }
         self.config.audio = crate::admit::audio(plan, manifest, per_app)?;
@@ -266,7 +267,7 @@ impl Selected {
             && !hatches
             && !(standalone && self.config.clipboard_writer)
             && !screen
-            && !self.config.button_metrics
+            && !self.config.control_metrics()
         {
             return Ok(());
         }
@@ -801,7 +802,8 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         flags.extend(cfgs([
             (plan.delivery_check, "exact_delivery_check"),
             (!plan.timer_delays, "exact_literal_timers"),
-            (plan.button_metrics, "exact_button_metrics"),
+            (plan.control_metrics(), "exact_button_metrics"),
+            (plan.date_metrics, "exact_date_metrics"),
             (plan.select_control, "exact_select_control"),
             (plan.key_routes, "exact_key_routes"),
             (plan.bar_menus, "exact_bar_menus"),
@@ -977,6 +979,7 @@ pub struct CoreArchivePlan {
     pub wall_clock: bool,
     pub bundle_version: bool,
     pub button_metrics: bool,
+    pub date_metrics: bool,
     pub root_settings: bool,
     /// An AppKit plan that opens a second window and persists root state: its
     /// windows tell each other about a save (`exact_shared_settings`, LLP 1172.009 E7).
@@ -989,6 +992,10 @@ pub struct CoreArchivePlan {
 }
 
 impl CoreArchivePlan {
+    pub(super) fn control_metrics(&self) -> bool {
+        self.button_metrics || self.date_metrics
+    }
+
     /// The minimal generated session omits styled text, identifier and window entry points.
     /// Swift link selection and the archive's Rust flags must agree on this ABI.
     pub fn uses_no_std(&self) -> bool {

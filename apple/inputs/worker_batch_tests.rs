@@ -50,6 +50,8 @@ fn card_worker(origin: f64) -> WorkerCore {
     )
     .unwrap();
     WorkerCore {
+        #[cfg(exact_date_metrics)]
+        calendar: Default::default(),
         loaded: Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |e| {
             e.next_turn_index() as usize
         }),

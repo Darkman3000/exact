@@ -154,6 +154,10 @@ pub(crate) fn target_error(
     None
 }
 
+pub(super) fn dates(plan: &Plan) -> bool {
+    crate::selection::DatePickers::select(plan, false, false).day
+}
+
 pub(super) fn emit(
     plan: &Plan,
     worker: bool,
@@ -168,10 +172,23 @@ pub(super) fn emit(
     } else {
         "exact_session"
     };
+    let date = if dates(plan) {
+        *header += &format!(
+            "/* Date metrics share one immutable context with the UI. Transfer ownership once.\n\
+             * The context can be read and released on either thread. */\n\
+             typedef void (*ExactDateMeasure)(void *, const uint8_t *, size_t, ExactSceneFormControl, int32_t, ExactSceneMetrics *);\n\
+             /* Borrow after a frame take, until the next session call. */\n\
+             void *{prefix}_calendar_context(void *);\n"
+        );
+        *registry += &format!("let calendarContext = {prefix}_calendar_context\n");
+        "ExactDateMeasure, "
+    } else {
+        ""
+    };
     *header += &format!(
         "typedef void (*ExactButtonMeasure)(void *, uint32_t, uint32_t, const uint8_t *, size_t, int32_t, int32_t, int32_t, ExactSceneMetrics *);\n\
          typedef void (*ExactButtonSymbol)(void *, const uint8_t *, size_t, ExactSceneMetrics *);\n\
-         bool {prefix}_button_metrics(void *, uint64_t, void *, ExactButtonMeasure, ExactButtonSymbol, void (*)(void *));\n"
+         bool {prefix}_button_metrics(void *, uint64_t, void *, ExactButtonMeasure, ExactButtonSymbol, {date}void (*)(void *));\n"
     );
     let content = content(plan).expect("button content passed target admission");
     let faces = content
@@ -183,6 +200,7 @@ pub(super) fn emit(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let faces = if faces.is_empty() { ":" } else { &faces };
     let symbols = content
         .symbols
         .into_iter()

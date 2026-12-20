@@ -293,7 +293,15 @@ extension SessionView {
       try snapshot.apply(revision)
     #endif
     snapshot.updateGrid(revision, traitCollection.displayScale, &geometry)
-    if geometry.isEmpty && applyTransformOnlyHook(self, revision, revision.header.tables, whole) {
+    #if DATE_METRICS
+      let newCalendar = revision.calendar !== snapshot.calendar
+      snapshot.calendar = revision.calendar
+    #else
+      let newCalendar = false
+    #endif
+    if !newCalendar && geometry.isEmpty
+      && applyTransformOnlyHook(self, revision, revision.header.tables, whole)
+    {
       settleFoldDisplay(self)
       return []
     }
@@ -308,6 +316,13 @@ extension SessionView {
     retainDepartingDialogLayers(self, replaced: generations, animated: prevAnim && !whole)
     defer { clearDepartingLayers() }
     var touched = Set(revision.presented)
+    #if DATE_METRICS
+      if newCalendar && !whole {
+        for (id, view) in views where view is SceneDatePicker && !removed.contains(id) {
+          touched.insert(id)
+        }
+      }
+    #endif
     #if APPEARANCE
       for id in revision.raising + movedChildren {
         let view = views[id]

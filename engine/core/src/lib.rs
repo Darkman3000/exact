@@ -877,6 +877,8 @@ impl Turn<'_> {
                 },
                 None => (None, true),
             };
+            #[cfg(exact_date_metrics)]
+            let day = (link.date_bound)(column, value.as_ref());
             let staged = scene_delta::columns::Staged {
                 link,
                 column,
@@ -888,6 +890,10 @@ impl Turn<'_> {
                 id,
                 scene_delta::PropertyWrite::Section(staged),
             ))?;
+            #[cfg(exact_date_metrics)]
+            if let Some(bound) = day {
+                s.project_date(id, bound)?;
+            }
             Ok(held)
         })
     }

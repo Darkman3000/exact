@@ -1,5 +1,7 @@
 //! The Apple worker owns Core, the loader and each transport exchange (LLP 1250.001 D2/D3).
 //! Only ticket identities cross to main. Main reads the published frame without waiting on Core.
+#[cfg(exact_date_metrics)]
+use exact_apple_session::button_metrics::Calendar;
 use exact_apple_session::{
     core_engine, core_styled_engine, host_viewport, CoreEngine, Measure, PlatformMeasure,
     PlatformStyledMeasure, SessionLoader, StyledMeasure, BODY_CEILING,
@@ -47,6 +49,8 @@ use exact_apple_session::WakeBox;
 /// Metadata published atomically alongside each revision so main never blocks on the worker.
 #[derive(Default)]
 struct PublishedMeta {
+    #[cfg(exact_date_metrics)]
+    offered_calendar: Calendar,
     pending_shown: VecDeque<(Sequence, ShownIdentity)>,
     #[cfg(target_os = "macos")]
     idle_relief: boot::IdleRelief,
@@ -171,6 +175,8 @@ fn admit_signal<T>(
 
 /// Worker-owned `Engine` wrapper around `SessionLoader<CoreEngine>`.
 struct WorkerCore {
+    #[cfg(exact_date_metrics)]
+    calendar: Calendar,
     loaded: SessionLoader<CoreEngine>,
     meta: Arc<(Mutex<PublishedMeta>, Condvar)>,
     fixtures_rx: FixturesRx,
@@ -333,7 +339,11 @@ impl WorkerCore {
                     )
                 }
                 #[cfg(exact_button_metrics)]
-                Some(WorkerSignal::Buttons(snapshot)) => snapshot.install(&mut self.loaded.engine),
+                Some(WorkerSignal::Buttons(snapshot)) => snapshot.install(
+                    &mut self.loaded.engine,
+                    #[cfg(exact_date_metrics)]
+                    &mut self.calendar,
+                ),
                 #[cfg(exact_wall_clock)]
                 Some(WorkerSignal::WallClock) => match self.loaded.engine.refresh_wall_clock() {
                     Ok(()) => Verdict::Accepted,
@@ -520,6 +530,12 @@ impl Engine for WorkerCore {
             .map_err(|v| format!("initial list measurement: {v:?}"))?;
         let rev = self.loaded.take_revision()?;
         if let Some(ref r) = rev {
+            // The mailbox holds at most one unread revision. Pair its calendar
+            // here even if a subsequent signal changes the layout environment.
+            #[cfg(exact_date_metrics)]
+            {
+                self.meta.0.lock().unwrap().offered_calendar = self.calendar.clone();
+            }
             let _scrolls_changed = Self::record_scroll_nodes_from(&mut self.live_scroll_nodes, r);
             #[cfg(any(exact_host_appkit, test))]
             self.prepare_frame(r, _scrolls_changed);
@@ -593,6 +609,8 @@ impl Engine for WorkerCore {
 /// Main-thread handle to an off-main `CoreEngine` session (`LLP 1250.001`).
 #[derive(Default)]
 pub struct WorkerSession {
+    #[cfg(exact_date_metrics)]
+    shown_calendar: Calendar,
     worker: Option<Worker<WorkerCore>>,
     meta: Arc<(Mutex<PublishedMeta>, Condvar)>,
     fixtures_rx: FixturesRx,
@@ -693,6 +711,8 @@ impl WorkerSession {
                 }
                 let mut core = WorkerCore {
                     loaded,
+                    #[cfg(exact_date_metrics)]
+                    calendar: Calendar::default(),
                     meta: meta_construct.clone(),
                     fixtures_rx: fixtures_construct,
                     clock: clock_core,
@@ -812,17 +832,25 @@ impl WorkerSession {
         let Some(ref worker) = self.worker else {
             return None;
         };
-        #[cfg(all(exact_host_appkit, exact_native))]
+        #[cfg(any(exact_date_metrics, all(exact_host_appkit, exact_native)))]
         {
             // A command may arrive after AppKit drained its updates. Its wake
             // must deliver it before a later frame can replace the target.
             let meta = self.meta.0.lock().unwrap();
+            #[cfg(all(exact_host_appkit, exact_native))]
             if !meta.appkit.updates.is_empty() {
                 return None;
             }
             worker.drain_into(&mut self.drained);
+            #[cfg(exact_date_metrics)]
+            if matches!(self.drained.revision, Ok(Some(_))) {
+                let mut meta = meta;
+                let next = core::mem::take(&mut meta.offered_calendar);
+                drop(meta);
+                self.shown_calendar = next;
+            }
         }
-        #[cfg(not(all(exact_host_appkit, exact_native)))]
+        #[cfg(not(any(exact_date_metrics, all(exact_host_appkit, exact_native))))]
         worker.drain_into(&mut self.drained);
         let work = std::mem::take(&mut self.drained.work);
         let cancelled = std::mem::take(&mut self.drained.cancelled);
@@ -1428,14 +1456,29 @@ pub unsafe extern "C" fn exact_worker_button_metrics(
     context: *mut c_void,
     measure: exact_apple_session::button_metrics::Measure,
     symbol: Option<exact_apple_session::button_metrics::Symbol>,
+    #[cfg(exact_date_metrics)] date: exact_apple_session::button_metrics::MeasureDate,
     release: unsafe extern "C" fn(*mut c_void),
 ) -> bool {
     let snapshot = exact_apple_session::button_metrics::Snapshot::take(
-        generation, context, measure, symbol, release,
+        generation,
+        context,
+        measure,
+        symbol,
+        #[cfg(exact_date_metrics)]
+        date,
+        release,
     );
     (*raw.cast::<WorkerSession>())
         .queue_signal(WorkerSignal::Buttons(snapshot))
         .is_ok()
+}
+/// # Safety
+/// An exclusive worker session, immediately after a successful take.
+/// Borrow the context until the next session call.
+#[cfg(exact_date_metrics)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_calendar_context(raw: *mut c_void) -> *mut c_void {
+    (*raw.cast::<WorkerSession>()).shown_calendar.context()
 }
 
 #[cfg(target_os = "macos")]

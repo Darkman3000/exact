@@ -80,9 +80,15 @@ impl CoreLayoutDriver {
             let Some(button) = self.nodes.find(&slot_key(id)) else {
                 continue;
             };
-            let Some(key) = button.key.filter(|_| button.owns_caption()) else {
+            let Some(key) = button.key else { continue };
+            #[cfg(exact_date_metrics)]
+            if button.kind == LayoutKind::Date {
+                self.refresh_leaf(id, key);
                 continue;
-            };
+            }
+            if !button.owns_caption() {
+                continue;
+            }
             #[cfg(exact_select_control)]
             if button.kind == LayoutKind::Select {
                 self.refresh_select(id, key);

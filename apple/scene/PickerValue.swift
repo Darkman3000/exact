@@ -24,8 +24,10 @@ struct PickerValue: Equatable {
   private static let utc: Calendar = day.calendar
   private static let cutover = Date(timeIntervalSince1970: -141_427 * 86_400)
 
-  init(isTime: Bool, text: String, bounds: ExactSceneFormControl?) {
-    let local = Calendar(identifier: .gregorian)
+  init(
+    isTime: Bool, text: String, bounds: ExactSceneFormControl?,
+    local: Calendar = Calendar(identifier: .gregorian)
+  ) {
     calendar = isTime ? Self.utc : local
     let format = isTime ? Self.clock : Self.scene
     // Epoch days are proleptic. Native calendars switch from Julian October 4 to Gregorian 15.
