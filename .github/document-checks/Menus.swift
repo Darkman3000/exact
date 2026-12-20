@@ -34,7 +34,24 @@ func trayActions(named name: String, in pid: pid_t) throws -> [AXUIElement] {
 func showTrayLink(_ title: String, in pid: pid_t) async throws -> AXUIElement {
   let visible = try trayActions(named: title, in: pid)
   if !visible.isEmpty { return try one(visible, title) }
-  try click(one(trayActions(named: "Shelf", in: pid), "status button"))
+  let deadline = ProcessInfo.processInfo.systemUptime + 3
+  while true {
+    let buttons = try trayActions(named: "Shelf", in: pid)
+    let expired = ProcessInfo.processInfo.systemUptime >= deadline
+    if expired || !buttons.isEmpty {
+      let icon = try one(buttons, "status button")
+      let box = try bounds(icon)
+      let visible = !box.isEmpty && CGDisplayBounds(CGMainDisplayID()).contains(
+        CGPoint(x: box.midX, y: box.midY))
+      if visible || expired {
+        try emit(visible ? ["clickStatus": box] : ["askOffscreenStatusToOpen": box])
+        if visible { try await click(icon) }
+        else { try press(icon, in: pid) }
+        break
+      }
+    }
+    try await Task.sleep(for: .milliseconds(50))
+  }
   for _ in 1...100 {
     let choices = try trayActions(named: title, in: pid)
     if !choices.isEmpty { return try one(choices, title) }
@@ -114,17 +131,40 @@ func hit(_ control: AXUIElement, at point: CGPoint) throws {
   throw Failure(message: "something else covers the click target")
 }
 
-func click(_ node: AXUIElement, titleBar: Bool = false) throws {
+struct Input: Encodable {
+  let mouse: String
+  let name: String
+  let point: CGPoint
+  let ns: UInt64
+}
+
+@MainActor
+func click(_ node: AXUIElement, titleBar: Bool = false) async throws {
   let frame = try bounds(node)
   let point = CGPoint(x: frame.midX, y: titleBar ? frame.minY + 12 : frame.midY)
-  let events = try [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp].map { kind -> CGEvent in
+  let name = Control(node).names.first ?? "window"
+  func mouse(_ kind: CGEventType) throws -> CGEvent {
     guard let e = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)
     else { throw Failure(message: "cannot make a click") }
     e.setIntegerValueField(.mouseEventClickState, value: 1)
     return e
   }
   try hit(node, at: point)
-  for e in events { e.post(tap: .cghidEventTap) }
+  try mouse(.mouseMoved).post(tap: .cghidEventTap)
+  try await Task.sleep(for: .milliseconds(100))
+  try hit(node, at: point)
+  let up = try mouse(.leftMouseUp)
+  let down = try mouse(.leftMouseDown)
+  do {
+    defer {
+      up.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+      up.post(tap: .cghidEventTap)
+    }
+    down.post(tap: .cghidEventTap)
+    try emit(Input(mouse: "down", name: name, point: point, ns: down.timestamp))
+    try await Task.sleep(for: .milliseconds(90))
+  }
+  try emit(Input(mouse: "up", name: name, point: point, ns: up.timestamp))
 }
 
 enum Edge { case right, bottom }
