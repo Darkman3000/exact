@@ -102,9 +102,6 @@ struct State {
     schedule: bool,
     mutation_start: usize,
     region: Option<MountedRegion>,
-    /// Opt-in multi-region anchor map (`parent SlotId -> SubArenaId`) for inline `<widget>`
-    /// and `<remote>` regions (`LLP 1210.000` D2.1). Empty when unused (`P9`).
-    anchored_sub_arenas: BTreeMap<SlotId, u32>,
     routes: Option<(MountedRoutes, crate::RouteLinks)>,
     /// The evaluator the product linked; boot refuses a stateful plan without one.
     run: Option<crate::RunLink>,
@@ -276,26 +273,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn keeps_rows(&self) -> Option<bool> {
         Some(self.state.as_ref()?.region.as_ref()?.rows.is_some())
     }
-    /// Anchor a `SubArenaId` (for `<widget>` or `<remote>`) to a parent `SlotId` (`LLP 1210.000` D2.1).
-    pub fn anchor_sub_arena(&mut self, parent: SlotId, sub_arena_id: u32) -> bool {
-        let Some(state) = self.state.as_mut() else {
-            return false;
-        };
-        state.anchored_sub_arenas.insert(parent, sub_arena_id);
-        true
-    }
-    /// Look up the `SubArenaId` anchored at `parent`, if any.
-    pub fn anchored_sub_arena(&self, parent: SlotId) -> Option<u32> {
-        self.state
-            .as_ref()?
-            .anchored_sub_arenas
-            .get(&parent)
-            .copied()
-    }
-    /// Detach a `SubArenaId` anchored at `parent` (e.g. on chat-list eviction).
-    pub fn unanchor_sub_arena(&mut self, parent: SlotId) -> Option<u32> {
-        self.state.as_mut()?.anchored_sub_arenas.remove(&parent)
-    }
     /// The fields the mounted region caches for a row, as its last render evaluated them.
     #[doc(hidden)]
     pub fn row_fields(&self, id: SlotId) -> &[(Field, Option<Value>)] {
@@ -443,10 +420,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             router,
         )
     }
-    /// Whether synchronous `route_guards` allow every retained visit on every tab.
-    pub fn guards_allow_all_tabs(&self, router: &exact_core_eval::routes::Router) -> bool {
-        self.check_guards_all_tabs(router) == TabGuardVerdict::Allow
-    }
     /// Update or clear a replaced image box's host-reported natural size in points.
     pub fn set_intrinsic_size(
         &mut self,
@@ -468,35 +441,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             Ok(())
         })
     }
-    /// Update adaptive split viewport/hinge geometry and re-apply per-column layout
-    /// constraints in a single layout turn (`LLP 1212.003` D1, `P1`). No-op when the plan
-    /// declares no `route_splits` or the geometry is unchanged.
-    pub fn set_split_geometry(
-        &mut self,
-        geom: exact_core_eval::routes::ViewportGeometry,
-    ) -> Result<(), exact_core::CoreVerdict> {
-        if self.plan.route_splits.is_empty() {
-            return Ok(());
-        }
-        let Some(state) = self.state.as_mut() else {
-            return Ok(());
-        };
-        if state.split_geometry == Some(geom) {
-            return Ok(());
-        }
-        let prev = state.split_geometry;
-        let saved_before = state.split_saved_styles.clone();
-        state.split_geometry = Some(geom);
-        let plan = &self.plan;
-        let result = self
-            .core
-            .turn(|turn| splits::apply_column_styles(plan, state, None, turn, geom));
-        if result.is_err() {
-            state.split_geometry = prev;
-            state.split_saved_styles = saved_before;
-        }
-        result
-    }
     /// Cover or uncover native route headers in layout without mutating authored styles.
     pub fn set_covered_headers(
         &mut self,
@@ -517,11 +461,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
     fn position(&self) -> Option<RegionPosition> {
         Some(self.state.as_ref()?.region.as_ref()?.position)
-    }
-    pub fn observed_views(
-        &self,
-    ) -> impl Iterator<Item = (&str, Option<exact_core::scene_delta::Text>)> {
-        self.mounted.names.views(&self.core, self.position())
     }
     pub fn target(&self, name: &str) -> Option<SlotId> {
         self.mounted.names.target(&self.core, self.position(), name)

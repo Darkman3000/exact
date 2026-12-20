@@ -415,6 +415,7 @@ pub(super) struct SwiftHooks {
     pub gesture_commits: bool,
     pub layout_pan: bool,
     pub window_host: bool,
+    pub account_view: bool,
     pub in_app_abi: bool,
     pub in_app_styled: bool,
     pub route_split: bool,
@@ -567,19 +568,14 @@ impl SwiftHooks {
         } else if self.row_recycle && self.owner.scroll_changes {
             scroll = "ReportingScroll";
         }
+        let label = swift(self.button || self.field, "ControlLabel", "UILabel");
         let _ = writeln!(
             out,
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",
             swift(self.appearance, "SceneControl", "SceneControlBase"),
             if self.appearance { "SceneScroll" } else { scroll },
             swift(self.appearance, "SceneBox", "UIView"),
-            if self.typography {
-                "TypographyLabel"
-            } else if self.button || self.field {
-                "ControlLabel"
-            } else {
-                "UILabel"
-            }
+            swift(self.typography, "TypographyLabel", label)
         );
         self.emit_scroll_base(out, scroll);
         if !self.scroll_touch {
@@ -978,8 +974,11 @@ impl SwiftHooks {
         out.when(self.vectors, "@MainActor @inline(__always) func isVectorViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVectorView }\n");
         self.emit_media_hooks(out);
         swift_sources! { out;
+            self.button && self.native_hints => ["func sceneButtonFace(_ s: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {\n\
+                 guard let r: ExactSceneButtonFace = s.row(id, .buttonface) else { return nil }\n\
+                 return ButtonFaceOverride(style: r.style, controlSize: r.control_size, imagePlacement: r.image_placement, flags: r.flags, imagePadding: r.image_padding, insetTop: r.inset_top, insetRight: r.inset_right, insetBottom: r.inset_bottom, insetLeft: r.inset_left, cornerStyle: r.corner_style, cornerRadius: r.corner_radius, textAlign: r.text_align, lineBreak: r.line_break, tintLight: r.tint_light, tintDark: r.tint_dark)\n\
+                 }\n"];
             self.material => ["@MainActor @inline(__always) func materialFace(_ view: SessionView, _ id: UInt32) { view.syncMaterialFace(id) }\n\
-                 @MainActor @inline(__always) func prepareButtonMaterialHook(_ view: SessionView, _ id: UInt32) { view.prepareButtonMaterial(id) }\n\
                  @MainActor @inline(__always) func materialMountTargetHook(_ view: SessionView, _ child: UIView) -> UIView { view.materialMountTarget(for: child) }\n\
                  @MainActor @inline(__always) func clipMaterialCornersHook(_ view: SessionView, _ id: UInt32, _ layer: CALayer?) { view.clipMaterialCorners(id, layer) }\n\
                  @MainActor @inline(__always) func retireMaterial(_ view: SessionView, _ id: UInt32, _ child: UIView, keepingDisplay: Bool) { view.retireMaterialView(id, child, keepingDisplay: keepingDisplay) }\n\

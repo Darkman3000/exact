@@ -21,7 +21,7 @@
 
 use super::captured_inputs::{self, CapturedInputs, LinkSelection};
 use super::swift_hooks::{self, swift as link_or, SwiftHooks, GESTURE_BRIDGE_C_HEADER};
-use super::{haptics, sharing};
+use super::{haptics, sharing, SwiftFiles};
 use crate::{selection, Failure, Result};
 use exact_plan::Plan;
 use std::path::PathBuf;
@@ -47,7 +47,7 @@ pub struct Bindings {
     /// Include these C declarations where the gesture bridge sees them.
     /// Empty unless the host links gestures.
     pub gesture_header: &'static str,
-    /// Also compile these SDK companions for command delivery and gesture cues.
+    /// Also compile these SDK companions for buttons, commands and gesture cues.
     pub required_sources: Vec<PathBuf>,
 }
 
@@ -78,7 +78,7 @@ impl Host {
         heading => "Use native headings.",
         text_styles => "Link the TEXT_STYLES implementation.",
         typography => "Use TypographyLabel for text.",
-        button => "Use native buttons.",
+        button => "Use native buttons. [Native hints](Self::native_hints) supply authored face overrides.",
         field => "Compile Field.swift and KeyboardHost.swift with FIELD.",
         padded_fields => "Use InsetTextField with [fields](Self::field) and [native hints](Self::native_hints).",
         field_input => "Link FIELD_INPUT to deliver edits from [fields](Self::field).",
@@ -144,6 +144,7 @@ impl Host {
         let header = &mut bindings.header;
         let swift = &mut bindings.swift;
         let files = &mut bindings.required_sources;
+        files.swift(hooks.button, "glass/ButtonConfiguration");
         let carrier = CapturedInputs::CLOCK_SHOWN;
         hooks.captured_shown = carrier.shown;
         hooks.captured_clock = hooks.clock;

@@ -101,12 +101,13 @@ mod state;
 pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
-    ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, needs_date_picker, needs_switch, range_inputs, Site,
+    ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, enclosing_row,
+    file_inputs, mount_parents, needs_clips, needs_date_picker, needs_switch, node_bindings,
+    range_inputs, BindingKey, Site,
 };
 pub use sites::{
-    button_size, button_size_binding, button_sizes, implicit_control_size, measured_button_style,
-    needs_button_metrics,
+    button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,
+    implicit_control_size, measured_button_style, needs_button_face, needs_button_metrics,
 };
 pub mod visibility;
 pub use exact_scroll_placement::{
@@ -494,7 +495,7 @@ impl Links {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let apple = appkit || uikit;
-        let rotation_and_gradient = apple || preview || host == AdmissionHost::AndroidCanvas;
+        let canvas_styles = apple || preview || host == AdmissionHost::AndroidCanvas;
         let clipboard_writer = self.property_mask & CLIPBOARD_WRITER != 0
             && (host.supports_clipboard()
                 || host == AdmissionHost::Portable && self.clipboard.is_some());
@@ -505,11 +506,11 @@ impl Links {
                 && (IMAGE_NODES || SELECT & self.property_mask & IMAGES != 0))
             || (host == AdmissionHost::Portable && self.property_mask & IMAGE_ERRORS != 0);
         move |key| {
-            // Only the authored runner installs UIKIT_TEST. A native presenter
-            // still needs its own source of resize events.
+            // UIKIT_TEST drives resize events and walks controls without a text selection
+            // interaction. A native presenter still has to implement each capability.
             #[cfg(any(not(exact_native), not(exact_core_product)))]
             if host == AdmissionHost::UIKit
-                && key == "handlers.event.resize"
+                && matches!(key, "handlers.event.resize" | "value.style.user_select")
                 && self.native.and_then(|t| t.host) == Some(AdmissionHost::UIKit)
             {
                 return Some(Lower::Metadata);
@@ -553,7 +554,7 @@ impl Links {
             }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
-                    (rotation_and_gradient || !matches!(key, "style.rotate" | "style.rotate_axis" | "style.background_image"))
+                    (canvas_styles || !matches!(key, "style.rotate" | "style.rotate_axis" | "style.background_image" | "style.layout_transition"))
                         && (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
                         && (host != AdmissionHost::Portable || uikit || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
                         && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))

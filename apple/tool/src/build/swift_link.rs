@@ -204,6 +204,7 @@ pub(super) fn select_opt_in_hosts(
     }
     let reloadable = resident || dynamic_core;
     let app_accent = exact_core_link::app_accent(plan);
+    let button = reloadable || crate::selection::native(plan, "Button");
     let mut hooks = swift_hooks::SwiftHooks {
         video,
         app_accent,
@@ -239,7 +240,7 @@ pub(super) fn select_opt_in_hosts(
     sources.swift(hooks.date_picker.day, "swift/DatePicker");
     sources.swift(hooks.date_picker.time, "swift/TimePicker");
     sources.swift(
-        hooks.material || (hooks.radio_segments && hooks.window_tint),
+        button || hooks.material || (hooks.radio_segments && hooks.window_tint),
         "glass/ButtonConfiguration",
     );
     sources.swift(hooks.material, "glass/GlassHost");
@@ -586,16 +587,17 @@ pub(super) fn compile_and_link(
                 .resident_swift_defines(kind),
         );
     } else if per_app {
+        let transport = sources.iter().any(|p| p.ends_with("TransportHost.swift"));
+        let config = &ctx.own.config;
+        let document = ctx.hooks.document_head || config.wakelock || config.orientationlock;
+        let counted = ctx.probe.is_some_and(|p| p.name == "counted");
         args.extend(swift_defines([
             (ctx.hooks.scroll, "SCROLL"),
             (ctx.flags.accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
             (ctx.hooks.row_recycle, "REPORTS"),
             (ctx.piece == "image_reports", "IMAGE_REPORTS"),
             (ctx.hooks.clock, "CLOCK"),
-            (
-                sources.iter().any(|p| p.ends_with("TransportHost.swift")),
-                "TRANSPORT",
-            ),
+            (transport, "TRANSPORT"),
             (ctx.hooks.heading, "HEADING"),
             (ctx.hooks.button, "BUTTON"),
             (ctx.hooks.select_control, "SELECT_CONTROL"),
@@ -619,12 +621,7 @@ pub(super) fn compile_and_link(
             (ctx.hooks.hrefs, "HREFS"),
             (ctx.hooks.viewport, "VIEWPORT"),
             // This flag links didMoveToWindow even without navigation or a canvas.
-            (
-                ctx.hooks.document_head
-                    || ctx.own.config.wakelock
-                    || ctx.own.config.orientationlock,
-                "DOCUMENT_HEAD",
-            ),
+            (document, "DOCUMENT_HEAD"),
             (ctx.flags.landmarks, "LANDMARKS"),
             (ctx.flags.status_announcements, "STATUS_ANNOUNCEMENTS"),
             (ctx.flags.authored_inert, "AUTHORED_INERT"),
@@ -636,10 +633,7 @@ pub(super) fn compile_and_link(
             (ctx.hooks.vector_acceptance, "VECTOR_ACCEPTANCE"),
             (ctx.hooks.accessibility, "ACCESSIBILITY"),
             (ctx.hooks.test_identifiers, "TEST_IDENTIFIERS"),
-            (
-                ctx.probe.is_some_and(|p| p.name == "counted"),
-                "ORIGIN_ROW_REUSE",
-            ),
+            (counted, "ORIGIN_ROW_REUSE"),
             (ctx.hooks.window_host, "NAVIGATION"),
             (ctx.flags.routed_paint, "ROUTED_PAINT"),
             (ctx.app == "notes", "NOTES"),
@@ -653,14 +647,8 @@ pub(super) fn compile_and_link(
     args.extend(swift_defines([
         (per_app && ctx.hooks.has_acceptance(), "ACCEPTANCE"),
         (captured.is_some(), "CAPTURED_SESSION"),
-        (
-            captured.is_some_and(|inputs| inputs.clock),
-            "CAPTURED_CLOCK",
-        ),
-        (
-            captured.is_some_and(|inputs| inputs.shown),
-            "CAPTURED_SHOWN",
-        ),
+        (captured.is_some_and(|c| c.clock), "CAPTURED_CLOCK"),
+        (captured.is_some_and(|c| c.shown), "CAPTURED_SHOWN"),
     ]));
     sources.swift(
         ctx.observed || ctx.hooks.notes_acceptance,
@@ -689,13 +677,12 @@ pub(super) fn compile_and_link(
             let walk = root().join("apple/tool/tests/navigation");
             sources.extend([walk.join("Walk.swift"), walk.join("WalkFieldReturn.swift")]);
         }
-        if ctx.hooks.nav_pop_acceptance {
-            args.extend(strings(&["-D", "NAV_POP_ACCEPTANCE"]));
-        }
-        if ctx.hooks.native_callback_acceptance {
-            sources.push(root().join("apple/tool/tests/navigation/NativeCallbacks.swift"));
-            args.extend(strings(&["-D", "NATIVE_CALLBACK_ACCEPTANCE"]));
-        }
+        let callbacks = ctx.hooks.native_callback_acceptance;
+        sources.swift(callbacks, "tool/tests/navigation/NativeCallbacks");
+        args.extend(swift_defines([
+            (ctx.hooks.nav_pop_acceptance, "NAV_POP_ACCEPTANCE"),
+            (callbacks, "NATIVE_CALLBACK_ACCEPTANCE"),
+        ]));
     }
     if ctx.observed {
         sources.swift(!reference, "swift/AppliedTree");

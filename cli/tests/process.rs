@@ -334,7 +334,12 @@ fn android_check_uses_the_packagers_collection_port() {
 fn strict_check_reports_preview_refusals_at_each_use() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("app.contract");
-    let source = "component App:\n  view:\n    column:\n      text \"One\" -exact-layout-transition=\"500ms ease-in-out\"\n      text \"Two\" -exact-layout-transition=\"200ms ease\"\n";
+    let source = r#"component App:
+  view:
+    column -exact-layout-transition="320ms ease":
+      textarea aria-label="One" field-sizing="content"
+      textarea aria-label="Two" field-sizing="content"
+"#;
     std::fs::write(entry, source).unwrap();
     let run = |flags: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_exact"))
@@ -348,8 +353,9 @@ fn strict_check_reports_preview_refusals_at_each_use() {
     assert_eq!(run(&[])["verdict"], "pass");
     let report = run(&["--strict"]);
     assert_eq!(report["verdict"], "findings", "{report}");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1, "{report}");
     let finding = &report["findings"][0];
-    assert_eq!(finding["actual"], "style.layout_transition");
+    assert_eq!(finding["actual"], "style.field_sizing");
     assert_eq!(finding["range"]["line"], 4);
     assert_eq!(finding["related"][0]["range"]["line"], 5);
 
@@ -367,11 +373,7 @@ fn strict_check_reports_preview_refusals_at_each_use() {
     }
     let message = startup["findings"][0]["message"].as_str().unwrap();
     assert!(
-        message.contains(finding["actual"].as_str().unwrap()),
-        "{message}"
-    );
-    assert!(
-        message.contains("\"style.layout_transition\": 2"),
+        message.contains(&format!("{}: 2", finding["actual"])),
         "{message}"
     );
 }
@@ -830,12 +832,23 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
         let mut setup: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         setup["result"]["targets"]["android"].take()
     };
-    let missing_zip = installed("empty");
-    assert_eq!(missing_zip["ready"], false, "{missing_zip}");
-    let remedy = missing_zip["remedy"].as_str().unwrap();
+    let empty_path = installed("empty");
+    android_builder_prerequisites(scratch.path(), &tools, &run);
+    assert_eq!(empty_path["ready"], false);
+    let remedy = empty_path["remedy"].as_str().unwrap();
+    if cfg!(windows) {
+        assert!(remedy.contains("package-hybrid"), "{remedy}");
+        assert_eq!(installed("bin"), empty_path);
+        assert_eq!(
+            run(&["setup", "--check"]).1["result"]["targets"]["android"],
+            empty_path
+        );
+        assert_android_blocked(&run, remedy);
+        assert!(!scratch.path().join("jdk/invoked").exists());
+        return;
+    }
     assert!(remedy.contains("install zip"), "{remedy}");
     assert_eq!(installed("bin")["ready"], true);
-    android_builder_prerequisites(scratch.path(), &tools, &run);
     assert_eq!(
         run(&["setup", "--check"]).1["result"]["targets"]["android"]["ready"],
         true
@@ -892,17 +905,7 @@ fn android_builder_prerequisites(
     let target = format!("rustup target add --toolchain {channel} aarch64-linux-android");
     let missing = remedy();
     assert!(missing.contains(&target), "{missing}");
-    let (status, plan) = run(&["build", "android", "--plan"]);
-    assert_eq!(status, 0);
-    assert_eq!(plan["result"]["state"], "blocked");
-    assert_eq!(plan["result"]["build_mode"], serde_json::Value::Null);
-    assert_eq!(plan["result"]["blockers"], serde_json::json!([missing]));
-    let (status, build) = run(&["build", "android", "--profile", "app-drop"]);
-    assert_eq!(status, 3);
-    let finding = &build["findings"][0];
-    assert_eq!(finding["id"], "build.host-unavailable");
-    assert_eq!(finding["actual"], "setup.missing-android-prerequisite");
-    assert_eq!(finding["message"], missing);
+    assert_android_blocked(run, &missing);
     assert!(!root.join(".exact").exists());
     let android_std = toolchain.join("lib/rustlib/aarch64-linux-android/lib/libstd-x.rlib");
     std::fs::create_dir_all(android_std.parent().unwrap()).unwrap();
@@ -919,6 +922,20 @@ fn android_builder_prerequisites(
         #[cfg(unix)]
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+}
+
+fn assert_android_blocked(run: &dyn Fn(&[&str]) -> (i32, serde_json::Value), missing: &str) {
+    let (status, plan) = run(&["build", "android", "--plan"]);
+    assert_eq!(status, 0);
+    assert_eq!(plan["result"]["state"], "blocked");
+    assert_eq!(plan["result"]["build_mode"], serde_json::Value::Null);
+    assert_eq!(plan["result"]["blockers"], serde_json::json!([missing]));
+    let (status, build) = run(&["build", "android", "--profile", "app-drop"]);
+    assert_eq!(status, 3);
+    let finding = &build["findings"][0];
+    assert_eq!(finding["id"], "build.host-unavailable");
+    assert_eq!(finding["actual"], "setup.missing-android-prerequisite");
+    assert_eq!(finding["message"], missing);
 }
 
 #[test]

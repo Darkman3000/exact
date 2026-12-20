@@ -1,6 +1,21 @@
 use super::Host;
 
 #[test]
+fn seeded_button_hosts_link_the_configuration_and_read_overrides_with_native_hints() {
+    let plan = contract::compile("component App:\n  view:\n    button \"Save\"\n").unwrap();
+    let config = crate::root().join("apple/glass/ButtonConfiguration.swift");
+    for (host, button, face) in [
+        (Host::default().native_hints(), false, false),
+        (Host::default().button(), true, false),
+        (Host::default().button().native_hints(), true, true),
+    ] {
+        let b = host.emit(&plan).unwrap();
+        assert_eq!(b.required_sources.contains(&config), button);
+        assert_eq!(b.swift.contains("func sceneButtonFace("), face);
+    }
+}
+
+#[test]
 fn seeded_authored_opacity_keeps_the_fallback_until_the_host_links_its_renderer() {
     let plan =
         contract::compile("component App:\n  view:\n    text \"Quiet\" opacity=0.6\n").unwrap();
