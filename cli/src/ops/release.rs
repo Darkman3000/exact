@@ -71,18 +71,20 @@ fn current_target() -> Target {
 
 /// Keep the platform refusal distinct from a missing build tool. Installed
 /// Android builders supply prebuilt libraries and need no local Rust toolchain.
-fn plan_host(platform: ReleasePlatform) -> exact_toolchain_api::Result<HostBuildMode> {
+fn plan_host(
+    platform: ReleasePlatform,
+    stage: Option<&Path>,
+) -> exact_toolchain_api::Result<HostBuildMode> {
     let mode = plan_host_target(current_target(), platform, detect_host_env(platform))?;
     if platform == ReleasePlatform::Android {
-        let from_source = std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
-        exact_android_tool::hybrid_preflight(from_source).map_err(|reason| {
-            exact_toolchain_api::Refusal::new("setup.missing-android-prerequisite", reason)
-        })?;
-        if cfg!(windows) {
-            return Err(exact_toolchain_api::Refusal::new(
-                "setup.missing-android-prerequisite",
-                "Prepare Android inputs on macOS or Linux. For staged inputs on Windows, run exact-android-tool package-hybrid STAGE APP.",
-            ));
+        let from_source = stage.is_none() && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+        let unavailable =
+            |why| exact_toolchain_api::Refusal::new("setup.missing-android-prerequisite", why);
+        exact_android_tool::hybrid_preflight(from_source).map_err(unavailable)?;
+        if let Some(dir) = stage {
+            exact_android_tool::check_stage(dir).map_err(unavailable)?;
+        } else if cfg!(windows) {
+            return Err(unavailable("Prepare Android inputs on macOS or Linux. On Windows use exact build android --host-pack STAGE with trusted staged inputs.".into()));
         }
     }
     Ok(mode)
@@ -113,7 +115,18 @@ pub fn setup(request: &Request) -> Outcome {
         ("linux", ReleasePlatform::Linux),
         ("android", ReleasePlatform::Android),
     ] {
-        let row = match plan_host(platform) {
+        let readiness = plan_host(platform, None)
+            .map_err(|e| e.reason)
+            .and_then(|mode| {
+                if platform == ReleasePlatform::Linux {
+                    use exact_linux_api::Provider::*;
+                    for kind in [Plain, Local, Reads] {
+                        super::linux::probe(kind)?;
+                    }
+                }
+                Ok(mode)
+            });
+        let row = match readiness {
             Ok(mode) => {
                 let mode = json!(mode);
                 let tag = mode
@@ -122,25 +135,10 @@ pub fn setup(request: &Request) -> Outcome {
                 lines.push(format!("  {name} ready ({tag})"));
                 json!({ "ready": true, "mode": mode, "remedy": null })
             }
-            Err(refusal) => {
-                lines.push(format!("  {name} unavailable — {}", refusal.reason));
-                json!({ "ready": false, "mode": null, "remedy": refusal.reason })
+            Err(reason) => {
+                lines.push(format!("  {name} unavailable — {reason}"));
+                json!({ "ready": false, "mode": null, "remedy": reason })
             }
-        };
-        let row = if name == "linux" && row["ready"] == true {
-            use exact_linux_api::Provider::*;
-            if let Err(message) = [Plain, Local, Reads]
-                .into_iter()
-                .try_for_each(|kind| super::linux::probe(kind).map(drop))
-            {
-                lines.pop();
-                lines.push(format!("  linux unavailable — {message}"));
-                json!({"ready":false,"mode":null,"remedy":message})
-            } else {
-                row
-            }
-        } else {
-            row
         };
         targets.insert(name.to_owned(), row);
     }
@@ -594,6 +592,9 @@ fn build_target(request: &Request) -> Outcome {
         .expected("`exact build macos --release [--dmg] [--sign-identity <identity>]`")]);
     }
     if request.string("store-input").is_some() || request.string("expect").is_some() {
+        if platform == ReleasePlatform::Android && request.string("host-pack").is_some() {
+            return usage("Android store exports do not accept --host-pack.");
+        }
         return store::export(request, platform, profile);
     }
     if platform == ReleasePlatform::Web {
@@ -638,10 +639,18 @@ fn build_mobile(
     if ios && release && request.string("sdk").is_some_and(|sdk| sdk != "device") {
         return usage("An iOS release requires --sdk device.");
     }
+    let pack = request.string("host-pack").filter(|_| !ios);
+    let stage = pack.map(|dir| request.cwd.join(dir));
+    if stage.is_some() && (!cfg!(windows) || release || profile != DistributionProfile::Direct) {
+        return usage("Use an Android host pack only for a Windows development build with the direct profile.");
+    }
+    if stage.is_some() && request.cwd.join("app.ts").exists() {
+        return usage("Android host packs do not support TypeScript builds.");
+    }
     if !ios
         && (request.flag("unsigned")
             || request.flag("allow-unpinned-host-pack")
-            || ["host-pack", "sdk", "bundle-id", "version", "build-number"]
+            || ["sdk", "bundle-id", "version", "build-number"]
                 .iter()
                 .any(|arg| request.string(arg).is_some()))
     {
@@ -651,7 +660,7 @@ fn build_mobile(
         return build_ios(request, profile, false);
     }
     if !ios && !request.flag("plan") && !request.cwd.join("app.contract").is_file() {
-        if let Err(e) = plan_host(platform) {
+        if let Err(e) = plan_host(platform, stage.as_deref()) {
             return host_unavailable(e);
         }
     }
@@ -677,46 +686,36 @@ fn build_mobile(
     if !outcome.findings.is_empty() {
         return outcome;
     }
-    let (format, missing) = match (platform, profile) {
-        (ReleasePlatform::Ios, DistributionProfile::AppStore) => (
-            "ipa",
-            "Supply a prepared device archive with --store-input and its approved digest with --expect.",
-        ),
-        (ReleasePlatform::Ios, DistributionProfile::AppDrop) => (
-            "ipa",
-            "An iOS release requires a per-app catalogue link. Check preview support with exact build ios --profile app-drop --plan --json. If a native binary is required, follow the ios-payload and appdrop steps in toolchain/guides/store.md on a Mac.",
-        ),
-        (ReleasePlatform::Ios, _) => (
-            "ipa",
-            "Building an iOS release from source for this profile requires a per-app catalogue link.",
-        ),
-        (_, DistributionProfile::Play) => (
-            "aab",
-            "Supply a Play module with --store-input and --expect.",
-        ),
-        _ => ("apk", "The Android APK packager is unavailable."),
+    let format = if ios {
+        "ipa"
+    } else if profile == DistributionProfile::Play {
+        "aab"
+    } else {
+        "apk"
     };
     let host = request.host.unwrap();
     let local_apk = !ios && (profile == DistributionProfile::Direct || app_drop);
     let plan = request.flag("plan");
     let mut blockers = Vec::new();
-    let mode = plan_host(platform);
-    let mut root = None;
+    let mode = plan_host(platform, stage.as_deref());
+    let mut root = stage;
     if !local_apk {
+        let missing = match (platform, profile) {
+            (ReleasePlatform::Ios, DistributionProfile::AppStore) => "Supply a prepared device archive with --store-input and its approved digest with --expect.",
+            (ReleasePlatform::Ios, DistributionProfile::AppDrop) => "An iOS release requires a per-app catalogue link. Check preview support with exact build ios --profile app-drop --plan --json. If a native binary is required, follow the ios-payload and appdrop steps in toolchain/guides/store.md on a Mac.",
+            (ReleasePlatform::Ios, _) => "Building an iOS release from source for this profile requires a per-app catalogue link.",
+            (_, DistributionProfile::Play) => "Supply a Play module with --store-input and --expect.",
+            _ => "The Android APK packager is unavailable.",
+        };
         blockers.push(missing.to_owned());
-    } else if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none() {
-        root = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
-    } else if plan || mode.is_ok() {
+    } else if !cfg!(windows) && (plan || mode.is_ok()) {
         match installed_builder(request, exact_toolchain::Use::AndroidBuild) {
-            Ok(builder) => root = builder,
+            Ok(Some(dir)) if !dir.join("android/hybrid/build.sh").is_file() => {
+                blockers.push("The Android builder is missing from this toolchain.".into())
+            }
+            Ok(dir) => root = dir,
             Err(message) => blockers.push(message),
         }
-    }
-    if root
-        .as_ref()
-        .is_some_and(|p| !p.join("android/hybrid/build.sh").is_file())
-    {
-        blockers.push("The Android builder is missing from this toolchain.".to_owned());
     }
     let mode = match mode {
         Ok(mode) => Some(mode),
@@ -782,13 +781,13 @@ fn installed_builder(
     usage: exact_toolchain::Use,
 ) -> Result<Option<PathBuf>, String> {
     let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from) else {
-        return Ok(None);
+        return Ok((usage == exact_toolchain::Use::AndroidBuild)
+            .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..")));
     };
     let core = exact_toolchain::manifest(&root).map_err(|e| e.to_string())?;
-    let [name] = exact_toolchain::parts_for(usage) else {
+    let &[name] = exact_toolchain::parts_for(usage) else {
         return Err("Expected a single native builder part.".into());
     };
-    let name = *name;
     if !core.parts.contains_key(name) {
         if usage == exact_toolchain::Use::AndroidBuild
             && root.join("android/hybrid/build.sh").is_file()
@@ -824,36 +823,43 @@ fn build_android(
     }
     let out = app.join(request.string("out").unwrap_or(".exact/build/android"));
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let staged = tempfile::Builder::new()
-        .prefix(".exact-apk-")
-        .tempdir_in(&out)
-        .map_err(|e| e.to_string())?;
+    let staged = tempfile::tempdir_in(&out).map_err(|e| e.to_string())?;
     let apk = staged.path().join("app.apk");
-    let built = std::process::Command::new("sh")
-        .current_dir(&root)
-        .arg("android/hybrid/build.sh")
-        .arg(app)
-        .arg("--out")
-        .arg(&apk)
-        .args([
-            "--profile",
-            if release { "release" } else { "host-dev" },
-            "--core",
-        ])
-        .output()
-        .map_err(|e| format!("Cannot start the Android builder: {e}"))?;
-    if !built.status.success() {
-        let diagnostic = String::from_utf8_lossy(&built.stderr);
-        // A single module refusal can span every archive in the app.
-        if let Some((_, report)) = diagnostic.split_once("exact-android-tool: ") {
-            return Err(report.trim_end().into());
+    #[cfg(windows)]
+    {
+        let source = app.join("app.contract");
+        let Ok(contract::PortCompiled::Ordinary(plan, _)) =
+            contract::compile_path_ported_for_target(&source, "android")
+        else {
+            return Err("Android host packs require a plain Contract app.".into());
+        };
+        exact_android_tool::package_hybrid_to(&root, app, &apk, Some(plan.encode()))?;
+    }
+    #[cfg(unix)]
+    {
+        let flavor = if release { "release" } else { "host-dev" };
+        let built = std::process::Command::new("sh")
+            .current_dir(&root)
+            .arg("android/hybrid/build.sh")
+            .arg(app)
+            .arg("--out")
+            .arg(&apk)
+            .args(["--profile", flavor, "--core"])
+            .output()
+            .map_err(|e| format!("Cannot start the Android builder: {e}"))?;
+        if !built.status.success() {
+            let diagnostic = String::from_utf8_lossy(&built.stderr);
+            // A single module refusal can span every archive in the app.
+            if let Some((_, report)) = diagnostic.split_once("exact-android-tool: ") {
+                return Err(report.trim_end().into());
+            }
+            let lines = diagnostic.lines().rev().take(18).collect::<Vec<_>>();
+            return Err(format!(
+                "Android build failed ({}).\n{}",
+                built.status,
+                lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+            ));
         }
-        let lines = diagnostic.lines().rev().take(18).collect::<Vec<_>>();
-        return Err(format!(
-            "Android build failed ({}).\n{}",
-            built.status,
-            lines.into_iter().rev().collect::<Vec<_>>().join("\n")
-        ));
     }
     let bytes = std::fs::read(&apk).map_err(|e| format!("No verified Android APK: {e}"))?;
     if !bytes.starts_with(b"PK\x03\x04") {

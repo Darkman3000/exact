@@ -4810,7 +4810,7 @@ Arguments:
   --profile <string>  optional. app-store, play, enterprise, app-drop or direct.
   --sdk <string>  optional. iOS device or simulator (default for dataActor).
   --out <string>  optional. Output directory.
-  --host-pack <string>  optional. Trusted iOS pack or macOS MacHostPack directory.
+  --host-pack <string>  optional. Trusted iOS, macOS or Windows Android stage.
   --bundle-id <string>  optional. Override CFBundleIdentifier.
   --version <string>  optional. Debian version or CFBundleShortVersionString.
   --build-number <string>  optional. Linux build number or CFBundleVersion.

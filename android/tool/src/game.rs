@@ -369,19 +369,7 @@ fn link_surface(workspace: &Path, sdk: &Sdk, stage: &Path) -> Result<()> {
             .args(["-p", "exact-game-android-surface", "--lib"]),
         "link libexact_surface.so",
     )?;
-    let library = stage.join(LIBRARY);
-    io(
-        fs::create_dir_all(library.parent().unwrap()),
-        "create native library directory",
-    )?;
-    run(
-        sdk.command(&sdk.strip)
-            .args(["--strip-all", "-o"])
-            .arg(&library)
-            .arg(surface_artifact(&messages)?),
-        "strip libexact_surface.so",
-    )?;
-    Ok(())
+    crate::build::strip_library(sdk, &surface_artifact(&messages)?, &stage.join(LIBRARY))
 }
 
 fn surface_artifact(messages: &str) -> Result<PathBuf> {

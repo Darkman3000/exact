@@ -835,13 +835,20 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     assert_eq!(empty_path["ready"], false);
     let remedy = empty_path["remedy"].as_str().unwrap();
     if cfg!(windows) {
-        assert!(remedy.contains("package-hybrid"), "{remedy}");
+        assert!(remedy.contains("--host-pack"), "{remedy}");
         assert_eq!(installed("bin"), empty_path);
         assert_eq!(
             run(&["setup", "--check"]).1["result"]["targets"]["android"],
             empty_path
         );
         assert_android_blocked(&run, remedy);
+        let (status, plan) = run(&["build", "android", "--host-pack", "missing", "--plan"]);
+        assert_eq!(status, 0, "{plan}");
+        assert_eq!(plan["result"]["state"], "blocked");
+        assert!(plan["result"]["blockers"][0]
+            .as_str()
+            .unwrap()
+            .contains("unsigned.apk"));
         assert!(!scratch.path().join("jdk/invoked").exists());
         return;
     }
@@ -864,6 +871,64 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     std::fs::rename(platform, sdk.join("platforms/android-37")).unwrap();
     prepared();
     assert!(!scratch.path().join("jdk/invoked").exists());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the Android SDK, JDK and EXACT_ANDROID_HELLO_STAGE"]
+fn windows_android_host_pack_preserves_last_apk_on_stale_plan() {
+    let pack = std::env::var_os("EXACT_ANDROID_HELLO_STAGE").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let source = include_str!("../../apps/hello/app.contract");
+    std::fs::write(
+        app.join("app.json"),
+        include_bytes!("../../apps/hello/app.json"),
+    )
+    .unwrap();
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let build = |args: &[&str], exit| {
+        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(app)
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .env(
+                "PATH",
+                std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32"),
+            )
+            .args(["build", "android", "--json", "--host-pack"])
+            .arg(&pack)
+            .args(["--out", "APK output"])
+            .args(args)
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(exit), "{json}");
+        json
+    };
+    let out = app.join("APK output");
+    assert_eq!(build(&["--plan"], 0)["result"]["state"], "prepared");
+    build(&["--release"], 2);
+    assert!(!out.exists());
+    let result = build(&[], 0);
+    let path = out.join("app.apk");
+    let apk = std::fs::read(&path).unwrap();
+    assert_eq!(
+        result["artifacts"][0]["revision"],
+        exact_toolchain::digest(&apk)
+    );
+    assert_eq!(result["result"]["signing"], "local-test");
+    std::fs::write(
+        app.join("app.contract"),
+        source.replace("Hello world", "Changed"),
+    )
+    .unwrap();
+    let refused = build(&[], 1);
+    assert_eq!(refused["findings"][0]["id"], "build.android-refused");
+    assert!(refused["findings"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("app.plan"));
+    assert_eq!(std::fs::read(path).unwrap(), apk);
 }
 
 /// Lays out what the Android builder resolves, as executables that fail if run.

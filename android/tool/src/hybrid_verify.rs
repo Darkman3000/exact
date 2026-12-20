@@ -87,6 +87,8 @@ const BUILT_IN_WORLDS: [&str; 5] = [
 #[derive(Clone, Debug, Default)]
 pub struct HybridVerifyOptions {
     pub apk: PathBuf,
+    #[cfg(windows)]
+    pub expected_plan: Option<Vec<u8>>,
     pub app_dir: Option<PathBuf>,
     pub package_override: Option<String>,
     pub world_override: Option<Option<String>>,
@@ -636,7 +638,7 @@ fn is_bundled_asset(name: &str, extensions: &[&str]) -> bool {
 #[cfg(windows)]
 mod package;
 #[cfg(windows)]
-pub use package::package_hybrid;
+pub use package::{package_hybrid, package_hybrid_to};
 
 fn order_dex<T>(dex: &mut [(usize, T)]) -> Result<()> {
     dex.sort_by_key(|item| item.0);
@@ -993,6 +995,14 @@ pub(crate) fn verify_hybrid_with(
         validate_vectors_bin(vb)?;
     }
     let raw_plan = plan_bytes.ok_or("required hybrid APK entries are missing")?;
+    #[cfg(windows)]
+    if options
+        .expected_plan
+        .as_deref()
+        .is_some_and(|plan| plan != raw_plan)
+    {
+        return Err("Stale Android host pack. Restage app.plan.".into());
+    }
     let decoded_plan = exact_plan::Plan::decode(raw_plan)
         .map_err(|e| format!("{HYBRID_PLAN} decode failed: {e}"))?;
     let local_ids = decoded_plan
@@ -1217,61 +1227,45 @@ pub(crate) fn verify_hybrid_with(
         }
     } else {
         let leaked = dex_classes.iter().find(|c| {
-            // The public API archive is shared with call-only Kotlin libraries.
-            if uses_calls
-                && [
-                    "exact.android.ExactModule",
-                    "exact.android.ExactModuleEntry",
-                    "exact.android.ExactModuleContext",
-                    "exact.android.ExactTicket",
-                    "exact.android.ExactFrameTick",
-                    "exact.android.ExactNativeFactory",
-                    "exact.android.ExactNativeApiKt",
-                    NATIVE_VIEW_INSTANCE_CLASS,
-                    NATIVE_VIEW_EVENTS_CLASS,
-                ]
-                .iter()
-                .any(|f| {
-                    c.strip_prefix(f)
-                        .is_some_and(|s| s.is_empty() || s.starts_with('$'))
-                })
-            {
-                return false;
-            }
-            [
-                NATIVE_VIEW_HOST_CLASS,
+            let belongs = |family: &&str| {
+                c.strip_prefix(*family)
+                    .is_some_and(|s| s.is_empty() || s.starts_with('$'))
+            };
+            // Call-only Kotlin libraries share the module API with native views.
+            let shared = [
                 NATIVE_VIEW_MODULE_CLASS,
                 NATIVE_VIEW_INSTANCE_CLASS,
                 NATIVE_VIEW_EVENTS_CLASS,
-                NATIVE_VIEW_CONTAINER_CLASS,
-                NATIVE_VIEW_ENTRY_CLASS,
-                "exact.android.ExactNativeViewHostStubKt",
                 "exact.android.ExactModuleEntry",
                 "exact.android.ExactModuleContext",
                 "exact.android.ExactTicket",
                 "exact.android.ExactFrameTick",
                 "exact.android.ExactNativeFactory",
                 "exact.android.ExactNativeApiKt",
-                "exact.android.ExactNativeViewHostKt",
-                "exact.android.ExactNativeViewWireKt",
-                "exact.android.NativeViewGeometryKt",
-                "exact.android.NativeViewBackdropKt",
-                "exact.android.NativeViewSpec",
-                "exact.android.SharedNativeModuleState",
-                "exact.android.NativeViewProjection",
-                "exact.android.ParsedNativeViewTail",
-                "exact.android.NativeAffine2D",
-                "exact.android.NativeContainerAxMode",
-                "exact.android.BackdropClipOutScratch",
-                "exact.android.SceneOverflowIndex",
-                "exact.android.OcclusionSyncCache",
-                "exact.android.OcclusionSyncCacheKt",
-            ]
-            .iter()
-            .any(|f| {
-                c.strip_prefix(f)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('$'))
-            })
+            ];
+            (!uses_calls && shared.iter().any(belongs))
+                || [
+                    NATIVE_VIEW_HOST_CLASS,
+                    NATIVE_VIEW_CONTAINER_CLASS,
+                    NATIVE_VIEW_ENTRY_CLASS,
+                    "exact.android.ExactNativeViewHostStubKt",
+                    "exact.android.ExactNativeViewHostKt",
+                    "exact.android.ExactNativeViewWireKt",
+                    "exact.android.NativeViewGeometryKt",
+                    "exact.android.NativeViewBackdropKt",
+                    "exact.android.NativeViewSpec",
+                    "exact.android.SharedNativeModuleState",
+                    "exact.android.NativeViewProjection",
+                    "exact.android.ParsedNativeViewTail",
+                    "exact.android.NativeAffine2D",
+                    "exact.android.NativeContainerAxMode",
+                    "exact.android.BackdropClipOutScratch",
+                    "exact.android.SceneOverflowIndex",
+                    "exact.android.OcclusionSyncCache",
+                    "exact.android.OcclusionSyncCacheKt",
+                ]
+                .iter()
+                .any(belongs)
         });
         if let Some(leaked) = leaked {
             return Err(format!(

@@ -2356,7 +2356,7 @@ args = [
   { name = "profile", type = "string", required = false, help = "app-store, play, enterprise, app-drop or direct." },
   { name = "sdk", type = "string", required = false, help = "iOS device or simulator (default for dataActor)." },
   { name = "out", type = "string", required = false, help = "Output directory." },
-  { name = "host-pack", type = "string", required = false, help = "Trusted iOS pack or macOS MacHostPack directory." },
+  { name = "host-pack", type = "string", required = false, help = "Trusted iOS, macOS or Windows Android stage." },
   { name = "bundle-id", type = "string", required = false, help = "Override CFBundleIdentifier." },
   { name = "version", type = "string", required = false, help = "Debian version or CFBundleShortVersionString." },
   { name = "build-number", type = "string", required = false, help = "Linux build number or CFBundleVersion." },
