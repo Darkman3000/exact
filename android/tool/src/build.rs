@@ -20,9 +20,9 @@ const REMAP_WRAPPER: &str = "toolchain/device/remap-rustc";
 /// module slices merged into its manifest. Hello's app reaches no module operation, so its
 /// callers pass an empty slice and its manifest bytes are unchanged.
 pub fn build(product: Product, directory: &Path, modules: &[BundleContribution]) -> Result<Sizes> {
-    let app = Path::new("apps/hello/app.contract");
+    let app_dir = Path::new("apps/hello");
     let workspace = product_workspace(product)?;
-    let delivery = delivery::inputs(&workspace, product, &app_directory(&workspace, app))?;
+    let delivery = delivery::inputs(&workspace, product, &workspace.join(app_dir))?;
     let opted = delivery.is_some();
     let ledger = Ledger::read(include_str!("../../ledger.toml"))?;
     let ceiling = if opted {
@@ -31,17 +31,13 @@ pub fn build(product: Product, directory: &Path, modules: &[BundleContribution])
         ledger.row(product).ceiling
     };
     let inputs = Inputs {
-        app,
+        app: &app_dir.join("app.contract"),
         ceiling,
         delivery,
         modules: modules.to_vec(),
     };
     build_with(product, directory, inputs, move |workspace, sdk, plan| {
-        if opted {
-            link_hello_with(workspace, sdk, plan, true)
-        } else {
-            link_hello(workspace, sdk, plan)
-        }
+        link_hello(workspace, sdk, plan, opted)
     })
 }
 
@@ -62,13 +58,6 @@ fn product_workspace(product: Product) -> Result<PathBuf> {
         return resolve(&root, "resolve the reference build location");
     }
     crate::workspace()
-}
-
-fn app_directory(workspace: &Path, app: &Path) -> PathBuf {
-    workspace
-        .join(app)
-        .parent()
-        .map_or_else(|| workspace.into(), Path::to_path_buf)
 }
 
 /// `link` builds the library for the staged plan it is handed, and returns it with Cargo's
@@ -284,12 +273,8 @@ pub(crate) fn cargo(workspace: &Path, sdk: &Sdk) -> Command {
     command
 }
 
-pub(crate) fn link_hello(workspace: &Path, sdk: &Sdk, plan: &Path) -> Result<(PathBuf, String)> {
-    link_hello_with(workspace, sdk, plan, false)
-}
-
 /// `delivery` links the delivery entry points; their verifier's C sources compile with the NDK.
-pub(crate) fn link_hello_with(
+pub(crate) fn link_hello(
     workspace: &Path,
     sdk: &Sdk,
     plan: &Path,

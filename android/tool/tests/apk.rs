@@ -570,7 +570,7 @@ fn hourly_builds_an_opted_in_hello_against_its_delivery_row() {
         Product::Hello,
         scratch.path(),
         inputs,
-        |workspace, sdk, plan| build::link_hello_with(workspace, sdk, plan, true),
+        |workspace, sdk, plan| build::link_hello(workspace, sdk, plan, true),
     )
     .unwrap();
     println!("opted-in Hello {sizes:?}, bootstrap {bootstrap} B");
@@ -819,7 +819,7 @@ fn hourly_builds_and_verifies_both_apks() {
         Product::Hello,
         scratch.path(),
         shipped(),
-        |workspace, sdk, _| build::link_hello(workspace, sdk, &wrong_plan),
+        |workspace, sdk, _| build::link_hello(workspace, sdk, &wrong_plan, false),
     )
     .unwrap_err();
     assert!(
@@ -847,7 +847,7 @@ fn hourly_builds_and_verifies_both_apks() {
         Product::Hello,
         scratch.path(),
         shipped(),
-        |workspace, sdk, _| build::link_hello(workspace, sdk, &routed),
+        |workspace, sdk, _| build::link_hello(workspace, sdk, &routed, false),
     )
     .unwrap_err();
     assert!(
@@ -857,7 +857,7 @@ fn hourly_builds_and_verifies_both_apks() {
     );
     assert_eq!(fs::read(&hello).unwrap(), verified);
     // Seed: a check against the plan handed to the link accepts the routed library.
-    let (_, messages) = build::link_hello(&workspace, &sdk, &routed).unwrap();
+    let (_, messages) = build::link_hello(&workspace, &sdk, &routed, false).unwrap();
     let routed_digest = {
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(fs::read(&routed).unwrap()))
