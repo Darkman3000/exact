@@ -8,7 +8,7 @@ mod store;
 pub use store::publish;
 
 use super::check_admit::{self as admit, check_source_fix, source_finding};
-use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
+use exact_apple_stamp::classify::{classify_with_manifest, ClassifyRequest, DevelopmentHost};
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
 use exact_apple_stamp::plist::BundleOverrides;
 use exact_apple_stamp::stamp::{
@@ -293,7 +293,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         Err(e) => return refuse(e, "Inspect host pack manifest or omit --host-pack", &help),
     };
 
-    let classification = match classify(&ClassifyRequest {
+    let (classification, manifest) = match classify_with_manifest(&ClassifyRequest {
         app_dir: &request.cwd,
         overrides: BundleOverrides {
             bundle_id: request.string("bundle-id"),
@@ -309,9 +309,16 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         }),
     }) {
         Ok(c) => c,
-        Err(e) if e.code == "stamp.compile-failed" => return source_finding("ios", e.message),
+        Err(e) if e.code == "stamp.compile-failed" => {
+            return contract::module_findings(&request.cwd, "ios")
+                .map_or_else(|| source_finding("ios", e.message), Outcome::refused);
+        }
         Err(e) => return refuse(e.message, "Inspect app.contract and app.json", &plan),
     };
+
+    if let Err(finding) = exact_apple_tool::build::check_worlds(&request.cwd, &manifest.json) {
+        return Outcome::refused(vec![finding]);
+    }
 
     let module_link = classification.module_link
         && matches!(
@@ -535,7 +542,23 @@ fn build_target(request: &Request) -> Outcome {
     if let Err(reason) = sign::check_inputs(request) {
         return usage(reason);
     }
-    let host_str = request.host.as_deref().unwrap_or("web");
+    let host_str = request.host.unwrap_or("web");
+    if contract::Manifest::declares_data_actor(&request.cwd) {
+        let mut target = request.clone();
+        target.host = Some(host_str);
+        let checked = super::check::check_source(&target, "app.contract", false, None);
+        if exact_op::Verdict::of(&checked.findings, request.flag("strict"))
+            != exact_op::Verdict::Pass
+        {
+            return Outcome::refused(checked.findings);
+        }
+        if host_str == "ios" {
+            let mut result = exact_apple_tool::build::actor::link(request)
+                .unwrap_or_else(exact_apple_tool::Failure::outcome);
+            result.findings.extend(checked.findings);
+            return result;
+        }
+    }
     let platform = match host_str {
         "web" => ReleasePlatform::Web,
         "ios" => ReleasePlatform::Ios,
@@ -1002,44 +1025,44 @@ fn build_macos(
         installed_builder(request, exact_toolchain::Use::MacosBuild)
             .map(|root| root.map(|dir| dir.join("macos")))
     };
+    let mut result = json!({
+        "target": "macos",
+        "release": release,
+        "flavor": flavor,
+        "sdk": null,
+        "profile": profile.as_str(),
+        "build_mode": mode,
+        "permits_native_code_ota": profile.permits_native_code_ota(),
+        "distributable": false,
+        "notarized": false,
+        "macos_host_pack": null,
+        "privacy_manifest": null,
+        "symbol_archive": null,
+        "dsym_archive": null,
+        "dmg": null,
+        "dmg_bytes": null,
+        "hardened_runtime": sign_identity.is_some(),
+        "signed": null,
+        "bundle": null,
+    });
     if plan_only {
+        if let Some(findings) = contract::module_findings(&request.cwd, "macos") {
+            return Outcome::refused(findings);
+        }
         let blockers = builder.err().into_iter().collect::<Vec<_>>();
         let state = if blockers.is_empty() {
             "prepared"
         } else {
             "blocked"
         };
-        return Outcome::new(
-            json!({
-                "target": "macos",
-                "release": release,
-                "flavor": flavor,
-                "sdk": null,
-                "profile": profile.as_str(),
-                "build_mode": mode,
-                "permits_native_code_ota": profile.permits_native_code_ota(),
-                "distributable": false,
-                "notarized": false,
-                "state": state,
-                "blockers": blockers,
-                "macos_host_pack": null,
-                "privacy_manifest": null,
-                "symbol_archive": null,
-                "dsym_archive": null,
-                "dmg": null,
-                "dmg_bytes": null,
-                "hardened_runtime": sign_identity.is_some(),
-                "signed": null,
-                "bundle": null,
-            }),
-            format!(
-                "build macos ({}, plan): {state} {}",
-                profile.as_str(),
-                blockers.join(" ")
-            )
-            .trim_end()
-            .to_owned(),
+        result["state"] = json!(state);
+        result["blockers"] = json!(blockers);
+        let message = format!(
+            "build macos ({}, plan): {state} {}",
+            profile.as_str(),
+            blockers.join(" ")
         );
+        return Outcome::new(result, message.trim_end().to_owned());
     }
     if !unsigned && !cfg!(target_os = "macos") {
         return Outcome::refused(vec![signing_unavailable(host_target.tag())]);
@@ -1073,7 +1096,8 @@ fn build_macos(
         match exact_macos::build::build_artifacts(&request.cwd, &options, &artifacts) {
             Ok(p) => p,
             Err(exact_macos::build::BuildError::Admission(reason)) => {
-                return source_finding("macos", reason);
+                return contract::module_findings(&request.cwd, "macos")
+                    .map_or_else(|| source_finding("macos", reason), Outcome::refused);
             }
             Err(exact_macos::build::BuildError::Presentation(failure)) => {
                 return macos_build_refusal(&request.cwd, *failure);
@@ -1089,60 +1113,8 @@ fn build_macos(
                 ]);
             }
         };
-    let pack = if export_host_pack {
-        product.bundle.parent().map(|d| d.join("MacHostPack"))
-    } else {
-        host_pack
-    };
-    let dsym_path = product
-        .dsym_archive
-        .as_ref()
-        .map(|p| p.display().to_string());
-    let dmg_path = packaged.as_ref().map(|p| p.dmg.display().to_string());
-    let dmg_bytes = packaged.as_ref().map(|p| p.dmg_bytes);
-    let hardened_runtime = packaged
-        .as_ref()
-        .map(|p| p.hardened_runtime)
-        .unwrap_or(product.hardened_runtime);
-    let summary = match &dmg_path {
-        Some(dmg_file) => format!(
-            "build macos ({}, {}): {} + {}",
-            flavor,
-            if product.signed { "signed" } else { "unsigned" },
-            product.bundle.display(),
-            dmg_file
-        ),
-        None => format!(
-            "build macos ({}, {}): {}",
-            flavor,
-            if product.signed { "signed" } else { "unsigned" },
-            product.bundle.display()
-        ),
-    };
-    Outcome::new(
-        json!({
-            "target": "macos",
-            "release": release,
-            "flavor": flavor,
-            "sdk": null,
-            "profile": profile.as_str(),
-            "build_mode": mode,
-            "permits_native_code_ota": profile.permits_native_code_ota(),
-            "distributable": notary_profile.is_some(),
-            "notarized": notary_profile.is_some(),
-            "macos_host_pack": pack,
-            "plan_digest": product.plan_digest,
-            "privacy_manifest": null,
-            "symbol_archive": null,
-            "dsym_archive": dsym_path,
-            "dmg": dmg_path,
-            "dmg_bytes": dmg_bytes,
-            "hardened_runtime": hardened_runtime,
-            "signed": product.signed,
-            "bundle": product.bundle.display().to_string(),
-        }),
-        summary,
-    )
+    let summary = artifacts.record(&mut result, &product, packaged.as_ref(), flavor);
+    Outcome::new(result, summary)
 }
 
 /// Validate a profile and optional recovery pair. Only an explicit preflight

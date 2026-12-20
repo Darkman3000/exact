@@ -1,8 +1,6 @@
 //! The browser supplies the same launch and place record as the native clock.
-use crate::{
-    plan::Plan,
-    resource::{quote, sources::value},
-};
+use crate::events::Template;
+use crate::{plan::Plan, resource::sources::value};
 use exact_plan::{Opcode, ResourcesRow, TypeKind};
 use std::collections::BTreeSet;
 
@@ -20,10 +18,7 @@ fn field_names<'a>(plan: &'a Plan, row: &ResourcesRow) -> impl Iterator<Item = &
 }
 
 pub(crate) fn elements(plan: &Plan) -> &'static str {
-    if plan.view_bindings().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == exact_kernel_style::PropId::Datetime as u16
-    }) {
+    if crate::plan::has_prop(plan.view_bindings(), exact_kernel_style::PropId::Datetime) {
         include_str!("time-element.js")
     } else {
         ""
@@ -155,9 +150,7 @@ pub(crate) fn sample(plan: &Plan) -> String {
         // Wall and monotonic clocks can round independently on opposite sides of a millisecond.
         js.push_str("let wallEpoch;function wallBase(){const epoch=Math.round(Date.now()-sessionElapsed());if(wallEpoch===undefined||Math.abs(epoch-wallEpoch)>1)wallEpoch=epoch;return wallEpoch;}\n");
     }
-    if fields.contains("seed") {
-        js.push_str("let wallSeed;\n");
-    }
+    js.push_if(fields.contains("seed"), "let wallSeed;\n");
     js.push_str("function wallFacts(){");
     if plan.facts.development {
         let values = fields
@@ -182,32 +175,14 @@ pub(crate) fn sample(plan: &Plan) -> String {
             "if(globalThis.exactSessionCold)return [{values}];"
         ));
     }
-    if fields.contains("formatLocale") || fields.contains("timeZone") {
-        js.push_str("const format=Intl.DateTimeFormat().resolvedOptions();");
-    }
-    let locale = if fields.contains("resolvedLocale") && !plan.locales.is_empty() {
-        let tags = plan
-            .locales
-            .iter()
-            .map(|row| quote(plan.str(row.name)))
-            .collect::<Vec<_>>()
-            .join(",");
-        js.push_str(&format!("const tags=[{tags}];"));
-        js.push_str(
-            r#"let resolved;
-for(const language of navigator.languages){
-    if(!/^[a-z]{2,8}(-[a-z0-9]{2,8})*(-[a-wy-z0-9](-[a-z0-9]{2,8})+)*(-x(-[a-z0-9]{1,8})+)?$/i.test(language))continue;
-    const parts=language.toLowerCase().split("-");
-    while(parts.length){
-        const tag=parts.join("-");
-        resolved=tags.find(name=>name.toLowerCase()===tag);
-        if(resolved)break;
-        parts.pop();
-        if(parts.at(-1)?.length===1)parts.pop();
-    }
-    if(resolved)break;
-}"#,
-        );
+    js.push_if(
+        fields.contains("formatLocale") || fields.contains("timeZone"),
+        "const format=Intl.DateTimeFormat().resolvedOptions();",
+    );
+    let locale = if crate::texts::clock_slot(plan).is_some() {
+        "$textsReady"
+    } else if fields.contains("resolvedLocale") && !plan.locales.is_empty() {
+        js.push_str(&crate::texts::lookup(plan));
         "resolved??tags[0]"
     } else {
         "''"
@@ -241,22 +216,21 @@ pub(crate) fn events(plan: &Plan) -> Option<String> {
         return None;
     }
     let mut js = String::from("const wallStop=(()=>{");
-    if plan.facts.development {
-        js.push_str("if(globalThis.exactSessionCold)return ()=>{};");
-    }
-    if minute {
-        js.push_str(include_str!("wall-events.js"));
-    }
-    if language {
-        js.push_str("addEventListener('languagechange',platformChanged);");
-    }
+    js.push_if(
+        plan.facts.development,
+        "if(globalThis.exactSessionCold)return ()=>{};",
+    );
+    js.push_if(minute, include_str!("wall-events.js"));
+    js.push_if(
+        language,
+        "addEventListener('languagechange',platformChanged);",
+    );
     js.push_str("return ()=>{");
-    if language {
-        js.push_str("removeEventListener('languagechange',platformChanged);");
-    }
-    if minute {
-        js.push_str("stop();");
-    }
+    js.push_if(
+        language,
+        "removeEventListener('languagechange',platformChanged);",
+    );
+    js.push_if(minute, "stop();");
     js.push_str("};})();\n");
     Some(js)
 }

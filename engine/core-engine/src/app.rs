@@ -64,6 +64,8 @@ pub struct ExactApp {
     app_scheme: AtomicU8,
     fence: Mutex<AuthFence>,
     windows: Mutex<BTreeMap<u64, WindowRegistration>>,
+    #[cfg(any(not(exact_core_product), exact_shared_settings))]
+    pub(crate) saves: crate::shared_settings::Saves,
 }
 
 impl ExactApp {
@@ -78,6 +80,8 @@ impl ExactApp {
                 url: "/".into(),
             }),
             windows: Mutex::new(BTreeMap::new()),
+            #[cfg(any(not(exact_core_product), exact_shared_settings))]
+            saves: Default::default(),
         })
     }
 
@@ -90,6 +94,11 @@ impl ExactApp {
     /// and wake all sibling windows using collect-unlock-wake (`LLP 1258.001` D3, `P12`).
     pub fn set_app_scheme(&self, origin_session: u64, scheme: u8) {
         self.app_scheme.store(scheme, Ordering::Release);
+        self.wake_siblings(origin_session);
+    }
+
+    // Collect, unlock, then wake: no callback runs under the `windows` lock.
+    pub(crate) fn wake_siblings(&self, origin_session: u64) {
         let siblings: Vec<Arc<WindowWaker>> = {
             let windows = self.windows.lock().expect("ExactApp windows lock poisoned");
             windows
@@ -183,17 +192,7 @@ impl ExactApp {
             self.auth_epoch.store(fence.epoch, Ordering::Release);
             fence.epoch
         };
-        let siblings: Vec<Arc<WindowWaker>> = {
-            let windows = self.windows.lock().expect("ExactApp windows lock poisoned");
-            windows
-                .iter()
-                .filter(|(&sid, reg)| sid != origin_session && !reg.waker.is_closed())
-                .map(|(_, reg)| reg.waker.clone())
-                .collect()
-        };
-        for waker in siblings {
-            waker.wake();
-        }
+        self.wake_siblings(origin_session);
         next_epoch
     }
 }
@@ -544,6 +543,8 @@ where
         let target = self.target_content_identifier();
         app.register_window(self.view.scene.session(), target, wake);
         self.window.app = Some(app);
+        #[cfg(any(not(exact_core_product), exact_shared_settings))]
+        self.share_root_settings();
     }
 
     /// Drain commit-scoped outbound [`exact_engine_api::WindowIntent`]s (`LLP 1212.000` D3).
@@ -615,6 +616,13 @@ where
     /// input or landing any async reply (`LLP 1212.000` D4, P14). Returns `true` if a
     /// sibling auth-fence was applied.
     pub fn sync_auth_fence(&mut self) -> bool {
+        let fenced = self.apply_sibling_fence();
+        #[cfg(any(not(exact_core_product), exact_shared_settings))]
+        self.adopt_saved_settings();
+        fenced
+    }
+
+    fn apply_sibling_fence(&mut self) -> bool {
         let Some(app) = self.window.app.as_ref() else {
             return false;
         };
@@ -661,6 +669,12 @@ where
     /// Last `ExactApp.auth_epoch` observed by this window (`0` when single-window or before any fence).
     pub fn seen_auth_epoch(&self) -> u64 {
         self.window.seen_auth_epoch
+    }
+
+    /// A reset is local unless the app broadcasts an authentication fence.
+    #[cfg(all(not(exact_core_no_std), any(exact_data_actor, not(exact_core_product))))]
+    pub fn navigation_epoch(&self) -> u64 {
+        self.window.navigation_epoch + self.window.app.as_ref().map_or(0, |app| app.auth_epoch())
     }
 
     /// Export a fenced per-window [`NavSnapshot`] for OS window state restoration (`LLP 1212.000` D4).

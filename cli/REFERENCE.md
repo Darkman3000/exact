@@ -58,6 +58,8 @@ Verbs:
   setup            Check host prerequisites.
   release          Inspect, sign or stage a mobile release.
   build            Build Web, Mac or Linux, stamp iOS, or export mobile packages.
+  keys             Create an offline trust root and release keys.
+  sign             Sign an approved update manifest offline.
   push             Check, stage or publish local updates.
   symbolicate      Resolve a release fault record offline against a sidecar symbol archive.
   migrate          Inspect an Exact 2 project or migrate one Contract file.
@@ -111,7 +113,7 @@ Run `exact --static-web build APP --out DIRECTORY` to publish a site. See the [w
 - [Requests, records and checkpoints](#requests-records-and-checkpoints): [`requests`](#requests), [`answer`](#answer), [`record`](#record), [`why`](#why), [`checkpoint`](#checkpoint), [`reopen`](#reopen), [`leases`](#leases), [`handles`](#handles)
 - [Studio scenarios](#studio-scenarios): [`studio declare`](#studio-declare), [`studio select`](#studio-select), [`studio deselect`](#studio-deselect), [`studio input`](#studio-input), [`studio edit`](#studio-edit), [`studio tick`](#studio-tick), [`studio show`](#studio-show)
 - [Test and verify](#test-and-verify): [`test`](#test), [`verify`](#verify)
-- [Build and release](#build-and-release): [`build`](#build), [`release`](#release), [`push`](#push), [`symbolicate`](#symbolicate)
+- [Build and release](#build-and-release): [`build`](#build), [`release`](#release), [`keys`](#keys), [`sign`](#sign), [`push`](#push), [`symbolicate`](#symbolicate)
 
 ## Help and feedback
 
@@ -1258,9 +1260,9 @@ Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
 
 `exact module new barcode` adds local/barcode to app.json and writes
 module.contract and web, iOS, Android and macOS providers in modules/barcode.
-`exact module install NAME` adds an editable Apple camera, contacts,
-reminders, speech or storage provider. Camera also supports the web.
-Storage also supports Android.
+`exact module install NAME` adds an editable Apple provider for camera, contacts,
+reminders, scanner, speech or storage. Camera runs on web and storage
+runs on Android.
 `exact module inspect ios` lists public members and grants.
 Add --receipt candidate.json to export a candidate for push.
 
@@ -1273,7 +1275,7 @@ Arguments:
 Global flags: --json, --strict, --help.
 Side effects: writes-files.
 Progress: none. Cancellation: instant.
-Refusals: the parser's.
+Refusals: check.finding, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -1375,23 +1377,25 @@ Its result, when it passes:
 ```text
 exact check: Check Contract files and host admission or emit editor grammars.
 
-Usage: exact check [host] [path] [--stdin-as <string>] [--stdin] [--overlays-stdin] [--grammar-textmate] [--grammar-treesitter]
+Usage: exact check [host] [path] [--sdk <string>] [--profile <string>] [--host-pack <string>] [--stdin-as <string>] [--release] [--unsigned] [--stdin] [--overlays-stdin] [--grammar-textmate] [--grammar-treesitter]
 
-Checks a Contract entry (default `app.contract`) and its imports. Reports parse,
-type, analysis, assertion and lowering diagnostics with `exact fix` edits.
-Check each host configured in app.json for app.contract. Name one host to
-check only it. With no host, --strict also checks preview admission.
-For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
+Checks the entry and imports. Omit the host to check configured hosts and
+add --strict for preview. Use --stdin with --stdin-as for editor buffers.
 
 Hosts: web, ios, macos, android, linux; optional (with none, checks Contract and configured hosts).
 Target: <path>, optional. Contract file to check (default app.contract).
 Arguments:
-  --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
+  --sdk <string>  optional. iOS SDK for dataActor.
+  --profile <string>  optional. Distribution profile for dataActor.
+  --host-pack <string>  optional. Host pack for dataActor.
+  --stdin-as <string>  optional. Virtual path for relative imports.
 Flags:
-  --stdin               Read the root Contract file from stdin.
-  --overlays-stdin      For web, read unsaved Contract buffers as JSON from stdin.
-  --grammar-textmate    Emit the P15 table-generated TextMate grammar JSON.
-  --grammar-treesitter  Emit the P15 table-generated Tree-sitter grammar.js.
+  --release             Check dataActor release eligibility.
+  --unsigned            Check an unsigned device build.
+  --stdin               Read Contract from stdin.
+  --overlays-stdin      Read web editor buffers as JSON from stdin.
+  --grammar-textmate    Emit TextMate grammar JSON.
+  --grammar-treesitter  Emit Tree-sitter grammar.js.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
@@ -4806,7 +4810,7 @@ Arguments:
   --store-input <string>  optional. Prepared Play module or App Store archive directory.
   --expect <string>  optional. Independently approved input.json SHA-256.
   --profile <string>  optional. app-store, play, enterprise, app-drop or direct.
-  --sdk <string>  optional. iOS device (default) or simulator.
+  --sdk <string>  optional. iOS device or simulator (default for dataActor).
   --out <string>  optional. Output directory.
   --host-pack <string>  optional. Trusted iOS pack or macOS MacHostPack directory.
   --bundle-id <string>  optional. Override CFBundleIdentifier.
@@ -5151,6 +5155,88 @@ Its result, when it passes:
     "state",
     "signed",
     "store"
+  ],
+  "type": "object"
+}
+```
+
+### `keys`
+
+```text
+exact keys: Create an offline trust root and release keys.
+
+Usage: exact keys <config> --out <string>
+
+Keep the new directory private and outside the app. Copy only delivery.json into the build. Back up root.pk8 offline.
+
+Hosts: none; it takes no host.
+Target: <config>, required. Bootstrap JSON without root_text or root_version.
+Arguments:
+  --out <string>  required. New directory for unencrypted keys.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: sign.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "bootstrap": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "bootstrap"
+  ],
+  "type": "object"
+}
+```
+
+### `sign`
+
+```text
+exact sign: Sign an approved update manifest offline.
+
+Usage: exact sign <manifest> --keys <string> --bootstrap <path> --sha256 <string> --sequence <integer> --commit <string>
+
+Verify the digest and the signed result, advance the sequence and write update.json beside the manifest. Use exact push to publish.
+
+Hosts: none; it takes no host.
+Target: <manifest>, required. Unsigned manifest.json.
+Arguments:
+  --keys <string>  required. Private release directory from exact keys.
+  --bootstrap <path>  required. The build's delivery.json.
+  --sha256 <string>  required. Approved manifest SHA-256 in lowercase hex.
+  --sequence <integer>  required. Sequence above the last signed release.
+  --commit <string>  required. Source revision for this manifest.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: sign.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "sequence": {
+      "type": "integer"
+    },
+    "update": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "update",
+    "sequence"
   ],
   "type": "object"
 }

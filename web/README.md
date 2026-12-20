@@ -33,6 +33,21 @@ Insert `index.html` inside that element. The fragment emits no ids, head or
 document shell. Its host typography is scoped with `@scope (#left)`. Authored
 styles belong to the emitted elements. A second mount gets a different root id.
 
+For a browser test, build a standalone page with `--dev --test-hooks`.
+The page exposes its data and lets the runner replace replies. Serve it only
+to the test. Omit both flags when publishing. The build refuses this option
+with `--fragment`, `--embed` or `--agent-manifest`.
+
+- `globalThis.__exactTest.has(name)` checks for a root state, settled derive
+  or resource. `read(name)` returns a copy with named record fields or
+  `undefined` for an unknown name. A loading resource can hold a placeholder.
+- `pending()` counts resources awaiting a reply, including additional pages.
+  `persistKeys` maps persisted state names to the keys the page uses.
+- Before opening the page, install `globalThis.__exactSourceCall(name, args, run)`
+  to answer browser app source calls, including pages and saves. Return a
+  replacement value or promise, or return `run()` to call the app. Use the
+  browser's request controls for HTTP sources.
+
 The manifest supplies `name` and optional `lang` (English when absent).
 The compiler also requires its normal `app.id` and `app.name`. The document
 leaves colour scheme to the browser and uses system typography. The empty
@@ -405,7 +420,11 @@ account origin holds the tokens and sets an `HttpOnly` session cookie. The
 page asks `session` for the public account record and posts to `signIn` and
 `signOut` with an `X-Exact-Account` header. A successful sign-in may return a
 `location` on the account origin or the issuer's origin. The page follows it
-only over HTTPS or loopback HTTP.
+only over HTTPS or loopback HTTP. A successful sign-out may return a
+`location` on the account origin alone. After confirming sign-out and
+notifying the other tabs, only the initiating tab opens it. See
+[Continue sign-out at the provider](../docs/site/pages/sign-in.md#continue-sign-out-at-the-provider)
+for the server requirements.
 
 Requests to the account origin use `credentials: 'same-origin'` when the page
 shares that origin and `credentials: 'include'` otherwise. Declared requests

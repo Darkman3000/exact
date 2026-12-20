@@ -22,7 +22,7 @@ pub struct AuthManifest {
 
 impl Manifest {
     /// The common web-target refusal for a manifest selecting native PKCE
-    /// without a valid web cookie session (`auth.web`, LLP 1172.009 E5).
+    /// without a valid web sign-in configuration (`auth.web`, LLP 1172.009 E5).
     pub fn web_account_refusal(json: &serde_json::Value) -> Option<(String, &'static str)> {
         if json
             .pointer("/auth/kind")
@@ -85,7 +85,13 @@ impl Manifest {
 
     /// Read and validate PKCE configuration when the manifest selects that auth kind.
     pub fn auth(&self) -> Result<Option<AuthManifest>, String> {
-        let Some(value) = self.json.get("auth") else {
+        let result = Self::provider(&self.json)?;
+        web_auth(&self.json)?;
+        Ok(result)
+    }
+
+    fn provider(json: &serde_json::Value) -> Result<Option<AuthManifest>, String> {
+        let Some(value) = json.get("auth") else {
             return Ok(None);
         };
         let mut auth = value
@@ -97,9 +103,7 @@ impl Manifest {
         {
             return Ok(None);
         }
-        if auth.remove("web").is_some() {
-            web_auth(&self.json)?;
-        }
+        auth.remove("web");
         let scopes = auth.remove("scopes");
         let parameters = auth.remove("authorizationParameters");
         let has_resource = auth.contains_key("resource");
@@ -248,14 +252,33 @@ fn authorization_query(
     Ok(())
 }
 
-/// The web target's account sign-in, from `auth.web`: a cookie
-/// session a backend for the page sets `HttpOnly`, so no script on the page
-/// reads a token (LLP 1172.009 E5). All paths share one account origin.
-/// `issuer` is the configured `auth.issuer`, which keys each account's
-/// partition and is the one other origin a sign-in may continue to.
+/// An additional resource at the same issuer, bound to its own API origin.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(missing_docs)]
+pub struct WebClient {
+    pub client_id: String,
+    pub resource: String,
+    pub origin: String,
+}
+
+fn api_origin(value: &str) -> bool {
+    endpoint_ok(value)
+        && value.split_once("://").is_some_and(|(_, authority)| {
+            !authority
+                .strip_suffix('/')
+                .unwrap_or(authority)
+                .contains(['/', '?', '%', '{', '}'])
+        })
+}
+
+/// A backend cookie session or a browser public client (LLP 1172.009 E5).
+/// A public client's account calls are local to its dedicated worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct WebAuth {
+    pub pkce: Option<AuthManifest>,
+    pub additional_clients: Vec<WebClient>,
     pub origin: String,
     pub issuer: String,
     pub session: String,
@@ -269,7 +292,7 @@ pub const WEB_FIX: &str = "Add `auth.web` with kind `cookie-session` and same-or
 pub const WEB_PATHS: &str = "Give `auth.web` paths on the account origin, such as `/auth/session`";
 
 /// `auth.web` read from the manifest `json`: none when absent, or why it is
-/// refused. All three endpoints share one cookie origin.
+/// refused. All three operations share an account origin.
 pub fn web_auth(json: &serde_json::Value) -> Result<Option<WebAuth>, String> {
     let Some(web) = json.pointer("/auth/web") else {
         return Ok(None);
@@ -280,18 +303,58 @@ pub fn web_auth(json: &serde_json::Value) -> Result<Option<WebAuth>, String> {
         .clone();
     let origin = match web.remove("origin") {
         None => String::new(),
-        Some(serde_json::Value::String(value)) if endpoint_ok(&value)
-            && value.split_once("://").is_some_and(|(_,authority)| {
-                !authority.strip_suffix('/').unwrap_or(authority).contains(['/', '?', '%', '{', '}'])
-            }) => value.trim_end_matches('/').to_string(),
+        Some(serde_json::Value::String(value)) if api_origin(&value) => value.trim_end_matches('/').to_string(),
         _ => return Err("app.json auth.web.origin needs an HTTPS origin without a path or query (HTTP only on loopback)".into()),
     };
     let mut string = |key: &str| match web.remove(key) {
         Some(serde_json::Value::String(text)) if !text.is_empty() => Ok(text),
         _ => Err(format!("app.json auth.web.{key} needs a nonempty string")),
     };
-    if string("kind")? != "cookie-session" {
-        return Err("app.json auth.web.kind must be `cookie-session`".into());
+    let kind = string("kind")?;
+    if kind == "oauth2-pkce" {
+        let client =
+            string("clientId").map_err(|why| format!("{why} for auth.web.kind oauth2-pkce"))?;
+        let additional_clients = match web.remove("additionalClients") {
+            Some(rows) => serde_json::from_value::<Vec<WebClient>>(rows)
+                .map_err(|error| format!("auth.web.additionalClients: {error}"))?,
+            None => Vec::new(),
+        };
+        if origin.is_empty()
+            || client.trim().is_empty()
+            || client.chars().any(char::is_control)
+            || !web.is_empty()
+        {
+            return Err("Give auth.web kind, a public clientId, the API origin and optional additionalClients".into());
+        }
+        let mut provider =
+            Manifest::provider(json)?.ok_or("auth.web needs auth.kind oauth2-pkce")?;
+        if provider.user_info_endpoint.is_none() {
+            return Err("Set auth.userInfoEndpoint for browser OAuth sign-in".into());
+        }
+        let mut origins = BTreeSet::from([exact_grants::origin_of(&origin)?]);
+        for other in &additional_clients {
+            if other.client_id.trim().is_empty()
+                || other.client_id.chars().any(char::is_control)
+                || !endpoint_ok(&other.resource)
+                || !api_origin(&other.origin)
+                || !origins.insert(exact_grants::origin_of(&other.origin)?)
+            {
+                return Err("Each auth.web.additionalClients entry needs a public clientId, an absolute HTTPS resource and a distinct API origin".into());
+            }
+        }
+        provider.client_id = client;
+        return Ok(Some(WebAuth {
+            issuer: provider.issuer.clone(),
+            pkce: Some(provider),
+            additional_clients,
+            session: format!("{origin}/.exact/session"),
+            sign_in: format!("{origin}/.exact/sign-in"),
+            sign_out: format!("{origin}/.exact/sign-out"),
+            origin,
+        }));
+    }
+    if kind != "cookie-session" {
+        return Err("app.json auth.web.kind must be `cookie-session` or `oauth2-pkce`".into());
     }
     let mut path = |key: &str| {
         let url = string(key)?;
@@ -306,6 +369,8 @@ pub fn web_auth(json: &serde_json::Value) -> Result<Option<WebAuth>, String> {
         .filter(|issuer| endpoint_ok(issuer))
         .ok_or("app.json auth.web needs auth.issuer, an absolute HTTPS URL (HTTP only for localhost, 127.0.0.1 or [::1])")?;
     let auth = WebAuth {
+        pkce: None,
+        additional_clients: Vec::new(),
         issuer: issuer.into(),
         session: path("session")?,
         sign_in: path("signIn")?,

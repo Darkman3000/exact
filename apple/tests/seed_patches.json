@@ -899,8 +899,8 @@
         "button-ignores-colour"
       ],
       "infrastructure": false,
-      "find": "    button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)\n",
-      "replace": "    if !seeded(\"button-ignores-colour\") {\n      button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)\n    }\n"
+      "find": "    if let ink {\n      config.baseForegroundColor = packedControlColour(ink.light, ink.dark)\n    }\n",
+      "replace": "    if let ink, !seeded(\"button-ignores-colour\") {\n      config.baseForegroundColor = packedControlColour(ink.light, ink.dark)\n    }\n"
     },
     {
       "file": "Chrome.swift",
@@ -1062,8 +1062,8 @@
         "presents-dialog-twice"
       ],
       "infrastructure": false,
-      "find": "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          show(node)\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            close(node, timing: .afterPostedTurn)\n          }\n",
-      "replace": "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          #if DEVELOPMENT\n            if host?.seeded(\"presents-dialog-twice\") == true { duplicateAfterPresentation = node }\n          #endif\n          show(node)\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            #if DEVELOPMENT\n              if host?.seeded(\"ignores-dialog-close\") == true { continue }\n            #endif\n            close(node, timing: .afterPostedTurn)\n          }\n"
+      "find": "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          if source == 0 { show(node) } else { show(node, invoker: source, invokerGen: mount) }\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            close(node, timing: .afterPostedTurn)\n          }\n",
+      "replace": "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          #if DEVELOPMENT\n            if host?.seeded(\"presents-dialog-twice\") == true { duplicateAfterPresentation = node }\n          #endif\n          if source == 0 { show(node) } else { show(node, invoker: source, invokerGen: mount) }\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            #if DEVELOPMENT\n              if host?.seeded(\"ignores-dialog-close\") == true { continue }\n            #endif\n            close(node, timing: .afterPostedTurn)\n          }\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1863,13 +1863,13 @@
       "replace": "    let r: ExactSceneEffect? = s.row(id, .effect)\n    let alpha = seeded(\"css-alpha\") ? CGFloat(1) : CGFloat(r?.opacity ?? 1)\n    if let view = views[id] {\n      if view.alpha != alpha { view.alpha = alpha }\n      let (cssPtr, cssAuto) = (seeded(\"css-pointer\"), seeded(\"css-pointer-auto\"))\n      if !nativeSearchField(view) && !(gated && r == nil && !cssPtr && !cssAuto) {\n        let interactive = cssPtr || (!(cssAuto && r?.interactive == 1) && r?.interactive != 0)\n        #if HOVER\n"
     },
     {
-      "file": "NativeAppearance.swift",
+      "file": "Button.swift",
       "seeds": [
         "css-disabled-dims"
       ],
       "infrastructure": false,
-      "find": "        if let button = view as? SceneButton, button.configuration == nil {\n          let styled = r?.disabled_styled == 1\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n",
-      "replace": "        if let button = view as? SceneButton, button.configuration == nil {\n          let styled = r?.disabled_styled == 1 && !seeded(\"css-disabled-dims\")\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n"
+      "find": "      let disabledStyled =\n        (node?.flags ?? 0) & SceneFlag.disabled != 0\n        && (snapshot.row(id, .effect) as ExactSceneEffect?)?.disabled_styled == 1\n",
+      "replace": "      let disabledStyled =\n        (node?.flags ?? 0) & SceneFlag.disabled != 0\n        && (snapshot.row(id, .effect) as ExactSceneEffect?)?.disabled_styled == 1\n        && !seeded(\"css-disabled-dims\")\n"
     },
     {
       "file": "NativeInput.swift",
@@ -2180,6 +2180,15 @@
         "css-snap"
       ],
       "infrastructure": false,
+      "find": "    if view?.snapDragOrigin != nil {\n",
+      "replace": "    if view?.snapDragOrigin != nil && !seeded(\"css-snap\") {\n"
+    },
+    {
+      "file": "Snap.swift",
+      "seeds": [
+        "css-snap"
+      ],
+      "infrastructure": false,
       "find": "      guard !scroll.isPagingEnabled else { return }\n",
       "replace": "      guard !scroll.isPagingEnabled || seeded(\"css-snap\") else { return }\n"
     },
@@ -2375,15 +2384,15 @@
       "file": "Typography.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "      | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)\n      | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0)\n    let (key, cache) = (\n",
-      "replace": "      | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)\n      | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0) | (dropUL ? 1 << 58 : 0)\n    let (key, cache) = (\n"
+      "find": "      | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)\n      | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0)\n    let cache = typoCache\n",
+      "replace": "      | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)\n      | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0) | (dropUL ? 1 << 58 : 0)\n    let cache = typoCache\n"
     },
     {
       "file": "Typography.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "    let next = (ObjectIdentifier(cache), text, key, white)\n",
-      "replace": "    let next = (ObjectIdentifier(cache), text, key, collapse ? white : UInt32.max)\n"
+      "find": "    let next = (ObjectIdentifier(cache), key, white)\n",
+      "replace": "    let next = (ObjectIdentifier(cache), key, collapse ? white : UInt32.max)\n"
     },
     {
       "file": "Typography.swift",

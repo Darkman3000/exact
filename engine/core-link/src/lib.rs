@@ -45,13 +45,14 @@ pub use fonts::{
 };
 pub use predicates::{
     literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_transforms,
-    plan_uses_border_patterns, plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs,
-    plan_uses_element_scroll, plan_uses_field_commands, plan_uses_growing_textarea,
-    plan_uses_host_commands, plan_uses_hrefs, plan_uses_image_events, plan_uses_images,
-    plan_uses_material, plan_uses_native_tab_bar, plan_uses_native_views, plan_uses_open_window,
-    plan_uses_paragraphs, plan_uses_refresh, plan_uses_scroll_edge, plan_uses_set_scheme,
-    plan_uses_standalone_translate, plan_uses_vectors, plan_uses_video, plan_uses_video_controls,
-    plan_uses_window_commands, refresh_sites, video_control_sites,
+    plan_uses_border_patterns, plan_uses_button_face, plan_uses_color_scheme,
+    plan_uses_colour_roles, plan_uses_dialogs, plan_uses_element_scroll, plan_uses_field_commands,
+    plan_uses_glass_button, plan_uses_growing_textarea, plan_uses_host_commands, plan_uses_hrefs,
+    plan_uses_image_events, plan_uses_images, plan_uses_material, plan_uses_native_tab_bar,
+    plan_uses_native_views, plan_uses_open_window, plan_uses_paragraphs, plan_uses_refresh,
+    plan_uses_scroll_edge, plan_uses_set_scheme, plan_uses_standalone_translate, plan_uses_vectors,
+    plan_uses_video, plan_uses_video_controls, plan_uses_window_commands, refresh_sites,
+    video_control_sites,
 };
 pub use style::paint_values::{
     animation_bindings, plan_uses_animations, plan_uses_box_shadow, plan_uses_foreground_blur,
@@ -702,9 +703,16 @@ fn emit_for_with_sites(
         }
     };
     let theme = selected(!p.theme.is_empty(), "Some(exact_core_plan::THEME)");
-    let native_mask = match native_target.and_then(|target| target.scene_admission) {
-        Some(admission) => exact_core_plan::native_tables::selection_for_native(p, admission),
-        None => exact_core_plan::native_tables::selection(p),
+    use exact_core_plan as plan;
+    let (native_mask, property_words) = match native_target.and_then(|t| t.scene_admission) {
+        Some(admission) => (
+            plan::native_tables::selection_for_native(p, admission),
+            plan::needs_property_words_for(p, true),
+        ),
+        None => (
+            plan::native_tables::selection(p),
+            plan::needs_property_words(p),
+        ),
     };
     let selection = has("style.user_select");
     let paragraphs = selection && exact_core_plan::uses_selectable_paragraph(p);
@@ -733,7 +741,6 @@ fn emit_for_with_sites(
     );
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    use exact_core_plan as plan;
     use exact_plan::EventKind::{Scroll, Scrolldragstart, Scrollend};
     let mut property_mask = layout_mask
         | (choices & DISPLAY_CHOICES)
@@ -746,7 +753,7 @@ fn emit_for_with_sites(
             property_mask |= bit;
         }
     };
-    select(plan::PROPERTY_WORDS, plan::needs_property_words(p));
+    select(plan::PROPERTY_WORDS, property_words);
     select(plan::LISTS, has("node.List"));
     select(plan::CENTERED_CAPTION, has("layout.button-text-direction"));
     select(plan::WINDOWS, windows);
@@ -1039,6 +1046,9 @@ fn style_entries(
                     "{{ use exact_core_plan::presentation::{{CssList, TransitionTiming}}; Transition(CssList(std::borrow::Cow::Borrowed(&{:?}))) }}", list.0
                 ),
                 Declaration::EmptyShadow => "EmptyShadow".into(),
+                Declaration::KeyframeAnims(a) if host == AdmissionHost::AndroidCanvas => {
+                    format!("EmptyAnim({})", a.is_exit())
+                }
                 Declaration::KeyframeAnims(a) => style::paint_values::render_anim_list(&a),
                 Declaration::EmptyAnim(is_exit) => format!("EmptyAnim({is_exit})"),
                 Declaration::PlaceholderColour(pair) => format!("PlaceholderColour({pair:?})"),

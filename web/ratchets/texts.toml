@@ -1,0 +1,8 @@
+# Standalone localized counter in the release test document.
+# Ordered lookup and tag validation add 244 raw bytes, 79 Brotli for the
+# document and 80 Brotli for the script. Unused tables emit no lookup.
+[texts]
+raw = 5741
+brotli = 2210
+script = 5207
+script_brotli = 2046
