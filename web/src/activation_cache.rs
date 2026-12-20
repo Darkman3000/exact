@@ -23,6 +23,7 @@ pub(crate) struct ActivationInput {
     defer_cover: bool,
     defer_route_links: bool,
     development: bool,
+    test_hooks: bool,
     split_regions: bool,
     data_regions: bool,
     literal_regions: bool,
@@ -128,8 +129,7 @@ pub(crate) struct ActivationCache {
 
 impl ActivationCache {
     /// Whether `resource::script` can be safely memoized for this build mode.
-    /// Development / paint-edit / provenance / fragment-embed builds record per-document
-    /// mutable site maps (`census.sites`, `census.paint`, `census.styles`), so stay uncached.
+    /// Development builds collect inspector and edit records while emitting the view.
     pub(crate) fn eligible(plan: &Plan, census: &Census) -> bool {
         !census.development
             && census.paint.is_none()
@@ -147,6 +147,7 @@ impl ActivationCache {
             defer_cover: census.defer_cover,
             defer_route_links: census.defer_route_links,
             development: census.development,
+            test_hooks: census.test_hooks,
             split_regions: census.split_regions,
             data_regions: census.data_regions,
             literal_regions: census.literal_regions,
