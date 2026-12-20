@@ -34,6 +34,8 @@ private func newFile(_ dir: URL, _ name: String) throws -> FileHandle {
 
 // Sample callbacks and the stop handler update the state on this queue.
 final class Camera: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+  // SCStreamConfiguration does not retain its background color.
+  private static let backdrop = CGColor(red: 0.04, green: 0.12, blue: 0.15, alpha: 1)
   private let queue = DispatchQueue(label: "Shelf.draw")
   private var failure: Error?
   private var count = 0
@@ -129,7 +131,7 @@ final class Camera: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     options.showsCursor = false
     options.pixelFormat = kCVPixelFormatType_32BGRA
     options.colorSpaceName = CGColorSpace.sRGB
-    options.backgroundColor = CGColor(red: 0.04, green: 0.12, blue: 0.15, alpha: 1)
+    options.backgroundColor = backdrop
     options.ignoreShadowsDisplay = true
     options.capturesAudio = false
 
