@@ -291,7 +291,7 @@ class SceneNode(var id: Int) {
     }
 }
 
-class SceneState : PlacementOwner() {
+class SceneState : ShadowHost() {
     internal val layoutMotion = LayoutMotion(this)
     internal val transforms = ExactTransforms()
     internal val gradients = ExactGradients()
@@ -409,6 +409,7 @@ class SceneState : PlacementOwner() {
         autofocusRequests = null
         for (old in nodes.values) recycleNode(old)
         nodes.clear()
+        if (BOX_SHADOWS) clearShadows()
         if (SCROLL_SNAP) clearSnap()
         if (DATE_PICKERS) {
             if (hardReset) dismissPicker()
@@ -511,6 +512,7 @@ class SceneState : PlacementOwner() {
                 scrollRequests?.remove(id)
                 val old = nodes.remove(id)
                 if (DATE_PICKERS) removePicker(id)
+                if (BOX_SHADOWS) updateShadow(id, null, false)
                 if (SCROLL_SNAP) removeSnap(id)
                 vectorRemoveHook?.invoke(id)
                 layoutMotion.remove(id)
@@ -759,24 +761,7 @@ class SceneState : PlacementOwner() {
             if ((mask and MASK_TEXT_STR) != 0) {
                 node.text = readUtf8(buf)
             }
-            if ((mask and MASK_META_STR) != 0) {
-                node.label = readUtf8(buf)
-                node.testId = readUtf8(buf)
-                node.imageUrl = readUtf8(buf)
-                node.placeholder = readUtf8(buf)
-                if (DATE_PICKERS) removePicker(id)
-                node.fieldHints = when (val tag = buf.get().toInt() and 0xFF) {
-                    0 -> null
-                    1, 3, 5, 6 -> buf.readFieldHints(tag)
-                    2 -> {
-                        check(DATE_PICKERS && mask and MASK_TEXT_STR != 0)
-                        readPicker(node, buf)
-                        null
-                    }
-                    4 -> FieldHints(0, 0, buf.float, buf.float, buf.float, buf.float)
-                    else -> error("unexpected field_hints tag $tag")
-                }
-            }
+            val shadowChanged = mask and MASK_META_STR != 0 && readMetadata(node, mask, buf)
 
             if (node.isEditable) {
                 editableIds.add(id)
@@ -928,7 +913,7 @@ class SceneState : PlacementOwner() {
                 }
             }
 
-            val visualChanged = isNew || scrolled ||
+            val visualChanged = isNew || scrolled || shadowChanged ||
                 oldKind != node.kind ||
                 ((oldFlags xor node.flags) and VISUAL_FLAGS_MASK) != 0 ||
                 oldW != node.width ||
@@ -967,6 +952,7 @@ class SceneState : PlacementOwner() {
         }
 
         if (whole) scrollRequests?.keys?.retainAll(scrollableIds)
+        if (BOX_SHADOWS) indexShadows(nodes, parentsChanged)
         // Maintain the tiny set of ancestors above any scrollable node only when scroll topology changes.
         if (scrollableTopologyChanged) {
             scrollAncestors.clear()
@@ -1475,7 +1461,7 @@ class SceneState : PlacementOwner() {
         }
     }
 
-    private fun readUtf8(buf: ByteBuffer): String {
+    internal fun readUtf8(buf: ByteBuffer): String {
         val len = buf.int
         check(len >= 0 && len <= buf.remaining()) {
             "invalid UTF-8 string length $len (remaining=${buf.remaining()})"

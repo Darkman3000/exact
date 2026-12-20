@@ -1,13 +1,15 @@
 //! Scene delta wire encoding for [`Session`].
 
-use exact_scene::{
-    flag, state, Authored, ClipRect, Font, Heading, Kind, Label, Paint, Revision, Role, Snapshot,
-    Table, Text, TextColour, TextStyle,
-};
-#[cfg(exact_native)]
-use exact_scene::{Effect, FieldHints, Gesture, Material, ScrollPosition, SnapArea, SnapPort};
+mod metadata;
+
 #[cfg(exact_canvas_images)]
 use exact_scene::{ImageSource, ImageStyle};
+use exact_scene::{
+    flag, state, Authored, ClipRect, Font, Heading, Kind, Paint, Revision, Role, Snapshot, Table,
+    Text, TextColour, TextStyle,
+};
+#[cfg(exact_native)]
+use exact_scene::{Effect, Gesture, Material, ScrollPosition, SnapArea, SnapPort};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[cfg(exact_dynamic_colours)]
@@ -100,15 +102,6 @@ impl Session {
         } else {
             0xFF0F172A
         }
-    }
-
-    #[inline]
-    fn placeholder_role_argb(&self, _dark: bool) -> Option<u32> {
-        #[cfg(exact_dynamic_colours)]
-        if let Some(p) = self.dynamic_colours.palette {
-            return Some(p.role(dynamic_colours::MaterialRole::OnSurfaceVariant, _dark));
-        }
-        None
     }
 
     // A theme refresh and a full revision use the same scene order and metadata.
@@ -526,6 +519,10 @@ impl Session {
             for row in &rev.texts {
                 add_mask(row.node, MASK_TEXT_STR);
             }
+            #[cfg(all(exact_native, feature = "box-shadows"))]
+            for row in &rev.shadows {
+                add_mask(row.node, MASK_META_STR);
+            }
             for row in &rev.labels {
                 add_mask(row.node, MASK_META_STR);
             }
@@ -571,6 +568,8 @@ impl Session {
                     Some(Table::ClipRect) => MASK_CLIP,
                     Some(Table::Text) => MASK_TEXT_STR,
                     Some(Table::Label) => MASK_META_STR,
+                    #[cfg(all(exact_native, feature = "box-shadows"))]
+                    Some(Table::BoxShadow) => MASK_META_STR,
                     #[cfg(exact_native)]
                     Some(Table::FieldHints) => MASK_META_STR,
                     #[cfg(exact_native)]
@@ -1079,44 +1078,7 @@ impl Session {
             }
 
             if mask & MASK_META_STR != 0 {
-                push_row_str(&mut buf, self.snapshot.row::<Label>(id));
-                let name = self.engine.test_identifier(id);
-                push_str(&mut buf, name.unwrap_or_default());
-                if let Some(name) = name {
-                    self.test_ids.insert(id, name.to_owned());
-                } else {
-                    self.test_ids.remove(&id);
-                }
-                #[cfg(exact_canvas_images)]
-                let image_url = match self.snapshot.row::<ImageSource>(id) {
-                    Some((src, s)) if src.kind == 2 => crate::symbols::encode_symbol(s)
-                        .unwrap_or_else(|| format!("symbol:{s}"))
-                        .into(),
-                    // Only resolved symbols use the vector prefix. Escape a leading
-                    // colon too so distinct invalid sources stay distinct.
-                    Some((_, s))
-                        if s.starts_with(crate::symbols::VECTOR_PREFIX) || s.starts_with(':') =>
-                    {
-                        format!(":{s}").into()
-                    }
-                    Some((_, s)) => std::borrow::Cow::Borrowed(s.as_str()),
-                    None => "".into(),
-                };
-                #[cfg(not(exact_canvas_images))]
-                let image_url = "";
-                push_str(&mut buf, &image_url);
-                #[cfg(exact_native)]
-                push_row_str(&mut buf, self.snapshot.row::<FieldHints>(id));
-                #[cfg(not(exact_native))]
-                push_str(&mut buf, "");
-                crate::fields::encode_field_hints(
-                    &mut buf,
-                    &self.snapshot,
-                    id,
-                    dark,
-                    false,
-                    self.placeholder_role_argb(dark),
-                );
+                self.encode_metadata(&mut buf, id, dark);
             }
         }
 

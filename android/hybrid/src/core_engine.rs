@@ -107,6 +107,8 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android layout transitions require the layout motion presenter"
     } else if !(native && cfg!(exact_transforms)) && link::plan_uses_android_transforms(plan) {
         "Android transforms require --cfg exact_native --cfg exact_transforms"
+    } else if !(native && cfg!(feature = "box-shadows")) && link::plan_uses_box_shadow(plan) {
+        "Android box shadows require --cfg exact_native and the box-shadows feature"
     } else if !(native && cfg!(exact_gradients)) && link::plan_uses_gradient(plan) {
         "Android linear backgrounds require --cfg exact_native --cfg exact_gradients"
     } else if !(native && cfg!(exact_hrefs)) && link::plan_uses_hrefs(plan) {

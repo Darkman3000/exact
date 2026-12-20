@@ -46,6 +46,7 @@ internal class CanvasPrimitives(
         node.kind == KIND_BOX &&
             node.children.isEmpty() &&
             node.bgColor == 0 &&
+            (!BOX_SHADOWS || (!scene.hasShadow(node.id) && !scene.hasShadow(node.id, true))) &&
             (!EXACT_GRADIENTS_ENABLED || !scene.gradients.hasGradient(node.id)) &&
             node.borderTop == 0f &&
             node.borderRight == 0f &&
@@ -125,6 +126,16 @@ internal class CanvasPrimitives(
             if ((symTint ushr 24) != 0) symbols.draw(canvas, symbol.imageUrl, symTint, size, size)
         }
         canvas.restoreToCount(save)
+    }
+
+    fun drawShadows(canvas: Canvas, scene: SceneState, node: SceneNode, w: Float, h: Float, inset: Boolean) {
+        if (!BOX_SHADOWS || !scene.hasShadow(node.id, inset) || w <= 0f || h <= 0f) return
+        val clip = if (inset) tmpRectF.apply {
+            set(node.borderLeft * density, node.borderTop * density, w - node.borderRight * density, h - node.borderBottom * density)
+        } else null
+        if (clip != null && clip.isEmpty) return
+        val path = roundPath(node, w, h, clip)
+        scene.paintShadows(canvas, node.id, density, inset, path, tmpRectF, tmpRadii)
     }
 
     fun drawBackground(canvas: Canvas, scene: SceneState, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {

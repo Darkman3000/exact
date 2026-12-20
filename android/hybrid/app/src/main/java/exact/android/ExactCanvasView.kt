@@ -817,6 +817,7 @@ class ExactCanvasView(
             val rn = node.renderNode ?: RenderNode("node-${node.id}").also { node.renderNode = it }
             if (node.renderDirty || rn.width != rw || rn.height != rh || !rn.hasDisplayList()) {
                 rn.setPosition(0, 0, rw, rh)
+                if (BOX_SHADOWS) rn.setClipToBounds(!scene.shadowOverflow(node.id))
                 val rec = rn.beginRecording(rw, rh)
                 // Allow one nested RenderNode tier inside tall multi-child containers (e.g. stress branches)
                 // so a single leaf mutation re-records only its enclosing group instead of all 64+ leaves.
@@ -838,7 +839,7 @@ class ExactCanvasView(
                 if (gt.rotateDeg != 0f) canvas.rotate(gt.rotateDeg, wPx * 0.5f, hPx * 0.5f)
                 if (gt.scale != 1f) canvas.scale(gt.scale, gt.scale, wPx * 0.5f, hPx * 0.5f)
                 if (gt.opacity < 0.999f) {
-                    canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (gt.opacity * 255f).roundToInt().coerceIn(0, 255))
+                    saveOpacity(canvas, node, wPx, hPx, (gt.opacity * 255f).roundToInt().coerceIn(0, 255))
                 }
             } else {
                 canvas.translate(xPx.roundToInt().toFloat(), yPx.roundToInt().toFloat())
@@ -896,7 +897,7 @@ class ExactCanvasView(
                     if (hasVideoDescendant) invokePreLayerPunch(videoPreLayerPunch, canvas, node, wPx, hPx)
                     if (hasNativeViewDescendant) invokePreLayerPunch(nativeViewPreLayerPunch, canvas, node, wPx, hPx)
                 }
-                canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (gt.opacity * 255f).roundToInt().coerceIn(0, 255))
+                saveOpacity(canvas, node, wPx, hPx, (gt.opacity * 255f).roundToInt().coerceIn(0, 255))
             }
         } else {
             canvas.translate(xPx, yPx)
@@ -933,6 +934,10 @@ class ExactCanvasView(
         primitives.punchClearShape(canvas, videoClearPaint(), node, wPx, hPx)
     }
 
+    private fun saveOpacity(canvas: Canvas, node: SceneNode, w: Float, h: Float, alpha: Int): Int =
+        if (BOX_SHADOWS && scene.shadowOverflow(node.id)) canvas.saveLayerAlpha(null, alpha)
+        else canvas.saveLayerAlpha(0f, 0f, w, h, alpha)
+
     private fun drawNodeBody(
         canvas: Canvas,
         node: SceneNode,
@@ -958,7 +963,7 @@ class ExactCanvasView(
                 if (hasVideoDescendant) invokePreLayerPunch(videoPreLayerPunch, canvas, node, wPx, hPx)
                 if (hasNativeViewDescendant) invokePreLayerPunch(nativeViewPreLayerPunch, canvas, node, wPx, hPx)
             }
-            canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (node.opacity * 255f).roundToInt().coerceIn(0, 255))
+            saveOpacity(canvas, node, wPx, hPx, (node.opacity * 255f).roundToInt().coerceIn(0, 255))
         } else {
             -1
         }
@@ -967,11 +972,13 @@ class ExactCanvasView(
         val shouldPunch = !suppressVideoPunch && wPx > 0f && hPx > 0f &&
             ((node.kind == KIND_VIDEO && renderRootOverride == 0) ||
                 (nativeViewsEnabled && node.kind == KIND_NATIVE_VIEW))
+        if (BOX_SHADOWS) primitives.drawShadows(canvas, scene, node, wPx, hPx, inset = false)
         if (shouldPunch) {
             punchVideoShape(canvas, node, wPx, hPx)
         } else if ((node.bgColor != 0 || (EXACT_GRADIENTS_ENABLED && scene.gradients.hasGradient(node.id))) && wPx > 0f && hPx > 0f && !isOccludedByOpaqueChild(node, hasRadius)) {
             primitives.drawBackground(canvas, scene, node, wPx, hPx, hasRadius)
         }
+        if (BOX_SHADOWS) primitives.drawShadows(canvas, scene, node, wPx, hPx, inset = true)
 
         if (node.kind == KIND_IMAGE && node.imageUrl.isNotEmpty() && wPx > 0f && hPx > 0f) {
             if (node.imageUrl.startsWith("exact-vec:")) {

@@ -66,6 +66,7 @@ pub struct Node {
     pub test_id: String,
     pub image_url: String,
     pub placeholder: String,
+    pub shadow: Option<(bool, String)>,
     pub picker: Option<(u8, i32, i32)>,
     pub field_insets: [f32; 4],
     pub field_margins: [f32; 2],
@@ -278,7 +279,12 @@ impl Mirror {
                 node.test_id = r.string();
                 node.image_url = r.string();
                 node.placeholder = r.string();
-                let has_hints = r.u8();
+                let mut has_hints = r.u8();
+                node.shadow = matches!(has_hints, 0x80 | 0x81).then(|| {
+                    let shadow = (has_hints == 0x81, r.string());
+                    has_hints = r.u8();
+                    shadow
+                });
                 node.picker = None;
                 node.field_hints = match has_hints {
                     0 | 4 => None,

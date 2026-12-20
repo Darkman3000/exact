@@ -21,6 +21,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.widget.EditText
 import exact.android.images.ImageStore
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -252,6 +254,56 @@ private fun checkBoxClips(context: Context) {
     expect(128 + 22, 16, Color.BLUE)
     expect(128 + 2, 32, Color.TRANSPARENT)
     expect(128 + 62, 10, Color.BLUE)
+
+    val card = SceneNode(7).apply {
+        x = 24f
+        width = 40f
+        height = 40f
+        radiusTL = 8f
+        radiusTR = 8f
+        radiusBL = 8f
+        radiusBR = 8f
+        clipEnabled = true
+        clipW = width
+        clipH = height
+        opacity = 0.5f
+    }
+    scene.nodes[card.id] = card
+    fun draw(wire: String?) {
+        val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putLong(scene.revision + 1).putInt(1).put(0)
+        buf.putInt(1).putInt(card.id).putInt(0).putInt(0)
+        buf.putInt(1).putInt(card.id).put(MASK_META_STR.toByte())
+        repeat(4) { buf.putInt(0) }
+        if (wire != null) buf.put(0x80.toByte()).putInt(wire.length).put(wire.toByteArray())
+        buf.put(0)
+        repeat(4) { buf.putInt(0) }
+        card.renderDirty = false
+        scene.applyDelta(buf.array().copyOf(buf.position()))
+        check(card.renderDirty) { "A shadow change must invalidate cached paint" }
+        pixels.eraseColor(Color.TRANSPARENT)
+        view.draw(Canvas(pixels))
+    }
+
+    // A teal outer shadow, 12 dp down with a 22 dp blur, on a transparent face.
+    draw("RVhTSAEBAAAAAAAAAEBBAACwQQAAAADAWkQG/+7u7g==")
+    expect(44, 24, Color.TRANSPARENT)
+    val near = pixels.getPixel(px(44), px(44))
+    val far = pixels.getPixel(px(44), px(60))
+    check(Color.alpha(near) in 53..88 && Color.alpha(far) in 8..38)
+    check(Color.red(near) < Color.green(near) && Color.green(near) < Color.blue(near))
+    draw(null)
+    expect(44, 44, Color.TRANSPARENT)
+
+    // Red with 4 dp spread above blue, then a green inset over the white fill.
+    card.opacity = 1f
+    card.bgColor = Color.WHITE
+    draw("RVhTSAEDAAAAAEEAAAAAAAAAAAAAgED/AAD//wAA/wAAAIBBAAAAAAAAAAAAAAAA//8AAP//AAABAAAAAAAAAEEAAAAAAAAAAP8A/wD/AP8A")
+    expect(44, 4, Color.GREEN)
+    expect(44, 20, Color.WHITE)
+    expect(74, 20, Color.RED)
+    expect(78, 20, Color.BLUE)
+    expect(79, 1, Color.TRANSPARENT)
 }
 
 internal fun checkDefaultSheetDrag(context: Context) {

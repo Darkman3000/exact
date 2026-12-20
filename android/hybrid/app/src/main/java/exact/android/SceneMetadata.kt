@@ -145,6 +145,34 @@ internal data class FieldHints(
     val scrollMarginBottom: Float = 0f,
 )
 
+internal fun SceneState.readMetadata(node: SceneNode, mask: Int, buf: ByteBuffer): Boolean {
+    node.label = readUtf8(buf)
+    node.testId = readUtf8(buf)
+    node.imageUrl = readUtf8(buf)
+    node.placeholder = readUtf8(buf)
+    val id = node.id
+    if (DATE_PICKERS) removePicker(id)
+    var tag = buf.get().toInt() and 0xFF
+    val changed = if (BOX_SHADOWS) {
+        val wire = if (tag in 0x80..0x81) readUtf8(buf) else null
+        val dark = tag == 0x81
+        if (wire != null) tag = buf.get().toInt() and 0xFF
+        updateShadow(id, wire, dark)
+    } else false
+    node.fieldHints = when (tag) {
+        0 -> null
+        1, 3, 5, 6 -> buf.readFieldHints(tag)
+        2 -> {
+            check(DATE_PICKERS && mask and MASK_TEXT_STR != 0)
+            readPicker(node, buf)
+            null
+        }
+        4 -> FieldHints(0, 0, buf.float, buf.float, buf.float, buf.float)
+        else -> error("unexpected field_hints tag $tag")
+    }
+    return changed
+}
+
 internal fun ByteBuffer.readFieldHints(tag: Int): FieldHints {
     val traits = int
     val color = int
