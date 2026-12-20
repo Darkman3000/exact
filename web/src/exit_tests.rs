@@ -545,6 +545,7 @@ component App:
                 .count(),
             usize::from(!exit.is_empty())
         );
+        let raw_bytes = site.files.values().map(Vec::len).sum::<usize>();
         let (key, script) = site
             .files
             .iter()
@@ -572,10 +573,12 @@ component App:
                 .replace(&sri, "SRI")
                 .into_bytes();
         }
-        (site, digest)
+        (site, digest, raw_bytes)
     };
-    let (plain, a) = publish("");
-    let (actual, b) = publish(EXIT);
+    let (plain, a, before) = publish("");
+    let (actual, b, after) = publish(EXIT);
+    eprintln!("routed bytes before normalizing digests plain={before} exit={after}");
+    assert_eq!(before, after);
     assert_ne!(a, b);
     same_files(&plain, &actual);
 }
@@ -703,8 +706,21 @@ fn compare_work(plain: &Prepared, actual: &Prepared) {
                     features.insert((prefix, key.to_string()));
                 }
             }
+            for table in body.split("resources=[").skip(1) {
+                if let Some((rows, _)) = table.split_once(",];") {
+                    for row in rows.split("},{") {
+                        features.insert(("resource", row.to_owned()));
+                    }
+                }
+            }
+            for reader in body.split("platform:{read:").skip(1) {
+                let expression = reader.split(",key:").next().unwrap();
+                features.insert(("platform read", expression.to_owned()));
+            }
             for marker in [
                 "platform:{read:",
+                ",gate:()=>",
+                "facts[",
                 "resources[",
                 ".value[",
                 "addEventListener(",
