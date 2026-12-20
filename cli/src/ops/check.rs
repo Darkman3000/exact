@@ -575,6 +575,24 @@ pub(super) fn check_source(
                 }
             }
         } else if host == "android" {
+            if request.verb == "build" && request.string("host-pack").is_some() {
+                for (present, feature) in [
+                    (exact_core_plan::has_app_sources(&plan), "app sources"),
+                    (
+                        exact_core_link::plan_uses_native_views(&plan),
+                        "native views",
+                    ),
+                ] {
+                    if present {
+                        refuse(
+                            format!("Android host packs do not support {feature}."),
+                            None,
+                            Some("Build this app on macOS or Linux without --host-pack.".into()),
+                            Default::default(),
+                        );
+                    }
+                }
+            }
             if plan.account_call().is_some() {
                 if let Err(reason) = exact_android_tool::account_provider(app_dir) {
                     refuse(

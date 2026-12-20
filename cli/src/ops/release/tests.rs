@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn android_host_pack_requires_plain_contract_during_admission() {
+    let views = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../android/hybrid/tests/fixtures/native-views-demo");
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        "component App:\n  resource greeting = greet() as shape string else empty()\n  view:\n    text greeting\n",
+    )
+    .unwrap();
+    for (root, reason) in [
+        (app.path(), "app sources"),
+        (views.as_path(), "native views"),
+    ] {
+        let mut args = ["build", "android", "--plan"].map(String::from).to_vec();
+        let check = |args: &[String]| {
+            let (_, request) = crate::parse::parse(&crate::grammar(), args, root).unwrap();
+            crate::ops::check::check_source(&request, "app.contract", false, None).findings
+        };
+        let ordinary = check(&args);
+        assert!(ordinary.is_empty(), "{ordinary:?}");
+        args.extend(["--host-pack".into(), "stage".into()]);
+        let packed = check(&args);
+        assert!(
+            packed.iter().any(|d| d.message.contains(reason)),
+            "{reason}: {packed:?}"
+        );
+    }
+}
+
+#[test]
 fn migration_locates_only_child_tasks_that_need_a_root_timer() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

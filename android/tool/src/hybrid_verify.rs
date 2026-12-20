@@ -11,7 +11,7 @@
 
 mod jni;
 use crate::build::linked_symbols;
-use crate::game::{self, PLATFORM};
+use crate::game::{self, check_platform_needed};
 use crate::sdk::{run, Sdk};
 use crate::verify::{self, elf, entry, half, launchable, native_extraction, signature};
 use crate::world_table::{
@@ -484,24 +484,6 @@ pub(crate) fn no_wgsl_payload(bytes: &[u8]) -> Result<()> {
                 "{SURFACE_LIB} contains raw WGSL marker `{text}`; build with --cfg exact_baked_shaders"
             ));
         }
-    }
-    Ok(())
-}
-
-/// Refuse any shared library in `llvm-readelf --dynamic` not provided by the Android platform.
-pub(crate) fn check_platform_needed(entry_name: &str, dynamic: &str) -> Result<()> {
-    let needed: Vec<_> = dynamic
-        .lines()
-        .filter(|line| line.contains("(NEEDED)"))
-        .filter_map(|line| line.split_once("Shared library: [")?.1.strip_suffix(']'))
-        .collect();
-    if needed.is_empty() {
-        return Err(format!("{entry_name} names no needed platform library"));
-    }
-    if let Some(bad) = needed.iter().find(|name| !PLATFORM.contains(name)) {
-        return Err(format!(
-            "{entry_name} needs {bad}, which Android does not provide; link it statically"
-        ));
     }
     Ok(())
 }
@@ -1010,12 +992,8 @@ pub(crate) fn verify_hybrid_with(
     }
     let raw_plan = plan_bytes.ok_or("required hybrid APK entries are missing")?;
     #[cfg(any(windows, test))]
-    if options
-        .expected_plan
-        .as_deref()
-        .is_some_and(|plan| plan != raw_plan)
-    {
-        return Err("Stale Android host pack. Restage app.plan.".into());
+    if matches!(&options.expected_plan, Some(plan) if plan != raw_plan) {
+        return Err("Stale Android host pack. Rebuild the full stage for this app revision to update app.plan.".into());
     }
     let decoded_plan = exact_plan::Plan::decode(raw_plan)
         .map_err(|e| format!("{HYBRID_PLAN} decode failed: {e}"))?;

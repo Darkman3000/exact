@@ -1,8 +1,9 @@
 //! Hostless unit and W1 seeded failure tests for `hybrid_verify` (`LLP 1224.000` D3).
 
+use crate::game::check_platform_needed;
 use crate::hybrid_verify::{
-    check_cleartext, check_platform_needed, no_naga_symbols, no_wgsl_payload, resolve_expectations,
-    verify_hybrid_with, HybridExpectation, HybridTools, HybridVerifyOptions,
+    check_cleartext, no_naga_symbols, no_wgsl_payload, resolve_expectations, verify_hybrid_with,
+    HybridExpectation, HybridTools, HybridVerifyOptions,
 };
 use crate::tests::elf;
 use crate::world_table::WorldPackage;
