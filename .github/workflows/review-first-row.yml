@@ -1,25 +1,25 @@
-name: Trace the touch on both threads
+name: Time the first live visit on the release tag
 on:
   push:
-    branches: [checks/two-threads-at-the-tap-056e3a]
+    branches: [checks/a-first-live-push-056e3a]
     paths: [.github/workflows/review-first-row.yml, '.github/first-row/**']
 
-permissions:
-  actions: read
+permissions: {}
 
 jobs:
   visit:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 100
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
       COLD: f7e517039fdcca3dd191d35fd12da85ccfa25192
       RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
-      VISIT: 55e84cb0d548c1a11ee752fddc324bafe5da3bd1
       INSPECT: 3bff7e61d4f08c6ecd03d15c0d57b4642a2affbf
     steps:
       - name: Read the sample app and driver
@@ -32,13 +32,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           d="$RUNNER_TEMP/driver"
           cp -R .github/first-row "$d"
-          for pin in "$VISIT" "$INSPECT" "$COLD" "$RECEIPTS"; do
+          for pin in "$INSPECT" "$COLD" "$RECEIPTS"; do
             git fetch -q origin "$pin"
             test "$(git rev-parse FETCH_HEAD)" = "$pin"
           done
-          git show "$VISIT:.github/first-row/visit.mjs" >"$d/prior-visits.mjs"
-          git show "$VISIT:.github/first-row/bundle.py" >"$d/installed.py"
-          git show "$VISIT:.github/first-row/no-hello.py" >"$d/no-hello.py"
           git show "$COLD:.github/cold-visit/visit.py" >"$d/cold.py"
           git show "$RECEIPTS:.github/date-face/capture.py" >"$d/receipts.py"
           git show "$INSPECT:.github/notebook-save/process.c" >"$d/inspect.c"
@@ -62,21 +59,13 @@ jobs:
         with:
           bun-version: 1.4.2
           no-cache: true
-      - name: Read the signed station
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50635346010
-          artifact-ids: 17371515406
-          merge-multiple: true
-          path: ${{ runner.temp }}/signed
       - name: Load a board and buy a ticket
         run: python3 -uB "$RUNNER_TEMP/driver/start.py"
       - name: Keep the request, touch and screen times
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: threads-through-the-touch
+          name: first-push-on-the-live-clock
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 7

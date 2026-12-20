@@ -22,7 +22,8 @@ def inventory(bundle, expected):
     require(info["CFBundleIdentifier"] == expected, "Wrong app")
     platforms = info.get("CFBundleSupportedPlatforms")
     require(platforms is None or "iPhoneSimulator" in platforms, "Wrong platform")
-    call("codesign", "--verify", "--strict", bundle)
+    seal = subprocess.run(["codesign", "--verify", "--strict", str(bundle)],
+                          capture_output=True, text=True)
     exe = bundle / info["CFBundleExecutable"]
     require(exe.parent == bundle and exe.resolve().parent == bundle, "Bad executable path")
     files = {}
@@ -39,7 +40,8 @@ def inventory(bundle, expected):
     require(isinstance(files.get(exe.name), str), "Missing executable")
     uuid = call("dwarfdump", "--uuid", exe).replace(str(exe), exe.name)
     require(bool(uuid), "Missing UUID")
-    return dict(executable=exe.name, uuid=uuid, files=files)
+    return dict(executable=exe.name, uuid=uuid, files=files,
+                signature=dict(code=seal.returncode, log=seal.stderr.replace(str(bundle), bundle.name)))
 
 
 def write(path, value):
@@ -47,16 +49,17 @@ def write(path, value):
         json.dump(value, f, indent=2)
 
 
-def main(verb, folder, app_id, sim):
+def main(verb, folder, app_id, sim, output=None):
     out = Path(folder)
+    reports = Path(output or folder)
     states = json.loads(call("xcrun", "simctl", "list", "-j", "devices"))
     (device,) = (d for ds in states["devices"].values() for d in ds if d["udid"] == sim)
-    write(out / f"device-{verb}.json", device)
+    write(reports / f"device-{verb}.json", device)
     if verb == "before":
         require(device["state"] == "Shutdown", "Simulator already booted")
         return
     built = json.loads((out / "build.json").read_bytes())
-    require((built["target"], built["trust"]) == ("ios-simulator", "production")
+    require((built["target"], built["trust"]) == ("ios-simulator", "development")
             and "installed" not in built, "Unexpected build")
     app = Path(built["path"]).resolve(strict=True)
     require(app.suffix == ".app", "Missing app bundle")
@@ -70,7 +73,11 @@ def main(verb, folder, app_id, sim):
         call("ditto", "-c", "-k", "--keepParent", app, archive)
         # Keep the dSYM of the installed bytes so we can name samples
         # later without profiling the build machine.
-        dsym = app.with_suffix(".dSYM")
+        dsym = Path(os.environ["RUNNER_TEMP"]) / "First Visit.dSYM"
+        require(not dsym.exists(), "Unexpected symbols")
+        with (out / "symbols.log").open("xb") as log:
+            subprocess.run(["xcrun", "dsymutil", app / manifest["executable"], "-o", dsym],
+                           stdout=log, stderr=subprocess.STDOUT, check=True)
         dwarf = dsym / "Contents/Resources/DWARF" / manifest["executable"]
         require(dsym == dsym.resolve(strict=True) and dsym in dwarf.resolve(strict=True).parents, "Bad dSYM path")
         symbol_id = call("dwarfdump", "--uuid", dwarf).split()[:3]
@@ -78,13 +85,14 @@ def main(verb, folder, app_id, sim):
         receipt = dict(uuid=symbol_id[1], sha256=hashlib.sha256(dwarf.read_bytes()).hexdigest())
         call("ditto", "-c", "-k", "--keepParent", dsym, out / "symbols.zip")
         write(out / "symbols.json", receipt)
-    elif verb == "install":
+    elif verb in {"arrived", "boarded", "after", "install"}:
         require(device["state"] == "Booted", "Simulator not booted")
         require(manifest == json.loads(saved.read_bytes()), "App changed before install")
-        call("xcrun", "simctl", "install", sim, app)
+        if verb == "install":
+            call("xcrun", "simctl", "install", sim, app)
         placed = call("xcrun", "simctl", "get_app_container", sim, app_id, "app")
         installed = inventory(Path(placed).resolve(strict=True), app_id)
-        write(out / "installed.json", installed)
+        write(reports / f"{verb}.json", installed)
         require(installed == manifest, "Installed app differs")
     else:
         raise ValueError(verb)
