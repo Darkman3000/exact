@@ -4,6 +4,7 @@ final class SceneButton: SceneButtonBase {
   weak var host: SessionView?
   var slop = UIEdgeInsets.zero
   #if IMAGES
+    var symbolImage: UIImage?
     var symbolKey: AnyHashable?
     var symbolTint: UIColor?
     var symbolConfig: UIImage.SymbolConfiguration?
@@ -23,6 +24,7 @@ extension SessionView {
     guard let button = view as? SceneButton else { return }
     button.slop = .zero
     #if IMAGES
+      button.symbolImage = nil
       button.symbolKey = nil
       button.symbolTint = nil
       button.symbolConfig = nil
@@ -67,9 +69,10 @@ extension SessionView {
     #endif
     let isRtl = (node?.flags ?? 0) & SceneFlag.layoutRtl != 0
     #if IMAGES
+      let rawImage = button.symbolImage ?? button.image(for: .normal)
       let imageKey =
         button.symbolKey.map(ButtonImageKey.scene)
-        ?? .direct(button.image(for: .normal), button.symbolConfig)
+        ?? .direct(rawImage, button.symbolConfig)
       let hasSymbolTint = button.symbolTint != nil
     #else
       let (imageKey, hasSymbolTint) = (ButtonImageKey.none, false)
@@ -97,7 +100,7 @@ extension SessionView {
     let isGlassStyle = (9...12).contains(style)
     #if IMAGES
       applyButtonImage(
-        &config, rawImage: button.image(for: .normal), symbolTint: button.symbolTint,
+        &config, rawImage: rawImage, symbolTint: button.symbolTint,
         symbolConfig: button.symbolConfig, isGlassStyle: isGlassStyle)
     #endif
     #if TEXT_STYLES

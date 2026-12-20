@@ -62,10 +62,11 @@ extension SessionView {
   ) -> Bool {
     func clear() -> Bool {
       guard
-        button.image(for: .normal) != nil || button.symbolKey != nil || button.symbolTint != nil
-          || button.symbolConfig != nil
+        button.symbolImage != nil || button.image(for: .normal) != nil || button.symbolKey != nil
+          || button.symbolTint != nil || button.symbolConfig != nil
       else { return false }
-      button.setImage(nil, for: .normal)
+      button.symbolImage = nil
+      if button.image(for: .normal) != nil { button.setImage(nil, for: .normal) }
       button.symbolKey = nil
       button.symbolTint = nil
       button.symbolConfig = nil
@@ -88,9 +89,9 @@ extension SessionView {
     }
     let next = ButtonSymbolKey(id, source, style, symbolConfig, traitCollection)
     let key = AnyHashable(next)
-    if button.symbolKey == key, button.image(for: .normal) != nil { return false }
+    if button.symbolKey == key, button.symbolImage != nil { return false }
     guard let (image, tint) = styledButtonSymbolParts(source, style) else { return clear() }
-    button.setImage(image, for: .normal)
+    button.symbolImage = image
     button.symbolConfig = symbolConfig
     button.symbolKey = key
     button.symbolTint = tint

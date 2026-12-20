@@ -16,14 +16,14 @@
 use crate::api::{self, Answer as Said, Code, Refused, Until};
 use crate::edit::WriteError;
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
-#[cfg(test)]
-use exact_session_host::selection::Place;
 use exact_session_host::selection::{Identity, Query, Selection};
 use exact_session_host::{
     same_request, Answer, Answered, CapabilityInfo, CheckedStyle, CheckedToken, Host,
     JournalDisposition, JournalReceipt, Launched, Record, Reopened, ReplayCheck, ReplayPoint,
-    Revisions, StyleAccepted, Ticket, Work,
+    Revisions, Ticket, Work,
 };
+#[cfg(test)]
+use exact_session_host::{selection::Place, StyleAccepted};
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
@@ -352,13 +352,28 @@ impl Held {
         self.journal.push(sent);
     }
 
-    fn last_edit(&self) -> String {
+    fn edited(
+        &self,
+        answer: Answer,
+        diff: Vec<String>,
+        design: Option<String>,
+        place: Option<api::EditPlace>,
+        undid: Option<String>,
+    ) -> Result<Said, Refused> {
         let edit = self
             .edits
             .last()
             .expect("an accepted edit has a journal entry");
         assert_eq!(edit.point, self.journal.len());
-        edit.id.clone()
+        Ok(Said::Edited {
+            diff,
+            host: serde_json::to_value(answer)
+                .map_err(|e| Refused::new(Code::Malformed, e.to_string()))?,
+            design: design.unwrap_or_else(|| self.host.about().design.clone()),
+            edit: edit.id.clone(),
+            place,
+            undid,
+        })
     }
 
     fn rewind_to(&mut self, n: usize) {
@@ -635,39 +650,29 @@ impl Held {
         record: Record,
         permit: Option<&crate::paint_requests::Permit>,
     ) -> Result<Said, Refused> {
-        let json =
-            |v| serde_json::to_value(v).map_err(|e| Refused::new(Code::Malformed, e.to_string()));
         let (Record::SetToken { name, value, range }, None) = (&record, self.refuses(&record))
         else {
-            return json(self.send(record)).map(Said::Host);
+            return host_said(self.send(record));
         };
         let no_app = "the session acts for no app directory, so it holds no design to edit";
-        let (app, mut answer, mut reached) = (
-            app.ok_or(Refused::new(Code::Malformed, no_app))?,
-            None,
-            None,
-        );
+        let app = app.ok_or_else(|| Refused::new(Code::Malformed, no_app))?;
         if matches!(self.host, Launched::InPlace(_)) {
             return self.edit_kept_design(&app, record, permit);
         }
         if range.is_some() {
-            let d = Diagnostic::new(
-                ids::SESSION_REFUSED,
+            return token_refused(
+                self.at,
                 format!("`{name}`: use a kept web session to supply a dial range"),
-            )
-            .lost("Nothing ran.");
-            return json(Answer {
-                at: self.at,
-                result: Err(Box::new(d)),
-            })
-            .map(Said::Host);
+            );
         }
         if contract::design_path(&app).is_none() {
-            let fix = format!("set-token {name}: add app.forma beside app.contract; it has none");
-            let d = Diagnostic::new(ids::SESSION_REFUSED, fix).lost("Nothing ran.");
-            let (at, result) = (self.at, Err(Box::new(d)));
-            return json(Answer { at, result }).map(Said::Host);
+            return token_refused(
+                self.at,
+                format!("set-token {name}: add app.forma beside app.contract; it has none"),
+            );
         }
+        let mut answer = None;
+        let mut reached = None;
         let edit = contract::forma_params::edit_design_token(&app, name, value, |_, _| {
             let mut taken = self.host.send(record.clone());
             if let Ok(other) = &taken.result {
@@ -690,38 +695,26 @@ impl Held {
             let rev = exact_session_host::revision(app.parent().expect("app directory"))?;
             Ok((edit.changed_lines(), rev))
         });
-        let refused = |e| {
-            let message = format!("the design refused the edit: {e}");
-            let d = Diagnostic::new(ids::SESSION_REFUSED, message).lost("Nothing ran.");
-            Answer {
-                at: self.at,
-                result: Err(Box::new(d)),
-            }
-        };
         match (edit, answer) {
             (Ok((diff, design)), Some(taken)) => {
                 self.publish(
                     Sent::Record(record),
                     reached.expect("an accepted edit observed the host"),
                 );
-                Ok(Said::Edited {
-                    diff,
-                    design,
-                    host: json(taken)?,
-                    edit: self.last_edit(),
-                    place: None,
-                    undid: None,
-                })
+                self.edited(taken, diff, Some(design), None, None)
             }
-            (Err(e), answer) => json(
-                answer
-                    .filter(|answer| answer.result.is_err())
-                    .unwrap_or_else(|| refused(e)),
-            )
-            .map(Said::Host),
+            (Err(_), Some(taken)) if taken.result.is_err() => host_said(taken),
+            (Err(e), _) => token_refused(self.at, format!("the design refused the edit: {e}")),
             (Ok(_), None) => unreachable!("the file is written only once the host took the edit"),
         }
     }
+}
+
+fn token_refused(at: Revisions, message: impl Into<String>) -> Result<Said, Refused> {
+    style::edit_refused(
+        at,
+        Diagnostic::new(ids::SESSION_REFUSED, message).lost("Nothing ran."),
+    )
 }
 
 impl Held {
@@ -732,23 +725,15 @@ impl Held {
         permit: Option<&crate::paint_requests::Permit>,
     ) -> Result<Said, Refused> {
         let malformed = |e: String| Refused::new(Code::Malformed, e);
-        let host_answer =
-            |answer: Answer| serde_json::to_value(answer).map_err(|e| malformed(e.to_string()));
         let Launched::InPlace(carrier) = &mut self.host else {
             unreachable!("only a kept carrier prepares and stages its design")
         };
         let dir = app.parent().expect("app directory");
         if exact_session_host::revision(dir).map_err(malformed)? != carrier.about().design {
-            let diagnostic = Diagnostic::new(
-                ids::SESSION_REFUSED,
+            return token_refused(
+                self.at,
                 "The app changed since the page was published. Reopen it before editing.",
-            )
-            .lost("Nothing ran.");
-            return host_answer(Answer {
-                at: self.at,
-                result: Err(Box::new(diagnostic)),
-            })
-            .map(Said::Host);
+            );
         }
         let path = contract::design_path(app);
         let mut staged = None;
@@ -779,7 +764,7 @@ impl Held {
         };
         let mut taken = carrier.send_token(record.clone(), checked);
         if !matches!(taken.result, Ok(Answered::TokenSet(_))) {
-            return host_answer(taken).map(Said::Host);
+            return host_said(taken);
         }
         let stage = staged.expect("a kept design is staged before the carrier sends it");
         let sent = if matches!(
@@ -792,14 +777,7 @@ impl Held {
         };
         let undo = splice.map_or(UndoEdit::Barrier, UndoEdit::Splice);
         self.commit_offer(stage, sent, &mut taken, undo)?;
-        Ok(Said::Edited {
-            diff,
-            host: host_answer(taken)?,
-            design: self.host.about().design.clone(),
-            edit: self.last_edit(),
-            place: None,
-            undid: None,
-        })
+        self.edited(taken, diff, None, None, None)
     }
 
     fn commit_offer(
