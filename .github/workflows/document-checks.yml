@@ -1,0 +1,224 @@
+name: Test Settings and Dock on their own
+on:
+  push:
+    branches: [checks/either-window-fix-056e3a]
+    paths: [.github/workflows/document-checks.yml, '.github/document-checks/**']
+permissions: {}
+jobs:
+  compare:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 200
+    name: Signed apps · ${{ matrix.group }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {group: dock, first: common, second: dock}
+          - {group: settings, first: settings, second: both}
+    defaults:
+      run:
+        shell: bash
+    env:
+      FIRST: ${{ matrix.first }}
+      SECOND: ${{ matrix.second }}
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      EXACT_FEEDBACK: '0'
+      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
+    steps:
+      - name: Verify the product tree
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          d="$RUNNER_TEMP/document-checks"
+          mkdir "$RUNNER_TEMP/results" "$d"
+          git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
+          git fetch -q origin "$TOOLS"
+          test "$(git rev-parse FETCH_HEAD)" = "$TOOLS"
+          git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
+          git log -1 --format="%H %T" "$GITHUB_SHA" >"$RUNNER_TEMP/results/recipe"
+          product=$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["both"][0])' "$d/plain.json")
+          git fetch -q origin "$product"
+          test "$(git rev-parse FETCH_HEAD)" = "$product"
+          git checkout -q --detach 70bd39d963a7800cc6ebc162b940984dcf5e03f4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare Exact's tools
+        id: tools
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+            --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+          bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
+          cargo fetch --locked
+          { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
+      - name: Build the reported accessory app and Hello
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: python3 -Bu "$RUNNER_TEMP/document-checks/release.py" stock
+      - name: Build the same apps · ${{ matrix.first }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: python3 -Bu "$RUNNER_TEMP/document-checks/release.py" "$FIRST"
+      - name: Build the same apps · ${{ matrix.second }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: python3 -Bu "$RUNNER_TEMP/document-checks/release.py" "$SECOND"
+      - name: Keep signed releases and build receipts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: releases-${{ matrix.group }}
+          compression-level: 0
+          path: ${{ runner.temp }}/results
+          retention-days: 5
+          if-no-files-found: error
+  gate:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 190
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - check: common
+            base: '70bd39d963a7800cc6ebc162b940984dcf5e03f4'
+            base_tree: '0d2e165439cbe60c4505e023e8e4164709fb5cf1'
+            product: 'c697fc3a91b6221cbd1a23a5c77620ccba923afa'
+            product_tree: 'e6b8f58d71add8249475520d539e6a731ce6c600'
+          - check: dock
+            base: '70bd39d963a7800cc6ebc162b940984dcf5e03f4'
+            base_tree: '0d2e165439cbe60c4505e023e8e4164709fb5cf1'
+            product: '0ede810f3c16a92b2806cc4c3f2c7d91d39c5908'
+            product_tree: 'b1cda771282eb12ce86e3809c9a4275b5895149a'
+          - check: settings
+            base: '70bd39d963a7800cc6ebc162b940984dcf5e03f4'
+            base_tree: '0d2e165439cbe60c4505e023e8e4164709fb5cf1'
+            product: '24ef3c5e1a7ac5a56efb61e39e05066313bdf945'
+            product_tree: '9f8186af7864459122a3885a3656147934adbe2f'
+          - check: both
+            base: '70bd39d963a7800cc6ebc162b940984dcf5e03f4'
+            base_tree: '0d2e165439cbe60c4505e023e8e4164709fb5cf1'
+            product: '47e6551dc930ea0eeda2d5def1347b560216a9d6'
+            product_tree: '812b5c54569ec546e2e2ce5b8ada8e540aaa3de8'
+    env:
+      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
+      PRODUCT: ${{ matrix.product }}
+      PRODUCT_TREE: ${{ matrix.product_tree }}
+      BASE: ${{ matrix.base }}
+      BASE_TREE: ${{ matrix.base_tree }}
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Read the pinned recipe
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/receipts"
+          git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
+          git fetch -q origin "$HARNESS"
+          test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
+          git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
+          git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
+          sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare the Linux build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
+            spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --component clippy --component rustfmt --component llvm-tools \
+            --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
+          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.1.12297006" </dev/null
+      - name: Run the cold and warm gates
+        run: bash "$RUNNER_TEMP/check.sh"
+      - name: Keep each verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.check }}-gate
+          path: ${{ runner.temp }}/receipts
+          if-no-files-found: error
+          retention-days: 5
+
+  hardware:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 200
+    name: AppKit release · ${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [dock, settings, both]
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      EXACT_FEEDBACK: '0'
+      ARM: ${{ matrix.arm }}
+      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
+    steps:
+      - name: Verify the product tree
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          d="$RUNNER_TEMP/document-checks"
+          mkdir "$RUNNER_TEMP/results" "$d"
+          git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
+          git fetch -q origin "$TOOLS"
+          test "$(git rev-parse FETCH_HEAD)" = "$TOOLS"
+          git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
+          python3 "$d/window.py" "$ARM" prepare
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare Exact's tools
+        id: tools
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+            --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+          bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
+          cargo fetch --locked
+          { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
+      - name: Start without a registry
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: python3 -Bu "$RUNNER_TEMP/document-checks/window.py" "$ARM" first
+      - name: Save the first check
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: first-${{ matrix.arm }}
+          path: ${{ runner.temp }}/results/first
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check each window policy
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: python3 -Bu "$RUNNER_TEMP/document-checks/window.py" "$ARM" windows
+      - name: Save the windows check
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-${{ matrix.arm }}
+          path: ${{ runner.temp }}/results/windows
+          if-no-files-found: error
+          retention-days: 7
