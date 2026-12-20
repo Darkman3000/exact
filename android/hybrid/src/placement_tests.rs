@@ -64,7 +64,7 @@ impl Chat {
             return;
         };
         let target = self.target("feed");
-        let mut expected = b"EXLP".to_vec();
+        let mut expected = b"EXL2".to_vec();
         for word in [1, target.node, target.generation] {
             expected.extend_from_slice(&word.to_le_bytes());
         }

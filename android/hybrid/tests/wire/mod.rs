@@ -504,7 +504,7 @@ impl Mirror {
         }
         #[cfg(all(exact_native, exact_android_placement))]
         {
-            assert_eq!(r.take(4), b"EXLP");
+            assert_eq!(r.take(4), b"EXL2");
             self.placements.clear();
             for _ in 0..r.u32() {
                 let id = r.u32();

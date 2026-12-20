@@ -1244,3 +1244,81 @@ fn seeded_keying_applied_work_by_node_alone_is_refused() {
 fn planner_footprint_stays_compact() {
     assert!(std::mem::size_of::<Planner>() <= 112);
 }
+
+#[test]
+fn a_prepend_survives_a_shrink_that_cancels_the_entire_anchor_delta() {
+    let mut core = Planner::new(policy(Start::Start, false), PIXEL);
+    let mut geometry = Geometry {
+        count: 200,
+        extent: 8080.,
+        viewport: 200.,
+        insets: [0.; 2],
+        end_measured: true,
+    };
+    core.turn(Turn {
+        geometry,
+        displacement: 0.,
+        uniform: 0.,
+        reveal: false,
+    });
+    let drag = Report {
+        epoch: 1,
+        offset: 900.,
+        maximum: 7880.,
+        live: true,
+        origin: Origin::User,
+    };
+    core.report(drag);
+    // Two 40-point rows arrive as a row above the anchor shrinks from 120 to 40.
+    geometry.count += 2;
+    let row = core
+        .turn(Turn {
+            geometry,
+            displacement: 0.,
+            uniform: 80.,
+            reveal: false,
+        })
+        .unwrap();
+    assert_eq!(
+        row.payload,
+        Payload::Delta {
+            run: 1,
+            total: 0.,
+            uniform: 80.
+        }
+    );
+    core.report(Report {
+        offset: 400.,
+        live: false,
+        ..drag
+    });
+    assert_eq!(core.observed(400.), 480.);
+}
+
+#[test]
+fn revoking_the_prefix_after_settlement_never_undoes_the_consumed_part() {
+    let mut trace = Trace::reading(Mutant::None).unwrap();
+    let turn = Turn {
+        geometry: trace.geometry,
+        displacement: 80.,
+        uniform: 80.,
+        reveal: false,
+    };
+    let first = trace.core.turn(turn);
+    trace.core.turn(Turn {
+        uniform: 160.,
+        ..turn
+    });
+    trace.host.anchor_mounted = false;
+    trace.layout(first).unwrap();
+    assert_eq!(trace.core.unapplied(), 80.);
+    trace.core.turn(Turn {
+        displacement: 0.,
+        uniform: 0.,
+        ..turn
+    });
+    assert_eq!(trace.core.unapplied(), 0.);
+    trace.host.anchor_mounted = true;
+    assert_eq!(trace.frame().unwrap(), 0);
+    trace.quiet().unwrap();
+}

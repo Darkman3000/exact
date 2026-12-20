@@ -35,6 +35,7 @@ struct Applied {
     run: u32,
     total: f64,
     uniform: f64,
+    departed: bool,
 }
 
 pub struct Uikit {
@@ -124,6 +125,7 @@ impl Uikit {
                 run: 0,
                 total: 0.,
                 uniform: 0.,
+                departed: false,
             },
         };
         if row.sequence <= state.sequence && self.mutant != Mutant::ReappliesSequence {
@@ -139,22 +141,22 @@ impl Uikit {
                 self.write(self.end());
                 false
             }
-            Payload::Delta { uniform, .. }
-                if !self.anchor_mounted
-                    && (uniform == 0. || self.mutant == Mutant::DropsPrepend) =>
-            {
-                true
-            }
             Payload::Delta {
                 run,
                 total,
                 uniform,
             } => {
-                let total = if self.anchor_mounted { total } else { uniform };
+                state.departed = !self.anchor_mounted || (state.run == run && state.departed);
+                let uniform = if self.mutant == Mutant::DropsPrepend {
+                    0.
+                } else {
+                    uniform
+                };
+                let total = if state.departed { uniform } else { total };
                 // ScrollPlacement carries the total as f32. UIKit widens it for the answer.
                 let total = f64::from(total as f32);
                 let applied = if state.run == run && self.mutant != Mutant::AppliesTotal {
-                    if self.anchor_mounted {
+                    if !state.departed {
                         state.total
                     } else {
                         state.uniform
@@ -162,11 +164,13 @@ impl Uikit {
                 } else {
                     0.
                 };
-                self.write(self.y + total - applied);
+                if !state.departed || uniform != 0. {
+                    self.write(self.y + total - applied);
+                }
                 state.run = run;
                 state.total = total;
                 state.uniform = f64::from(uniform as f32);
-                false
+                state.departed
             }
         };
         state.sequence = row.sequence;

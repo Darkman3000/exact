@@ -8,7 +8,7 @@ impl Session {
     /// list can precede both the first prepend and the first pin at the end.
     pub(crate) fn encode_placements(&self, buf: &mut Vec<u8>) {
         let start = buf.len();
-        buf.extend_from_slice(b"EXLP");
+        buf.extend_from_slice(b"EXL2");
         buf.extend_from_slice(&0u32.to_le_bytes());
         let mut count = 0u32;
         for &id in self.prev_quiet.keys() {

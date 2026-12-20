@@ -346,7 +346,7 @@ MainActor.assumeIsolated {
   let center = NotificationCenter.default
   for pages in [1, 2] {
     let shift = Double(pages * 1600)
-    for restFirst in [false, true] {
+    for trimmedBeforeRest in [false, true] {
       for measured in [0.0, 20.0] {
         host.run += 1
         list.contentView.scrollToPosition(CGPoint(x: 0, y: 1197))
@@ -357,7 +357,7 @@ MainActor.assumeIsolated {
         list.contentView.scrollToPosition(CGPoint(x: 0, y: 712))
         host.publish(8, kind: 1, total: shift + measured, uniform: shift)
         list.updateExtent(extent)
-        if restFirst {
+        if trimmedBeforeRest {
           host.publish(8, kind: 1, total: shift, uniform: shift)
           list.updateExtent(extent)
         }
@@ -369,5 +369,30 @@ MainActor.assumeIsolated {
         precondition(host.placed.last?.applied == shift)
       }
     }
+  }
+  list.frame.size.height = 200
+  for (rest, revoked) in [(650.0, false), (650.0, true), (40.0, false)] {
+    host.run += 1
+    list.contentView.scrollToPosition(CGPoint(x: 0, y: 900))
+    center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+    host.publish(8, kind: 1, total: rest == 40 ? 0 : 100, uniform: 80)
+    list.updateExtent(extent)
+    precondition(list.mainAxis().offset == 900)
+    list.contentView.scrollToPosition(CGPoint(x: 0, y: rest))
+    if revoked {
+      host.publish(8, kind: 1, total: 100)
+      list.updateExtent(extent)
+    }
+    center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+    host.flushMacScrollReports()
+    precondition(list.mainAxis().offset == rest + (revoked ? 0 : 80))
+    host.publish(8, kind: 1, total: rest == 40 ? 80 : 180, uniform: revoked ? 0 : 160)
+    list.updateExtent(extent)
+    host.flushMacScrollReports()
+    let offset = list.mainAxis().offset
+    precondition(
+      offset == rest + (revoked ? 0 : 160), "a late revision restored the anchor at \(offset)")
+    precondition(host.placed.last?.cancelled == true)
+    precondition(host.placed.last?.applied == (revoked ? 0 : 160))
   }
 }

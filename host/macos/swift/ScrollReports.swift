@@ -121,6 +121,7 @@ struct MacAppliedPlacement {
   let generation: UInt32
   var sequence: UInt32 = 0, run: UInt32 = 0, epoch: UInt32 = 0
   var total: Float = 0, uniform: Float = 0
+  var departedRun: UInt32?
   var gesture = false
   enum DeferredEnd { case none, held, left }
   var end = DeferredEnd.none

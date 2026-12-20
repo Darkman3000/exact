@@ -41,7 +41,7 @@ object ListPlacementTest {
                 buf.putInt(0)
             }
             repeat(4) { buf.putInt(0) }
-            buf.put("EXLP".toByteArray())
+            buf.put("EXL2".toByteArray())
             if (mounted) {
                 buf.putInt(1).putInt(7).putInt(generation).putInt(sequence)
                 if (sequence != 0) {
@@ -62,7 +62,7 @@ object ListPlacementTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
-        for (pages in 1..2) for (restFirst in listOf(false, true)) {
+        for (pages in 1..2) for (restDuringCommit in listOf(false, true)) {
             for (local in listOf(0f, 20f)) with(Trace()) {
                 extent = 8000f
                 viewport = 380f
@@ -77,14 +77,35 @@ object ListPlacementTest {
                 scene.placements.move(scene, node, false)
                 val shift = pages * 1600f
                 publish(2, 1, shift + local, uniform = shift) {
-                    if (restFirst) rest(drag)
+                    if (restDuringCommit) rest(drag)
                     check(writes.isEmpty() && node.scrollY == 712f)
                 }
-                if (!restFirst) rest(drag)
+                if (!restDuringCommit) rest(drag)
                 val top = 212f + 720f + shift - node.scrollY
                 check(top == 220f) { "r49 settled at $top after $pages pages" }
                 check(writes == listOf(712f + shift) && answers().single().applied == shift)
             }
+        }
+
+        for ((offset, revoked) in listOf(650f to false, 650f to true, 40f to false)) with(Trace()) {
+            extent = 8000f
+            publish()
+            node.scrollY = 900f
+            val drag = Any()
+            begin(drag)
+            publish(1, 1, if (offset == 40f) 0f else 100f, uniform = 80f)
+            node.scrollY = offset
+            scene.placements.move(scene, node, false)
+            if (revoked) publish(2, 1, 100f)
+            check(writes.isEmpty())
+            rest(drag)
+            check(node.scrollY == if (revoked) offset else offset + 80f)
+            publish(3, 1, if (offset == 40f) 80f else 180f, uniform = if (revoked) 0f else 160f)
+            check(node.scrollY == if (revoked) offset else offset + 160f) {
+                "A late revision restored the anchor at ${node.scrollY}"
+            }
+            check(answers().all { it.cancelled })
+            check(answers().last().applied == if (revoked) 0f else 160f)
         }
 
         with(Trace()) {
@@ -376,8 +397,12 @@ object ListPlacementTest {
 
         with(Trace()) {
             publish()
+            val legacy = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                .put("EXLP".toByteArray()).putInt(1).putInt(7).putInt(generation).putInt(0)
+            legacy.rewind()
+            check(runCatching { scene.placements.read(scene, legacy) }.isFailure)
             val malformed = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
-                .put("EXLP".toByteArray()).putInt(1).putInt(7).putInt(generation).putInt(1)
+                .put("EXL2".toByteArray()).putInt(1).putInt(7).putInt(generation).putInt(1)
             malformed.rewind()
             check(runCatching { scene.placements.read(scene, malformed) }.isFailure)
             check(answers().isEmpty() && writes.isEmpty())

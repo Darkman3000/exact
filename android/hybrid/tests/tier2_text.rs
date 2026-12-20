@@ -55,7 +55,7 @@ fn parse_glyph_tail(delta: &[u8]) -> Option<ParsedGlyphTail> {
     }
     // Placement builds append a table even when the scene has no windowed lists.
     let remaining: &[u8] = if cfg!(all(exact_native, exact_android_placement)) {
-        b"EXLP\0\0\0\0"
+        b"EXL2\0\0\0\0"
     } else {
         b""
     };

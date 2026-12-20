@@ -998,15 +998,18 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     // A reader who moved more than a viewport has left the anchor's window.
     let left = leavingEnd ?? (state.end == .left)
     let distance = state.deferred.map { abs(contentView.scrollPosition.y - $0.offset) } ?? 0
-    let departed = distance > contentView.bounds.height
-    let cancelled = row.kind == 0 ? stale || left : departed && row.uniform == 0
+    if distance > contentView.bounds.height { state.departedRun = row.run }
+    let departed = state.departedRun == row.run
+    let cancelled = row.kind == 0 ? stale || left : departed
     state.deferred = nil
     state.end = .none
     var shift = 0.0
-    if !cancelled && row.kind != 0 {
+    if row.kind == 1 {
       let total = departed ? row.uniform : row.total
       let applied = departed ? state.uniform : state.total
-      shift = Double(total) - (state.run == row.run ? Double(applied) : 0)
+      if !departed || row.uniform != 0 {
+        shift = Double(total) - (state.run == row.run ? Double(applied) : 0)
+      }
       (state.run, state.total, state.uniform) = (row.run, total, row.uniform)
     }
     state.sequence = row.sequence

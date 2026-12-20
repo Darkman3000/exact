@@ -5561,8 +5561,8 @@
   },
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
-  "native_version": 295,
-  "admission_version": 296,
+  "native_version": 299,
+  "admission_version": 300,
   "field_traits": {
     "content": [
       [
@@ -6219,8 +6219,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 297,
-  "admission_vector_version": 298,
+  "native_vector_version": 301,
+  "admission_vector_version": 302,
   "vector_kinds": [
     {
       "name": "Svg",

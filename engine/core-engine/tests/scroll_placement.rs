@@ -625,7 +625,7 @@ fn long_drag_keeps_only_the_prepended_height_after_measurement() {
             assert!(trimmed.sequence > row.sequence);
             assert_eq!(trimmed.total, 80.);
         }
-        lab.answer(lab.row().unwrap(), 80., 530.);
+        lab.respond(lab.row().unwrap(), 80., 530., true);
         lab.scroll(530., 7940.);
         assert_eq!(lab.row(), None);
         lab.press("prepend");
@@ -936,4 +936,77 @@ fn an_empty_following_list_opens_its_first_overflow_at_the_end() {
         ordinary.press("add");
     }
     assert_eq!(ordinary.row(), None);
+}
+
+#[test]
+fn a_prepend_during_the_pin_survives_leaving_the_end() {
+    for notice_first in [false, true] {
+        let mut lab = Lab::long("scrollFollowEnd=true");
+        lab.drag_to(7800., 7800.);
+        lab.notice(1, 7800.);
+        lab.press("prepend");
+        if notice_first {
+            lab.notice(1, 7300.);
+        } else {
+            lab.engine.set_scroll_interactive(true);
+            lab.scroll(7300., 7880.);
+            lab.engine.set_scroll_interactive(false);
+        }
+        lab.scroll(7300., 7880.);
+        let row = lab
+            .row()
+            .expect("the gesture left the end after the prepend");
+        assert_eq!((row.kind, row.uniform, 7300. + row.total), (1, 80., 7380.));
+        lab.answer(row, 80., 7380.);
+        assert_eq!(lab.row(), None);
+    }
+}
+
+#[test]
+fn an_older_answer_cancels_the_anchor_of_a_revision_in_flight() {
+    let list = source("", 40).replace("i == 180 && count > 200", "i == 23 && count > 40");
+    let mut lab = Lab::from_source(&list, Some(0.));
+    lab.drag_to(1400., 1400.);
+    lab.notice(1, 1400.);
+    lab.engine.set_scroll_interactive(true);
+    lab.scroll(900., 1400.);
+    lab.press("prepend");
+    assert!(lab.mounted("item-23"));
+    lab.press("add");
+    lab.scroll(900., 1520.);
+    lab.engine.set_scroll_interactive(false);
+    let first = lab.row().unwrap();
+    assert_eq!((first.total, first.uniform), (100., 80.));
+    lab.run_press("prepend");
+    let flight = lab.engine.take_revision().unwrap().unwrap();
+    lab.respond(first, 80., 730., true);
+    lab.scroll(730., 1620.);
+    lab.present(&flight);
+    let second = lab.row().unwrap();
+    assert_eq!((second.total, second.uniform), (180., 160.));
+    lab.take();
+    let trimmed = lab.row().unwrap();
+    assert_eq!(
+        (trimmed.run, trimmed.total, trimmed.uniform),
+        (first.run, 160., 160.)
+    );
+    assert_eq!(730. + trimmed.total - 80., 810.);
+    lab.respond(second, 160., 810., true);
+    lab.respond(trimmed, 160., 810., true);
+    assert_eq!(lab.row(), None);
+}
+
+#[test]
+fn settling_a_prepend_before_the_first_movement_report_releases_the_pin() {
+    let mut lab = Lab::long("scrollFollowEnd=true");
+    lab.drag_to(7800., 7800.);
+    lab.notice(1, 7800.);
+    lab.press("prepend");
+    let row = lab.row().unwrap();
+    lab.notice(1, 7380.);
+    lab.respond(row, 80., 7380., true);
+    lab.scroll(7380., 7880.);
+    assert_eq!(lab.row(), None);
+    lab.press("add");
+    assert_eq!(lab.row(), None);
 }

@@ -54,6 +54,7 @@ internal class ListPlacement {
         var gesture: Any? = null
         var scrolled = false
         var run = 0
+        var departedRun = 0
         var applied = 0f
         var uniform = 0f
         var deferredFrom: Float? = null
@@ -74,10 +75,10 @@ internal class ListPlacement {
      * Commit only after the rest of the publication has passed validation. */
     fun read(scene: SceneState, buf: ByteBuffer, renewed: IntArray = SceneNode.EMPTY_INTS) {
         val next = LinkedHashMap<Int, Pair<Int, Request?>>()
-        if (::send.isInitialized || (buf.remaining() >= 4 && buf.getInt(buf.position()) == 0x504c5845)) {
-            check(buf.remaining() >= 8 && buf.int == 0x504c5845) { "Invalid EXLP header" }
+        if (::send.isInitialized || (buf.remaining() >= 4 && buf.getInt(buf.position()) == 0x324c5845)) {
+            check(buf.remaining() >= 8 && buf.int == 0x324c5845) { "Invalid EXL2 header" }
             val count = buf.int
-            check(count in 0..(buf.remaining() / 12)) { "Invalid EXLP mount count" }
+            check(count in 0..(buf.remaining() / 12)) { "Invalid EXL2 mount count" }
             repeat(count) {
                 check(buf.remaining() >= 12)
                 val id = buf.int
@@ -232,16 +233,18 @@ internal class ListPlacement {
             if (request != null && !request.end && state.deferredFrom == null) state.deferredFrom = node.scrollY
             return
         }
-        val departed = state.deferredFrom?.let { abs(node.scrollY - it) > node.height } == true
+        if (request != null && state.deferredFrom?.let { abs(node.scrollY - it) > node.height } == true) {
+            state.departedRun = request.run
+        }
         state.deferredFrom = null
-        val cancelled = stale || departed && request?.uniform == 0f
+        val departed = request != null && !request.end && request.run == state.departedRun
         val maximum = node.maxScrollY
         val previous = state.maximum
         state.maximum = maximum
         val old = node.scrollY
         if (state.gesture == null) {
             val target = when {
-                cancelled || request == null -> old
+                stale || request == null -> old
                 request.end -> maximum
                 else -> {
                     val done = when {
@@ -252,7 +255,8 @@ internal class ListPlacement {
                     state.run = request.run
                     state.uniform = request.uniform
                     state.applied = if (departed) request.uniform else request.total
-                    (old.toDouble() + (state.applied.toDouble() - done)).toFloat()
+                    if (departed && request.uniform == 0f) old
+                    else (old.toDouble() + (state.applied.toDouble() - done)).toFloat()
                 }
             }.coerceIn(0f, maximum)
             if (old != target) node.scrollY = target
@@ -264,10 +268,10 @@ internal class ListPlacement {
         if (request != null) {
             state.request = null
             send(observed.copy(sequence = request.sequence, epoch = state.epoch,
-                run = state.run, applied = state.applied, cancelled = cancelled))
+                run = state.run, applied = state.applied, cancelled = stale || departed))
         }
         // Acknowledge before reporting the observed position so core recognises the echo.
-        if (!cancelled || old != node.scrollY) send(observed)
+        if (!stale && !departed || old != node.scrollY) send(observed)
         // Retire the request before a field reveal can call back into placement.
         if (old != node.scrollY) moved(node)
     }

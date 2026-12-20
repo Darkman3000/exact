@@ -390,3 +390,22 @@ fn seeded_inline_speech_replaces_a_subtree_once_and_skips_hidden_runs() {
     t.sides.labels.clear();
     assert_eq!(result_name(&t).0, "Park decoration🌲!");
 }
+
+#[cfg(exact_native)]
+#[test]
+fn placement_readers_refuse_the_24_byte_catalogues() {
+    assert_eq!(std::mem::size_of::<ScrollPlacement>(), 28);
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../tables/scene.json")).unwrap();
+    for (name, old) in [
+        ("native_version", 295),
+        ("admission_version", 296),
+        ("native_vector_version", 297),
+        ("admission_vector_version", 298),
+    ] {
+        assert!(table[name].as_u64().unwrap() > 298, "{name} still admits 24-byte rows");
+        let (held, result) = change(&row_a(), &row_x(), |revision| revision.header.schema = old);
+        assert!(result.unwrap_err().starts_with("schema "));
+        assert_eq!(held.tables(), row_a());
+    }
+}

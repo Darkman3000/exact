@@ -6,6 +6,7 @@ import UIKit
   let generation: UInt32
   var sequence: UInt32 = 0, run: UInt32 = 0, epoch: UInt32 = 0
   var total: Float = 0, uniform: Float = 0
+  var departedRun: UInt32?
   var gesture = false
   var deferred: (run: UInt32, offset: Double)?
   var pendingHeight: CGFloat?
@@ -33,7 +34,9 @@ import UIKit
     shifted.removeAll(keepingCapacity: true)
   }
 
-  func remainder(_ row: ExactSceneScrollPlacement, departed: Bool = false) -> CGFloat {
+  func remainder(_ row: ExactSceneScrollPlacement) -> CGFloat {
+    let departed = departedRun == row.run
+    if departed && row.uniform == 0 { return 0 }
     let shift = departed ? row.uniform : row.total
     let applied = departed ? uniform : total
     return CGFloat(shift) - (run == row.run ? CGFloat(applied) : 0)
@@ -191,29 +194,31 @@ extension SessionView {
         continue
       }
       // Measure from UIKit’s adjusted origin at both ends, as in a scroll report.
-      let departed =
-        state.deferred.map {
-          abs(mainAxis(scroll).offset - $0.offset) > Double(scroll.bounds.height)
-        } ?? false
+      if let origin = state.deferred,
+        abs(mainAxis(scroll).offset - origin.offset) > Double(scroll.bounds.height)
+      {
+        state.departedRun = row.run
+      }
       state.deferred = nil
-      let cancelled = stale || (departed && row.uniform == 0)
-      let target = scroll.contentOffset.y + state.remainder(row, departed: departed)
+      let departed = state.departedRun == row.run
+      let target = scroll.contentOffset.y + state.remainder(row)
       state.settle(scroll)
-      if !cancelled {
+      if !stale && !(departed && row.uniform == 0) {
         let inset = scroll.adjustedContentInset
         let start = -inset.top
         let end = max(start, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
         let y = row.kind == 0 ? end : min(max(target, start), end)
         if scroll.contentOffset.y != y { scroll.contentOffset.y = y }
-        if row.kind == 1 {
-          (state.run, state.total, state.uniform) = (
-            row.run, departed ? row.uniform : row.total, row.uniform
-          )
-        }
+      }
+      if row.kind == 1 {
+        state.run = row.run
+        state.total = departed ? row.uniform : row.total
+        state.uniform = row.uniform
       }
       state.sequence = row.sequence
       answer(
-        session, snapshot, scroll, state, epoch: epoch, sequence: row.sequence, cancelled: cancelled
+        session, snapshot, scroll, state, epoch: epoch, sequence: row.sequence,
+        cancelled: stale || departed
       )
       answered = true
     }

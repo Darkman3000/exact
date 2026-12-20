@@ -828,11 +828,11 @@ impl List {
                     });
                 }
                 let front = old_start != 0 || new_start != 0;
-                if PLACES {
+                if let Some(n) = self.placement.prepended.filter(|_| PLACES) {
                     if trims {
                         self.placement.prepended = None;
                     } else if front {
-                        self.placement.prepended = self.placement.prepended.map(|n| n + added);
+                        self.placement.prepended = Some(n + added);
                     }
                 }
                 let ran = if grows { found.keyed.len() as u64 } else { 0 };
@@ -963,20 +963,15 @@ impl List {
             || old_last.is_some_and(|i| i + 1 < items.len() || items.len() > old_len);
         let prefix_same =
             survived == old_len && (0..old_len).all(|i| self.row(i).identity == items[i].identity);
-        if PLACES && !prefix_same {
+        if let Some(n) = self.placement.prepended.filter(|_| PLACES && !prefix_same) {
             // A rebuilt index can also contain a pure prepend. Match the entire
             // old suffix so a surviving first key cannot hide a reorder or trim.
             let added = items.len().saturating_sub(old_len);
-            self.placement.prepended = self
-                .placement
-                .prepended
-                .filter(|_| {
-                    added > 0
-                        && survived == old_len
-                        && !self.duplicates
-                        && (0..old_len).all(|i| self.row(i).identity == items[added + i].identity)
-                })
-                .map(|n| n + added);
+            let prepend = added > 0
+                && survived == old_len
+                && !self.duplicates
+                && (0..old_len).all(|i| self.row(i).identity == items[added + i].identity);
+            self.placement.prepended = prepend.then_some(n + added);
         }
         if body_changed || (!prefix_same && !self.measured_reads.rows.is_empty()) {
             self.invalidate(&mut index).map_err(corrupt)?;

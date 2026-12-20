@@ -30,7 +30,7 @@ final class UIScrollView: UIView {
     let end = contentSize.height - bounds.height + adjustedContentInset.bottom
     contentOffset.y = min(contentOffset.y, max(-adjustedContentInset.top, end))
   }
-  let bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
+  var bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
   var adjustedContentInset = (top: CGFloat(0), bottom: CGFloat(0))
 }
 func mainAxis(_ scroll: UIScrollView) -> (offset: Double, maximum: Double) {
@@ -73,13 +73,13 @@ final class Snapshot {
   func refuse(_ message: String) { fatalError(message) }
   func take() {}
 }
-var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
+var answers = [(sequence: UInt32, offset: Double, applied: Double, cancelled: Bool)]()
 @MainActor func exact_session_placed(
   _ session: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
   _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32,
   _ applied: Double, _ offset: Double, _ cancelled: Bool
 ) -> Bool {
-  answers.append((sequence, offset, cancelled))
+  answers.append((sequence, offset, applied, cancelled))
   return true
 }
 
@@ -243,7 +243,7 @@ shrink(duringDrag: true)
 shrink(duringDrag: false)
 shrink(duringDrag: true, recycle: true)
 
-@MainActor func longDrag(_ pages: Int, measured: Float, restFirst: Bool) {
+@MainActor func longDrag(_ pages: Int, measured: Float, trimmedBeforeRest: Bool) {
   let view = SessionView()
   let scroll = view.views[7] as! UIScrollView
   scroll.contentSize.height = 8000
@@ -261,15 +261,45 @@ shrink(duringDrag: true, recycle: true)
   publish(2, shift, measured)
   check(scroll.contentOffset.y == 712, "the prepend interrupted a drag")
   resumeListPlacementsHook(view, scroll)
-  if restFirst { publish(3, shift, 0) }
+  if trimmedBeforeRest { publish(3, shift, 0) }
   DispatchQueue.main.drain()
   let top = 212 + 9 * 80 + CGFloat(shift) - scroll.contentOffset.y
   check(top == 220, "r49 settled at \(top) after \(pages) pages")
-  check(answers.last?.cancelled == false, "a uniform shift was cancelled")
+  check(answers.last?.applied == Double(shift), "the prefix was not consumed")
 }
 for pages in [1, 2] {
-  for restFirst in [false, true] {
-    longDrag(pages, measured: 0, restFirst: restFirst)
-    longDrag(pages, measured: 20, restFirst: restFirst)
+  for trimmedBeforeRest in [false, true] {
+    longDrag(pages, measured: 0, trimmedBeforeRest: trimmedBeforeRest)
+    longDrag(pages, measured: 20, trimmedBeforeRest: trimmedBeforeRest)
   }
 }
+
+@MainActor func settleBeforePublication(_ scroll: UIScrollView, _ view: SessionView) {
+  func publish(_ sequence: UInt32, _ total: Float, _ uniform: Float) {
+    view.snapshot!.row = ExactSceneScrollPlacement(
+      sequence: sequence, kind: 1, input_epoch: 1, run: 1, total: total, uniform: uniform)
+    noteListPlacementsHook(view, Revision())
+    applyListPlacementsHook(view)
+  }
+  scroll.bounds.size.height = 200
+  scroll.contentSize.height = 8000
+  for (rest, revoked) in [(650.0, false), (650.0, true), (40.0, false)] {
+    view.snapshot = Snapshot()
+    scroll.contentOffset.y = 900
+    beginListGestureHook(view, scroll)
+    publish(1, rest == 40 ? 0 : 100, 80)
+    check(scroll.contentOffset.y == 900, "the first request interrupted the drag")
+    scroll.contentOffset.y = rest
+    if revoked { publish(2, 100, 0) }
+    resumeListPlacementsHook(view, scroll)
+    DispatchQueue.main.drain()
+    check(scroll.contentOffset.y == rest + (revoked ? 0 : 80), "wrong shift at release")
+    publish(3, rest == 40 ? 80 : 180, revoked ? 0 : 160)
+    check(
+      scroll.contentOffset.y == rest + (revoked ? 0 : 160), "a late revision restored the anchor")
+    check(answers.last?.cancelled == true, "the answer kept the departed anchor")
+    check(answers.last?.applied == (revoked ? 0 : 160), "wrong prefix in the answer")
+  }
+}
+let lateView = SessionView()
+settleBeforePublication(lateView.views[7] as! UIScrollView, lateView)
