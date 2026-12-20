@@ -1,7 +1,7 @@
 use super::*;
 use crate::{child::Journal, replay, urls::Projection, Options};
 use exact_core_engine::{Compiled, CoreEngine};
-use exact_engine_api::Reply;
+use exact_engine_api::{Engine, Reply};
 use std::time::Instant;
 
 fn failure_law(seed: Option<Seed>) -> Result<(), String> {
@@ -355,7 +355,7 @@ component Badge:
     engine.open("/").unwrap();
     let schema = crate::key::Schema::of(plan);
     let work = engine.take_work().pop().unwrap();
-    assert!(!crate::failure_view::failure_read(&mut engine, target, schema).unwrap());
+    assert!(!crate::failure_view::failure_read(&engine, target, schema).unwrap());
     assert_eq!(
         engine.deliver(
             &work.capability,
@@ -366,7 +366,7 @@ component Badge:
         ),
         exact_engine_api::Verdict::Accepted
     );
-    assert!(crate::failure_view::failure_read(&mut engine, target, schema).unwrap());
+    assert!(crate::failure_view::failure_read(&engine, target, schema).unwrap());
     assert_eq!(crate::failure_view::witness(plan, target).as_deref(), Some("failure"));
 }
 
@@ -413,7 +413,7 @@ component Badge:
         engine.open("/").unwrap();
         let schema = crate::key::Schema::of(plan);
         let work = engine.take_work().pop().unwrap();
-        assert!(!crate::failure_view::failure_read(&mut engine, target, schema).unwrap());
+        assert!(!crate::failure_view::failure_read(&engine, target, schema).unwrap());
         assert_eq!(
             engine.deliver(
                 &work.capability,
@@ -424,7 +424,7 @@ component Badge:
             ),
             exact_engine_api::Verdict::Accepted
         );
-        assert!(crate::failure_view::failure_read(&mut engine, target, schema).unwrap());
+        assert!(crate::failure_view::failure_read(&engine, target, schema).unwrap());
         assert_eq!(
             crate::failure_view::witness(plan, target).as_deref(),
             Some("failure"),
