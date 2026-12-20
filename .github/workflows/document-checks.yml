@@ -1,4 +1,4 @@
-name: Measure and switch to the signed windows
+name: Click and switch to the signed windows
 on:
   push:
     branches: [checks/settings-on-its-own-056e3a]

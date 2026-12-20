@@ -17,29 +17,32 @@ struct Windows {
 
   func oneSettingsWindow(_ step: String) async throws -> Frame {
     let state = try await shelf.settled(step, app, policy, verify: showsSettings) { s in
-      s.windows.count == 1 && s.active
+      s.windows.count == 1
     }
     return try one(state.windows, step)
   }
 
   func openSettings(_ step: String) async throws -> Frame {
-    _ = try await showTrayLink("Settings", in: pid)
-    let (id, start) = (pid, shelf.start)
-    let pressTimes = Task.detached {
+    let link = try await showTrayLink("Settings", in: pid)
+    let pressTimes = Task {
       try await Task.sleep(for: .milliseconds(50))
-      let link = try one(trayActions(named: "Settings", in: id), "Settings link")
-      func ms() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1_000) }
-      let begin = ms()
-      try press(link, in: id)
-      return [begin, ms()]
+      let begin = shelf.ms
+      try click(link)
+      try emit(["settingsPressMs": [begin, shelf.ms]])
     }
-    let frame = try await oneSettingsWindow(step)
-    try emit(["settingsPressMs": try await pressTimes.value])
-    return frame
+    do {
+      let frame = try await oneSettingsWindow(step)
+      try await pressTimes.value
+      return frame
+    } catch {
+      try await pressTimes.value
+      throw error
+    }
   }
 
   func resize(_ original: Frame, toMinimum minimum: CGSize) async throws -> Frame {
     let w = try window(containing: settings, in: pid)
+    try click(w, titleBar: true)
     try leaveRoomToResize(w)
     var frame = try await oneSettingsWindow("positioned")
     for (label, edge, delta) in [
@@ -64,6 +67,9 @@ struct Windows {
   }
 
   func tabBack(from hello: Visit) async throws {
+    let w = try window(containing: { settings($0) || $0.names.contains("Shelf width") }, in: pid)
+    try click(w, titleBar: true)
+    try await shelf.settled("clickedOurWindow", app, policy) { $0.windows.count == 1 && $0.active }
     let other = try await hello.open(nil)
     defer { if !other.isTerminated { other.terminate() } }
     try await hello.measure(.hello, other, "regular")
@@ -104,7 +110,7 @@ struct Windows {
 
   func focusPrimary(_ step: String) async throws -> Frame {
     let open = try await showTrayLink("Open Shelf", in: pid)
-    try press(open, in: pid)
+    try click(open)
     let primary = try await shelf.settled(step, app, policy, verify: {
       $0.controls.contains { $0.names.contains("Shelf width") }
     }) { $0.windows.count == 1 && $0.active }
@@ -112,6 +118,7 @@ struct Windows {
   }
 
   func mainWindow(_ hello: Visit) async throws {
+    try await noWindows("beforeFocus")
     let initial = try await focusPrimary("openByFocus")
     let primary = try window(containing: { $0.names.contains("Shelf width") }, in: pid)
     try titleBarButton(kAXMinimizeButtonAttribute, of: primary, in: pid)

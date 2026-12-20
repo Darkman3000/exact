@@ -34,7 +34,7 @@ func trayActions(named name: String, in pid: pid_t) throws -> [AXUIElement] {
 func showTrayLink(_ title: String, in pid: pid_t) async throws -> AXUIElement {
   let visible = try trayActions(named: title, in: pid)
   if !visible.isEmpty { return try one(visible, title) }
-  try press(one(trayActions(named: "Shelf", in: pid), "status button"), in: pid)
+  try click(one(trayActions(named: "Shelf", in: pid), "status button"))
   for _ in 1...100 {
     let choices = try trayActions(named: title, in: pid)
     if !choices.isEmpty { return try one(choices, title) }
@@ -100,6 +100,33 @@ func commandTab(from front: NSRunningApplication) throws {
   for event in events { event.post(tap: .cghidEventTap) }
 }
 
+func hit(_ control: AXUIElement, at point: CGPoint) throws {
+  let pid = try owner(control)
+  try require(CGPreflightPostEventAccess() && CGDisplayBounds(CGMainDisplayID()).contains(point), "cannot post here")
+  var hit: AXUIElement?
+  try require(AXUIElementCopyElementAtPosition(
+    AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success, "no AX hit")
+  for _ in 0..<20 {
+    guard let node = hit, try owner(node) == pid else { break }
+    if CFEqual(node, control) { return }
+    hit = relatedElement(node, kAXParentAttribute)
+  }
+  throw Failure(message: "something else covers the click target")
+}
+
+func click(_ node: AXUIElement, titleBar: Bool = false) throws {
+  let frame = try bounds(node)
+  let point = CGPoint(x: frame.midX, y: titleBar ? frame.minY + 12 : frame.midY)
+  let events = try [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp].map { kind -> CGEvent in
+    guard let e = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)
+    else { throw Failure(message: "cannot make a click") }
+    e.setIntegerValueField(.mouseEventClickState, value: 1)
+    return e
+  }
+  try hit(node, at: point)
+  for e in events { e.post(tap: .cghidEventTap) }
+}
+
 enum Edge { case right, bottom }
 
 @MainActor
@@ -124,13 +151,8 @@ func drag(_ edge: Edge, by delta: CGFloat, window: AXUIElement, frame: Frame) as
   move.post(tap: .cghidEventTap)
   try await Task.sleep(for: .milliseconds(100))
 
-  var target: AXUIElement?
-  let rc = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(at.x), Float(at.y), &target)
-  guard rc == .success, let hit = target, try owner(hit) == pid else {
-    throw Failure(message: "another app covers the edge")
-  }
-  let w = relatedElement(hit, kAXWindowAttribute) ?? hit
-  try require(CFEqual(w, window), "another window covers the edge")
+  try require(owner(window) == pid, "window changed")
+  try hit(window, at: at)
   defer { up.post(tap: .cghidEventTap) }
   down.post(tap: .cghidEventTap)
   for e in events {
