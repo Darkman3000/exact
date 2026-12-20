@@ -24,6 +24,12 @@ fn release(source: impl Fn(&str) -> String, declaration: &str) {
     if source("").contains("text clock.locale") {
         assert!(html(&plain).contains("languagechange"));
     }
+    if source("").contains("10 / count") {
+        assert!(html(&plain).contains("finite((10/"));
+    }
+    if source("").contains("button:\n      text") {
+        assert!(html(&plain).contains("appearance:auto"));
+    }
     if source("").contains("text vp.width") {
         assert!(html(&plain).contains("resize"));
     }
@@ -537,7 +543,7 @@ component App:
     .unwrap();
     let publish = |exit| {
         fs::write(request.app.join("app.contract"), source(exit)).unwrap();
-        let mut site = prepare(&request).unwrap();
+        let site = prepare(&request).unwrap();
         assert_eq!(
             site.warnings
                 .iter()
@@ -562,25 +568,26 @@ component App:
             &format!("regions/{}.js", crate::chunk_api::digest(script.as_bytes()))
         );
         let sri = crate::regions::sri_of(key);
-        let key = key.clone();
-        let js = site.files.remove(&key).unwrap();
-        site.files.insert("boot.js".into(), js);
-        for bytes in site.files.values_mut() {
-            *bytes = String::from_utf8(std::mem::take(bytes))
-                .unwrap()
-                .replace(&digest, "DIGEST")
-                .replace(&key, "boot.js")
-                .replace(&sri, "SRI")
-                .into_bytes();
-        }
-        (site, digest, raw_bytes)
+        assert!(html(&site).contains(&sri));
+        let name = key.clone();
+        (site, digest, raw_bytes, sri, name)
     };
-    let (plain, a, before) = publish("");
-    let (actual, b, after) = publish(EXIT);
-    eprintln!("routed bytes before normalizing digests plain={before} exit={after}");
+    let (plain, a, before, plain_sri, plain_name) = publish("");
+    let (actual, b, after, exit_sri, exit_name) = publish(EXIT);
+    eprintln!("routed bytes plain={before} exit={after}");
     assert_eq!(before, after);
     assert_ne!(a, b);
-    same_files(&plain, &actual);
+    let normalize_key = |mut site: Prepared, digest: &str| {
+        for bytes in site.files.values_mut() {
+            *bytes = std::str::from_utf8(bytes)
+                .unwrap()
+                .replace(digest, "DIGEST")
+                .into_bytes();
+        }
+        site
+    };
+    assert_eq!((plain_name, plain_sri), (exit_name, exit_sri));
+    same_files(&normalize_key(plain, &a), &normalize_key(actual, &b));
 }
 
 #[test]
@@ -622,7 +629,11 @@ component Banner:
         request.development = development;
         let publish = |exit| {
             fs::write(request.app.join("app.contract"), source(exit)).unwrap();
-            let plan = contract::compile_path(&request.app.join("app.contract")).unwrap();
+            let (plan, _) = contract::compile_path_mapped_with_omissions(
+                &request.app.join("app.contract"),
+                development,
+            )
+            .unwrap();
             let site = prepare(&request).unwrap();
             let body = html(&site);
             for name in ["first", "other", "tail"] {
@@ -650,7 +661,16 @@ component Banner:
         let expanded = shared - retained;
         eprintln!("repeated dev={development} expanded={expanded}");
         assert_eq!(actual.warnings.len(), 1);
-        assert!(actual.warnings[0].message.contains("expanded at 2 uses"));
+        let note = &actual.warnings[0];
+        assert!(note.message.contains("expanded at 2 uses"));
+        assert!(note.message.contains("Banner"), "{note:?}");
+        for line in [11, 12] {
+            assert!(
+                note.related.iter().any(|site| site.range.line == line)
+                    || note.message.contains(&line.to_string()),
+                "missing Banner call on line {line} in {note:?}"
+            );
+        }
         compare_work(&plain, &actual);
     }
 }
@@ -863,4 +883,252 @@ component App:
         html(&actual).matches("prefersReducedMotion").count()
     );
     compare_work(&plain, &actual);
+}
+
+fn retained_ratio(resources: &str) {
+    release(
+        |exit| {
+            format!(
+                r#"{LEAVE}type VP = {{ prefersReducedMotion: bool, width: number }}
+component App:
+  {resources}
+  derive ratio = vp.width
+  derive ratio2 = 10 / ratio
+  view:
+    column:
+      text clock.locale
+      text "Test" {exit}
+"#
+            )
+        },
+        r#"-exact-exit-animation=(ratio > 0 ? "none" : "leave 1s")"#,
+    );
+}
+
+#[test]
+fn retained_derive_reads_the_second_resource() {
+    retained_ratio("resource clock = exactTime()\n  resource vp = exactViewport() as shape VP");
+}
+
+#[test]
+fn retained_derive_reads_the_first_resource() {
+    retained_ratio("resource vp = exactViewport() as shape VP\n  resource clock = exactTime()");
+}
+
+#[test]
+fn a_refusing_root_still_checks_the_write() {
+    release(
+        |exit| {
+            format!(
+                r#"{LEAVE}component App:
+  resource clock = exactTime()
+  state count = 1
+  derive ratio = 10 / count
+  action set:
+    count = 0
+  view:
+    column:
+      button "Set" press=set
+      text clock.locale
+      text count {exit}
+"#
+            )
+        },
+        r#"-exact-exit-animation=(ratio > 0 ? "none" : "leave 1s")"#,
+    );
+}
+
+fn repeated_viewport_read(declaration: &str) {
+    let source = |exit: &str| {
+        format!(
+            r#"{LEAVE}type VP = {{ width: number }}
+component App:
+  resource vp = exactViewport() as shape VP
+  view:
+    column:
+      Banner(label="item0", val=vp.width, exit="leave 1s")
+      Banner(label="item1", val=vp.width, exit="leave 1s")
+component Banner(label: string, val: number, exit: string):
+  view:
+    text `${{label}} ${{val}}` {exit}
+"#
+        )
+    };
+    let (_temp, mut request) = fixture("");
+    for development in [false, true] {
+        request.development = development;
+        let build = |exit| {
+            fs::write(request.app.join("app.contract"), source(exit)).unwrap();
+            prepare(&request).unwrap()
+        };
+        let plain = build("");
+        let actual = build(declaration);
+        assert_eq!(actual.warnings.len(), 1);
+        assert_eq!(html(&plain).matches("resources[0].value").count(), 3);
+        assert!(!html(&plain).contains("setTimeout("));
+        compare_work(&plain, &actual);
+    }
+}
+
+#[test]
+fn a_motion_prop_preserves_viewport_work() {
+    repeated_viewport_read("-exact-exit-animation=exit");
+}
+
+#[test]
+fn a_guarded_motion_prop_preserves_viewport_work() {
+    repeated_viewport_read(r#"-exact-exit-animation=(val > 0 ? exit : "none")"#);
+}
+
+#[test]
+fn label_motion_preserves_native_button_appearance() {
+    release(
+        |exit| format!("{LEAVE}component App:\n  view:\n    button:\n      text \"Hi\" {exit}\n"),
+        EXIT,
+    );
+}
+
+#[test]
+fn a_width_projection_keeps_its_viewport() {
+    release(
+        |exit| {
+            format!(
+                r#"{LEAVE}type VP = {{ width: number }}
+component App:
+  resource vp = exactViewport() as shape VP
+  view:
+    column {exit} width=(vp.width > 420 ? 100 : 25):
+      text "x"
+"#
+            )
+        },
+        EXIT,
+    );
+}
+
+#[test]
+fn a_style_used_by_different_components_has_no_expansion_cost() {
+    let source = format!(
+        r#"{LEAVE}style Fade:
+  opacity=0.5
+  {EXIT}
+component App:
+  view:
+    column:
+      Banner(show=true)
+      Toast(show=true)
+component Banner(show: bool):
+  view:
+    text "Banner" class=Fade
+component Toast(show: bool):
+  view:
+    text "Toast" class=Fade
+"#
+    );
+    let (_temp, request) = fixture(&source);
+    let site = prepare(&request).unwrap();
+    assert_eq!(site.warnings.len(), 1);
+    assert!(
+        !site.warnings[0].message.contains("expanded"),
+        "{:?}",
+        site.warnings
+    );
+}
+
+#[test]
+fn unused_exit_comparison_includes_development_input_identity() {
+    let (_temp, request) = fixture("");
+    let entry = request.app.canonicalize().unwrap().join("app.contract");
+    let publish = |attr| {
+        let source = format!(
+            "{LEAVE}component App:\n  view:\n    text \"Hi\"\nstyle Spare:\n  opacity=1\n  {attr}\n"
+        );
+        fs::write(&entry, source).unwrap();
+        let (plan, map) = contract::compile_path_mapped_with_omissions(&entry, true).unwrap();
+        let digest = contract::plan_digest(&plan.encode());
+        let site =
+            crate::prepare_checked(&request, &mut Default::default(), Some(&(plan, map))).unwrap();
+        let table: serde_json::Value =
+            serde_json::from_slice(&site.files["provenance.json"]).unwrap();
+        assert_eq!(table["inputs_sha256"], site.inputs_sha256);
+        (site, digest, table["elements"].clone())
+    };
+    let (plain, plan, sites) = publish("");
+    let (actual, exit_plan, exit_sites) = publish(EXIT);
+    assert_eq!(sites, exit_sites);
+    assert_eq!(plan, exit_plan);
+    assert!(html(&plain) == html(&actual));
+    assert_eq!(
+        plain.inputs_sha256, actual.inputs_sha256,
+        "same encoded plan {plan}"
+    );
+    same_files(&plain, &actual);
+}
+
+fn invalid_style(node: &str) {
+    let source = format!("{LEAVE}style Spare:\n  -exact-exit-animation=\"leave 1s infinite\"\ncomponent App:\n  view:\n    {node}\n");
+    let (_temp, request) = fixture(&source);
+    let Err(errors) = prepare(&request) else {
+        panic!("accepted infinite exit on {node}")
+    };
+    assert!(
+        errors.iter().any(|d| d.message.contains("must end")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn unused_exit_must_end() {
+    invalid_style("text \"Hi\"");
+}
+
+#[test]
+fn overridden_exit_must_end() {
+    invalid_style("text \"Hi\" class=Spare -exact-exit-animation=\"none\"");
+}
+
+#[test]
+fn closed_style_validation_applies_to_overridden_exits() {
+    for suffix in ["", r#" -exact-exit-animation="none""#] {
+        let source = format!(
+            r#"{LEAVE}style Spare:
+  -exact-exit-animation="leave 1s steps(2)"
+component App:
+  view:
+    text "Hi" class=Spare{suffix}
+"#
+        );
+        let (_temp, request) = fixture(&source);
+        let Err(errors) = prepare(&request) else {
+            panic!("accepted unsupported easing with suffix {suffix:?}")
+        };
+        assert_eq!(
+            errors[0].actual.as_deref(),
+            Some("value.style.exit_animation")
+        );
+    }
+}
+
+#[test]
+fn motion_passed_through_a_shared_wrapper_has_a_finite_value() {
+    release(
+        |exit| {
+            format!(
+                r#"{LEAVE}component App:
+  view:
+    column:
+      Outer(label="first", motion="leave 1s")
+      Outer(label="second", motion="leave 2s")
+component Outer(label: string, motion: string):
+  view:
+    column:
+      Banner(label=label, motion=motion)
+component Banner(label: string, motion: string):
+  view:
+    text label {exit}
+"#
+            )
+        },
+        "-exact-exit-animation=motion",
+    );
 }

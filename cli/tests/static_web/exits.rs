@@ -355,3 +355,35 @@ fn web_does_not_require_appkit_to_play_the_track() {
         0
     );
 }
+
+#[test]
+fn parenthesized_exit_has_one_note_in_each_command() {
+    let source = format!("{LEAVE}component App:\n  view:\n    text(\"Bye\", {EXIT})\n");
+    let dir = app(&source);
+    for args in [
+        &["check", "web", "app.contract"][..],
+        &["build", "web", "--release", "--out", "site"],
+        &["dev", "web", "--once"],
+        &["--static-web", "build", ".", "--dev", "--out", "dev"],
+    ] {
+        notes(&run(dir.path(), args), &source);
+    }
+}
+
+#[test]
+fn once_strict_preserves_exit_free_readonly_success() {
+    let source = r#"component App:
+  state draft = "x"
+  action edit:
+    draft = "Y"
+  view:
+    column:
+      button "Edit" press=edit
+      input value=draft aria-label="Field"
+      text draft
+"#;
+    let dir = app(source);
+    let result = run(dir.path(), &["dev", "web", "--once", "--strict"]);
+    assert_eq!(result["exit_code"], 0, "{}", result["findings"]);
+    assert_eq!(result["findings"], serde_json::json!([]));
+}
