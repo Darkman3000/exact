@@ -475,6 +475,17 @@ fn compile_presented_app(
     inputs: Option<&mut Vec<PathBuf>>,
 ) -> Result<PresentedApp, BuildError> {
     let (plan, map, envelope, account) = compile_mapped_app(app_dir, inputs)?;
+    if let Some((full, sites)) = map.unpruned() {
+        if let Err(refusals) =
+            crate::admit::check_macos_plan(full, app_dir, Some(sites), false, true)
+        {
+            return Err(BuildError::Presentation(Box::new(PresentationFailure {
+                plan: full.clone(),
+                map: sites.clone(),
+                refusals,
+            })));
+        }
+    }
     let (refusals, _) = crate::admit::plan_refusals(&plan, app_dir, envelope.is_some());
     if !refusals.is_empty() {
         return Err(BuildError::Presentation(Box::new(PresentationFailure {

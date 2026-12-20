@@ -318,7 +318,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
-        journal.append(&mut scope.journal);
+        journal.append(&mut scope.turn.journal);
         if !value.conforms(p, row.ty) {
             if value.typed(p, row.ty) {
                 let name = p.str(row.name);
@@ -411,7 +411,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 }
                 return Err(format!("derive {name} violates its declared type"));
             }
-            journal.append(&mut image.journal);
+            journal.append(&mut image.turn.journal);
             let reads = image.reads;
             let slot = SlotsId(
                 state
@@ -565,7 +565,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
-        journal.append(&mut scope.journal);
+        journal.append(&mut scope.turn.journal);
         if !value.conforms(p, row.ty) {
             return Err(format!("slot {i} initializer violates its declared type"));
         }
@@ -672,7 +672,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             } else {
                 (render(None)?, None)
             };
-        journal.append(&mut image.journal);
+        journal.append(&mut image.turn.journal);
         Some((
             parent,
             cut,
@@ -732,7 +732,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 v => Some(v.map_err(|e| format!("binding {}: {e:?}", index.0))?),
             };
             let patched_body = patched.then(|| alloc::rc::Rc::<[Step]>::from(body));
-            journal.append(&mut image.journal);
+            journal.append(&mut image.turn.journal);
             let forms = if SELECT & crate::BOUND_STYLE != 0
                 && (paint || matches!(field, Field::Style(..)))
                 && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none()
@@ -860,7 +860,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                             },
                         )?;
                     patch.install(&mut windows);
-                    journal.append(&mut image.journal);
+                    journal.append(&mut image.turn.journal);
                     Box::new(list::forest::Payload { program, windows })
                 }
                 _ => {

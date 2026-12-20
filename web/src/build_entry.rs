@@ -428,4 +428,39 @@ mod tests {
             .unwrap()
             .contains("Ready"));
     }
+
+    /// The publisher checks an arm a use's argument decides never shows
+    /// before the plan leaves it out.
+    #[test]
+    fn a_decided_arm_is_checked_before_the_plan_leaves_it_out() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir(&app).unwrap();
+        fs::write(
+            app.join("app.json"),
+            r#"{"name":"Arms","app":{"id":"test.arms","name":"Arms"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            app.join("app.contract"),
+            "source answer() -> number:\n  url \"https://fixture.example/answer\"\ncomponent App\n  resource value = answer() as shape number else empty()\n  view\n    column\n      Button(loading=false)\ncomponent Button(loading: bool)\n  view\n    if loading:\n      column aria-controls=\"absent\":\n        text \"Hidden\"\n    else:\n      text \"go\"\n",
+        )
+        .unwrap();
+        for development in [true, false] {
+            let options = Build {
+                app: app.clone(),
+                out: temp.path().join("site"),
+                development,
+                fragment: None,
+            };
+            let refused = build_unmeasured(&options);
+            assert!(
+                refused.findings.iter().any(|d| d.message.contains("absent")
+                    && d.range.as_ref().is_some_and(|r| r.line == 11)),
+                "{development}: {:?}",
+                refused.findings
+            );
+            assert!(!options.out.exists());
+        }
+    }
 }

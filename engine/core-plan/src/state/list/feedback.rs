@@ -986,7 +986,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     };
                     let feedback =
                         list.feedback(height, before, overscan, handles_start, handles_end)?;
-                    let mut journal = core::mem::take(&mut image.journal);
+                    let mut journal = core::mem::take(&mut image.turn.journal);
                     if let Some(columns) = state.columns::<SELECT>() {
                         (columns.store.lines)(turn, &mut journal);
                     }

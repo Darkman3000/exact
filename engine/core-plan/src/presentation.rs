@@ -980,6 +980,7 @@ fn dataset_expression<const PRESENCE: bool>(
             Op::Return
             | Op::Send
             | Op::Command
+            | Op::CallActionProp
             | Op::StoreSlot
             | Op::Refresh
             | Op::MoreResource

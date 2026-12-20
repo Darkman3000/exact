@@ -125,10 +125,6 @@ pub fn inactive_site(plan: &Plan, node: NodesId) -> bool {
     })
 }
 
-pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
-    popovers::menu_nodes(plan, inactive_site)
-}
-
 pub(crate) fn product_menus(plan: &Plan) -> crate::Result<bool> {
     let admission = popovers::inspect(plan, inactive_site);
     if let Some(message) = admission.message() {
@@ -724,6 +720,11 @@ pub(crate) fn check_product(
     other: Vec<String>,
     fix: &[&str],
 ) -> crate::Result<(bool, local::Packages)> {
+    if let Some((full, sites)) = map.unpruned() {
+        if let Err(refusals) = admit_ios_plan(full, app_dir, false) {
+            return Err(product_failure(sites, refusals, Vec::new(), fix));
+        }
+    }
     let mut scene = inspect_scene(plan, canvas, has_world);
     match ios_packages(plan, app_dir) {
         Ok(packages) if scene.refusals.is_empty() && other.is_empty() => {
@@ -732,6 +733,15 @@ pub(crate) fn check_product(
         Ok(_) => {}
         Err(errors) => scene.refusals.extend(errors),
     }
+    Err(product_failure(map, scene.refusals, other, fix))
+}
+
+fn product_failure(
+    map: &contract::SourceMap,
+    refusals: Vec<IosAdmissionRefusal>,
+    other: Vec<String>,
+    fix: &[&str],
+) -> crate::Failure {
     let sources: BTreeMap<_, _> = map.compiled_sources().collect();
     let range = |(file, span): (&Path, _)| {
         let text = sources.get(file)?;
@@ -740,7 +750,7 @@ pub(crate) fn check_product(
     };
     let failed = |message| crate::failure::check_failed(message, fix);
     let mut findings = Vec::new();
-    for refusal in scene.refusals {
+    for refusal in refusals {
         let mut finding = failed(refusal.message);
         finding.actual = refusal.key;
         finding.expected = refusal.guidance;
@@ -762,7 +772,7 @@ pub(crate) fn check_product(
     if !other.is_empty() {
         findings.push(failed(format!("UIKit cannot present {}", other.join(". "))));
     }
-    Err(crate::Failure::Admission(findings))
+    crate::Failure::Admission(findings)
 }
 
 #[cfg(test)]

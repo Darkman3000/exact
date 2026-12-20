@@ -873,3 +873,28 @@ fn seeded_macos_account_retires_the_view_before_another_login() {
     assert_eq!(run("swap"), Some(0));
     assert_eq!(run("keep-old-view"), Some(2));
 }
+
+#[test]
+fn a_hidden_sheet_property_still_requires_a_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("app.contract"),
+        r#"component App
+  view
+    column
+      Panel(shown=false)
+component Panel(shown: bool)
+  view
+    if shown:
+      column navigationDetent="medium large":
+        text "Options"
+    else:
+      text "Ready"
+"#,
+    )
+    .unwrap();
+    let error = super::compile_presented_app(dir.path(), None)
+        .err()
+        .expect("the sheet property needs a dialog");
+    assert!(error.to_string().contains("navigationDetent"), "{error}");
+}

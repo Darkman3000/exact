@@ -146,3 +146,29 @@ component App:
         ]
     );
 }
+
+#[test]
+fn action_prop_calls_supply_the_bound_images() {
+    let (mut found, _) = walk_images(
+        r#"component App:
+  state selected = "assets/start"
+  state label = ""
+  action pick(path: string):
+    selected = path
+  action rename(path: string):
+    label = path
+  view:
+    column:
+      image selected alt=label width=32 height=32
+      Card(path="assets/chosen", choose=pick)
+      Card(path="assets/unused", choose=rename)
+component Card(path: string, choose: action(string)):
+  action tap:
+    choose(path)
+  view:
+    button "Pick" press=tap
+"#,
+    );
+    found.sort();
+    assert_eq!(found, ["assets/chosen", "assets/start"]);
+}

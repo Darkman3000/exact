@@ -192,7 +192,13 @@ pub(crate) fn classify_and_compile(
         }
         scan_dir(req.app_dir, req.app_dir, template, unused, &mut reasons)?;
         if !is_collection {
-            classify_plan(&plan, &map, req.app_dir, template, &mut reasons)?;
+            let prior = reasons.len();
+            if let Some((full, sites)) = map.unpruned() {
+                classify_plan(full, sites, req.app_dir, template, &mut reasons)?;
+            }
+            if reasons.len() == prior {
+                classify_plan(&plan, &map, req.app_dir, template, &mut reasons)?;
+            }
         }
         let host = ClassifiedHost {
             part: req.sdk.part_name().into(),
@@ -1043,6 +1049,7 @@ pub fn uikit_node_style<'p>(
     plan: &'p Plan,
     site: NodesId,
     opt_outs: &'p StyleOptOuts<'_, { u32::MAX }>,
+    anchored: &'p impl Fn(NodesId) -> bool,
 ) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + 'p {
     use exact_core_plan::presentation;
     let node = plan.node(site);
@@ -1059,6 +1066,8 @@ pub fn uikit_node_style<'p>(
                 || !presentation::may_have_gesture(plan, &node)
         };
         let carried = carried
+            // UIKit chooses the side for menus and panels anchored to their invoker.
+            || (id == StyleId::PositionArea as u32 && anchored(site))
             || (eligible && presentation::carries(plan, binding))
             || presentation::scale_origin(plan, &node, binding)
             || exact_scene::uikit_style(id).is_some_and(|r| r.1)
@@ -1081,9 +1090,10 @@ pub fn uikit_node_style<'p>(
 
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
+    let anchored = crate::popovers::anchored(plan, |_, _| false);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs);
+            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs, &anchored);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))

@@ -521,7 +521,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             (Some(v), pc)
                         }
                     };
-                    journal.append(&mut scope.journal);
+                    journal.append(&mut scope.turn.journal);
                     let reads = scope.reads;
                     finish(&mut candidate, index, reads, &mut pool);
                     match binding.target {
@@ -736,7 +736,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 Some(RegionChange::WithWindows(Box::new((region_reads, change))));
                         }
                     }
-                    journal.append(&mut image.journal);
+                    journal.append(&mut image.turn.journal);
                 }
             }
             if let Some(columns) = state.columns::<SELECT>() {

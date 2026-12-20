@@ -243,7 +243,14 @@ impl CompileSession {
                     }
                 }
             }
-            compiled
+            // Presenter checks need every authored control and its own locations.
+            compiled.map(|app| match app {
+                PortCompiled::Ordinary(plan, map) => {
+                    let (plan, map) = map.into_admission(plan);
+                    PortCompiled::Ordinary(plan, map)
+                }
+                _ => app,
+            })
         })
     }
 

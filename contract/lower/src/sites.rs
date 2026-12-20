@@ -65,6 +65,9 @@ pub struct Sites {
     pub selections: Vec<crate::Selection>,
     /// The development evaluator's plan, absent when no choice needs it.
     pub selection_program: Option<exact_plan::Plan>,
+    /// Target checks need the original plan and locations when a literal
+    /// argument excludes an arm from the published plan.
+    pub unpruned: Option<Box<(exact_plan::Plan, Sites)>>,
     pub(crate) pending: Vec<crate::selection::Pending>,
     #[cfg(test)]
     pub(crate) authored_attribute_entries: usize,
@@ -414,6 +417,7 @@ impl Sites {
             .then(Default::default),
             selections: Vec::new(),
             selection_program: None,
+            unpruned: None,
             attribute_arms: Vec::new(),
             arm_program: Vec::new(),
             pending: Vec::new(),
