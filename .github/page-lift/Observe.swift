@@ -35,6 +35,18 @@ final class Preview: XCTestCase {
     try read(app, "Detail page", as: "Destination")
   }
 
+  func testToolbar() throws {
+    let app = XCUIApplication(bundleIdentifier: "org.example.bars")
+    app.launch()
+    defer { app.terminate() }
+    try read(app, "Marks 0 Aimed 0", as: "Initial")
+    try read(app, "More", as: "Toolbar", exact: true).tap()
+    try read(app, "Mark", as: "Choice", exact: true).tap()
+    try read(app, "Marks 1 Aimed 0", as: "Marked", excluding: "Mark", exact: true)
+    try read(app, "active back", as: "Button").tap()
+    try read(app, "Detail page", as: "Destination")
+  }
+
   func testHello() throws {
     let app = XCUIApplication(bundleIdentifier: "com.exact.hello")
     app.launch()
@@ -148,7 +160,7 @@ final class Preview: XCTestCase {
   // Locate rendered words, or a single visible element with the same label.
   // Keep the frame so a reviewer can check the pixels in either case.
   @discardableResult private func read(
-    _ app: XCUIApplication, _ word: String, as name: String, excluding: String? = nil
+    _ app: XCUIApplication, _ word: String, as name: String, excluding: String? = nil, exact: Bool = false
   ) throws -> XCUICoordinate {
     let end = ProcessInfo.processInfo.systemUptime + 15
     while true {
@@ -164,7 +176,9 @@ final class Preview: XCTestCase {
       let lines = request.results ?? []
       func matches(_ value: String) -> [VNRecognizedTextObservation] {
         lines.filter {
-          $0.topCandidates(1).first?.string.localizedCaseInsensitiveContains(value) == true
+          guard let text = $0.topCandidates(1).first?.string else { return false }
+          if exact { return text.localizedCaseInsensitiveCompare(value) == .orderedSame }
+          return text.localizedCaseInsensitiveContains(value)
         }
       }
       let found = matches(word)

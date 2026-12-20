@@ -1,4 +1,4 @@
-name: Lift a native table row
+name: Open the same row in the signed releases
 
 on:
   push:
@@ -8,17 +8,51 @@ on:
 permissions: {}
 
 jobs:
+  fetch:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Read the signed apps from run 50681484805
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          d="$RUNNER_TEMP/apps"
+          mkdir "$d"
+          cd "$d"
+          gh api repos/expo/exact/actions/artifacts/17390176449/zip >base.zip
+          gh api repos/expo/exact/actions/artifacts/17390073697/zip >trial.zip
+          echo 'deb6b73ac997f8f809b58fc094b50614fbb113874b8e9a178fd09ca5c0d9389d  base.zip' | sha256sum --check
+          echo 'fc9159ee58e544c94d706a00e72aa573bce01102e952af046eddf1172c6ec09d  trial.zip' | sha256sum --check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: from-release
+          path: ${{ runner.temp }}/apps
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
   visit:
+    needs: fetch
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 75
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      BASE_SHA: deb6b73ac997f8f809b58fc094b50614fbb113874b8e9a178fd09ca5c0d9389d
+      TRIAL_SHA: fc9159ee58e544c94d706a00e72aa573bce01102e952af046eddf1172c6ec09d
       PRIOR_CHECKS: fede3291b48f15b6a781d8044517f54424e6746c
     steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: from-release
+          path: ${{ runner.temp }}
       - name: Read the review script at this commit
         run: |
           git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
@@ -31,7 +65,7 @@ jobs:
           mkdir "$RUNNER_TEMP/checks"
           git archive "$PRIOR_CHECKS:.github/window-checks" appkit.py ts-tools.sh phone |
             tar -xf - -C "$RUNNER_TEMP/checks"
-          cp .github/page-lift/{Layers.m,Observe.swift,Meals.swift,build.py,check.py,table.py} "$RUNNER_TEMP/checks/phone/"
+          cp .github/page-lift/{Layers.m,Observe.swift,build.py,check.py,display.py} "$RUNNER_TEMP/checks/phone/"
           mkdir "$RUNNER_TEMP/results"
           git log -1 --format='%H %T' >"$RUNNER_TEMP/results/recipe"
           { sw_vers; uname -m; xcodebuild -version; } >"$RUNNER_TEMP/results/machine"
@@ -50,17 +84,18 @@ jobs:
           cd "$RUNNER_TEMP/exact2"
           bun install --frozen-lockfile
           bun -e 'import "./scripts/duo/hinge.mjs"'
-      - name: Press each row in the system table
+      - name: Press each row in both releases
         run: |
           SIMCTL_TOOL=$(xcrun --find simctl)
           export SIMCTL_TOOL
           test -x "$SIMCTL_TOOL"
-          python3 "$RUNNER_TEMP/checks/phone/table.py"
+          python3 "$RUNNER_TEMP/checks/phone/display.py"
       - name: Keep the gestures, screens and view order
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: table
+          name: signed-visits
+          compression-level: 1
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3
