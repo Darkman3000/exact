@@ -176,14 +176,16 @@ pub(crate) fn runtime(
         return replace_once(&template, ACCOUNT_RUNTIME, "");
     }
     let web = web.ok_or("account sign-in on the web needs `auth.web`")?;
-    let indices = |name: &str| -> Vec<String> {
-        let rows = plan.resources.iter().map(|r| plan.str(r.source));
-        let rows = rows.enumerate().filter(|(_, source)| match name {
-            "" => *source != "exactAccount" && plan.fetch_named(source).is_some(),
-            _ => *source == name,
-        });
-        rows.map(|(i, _)| i.to_string()).collect()
-    };
+    let mut rows = Vec::new();
+    let mut scoped = Vec::new();
+    for (i, row) in plan.resources.iter().enumerate() {
+        let source = plan.str(row.source);
+        if source == "exactAccount" {
+            rows.push(i.to_string());
+        } else if plan.fetch_named(source).is_some() || crate::app_data::esm::resource(plan, row) {
+            scoped.push(i.to_string());
+        }
+    }
     let fetch = |name: &str| {
         let found = plan
             .fetches
@@ -191,8 +193,9 @@ pub(crate) fn runtime(
             .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == name);
         found.map_or("-1".into(), |i| i.to_string())
     };
-    let rows = indices("exactAccount");
     let script = account_script(!plan.resource_pages.is_empty())?;
+    let script =
+        crate::routes::select_template(&script, "esm", crate::app_data::esm::enabled(plan));
     let script = crate::routes::select_template(&script, "development", plan.facts.development);
     let mut script = crate::routes::select_template(&script, "routed", plan.router.is_some());
     for (from, to) in [
@@ -203,10 +206,7 @@ pub(crate) fn runtime(
             crate::resource::quote(&web.session),
         ),
         ("/*account.rows*/[]", format!("[{}]", rows.join(","))),
-        (
-            "/*account.scoped*/[]",
-            format!("[{}]", indices("").join(",")),
-        ),
+        ("/*account.scoped*/[]", format!("[{}]", scoped.join(","))),
         ("/*account.sign-in*/-1", fetch("exactSignIn")),
         ("/*account.sign-out*/-1", fetch("exactSignOut")),
     ] {

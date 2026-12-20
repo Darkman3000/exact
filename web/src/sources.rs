@@ -549,11 +549,14 @@ pub(crate) fn wire(
         if app_families {
             let request =
                 "row.active=enabled?{resource:index,request:f.request(args),forced:force}:null;";
-            let launch = "row.seq=++$appSeq;if(enabled)$appPending.push([index,row.seq,f.source,args,null]);";
+            let id = crate::app_data::esm::request_id(plan);
+            let launch = format!(
+                "row.seq={id};if(enabled)$appPending.push([index,row.seq,f.source,args,null]);"
+            );
             let dispatch = if plan.resource_pages.is_empty() {
                 format!("if(f.appMember){{{launch}}}else{{{request}}}")
             } else {
-                launch.to_owned()
+                launch
             };
             gates.patch(request, &dispatch)?;
         }
