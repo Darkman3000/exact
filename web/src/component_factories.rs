@@ -557,6 +557,50 @@ if (JSON.stringify(t) !== JSON.stringify(['total:3', 'a 0 ', 'b 2 b2'])) {
         );
     }
 
+    // A shared body's own role and a `focus` on its own element must reach each use's DOM.
+    #[test]
+    fn a_shared_body_keeps_its_role_and_focuses_its_own_element() {
+        let app_json = r#"{"name":"field","id":"com.example.field","app":{"id":"com.example.field","name":"field"}}"#;
+        let src = r##"component App
+  view
+    column
+      Field(id="a")
+      Field(id="b")
+
+component Field
+  props
+    id: string
+  action go
+    focus(id)
+  view
+    row role="region" aria-label=id
+      input id=id aria-label=id
+      button appearance="none" press=go
+        text id
+"##;
+        let html = component_page(app_json, src);
+        assert_eq!(html.matches(r#"role="region""#).count(), 2);
+        let js = extract_scripts(&html);
+        assert_eq!(js.matches("function _c0(").count(), 1);
+        assert!(js.contains("focusById,$p[0]"), "{js}");
+
+        let literal = src.replace("focus(id)", r#"focus("a")"#);
+        let js = extract_scripts(&component_page(app_json, &literal));
+        assert_eq!(js.matches("function _c0(").count(), 1);
+        let repeated = literal.replace(r#"id="b""#, r#"id="a""#);
+        for source in [&repeated, &literal.replace("id=id", r#"id="a""#)] {
+            let (_, result) = build_app(app_json, source, false);
+            assert_ne!(result.exit_code, 0);
+            assert!(
+                result
+                    .findings
+                    .iter()
+                    .any(|d| d.message.contains(r#"focus target "a" is ambiguous"#)),
+                "{result:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_no_op_caller_action_passed_as_an_action_prop_does_nothing() {
         let app_json = r#"{"name":"noop","id":"com.example.noop","app":{"id":"com.example.noop","name":"noop"}}"#;
