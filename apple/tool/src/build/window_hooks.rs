@@ -1,6 +1,6 @@
 //! Multi-window (`ExactApp` / `WindowHost`) and adaptive split (`SplitHost`) Swift hook
 //! generation for `Links.swift` (`LLP 1212.003` D2, `P9`).
-use super::SwiftSource;
+use super::{swift, SwiftSource};
 use crate::build::SwiftFiles;
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -233,35 +233,28 @@ const BORDER_PATTERNS: &str = "apple/border/BorderPatterns.swift";
 
 impl super::SwiftHooks {
     pub(crate) fn attach_window_sources(&self, sources: &mut Vec<PathBuf>) {
-        let root = crate::root();
-        if self.window_host {
-            sources.push(root.join("apple/swift/Navigation.swift"));
-            sources.push(root.join("apple/swift/ModalPresent.swift"));
-            sources.swift(!self.account_view, "swift/WindowHost");
-            sources.swift(self.route_split, "swift/SplitHost");
-        }
+        let window = self.window_host;
+        sources.swift(window, "swift/Navigation");
+        sources.swift(window, "swift/ModalPresent");
+        sources.swift(window && !self.account_view, "swift/WindowHost");
+        sources.swift(window && self.route_split, "swift/SplitHost");
         sources.swift(
             self.window_split_acceptance,
             "tests/swift/WindowSplitChecks",
         );
-        if self.resident
-            || self.navigation_acceptance
-            || self.tabs_acceptance
-            || self.notes_acceptance
-        {
-            sources.push(root.join("apple/development/Visibility.swift"));
-        }
-        if self.resident {
-            sources.push(root.join("apple/development/Input.swift"));
-            sources.push(root.join("apple/development/Listener.swift"));
-        }
-        sources.swift(self.tabs_acceptance, "development/Input");
+        let input = self.resident || self.tabs_acceptance || self.notes_acceptance;
+        sources.swift(
+            input || self.navigation_acceptance,
+            "development/Visibility",
+        );
+        sources.swift(input, "development/Input");
+        sources.swift(self.resident, "development/Listener");
         if self.notes_acceptance {
+            let root = crate::root();
             let patterns = root.join(BORDER_PATTERNS);
             if !sources.contains(&patterns) {
                 sources.push(patterns);
             }
-            sources.push(root.join("apple/development/Input.swift"));
             sources.extend(
                 [
                     "Notes",
@@ -330,17 +323,15 @@ pub(super) fn emit_session_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     }
     let split = hooks.window_host && hooks.route_split;
     if split {
-        let mut entries = String::new();
-        for (route, w, min_p, max_p) in &hooks.route_splits {
-            if !entries.is_empty() {
-                entries.push_str(", ");
-            }
-            let _ = write!(entries, "{route}: (width: {w}, min: {min_p}, max: {max_p})");
-        }
+        let entries: Vec<_> = hooks
+            .route_splits
+            .iter()
+            .map(|(route, w, min, max)| format!("{route}: (width: {w}, min: {min}, max: {max})"))
+            .collect();
         let table = if entries.is_empty() {
-            "[:]".to_string()
+            "[:]".into()
         } else {
-            format!("[{entries}]")
+            format!("[{}]", entries.join(", "))
         };
         let _ = writeln!(
             out,
@@ -716,14 +707,12 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#);
     }
     let mounted = hooks.window_host || hooks.alerts;
-    let flag = |out: &mut String, selected, name: &str| {
-        if selected {
-            writeln!(
-                out,
-                "@MainActor func {name}(_ view: SessionView) -> Bool {{ true }}"
-            )
-            .unwrap();
-        }
+    let flag = |out: &mut String, name: &str| {
+        writeln!(
+            out,
+            "@MainActor func {name}(_ view: SessionView) -> Bool {{ true }}"
+        )
+        .unwrap();
     };
     if hooks.live_routes() {
         out.push_str(
@@ -738,20 +727,14 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#,
         );
         out.push_str("@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { usesLoadedOwners(view, routed: true) }\n");
-    } else {
-        flag(
-            out,
-            owner && hooks.window_host && policy.routed,
-            "usesOwnerViewport",
-        );
+    } else if owner && hooks.window_host && policy.routed {
+        flag(out, "usesOwnerViewport");
     }
-    flag(
-        out,
-        hooks.fold_env && policy.document_regions,
-        "usesDocumentRegions",
-    );
-    if !hooks.live_routes() {
-        flag(out, policy.regions && mounted, "usesOwnerRegions");
+    if hooks.fold_env && policy.document_regions {
+        flag(out, "usesDocumentRegions");
+    }
+    if !hooks.live_routes() && policy.regions && mounted {
+        flag(out, "usesOwnerRegions");
     }
     if owner && hooks.window_host {
         out.push_str("@MainActor func refreshMountedOwners(_ view: SessionView) {\n");
@@ -771,7 +754,9 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#,
         );
     }
-    flag(out, policy.owner_keyboard && mounted, "usesOwnerKeyboard");
+    if policy.owner_keyboard && mounted {
+        flag(out, "usesOwnerKeyboard");
+    }
     if policy.owner_keyboard && hooks.window_host {
         out.push_str(
             r#"@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
@@ -780,7 +765,9 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#,
         );
     }
-    flag(out, policy.keep_height, "keepsViewportHeight");
+    if policy.keep_height {
+        flag(out, "keepsViewportHeight");
+    }
     out.when(hooks.snap, include_str!("../../../swift/SnapAreas.swift"));
     let needs_credit = hooks.live_routes()
         || (hooks.gestures && policy.reorder_credit)
@@ -824,7 +811,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#,
             );
         } else {
-            flag(out, true, "usesScrollPadding");
+            flag(out, "usesScrollPadding");
         }
         out.push_str(r#"@MainActor func stripBacking(_ view: UIView, _ frame: CGRect) -> CGRect {
   (view as? ViewportScroll)?.stripFrame(frame) ?? frame
@@ -937,11 +924,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         );
     }
     if owner {
-        let active = if live_only {
-            " && usesLoadedOwners(view)"
-        } else {
-            ""
-        };
+        let active = swift(live_only, " && usesLoadedOwners(view)", "");
         writeln!(out, "@MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool {{ route != 0{active} }}").unwrap();
     }
 }
@@ -970,13 +953,9 @@ pub fn emit_fold_hooks(appearance: bool) -> String {
 impl super::SwiftHooks {
     pub(crate) fn select_chrome_badges(&mut self, chrome: bool, sources: &mut Vec<PathBuf>) {
         self.chrome_badges = chrome && self.appearance;
-        if self.chrome_badges {
-            sources.push(crate::root().join("apple/swift/ChromeBadge.swift"));
-            sources.swift(
-                self.owner.inspector && self.window_host,
-                "swift/InspectorPaint",
-            );
-        }
+        let inspector = self.chrome_badges && self.owner.inspector && self.window_host;
+        sources.swift(self.chrome_badges, "swift/ChromeBadge");
+        sources.swift(inspector, "swift/InspectorPaint");
     }
 
     pub(crate) fn select_chrome_extras(
@@ -1194,28 +1173,20 @@ pub(crate) fn attach_effect_hosts(
     sources: &mut Vec<PathBuf>,
 ) -> (bool, bool, bool) {
     let reloadable = resident || dynamic_core;
-    if !canvas && (reloadable || exact_core_plan::uses_text_selection(plan)) {
-        if reloadable || exact_core_plan::uses_selectable_paragraph(plan) {
-            let selection = crate::root().join("apple/selection");
-            sources.push(selection.join("ParagraphStorage.swift"));
-            sources.push(selection.join("SelectableParagraph.swift"));
-            sources.push(selection.join(
-                if reloadable || exact_core_plan::presentation::uses_paragraph_links(plan) {
-                    "ParagraphLinks.swift"
-                } else {
-                    "NoParagraphLinks.swift"
-                },
-            ));
-        }
-        if reloadable || exact_core_plan::uses_selection_group(plan) {
-            sources.push(crate::root().join("apple/swift/TextSelection.swift"));
-            sources.push(crate::root().join("apple/swift/TextSelectionLayout.swift"));
-        }
-    }
-    if !canvas && (reloadable || exact_core_link::plan_uses_gradient(plan)) {
-        sources.push(crate::root().join("apple/gradient/NativeGradient.swift"));
-        sources.push(crate::root().join("apple/gradient/UIKitGradient.swift"));
-    }
+    let selection = !canvas && (reloadable || exact_core_plan::uses_text_selection(plan));
+    let paragraph = selection && (reloadable || exact_core_plan::uses_selectable_paragraph(plan));
+    let links =
+        paragraph && (reloadable || exact_core_plan::presentation::uses_paragraph_links(plan));
+    sources.swift(paragraph, "selection/ParagraphStorage");
+    sources.swift(paragraph, "selection/SelectableParagraph");
+    sources.swift(links, "selection/ParagraphLinks");
+    sources.swift(paragraph && !links, "selection/NoParagraphLinks");
+    let group = selection && (reloadable || exact_core_plan::uses_selection_group(plan));
+    sources.swift(group, "swift/TextSelection");
+    sources.swift(group, "swift/TextSelectionLayout");
+    let gradient = !canvas && (reloadable || exact_core_link::plan_uses_gradient(plan));
+    sources.swift(gradient, "gradient/NativeGradient");
+    sources.swift(gradient, "gradient/UIKitGradient");
     if reloadable || exact_core_link::plan_uses_border_patterns(plan) {
         sources.push(crate::root().join(BORDER_PATTERNS));
     }

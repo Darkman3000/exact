@@ -108,33 +108,21 @@ pub(super) fn text_sources(
     plan: &exact_plan::Plan,
     reloadable: bool,
 ) -> bool {
-    if text_styles {
-        sources.extend(
-            ["TextStyle", "TextMeasurement"]
-                .map(|name| root().join(format!("apple/swift/{name}.swift"))),
-        );
-        let sizing = if typography {
-            "TextMeasureTypography"
-        } else {
-            "TextMeasureLabel"
-        };
-        sources.push(root().join(format!("apple/swift/{sizing}.swift")));
-    }
-    if typography {
-        sources.push(root().join("apple/swift/Typography.swift"));
-        if reloadable || crate::selection::markdown_labels(plan) {
-            sources.push(root().join("apple/scene/MarkdownWire.swift"));
-            sources.push(root().join("apple/fonts/MarkdownText.swift"));
-        }
-        if reloadable
-            || plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Style
-                    && b.id == exact_schema::StyleId::TextBoxTrim as u16
-            })
-        {
-            sources.push(root().join("apple/swift/TextBox.swift"));
-        }
-    }
+    sources.swift(text_styles, "swift/TextStyle");
+    sources.swift(text_styles, "swift/TextMeasurement");
+    sources.swift(text_styles && typography, "swift/TextMeasureTypography");
+    sources.swift(text_styles && !typography, "swift/TextMeasureLabel");
+    sources.swift(typography, "swift/Typography");
+    let markdown = typography && (reloadable || crate::selection::markdown_labels(plan));
+    sources.swift(markdown, "scene/MarkdownWire");
+    sources.swift(markdown, "fonts/MarkdownText");
+    let trim = || {
+        plan.bindings.iter().any(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_schema::StyleId::TextBoxTrim as u16
+        })
+    };
+    sources.swift(typography && (reloadable || trim()), "swift/TextBox");
     let text = exact_schema::NodeType::Text as u8;
     let controls = reloadable
         || plan.nodes.iter().filter(|n| n.node_type == text).any(|n| {
@@ -1066,28 +1054,13 @@ fn link_and_finalize(
     }
     check_hosts! {
         hooks.select_control, "<select>", "Select.swift" => ["SceneSelect"];
-    }
-    if !hooks.slider && index.has_root("SceneSlider") {
-        return Err("an app without a range control links Slider.swift".into());
-    }
-    if !hooks.switch_control && index.has_root("SceneSwitch") {
-        return Err(
-            "an app without a switch reaches SceneSwitch; select Switch.swift only by use".into(),
-        );
-    }
-    for (selected, kind, class) in [
-        (hooks.file_picker, "file", "SceneFilePicker"),
-        (hooks.date_picker.day, "date", "SceneDatePicker"),
-        (hooks.date_picker.time, "time", "SceneTimePicker"),
-    ] {
-        if !selected && index.has_root(class) {
-            return Err(format!("an app without {kind} inputs reaches {class}").into());
-        }
-    }
-    if symbols.contains("SceneAudioView") != ctx.own.config.audio {
-        return Err("SceneAudioView must link exactly when the plan declares audio".into());
-    }
-    check_hosts! {
+        hooks.slider, "a range control", "Slider.swift" => ["SceneSlider"];
+        hooks.switch_control, "a switch", "Switch.swift" => ["SceneSwitch"];
+        hooks.file_picker, "file inputs", "FilePicker.swift" => ["SceneFilePicker"];
+        hooks.date_picker.day, "date inputs", "DatePicker.swift" => ["SceneDatePicker"];
+        hooks.date_picker.time, "time inputs", "TimePicker.swift" => ["SceneTimePicker"];
+        hooks.image_events.any(), "<image load=...>", "ImageLoad.swift" => ["ImageLoadHost"];
+        hooks.row_preview, "link menus in list rows", "RowPreview.swift" => ["PreviewPaint"];
         hooks.video, "video", "VideoView.swift and AVFoundation" => ["SceneVideoView", "AVQueuePlayer", "AVPlayerLooper"];
         hooks.native_views, "native views", "NativeViewHost.swift" => ["NativeViewHost", "SceneNativeViewContainer"];
         hooks.material, "glass/materials", "GlassHost.swift" => ["GlassHost", "UIGlassEffect", "UIGlassContainerEffect"];
@@ -1100,11 +1073,8 @@ fn link_and_finalize(
         hooks.custom_fonts, "custom fonts", "FontsHost.swift" => ["CustomFontsHost", "CTFontManagerRegisterFontsForURL"];
         ctx.keyboard_host, "keyboard resize", "KeyboardHost.swift" => ["KeyboardHost"];
     }
-    if !ctx.hooks.image_events.any() && index.has_root("ImageLoadHost") {
-        return Err(
-            "an app without <image load=...> reaches ImageLoadHost; select ImageLoad.swift only by use"
-                .into(),
-        );
+    if symbols.contains("SceneAudioView") != ctx.own.config.audio {
+        return Err("SceneAudioView must link exactly when the plan declares audio".into());
     }
     let sites_symbol = sites_symbol(ctx.origin, ctx.selected_inputs, ctx.hooks.worker_engine);
     publication::verify_executable_markers(

@@ -1,11 +1,11 @@
 import UIKit
 
 @MainActor
-func linkPreviewTarget(_ view: UIView, inWindow: Bool = false) -> UIDragPreviewTarget? {
+func linkPreviewTarget(_ view: UIView) -> UIDragPreviewTarget? {
   guard !view.bounds.isEmpty, !view.isHidden, let window = view.window,
-    var container = inWindow ? window : view.superview
+    var container = view.superview
   else { return nil }
-  // Stay inside the page unless the preview must clear the page’s own paint.
+  // Anchor above the scrolling strip, inside its own sheet or route.
   // UIKit can ask again after scrolling, so convert the live center and axes.
   while !(container.next is UIViewController), let next = container.superview {
     if next === window { break }

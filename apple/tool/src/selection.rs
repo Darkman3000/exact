@@ -92,7 +92,7 @@ fn scan_required_links(
     needs_account: impl FnOnce() -> bool,
     each_unit: impl FnOnce(&mut dyn FnMut(exact_plan::Code)),
 ) -> RequiredLinks {
-    use exact_plan::{BindingKind, Opcode, Stdlib, StrId};
+    use exact_plan::{Opcode, Stdlib, StrId};
 
     let node = |kind: NodeType| plan.nodes.iter().any(|n| n.node_type == kind as u8);
     let mut format = plan.format.is_some();
@@ -137,16 +137,10 @@ fn scan_required_links(
         }
     });
     let lists = node(NodeType::List);
-    if lists && !seek {
-        let (mut group, mut handle) = (false, false);
-        for binding in plan.bindings.iter() {
-            if binding.kind == BindingKind::Prop {
-                group |= binding.id == PropId::ReorderGroup as u16;
-                handle |= binding.id == PropId::ReorderFor as u16;
-            }
-        }
-        seek = group && handle;
-    }
+    let seek = seek
+        || lists
+            && native_property(plan, &[PropId::ReorderGroup])
+            && native_property(plan, &[PropId::ReorderFor]);
     let external = |name| !origin || plan.str(name) != "exactTime";
     let requests = !plan.fetches.is_empty()
         || !plan.mutations.is_empty()
@@ -1050,6 +1044,19 @@ pub fn appearance_effects(plan: &exact_plan::Plan) -> bool {
 pub fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
+    })
+}
+
+pub(crate) fn row_menus(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|link| {
+        has_prop(plan, &link, PropId::ContextPopover)
+            && has_prop(plan, &link, PropId::Href)
+            && ancestor_nodes(plan, link.parent, link.arm).any(|id| {
+                let node = plan.node(id);
+                node.node_type == NodeType::List as u8
+                    || node_props(plan, &node)
+                        .any(|b| exact_core_plan::presentation::grouped_row(&b))
+            })
     })
 }
 

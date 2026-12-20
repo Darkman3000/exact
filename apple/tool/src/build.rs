@@ -1240,12 +1240,8 @@ fn build_at(
             &mut sources,
             flags.nav_chrome,
             own.config.bar_menus && hooks.alerts,
-            hooks.hrefs
-                && (reloadable
-                    || crate::selection::native_property(
-                        &plan,
-                        &[exact_schema::PropId::ContextPopover],
-                    )),
+            hooks.hrefs.then_some(&plan),
+            reloadable,
         );
         hooks.select_list_paint(&plan, dynamic_core || ordinary_resident, &mut sources);
         if own.packages.push_notifications() {

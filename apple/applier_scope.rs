@@ -32,6 +32,8 @@ const NON_APPLIER: &[&str] = &[
     "MarkdownMenu.swift",
     // A pending menu selection waits for Back before sending input to the returning visit.
     "BarSelection.swift",
+    // Menu previews read the displayed row during a gesture. LinkMenu binds its interaction.
+    "RowPreview.swift",
     "WindowHost.swift",
     "SplitHost.swift",
     "ArrangementHost.swift",

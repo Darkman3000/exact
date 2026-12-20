@@ -29,7 +29,7 @@ fn tier2_hooks_keep_standalone_glyph_text_interactive_and_control_labels_non_int
 
 #[test]
 fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
-    let plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let plan = menu_plan("column:", false);
     for tier2 in [false, true] {
         let mut plain = String::new();
         let mut sources = Vec::new();
@@ -38,10 +38,10 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
             ..Default::default()
         };
         let mut no_menus = String::new();
-        hooks.select_menus(&mut no_menus, &mut sources, true, false, false);
+        hooks.select_menus(&mut no_menus, &mut sources, true, false, None, false);
         assert!(sources.is_empty() && !no_menus.contains("settleBarSelection"));
         assert!(no_menus.contains("func bindButtonMenu"));
-        hooks.select_menus(&mut plain, &mut sources, false, true, false);
+        hooks.select_menus(&mut plain, &mut sources, false, true, None, false);
         assert!(!plain.contains("BarPop"));
         assert_eq!(
             sources,
@@ -49,7 +49,7 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
         );
         let mut routed = String::new();
         sources.clear();
-        hooks.select_menus(&mut routed, &mut sources, true, true, false);
+        hooks.select_menus(&mut routed, &mut sources, true, true, None, false);
         assert!(routed.contains("BarPop.settle(host, accepted)"));
         assert!(!sources.iter().any(|s| s.ends_with("LinkMenu.swift")));
         assert!(!routed.contains("host.buttonSymbol"));
@@ -71,14 +71,8 @@ fn menu_interaction_predicate_only_scans_when_a_provider_is_selected() {
             ("dynamic_core", |h, p| {
                 h.configure_window_hosts(p, false, false, false, false, true);
             }),
-            ("context_menus", |h, _| {
-                let mut reg = String::new();
-                let mut srcs = Vec::new();
-                h.images = true;
-                h.select_menus(&mut reg, &mut srcs, false, true, true);
-                assert!(srcs.iter().any(|s| s.ends_with("LinkMenu.swift")));
-                assert!(reg.contains("host.buttonSymbol"));
-            }),
+            ("context_menus", |h, p| select_link(h, p, false)),
+            ("context_menu_symbols", |h, p| select_link(h, p, true)),
         ];
         for (name, enable) in cases {
             let mut out = String::new();
@@ -114,4 +108,80 @@ fn filled_button_without_effects_omits_visual_style_and_disabled_styled_selects_
     .unwrap();
     assert!(!crate::selection::visual_effects(&plain));
     assert!(crate::selection::visual_effects(&styled_disabled));
+}
+
+fn menu_plan(container: &str, other_list: bool) -> exact_plan::Plan {
+    let other = if other_list {
+        r#"
+      list listStyle="inset-grouped":
+        section:
+          row:
+            text "Other""#
+    } else {
+        ""
+    };
+    let indent = "  ".repeat(container.lines().count());
+    contract::compile(&format!(
+        r#"component App:
+  state count = 0
+  action aim:
+    count = count + 1
+  view:
+    column:
+      {container}
+      {indent}link href="/" contextmenu=aim contextPopover="actions":
+      {indent}  text "Open"{other}
+"#
+    ))
+    .unwrap()
+}
+
+fn select_link(hooks: &mut swift_hooks::SwiftHooks, plan: &exact_plan::Plan, images: bool) {
+    let mut out = String::new();
+    let mut sources = vec![];
+    hooks.images = images;
+    hooks.select_menus(&mut out, &mut sources, false, true, Some(plan), false);
+    assert!(sources.iter().any(|s| s.ends_with("LinkMenu.swift")));
+    assert_eq!(out.contains("host.buttonSymbol"), images);
+}
+
+#[test]
+fn only_links_in_rows_select_the_row_preview() {
+    for (container, other, row) in [
+        ("column:", false, false),
+        ("column:", true, false),
+        ("list:\n        row:", false, true),
+        (
+            r#"list listStyle="inset-grouped":
+        section:
+          row:"#,
+            false,
+            true,
+        ),
+    ] {
+        let plan = menu_plan(container, other);
+        for live in [false, true] {
+            let mut hooks = swift_hooks::SwiftHooks::default();
+            let mut sources = vec![];
+            hooks.select_menus(
+                &mut String::new(),
+                &mut sources,
+                false,
+                true,
+                Some(&plan),
+                live,
+            );
+            assert!(sources.iter().any(|path| path.ends_with("LinkMenu.swift")));
+            let selected = sources
+                .iter()
+                .any(|path| path.ends_with("RowPreview.swift"));
+            assert_eq!(selected, row || live, "{container}");
+            let dismissal = sources.iter().any(|path| {
+                std::fs::read_to_string(path)
+                    .unwrap()
+                    .contains("dismissalPreviewForItemWithIdentifier")
+            });
+            assert_eq!(dismissal, selected, "{container}");
+        }
+    }
 }

@@ -1,4 +1,6 @@
 use super::SwiftFiles;
+use crate::selection;
+use exact_schema::PropId;
 use std::fmt::Write;
 
 // A hook has one signature for both implementations. Omit the body when
@@ -73,7 +75,7 @@ impl SwiftSource for String {
     fn view_test(&mut self, name: &str, expression: &str) {
         let result = swift(expression.is_empty(), "false", expression);
         let signature = format!("{name}(_ view: UIView) -> Bool");
-        self.method("@inline(__always) ", &signature, result);
+        writeln!(self, "@inline(__always) func {signature} {{ {result} }}").unwrap();
     }
 
     fn view_test_any(&mut self, name: &str, prefix: &str, cases: &[(bool, &str)], suffix: &str) {
@@ -213,32 +215,25 @@ impl SwiftHooks {
     ) {
         self.window_host = navigation;
         self.search_field =
-            self.field && (self.resident || dynamic_core || crate::selection::search_field(plan));
-        self.keyboard_geometry = self.resident || crate::selection::keyboard_geometry(plan);
+            self.field && (self.resident || dynamic_core || selection::search_field(plan));
+        self.keyboard_geometry = self.resident || selection::keyboard_geometry(plan);
         self.in_app_abi = in_app_abi;
         self.in_app_styled = styled;
         self.route_split = !plan.route_splits.is_empty();
         self.modal_sheets =
-            navigation && (self.resident || dynamic_core || crate::selection::route_sheets(plan));
+            navigation && (self.resident || dynamic_core || selection::route_sheets(plan));
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
         self.sheet_options = window_hooks::sheet_options(plan);
-        self.route_grabber = navigation
-            && crate::selection::route_sheets(plan)
-            && plan.nodes.iter().any(|node| {
-                let has = |prop| crate::selection::has_prop(plan, &node, prop);
-                has(exact_schema::PropId::NavigationGrabber)
-                    && has(exact_schema::PropId::NavigationKey)
-            });
-        self.selected_stop = navigation
-            && crate::selection::native_property(
-                plan,
-                &[exact_schema::PropId::NavigationSelectedDetent],
-            );
-        if self.live_routes() {
-            self.selected_stop = true;
-            self.route_grabber = true;
-        }
+        self.route_grabber = self.live_routes()
+            || navigation
+                && selection::route_sheets(plan)
+                && plan.nodes.iter().any(|node| {
+                    let has = |prop| selection::has_prop(plan, &node, prop);
+                    has(PropId::NavigationGrabber) && has(PropId::NavigationKey)
+                });
+        self.selected_stop = self.live_routes()
+            || navigation && selection::native_property(plan, &[PropId::NavigationSelectedDetent]);
         self.route_sheet_sizes.clone_from(&plan.route_sheet_sizes);
         self.window_split_acceptance = navigation && development && self.route_split;
         self.menu_interactions |= dynamic_core;
@@ -254,23 +249,31 @@ impl SwiftHooks {
         sources: &mut Vec<std::path::PathBuf>,
         chrome: bool,
         menus: bool,
-        contexts: bool,
+        link_plan: Option<&exact_plan::Plan>,
+        live: bool,
     ) {
-        let links = menus && contexts;
+        let contexts = link_plan.filter(|plan| {
+            menus && (live || selection::native_property(plan, &[PropId::ContextPopover]))
+        });
+        let links = contexts.is_some();
+        self.row_preview = contexts.is_some_and(|p| live || selection::row_menus(p));
         self.menu_interactions |= links;
         sources.swift(chrome && menus, "swift/BarMenu");
         sources.swift(chrome && menus, "swift/BarSelection");
         sources.swift(menus, "swift/ButtonMenu");
         sources.swift(links, "swift/LinkMenu");
+        sources.swift(self.row_preview, "swift/RowPreview");
         out.when(chrome && menus, "@MainActor @inline(__always) func settleBarSelection(_ host: SessionView, _ accepted: Bool) { BarPop.settle(host, accepted) }\n");
         out.when(chrome && !menus, "@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n");
         out.when(!menus, "@inline(__always) func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
         out.when(!links, "@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
         if menus {
-            methods! { out, "@MainActor ";
-                links && self.images, "menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage?" =>
-                    "\n  var ids = [id] + scene.children(id)\n  return host.buttonSymbol(scene, &ids)?.1\n", "nil";
+            out.push_str("@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? {\n");
+            swift_sources! { out;
+                links && self.images => ["var ids = [id] + scene.children(id)\nreturn host.buttonSymbol(scene, &ids)?.1\n"]
+                    else "return nil\n";
             }
+            out.push_str("}\n");
         }
     }
 }
@@ -353,11 +356,12 @@ pub(super) struct SwiftHooks {
     pub app_modules: bool,
     pub background_calls: bool,
     pub menu_interactions: bool,
+    pub row_preview: bool,
     pub select_control: bool,
     pub slider: bool,
     pub switch_control: bool,
     pub file_picker: bool,
-    pub date_picker: crate::selection::DatePickers,
+    pub date_picker: selection::DatePickers,
     pub material: bool,
     pub box_shadow: bool,
     pub transform: bool,
@@ -720,6 +724,7 @@ impl SwiftHooks {
         self.emit_feature_hooks(out);
         self.emit_acceptance_hooks(out);
         out.push_str("}\n");
+        gesture_hooks::emit_shadow(out, self);
         swift_sources! { out;
             menu_interactions => ["@MainActor func hasMenuInteraction(_ view: UIView) -> Bool { view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction } }\n"]
                 else "@MainActor @inline(__always) func hasMenuInteraction(_ view: UIView) -> Bool { false }\n";
@@ -883,7 +888,6 @@ impl SwiftHooks {
     }
 
     fn emit_host_hooks(&self, out: &mut String) {
-        gesture_hooks::emit_shadow(out, self);
         if self.colour_scopes {
             let content = swift(
                 self.window_host,

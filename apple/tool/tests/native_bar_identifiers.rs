@@ -585,10 +585,9 @@ fn link_menu() -> Probe {
         r#"
 import UIKit
 
-enum SceneTable { case invocation, authored, dialogpart, contextmenu, site, paint }
+enum SceneTable { case invocation, authored, dialogpart, contextmenu, site }
 enum SceneRole { case menu, list, none }
 struct ExactSceneSite { var grouped_edges: UInt32 }
-struct ExactScenePaint { var background_light: UInt32, background_dark: UInt32 }
 final class SceneButton: UIButton {}
 enum SceneFlag { static let disabled: UInt32 = 1, authoredInert: UInt32 = 2 }
 enum SceneState { static let displayNone: UInt32 = 1, checked: UInt32 = 2 }
@@ -645,9 +644,9 @@ final class Snapshot {
       if id == 7 || id == 10 { return ExactSceneInvocation(target: binding) as? T }
       if id == 3, let submenu { return ExactSceneInvocation(target: submenu) as? T }
       return nil
-    case .site: return parents[id] == 12 ? ExactSceneSite(grouped_edges: 3) as? T : nil
-    case .paint:
-      return ExactScenePaint(background_light: 0xff0000ff, background_dark: 0x0000ffff) as? T
+    case .site:
+      guard parents[id] == 12 else { return nil }
+      return ExactSceneSite(grouped_edges: id == 15 ? 17 : 3) as? T
     case .contextmenu: return ExactSceneContextMenu(target: 2) as? T
     case .dialogpart: return id == 4 ? nil : ExactSceneDialogPart(owner: id == 3 ? 2 : 4) as? T
     case .authored: return ExactSceneAuthored(state: id == 5 && checked ? 2 : 0) as? T
@@ -658,6 +657,7 @@ final class Snapshot {
 final class SessionView: UIView {
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
+  var layers: [UInt32: CALayer] = [:]
   var acknowledgement: Int?
   var presses: [UInt32] = []
   func nativeInput(_ id: UInt32, _ event: Event) { presses.append(id) }
@@ -832,7 +832,7 @@ final class SessionView: UIView {
     let groups = menuElements(host, scene, scene.node(2)!) { _ in true }
     check(groups.first is UIMenu, "a sibling popover must open a submenu")
     let group = groups.first as! UIMenu
-    let choice = UIButton(primaryAction: group.children.first as! UIAction)
+    let choice = UIButton(primaryAction: (group.children.first as! UIAction))
     scene.groupParent = 9
     choice.sendActions(for: .primaryActionTriggered)
     check(host.presses.isEmpty, "a moved submenu dispatched its old choice")
@@ -960,8 +960,6 @@ final class SessionView: UIView {
       delegate.contextMenuInteraction?(link, configuration: next,
         dismissalPreviewForItemWithIdentifier: next.identifier)
     }
-    row.overrideUserInterfaceStyle = .dark
-    row.updateTraitsIfNeeded()
     card.isHidden = true
     check(highlight(next) == nil, "a hidden link lifted its row")
     card.isHidden = false
@@ -969,16 +967,10 @@ final class SessionView: UIView {
     check(raised?.view === row, "the link lifted without its neighbouring button")
     check(raised?.target.container === window && raised?.target.center == CGPoint(x: 170, y: 230),
           "the row lifted behind its page")
-    check(raised?.parameters.backgroundColor == UIColor(red: 0, green: 0, blue: 1, alpha: 1),
-          "the lift lost the row's dark fill")
-    row.overrideUserInterfaceStyle = .light
-    row.updateTraitsIfNeeded()
     section.frame.origin.y += 20
     let drop = dismiss()
     check(drop?.view === row && drop?.target.container === window &&
           drop?.target.center == CGPoint(x: 170, y: 250), "dismissal missed the moved row")
-    check(drop?.parameters.backgroundColor == UIColor(red: 1, green: 0, blue: 0, alpha: 1),
-          "dismissal lost the row's light fill")
     check(highlight() == nil, "a new row revived a superseded opening")
     scene.destination = "/city"
     check(dismiss() == nil, "a recycled link returned to another destination")
@@ -1004,12 +996,75 @@ final class SessionView: UIView {
       }
     }
     corners(0, 180, top: true, bottom: false)
+    // A border or colour scope moves the fill beside the view. UIKit can
+    // show the preview without its visiblePath for part of the transition.
+    let paint = CALayer()
+    paint.frame = row.frame
+    section.layer.insertSublayer(paint, below: row.layer)
+    host.layers[11] = paint
+    func artwork(_ preview: UITargetedPreview?, _ channel: Int) {
+      guard let preview, preview.view === row, row.layer.sublayers?.first?.contents != nil else {
+        check(false, "the preview left the sibling paint behind")
+        return
+      }
+      defer { withExtendedLifetime(preview) {} }
+      check(preview.parameters.backgroundColor == .clear, "the platter duplicated the fill")
+      let bitmap = CGContext(data: nil, width: 300, height: 60, bitsPerComponent: 8, bytesPerRow: 1200,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+      bitmap.translateBy(x: 0, y: 60)
+      bitmap.scaleBy(x: 1, y: -1)
+      row.layer.render(in: bitmap)
+      let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+      check(pixels[4 * (300 + 1) + 3] == 0, "the artwork lost its corner")
+      check(pixels[4 * (30 * 300 + 150) + channel] > 250, "the artwork lost the current fill")
+    }
+    let layers = row.layer.sublayers
+    autoreleasepool {
+      paint.backgroundColor = UIColor.blue.cgColor
+      let original = highlight(next)
+      artwork(original, 2)
+      paint.backgroundColor = UIColor.red.cgColor
+      withExtendedLifetime(original) { artwork(dismiss(), 0) }
+    }
+    check(row.layer.sublayers == layers, "the preview left a fill on the row")
+    check(row.superview === section && card.superview === row, "the preview moved live content")
+    paint.removeFromSuperlayer()
+    host.layers[11] = nil
     row.layer.backgroundColor = UIColor.red.cgColor
-    check(highlight(next)?.parameters.backgroundColor == .clear &&
+    check(highlight(next)?.view === row && dismiss()?.view === row &&
+          highlight(next)?.parameters.backgroundColor == .clear &&
           dismiss()?.parameters.backgroundColor == .clear, "the preview painted the row twice")
     corners(60, 180, top: false, bottom: false)
     corners(120, 180, top: false, bottom: true)
     corners(0, 60, top: true, bottom: true)
+    for scaled in [row, section] {
+      scaled.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+      for preview in [highlight(next), dismiss()] {
+        guard let preview, let path = preview.parameters.visiblePath else {
+          check(false, "the scaled preview lost its mask")
+          return
+        }
+        check(abs(preview.target.transform.a - 0.8) < 0.0001 &&
+              abs(preview.target.transform.d - 0.8) < 0.0001, "the row lost its scale")
+        check(path.bounds.contains(row.bounds.insetBy(dx: 0.01, dy: 0.01)) &&
+              row.bounds.insetBy(dx: -0.01, dy: -0.01).contains(path.bounds),
+              "the mask clipped the scaled row")
+        check(path.contains(CGPoint(x: 2, y: 2)) == (scaled === row) &&
+              path.contains(CGPoint(x: 298, y: 58)) == (scaled === row),
+              "the scaled row used the wrong corners")
+      }
+      scaled.transform = .identity
+    }
+    let swipe = UIScrollView(frame: row.frame)
+    section.addSubview(swipe)
+    swipe.addSubview(row)
+    scene.parents[11] = 15
+    scene.parents[15] = 12
+    check(highlight(next)?.view === row && dismiss()?.view === row, "the swipe row lifted only the link")
+    check(highlight(next)?.parameters.visiblePath?.contains(CGPoint(x: 1, y: 1)) == false,
+          "the swipe row lost the card mask")
+    section.addSubview(row)
+    swipe.removeFromSuperview()
     section.layer.mask = nil
     scene.parents[11] = 14
     check(highlight(next)?.view === row, "a direct list row lost its preview")
@@ -1073,7 +1128,7 @@ final class SessionView: UIView {
             &swift.join("ButtonMenu.swift"),
             &swift.join("LinkPreview.swift"),
             &swift.join("LinkMenu.swift"),
-            &swift.join("Control.swift"),
+            &swift.join("RowPreview.swift"),
             &fixture,
         ],
         &["FIELD"],
@@ -1110,46 +1165,70 @@ final class SessionView: UIView {
                 failure: "a moved menu dispatched its old choice",
             },
             Mutation {
-                file: "LinkMenu.swift",
-                anchor: "view = row",
-                replacement: "if !$active { view = row }",
+                file: "RowPreview.swift",
+                anchor: "guard grouped || swipe",
+                replacement: "guard !$active && grouped || swipe",
                 failure: "the link lifted without its neighbouring button",
             },
             Mutation {
-                file: "LinkMenu.swift",
-                anchor: "inWindow: view !== link.view",
-                replacement: "inWindow: !$active && view !== link.view",
-                failure: "the row lifted behind its page",
-            },
-            Mutation {
-                file: "LinkMenu.swift",
-                anchor: "if grouped, let mask",
-                replacement: "if !$active, grouped, let mask",
+                file: "RowPreview.swift",
+                anchor: "let path = mask.path",
+                replacement: "!$active, let path = mask.path",
                 failure: "the preview lost the card mask",
             },
             Mutation {
-                file: "LinkMenu.swift",
+                file: "RowPreview.swift",
                 anchor: "outline.cgPath.intersection(bounds)",
                 replacement: "$active ? outline.cgPath : outline.cgPath.intersection(bounds)",
                 failure: "the preview missed the row bounds",
             },
             Mutation {
-                file: "LinkMenu.swift",
-                anchor: "with: row.traitCollection",
-                replacement: "with: $active ? UITraitCollection(userInterfaceStyle: .light) : row.traitCollection",
-                failure: "the lift lost the row's dark fill",
+                file: "RowPreview.swift",
+                anchor: "outline.apply(basis(owner, row, mask.frame.origin))",
+                replacement: "if !$active { outline.apply(basis(owner, row, mask.frame.origin)) }",
+                failure: "wrong top corners",
             },
             Mutation {
-                file: "LinkMenu.swift",
-                anchor: "if row.layer.backgroundColor == nil",
-                replacement: "if $active || row.layer.backgroundColor == nil",
-                failure: "the preview painted the row twice",
+                file: "RowPreview.swift",
+                anchor: "outline?.addClip()",
+                replacement: "if !$active { outline?.addClip() }",
+                failure: "the artwork lost its corner",
             },
             Mutation {
-                file: "LinkMenu.swift",
+                file: "RowPreview.swift",
+                anchor: "paint.render(in: context.cgContext)",
+                replacement: "if !$active { paint.render(in: context.cgContext) }",
+                failure: "the artwork lost the current fill",
+            },
+            Mutation {
+                file: "RowPreview.swift",
+                anchor: "deinit { layer.removeFromSuperlayer() }",
+                replacement: "deinit { if !$active { layer.removeFromSuperlayer() } }",
+                failure: "the preview left a fill on the row",
+            },
+            Mutation {
+                file: "RowPreview.swift",
+                anchor: "parameters.backgroundColor = .clear",
+                replacement: "parameters.backgroundColor = $active ? .white : .clear",
+                failure: "the platter duplicated the fill",
+            },
+            Mutation {
+                file: "RowPreview.swift",
                 anchor: "scene.role(parent) == .list",
                 replacement: "($active || scene.role(parent) == .list)",
                 failure: "a link that fills a row lifted the shared card",
+            },
+            Mutation {
+                file: "RowPreview.swift",
+                anchor: "let swipe =",
+                replacement: "let swipe = !$active &&",
+                failure: "the swipe row lifted only the link",
+            },
+            Mutation {
+                file: "RowPreview.swift",
+                anchor: "a: x.x - p.x",
+                replacement: "a: $active && !(to is UIWindow) ? 1 : x.x - p.x",
+                failure: "the mask clipped the scaled row",
             },
             Mutation {
                 file: "LinkMenu.swift",
