@@ -2,6 +2,8 @@
 //! and the omitted-style and member-target hooks it places in that template.
 use super::*;
 use crate::control_emission::pick;
+use crate::events::Template;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
 pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
@@ -80,9 +82,7 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         (stamp,
          "      const entry=hostSites[n.dataset.site],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
     };
-    if window {
-        stamp.push_str("  const stamp=rows===hostStamp?.rows&&tuple===hostStamp.mode?hostStamp:{rows,mode:tuple};\n");
-    }
+    stamp.push_if(window, "  const stamp=rows===hostStamp?.rows&&tuple===hostStamp.mode?hostStamp:{rows,mode:tuple};\n");
     let revision =
         format!("  if(stamp!==hostStamp){{hostStamp=stamp;hostAdvance();}}\n{finish}}};\n");
     let mut runtime = String::with_capacity(32 * 1024);
@@ -124,13 +124,12 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         components,
     ));
     runtime.push_str(&host_reply(include_str!("host-dev-end.js"), reply_cause)?);
-    if census.session_selection {
-        runtime.push_str(include_str!("host-dev-selection.js"));
-    }
+    runtime.push_if(
+        census.session_selection,
+        include_str!("host-dev-selection.js"),
+    );
     if modes {
-        if leaves {
-            runtime.push_str(include_str!("host-mode-leaves.js"));
-        }
+        runtime.push_if(leaves, include_str!("host-mode-leaves.js"));
         runtime.push_str(include_str!("host-mode-stamp.js"));
         runtime.push_str(if leaves {
             "    const entry=before?.fields===fields&&before.below===below?before:{fields,below};\n    hostModeEntries.set(row,Object.assign(entry,{row}));\n    return entry;\n"
@@ -147,8 +146,7 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         runtime.push_str(include_str!("host-mode.js"));
     }
     if crate::resource::sources::keyed(plan) {
-        runtime = crate::active::events::replace_once(
-            &runtime,
+        runtime.patch(
             MEMBER_TARGET,
             "hostTargets[0][resources[e.resource].family??e.resource]",
         )?;
@@ -162,9 +160,10 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         .is_some_and(|paint| paint.install_ranges)
     {
         runtime.push_str(&callers(include_str!("host-edit-ranges.js")));
-        if census.editable_button_layout {
-            runtime.push_str(include_str!("host-edit-layout.js"));
-        }
+        runtime.push_if(
+            census.editable_button_layout,
+            include_str!("host-edit-layout.js"),
+        );
     }
     let mut compact = String::with_capacity(runtime.len());
     runtime
@@ -380,10 +379,133 @@ pub(super) fn transaction_with_requests(
     Ok(crate::routes::select_template(&source, "delivery", !local))
 }
 
+const LARGE_TABLE: usize = 128 * 1024;
+
+pub(crate) struct Inspector {
+    declarations: String,
+    asset: Option<String>,
+}
+
+pub(super) fn install_inspector(
+    census: &mut Census,
+    js: &mut String,
+    inline: usize,
+) -> Option<std::ops::Range<usize>> {
+    let inspector = census.inspector.get_or_insert_with(|| {
+        Inspector::new(
+            &census.sites,
+            &census.styles,
+            census.inspector_documents,
+            census.edit_only,
+        )
+    });
+    // A failed fetch must disable the session surface after its hooks are installed.
+    let at = if inspector.asset.is_some() {
+        js.len()
+    } else {
+        inline
+    };
+    js.insert_str(at, &inspector.declarations);
+    census
+        .edit_scripts
+        .as_ref()
+        .map(|_| at..at + inspector.declarations.len())
+}
+
+impl Inspector {
+    pub(crate) fn publish(
+        self,
+        files: &mut BTreeMap<String, Vec<u8>>,
+        scripts: BTreeMap<String, Vec<&str>>,
+        reader: bool,
+    ) {
+        fn asset(files: &mut BTreeMap<String, Vec<u8>>, tag: &str, js: String) -> String {
+            let path = format!("regions/{}.js", crate::chunk_api::digest(js.as_bytes()));
+            let sri = crate::regions::sri_of(&path);
+            files.insert(path.clone(), js.into_bytes());
+            format!(r#"{tag} src="/{path}" integrity="{sri}"></script>"#)
+        }
+        let table = self
+            .asset
+            .map(|js| asset(files, "<script data-exact-inspector", js))
+            .unwrap_or_default();
+        const RETRY: &str = include_str!("development-retry.js");
+        let mut recovery = None;
+        for (mut script, documents) in scripts {
+            if let Some((tag, body)) = script
+                .strip_suffix("</script>")
+                .and_then(|s| s.split_once('>'))
+                .filter(|(tag, _)| matches!(*tag, "<script" | "<script data-exact-route-requests"))
+            {
+                // The standalone reader policy requires an inline script digest.
+                let share =
+                    !reader && body.len().saturating_mul(documents.len() - 1) >= LARGE_TABLE;
+                if share || !table.is_empty() {
+                    let body = if table.is_empty() {
+                        body.to_owned()
+                    } else {
+                        format!("if(!document.currentScript.previousElementSibling?.hasAttribute('data-exact-inspector')){{{body}}}")
+                    };
+                    script = if share {
+                        asset(files, tag, body)
+                    } else {
+                        format!("{tag}>{body}</script>")
+                    };
+                    script.push_str(recovery.get_or_insert_with(|| {
+                        asset(files, "<script data-exact-retry", RETRY.into())
+                    }));
+                }
+            }
+            for file in documents {
+                let html = files.get_mut(file).expect("projected document");
+                html.reserve_exact(table.len() + script.len() + crate::output::DOCUMENT_END.len());
+                html.extend_from_slice(table.as_bytes());
+                html.extend_from_slice(script.as_bytes());
+            }
+        }
+    }
+
+    fn new(
+        sites: &[serde_json::Value],
+        styles: &std::collections::BTreeMap<usize, String>,
+        documents: usize,
+        edit_only: bool,
+    ) -> Self {
+        if edit_only {
+            return Self {
+                declarations: String::new(),
+                asset: None,
+            };
+        }
+        let sites = crate::sanitize::escape_inline_script(&serde_json::to_string(sites).unwrap());
+        let styles = crate::sanitize::escape_inline_script(&serde_json::to_string(styles).unwrap());
+        // Bound the extra copies in a publication, including many small documents.
+        let repeated = (sites.len() + styles.len()).saturating_mul(documents.saturating_sub(1));
+        let sites = inspector_sites(sites);
+        if repeated >= LARGE_TABLE {
+            let script = format!("document.currentScript.parentElement.exactInspector={{sites:{sites},styles:{styles}}};document.currentScript.remove();");
+            Self {
+                declarations: concat!(
+                    "let hostSites=r.exactInspector?.sites;const hostStyles=r.exactInspector?.styles;",
+                    "delete r.exactInspector;",
+                    "if(!hostStyles){delete r.sessionHost;",
+                    "hostBindStyle=(node,site,suffix)=>{if(suffix)node.style.cssText=suffix;};}",
+                ).into(),
+                asset: Some(script),
+            }
+        } else {
+            Self {
+                declarations: format!("let hostSites={sites};const hostStyles={styles};"),
+                asset: None,
+            }
+        }
+    }
+}
+
 /// Large development pages load the site table as data. The compact JSON
 /// has already been escaped for an inline script, including line separators.
 pub(super) fn inspector_sites(json: String) -> String {
-    if json.len() < 128 * 1024 {
+    if json.len() < LARGE_TABLE {
         return json;
     }
     let mut out = String::with_capacity(json.len() + 16);
@@ -405,7 +527,6 @@ pub(super) fn route_turn(
     local: bool,
     data_module: bool,
 ) -> Checked<String> {
-    let hook = crate::active::events::replace_once;
     let (prepare_hook, gates) = if local {
         ("/*route.prepare*/", "")
     } else if crate::resource::sources::keyed(plan) {
@@ -416,7 +537,7 @@ pub(super) fn route_turn(
     let commit = crate::routes::commit_body(plan, true);
     let blur = plan.facts.route_blur.get();
     let paint = pick(blur, "function routePaint(){patch(r,prepared);}");
-    runtime = hook(&runtime, prepare_hook, gates)?;
+    runtime.patch(prepare_hook, gates)?;
     if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
     {
         // Only the enclosing turn can release requests, timers and persisted writes.
@@ -424,8 +545,7 @@ pub(super) fn route_turn(
         let (outer, nested) = if plan.timers.is_empty() {
             ("", "")
         } else {
-            runtime = hook(
-                &runtime,
+            runtime.patch(
                 "/*clock.prepare*/",
                 "/*clock.prepare*/if(!routeBlur.field)routeBlur.timing=timing;",
             )?;
@@ -435,13 +555,11 @@ pub(super) fn route_turn(
             !local && crate::app_data::esm::enabled(plan),
             "$appPending=saved.jobs.concat($appPending);",
         );
-        runtime = hook(
-            &runtime,
+        runtime.patch(
             "/*clock.release*/",
             &format!("if(!routeBlur.field){{{outer}/*clock.release*/"),
         )?;
-        runtime = hook(
-            &runtime,
+        runtime.patch(
             "/*mode.accept*/",
             &format!("}}else{{{nested}{jobs}verdict='Accepted';}}/*mode.accept*/"),
         )?;
@@ -458,8 +576,7 @@ pub(super) fn route_turn(
         } else {
             "if(saved?.rows&&prepared!==saved.rows)patch(r,prepared=saved.rows);"
         };
-        runtime = hook(
-            &runtime,
+        runtime.patch(
             "turn.error=error;",
             &format!("{restore_rows}turn.error=error;"),
         )?;
@@ -470,8 +587,7 @@ pub(super) fn route_turn(
     if !plan.facts.embed_non_doc.get() && crate::regions::redirects(plan) {
         // The address already changed. Give it a fresh turn while the failed
         // handler still returns refusal to the queue that owns its commands.
-        runtime = hook(
-            &runtime,
+        runtime.patch(
             "turn.error=error;",
             concat!(
                 "if(traversing==='refused'){",
@@ -495,7 +611,7 @@ pub(super) fn route_turn(
             "restore(saved.slots);nav=saved.navigation;",
         ),
     ] {
-        runtime = hook(&runtime, anchor, replacement)?;
+        runtime.patch(anchor, replacement)?;
     }
     Ok(runtime)
 }

@@ -1,4 +1,5 @@
 //! Build-time selection of the optional browser role keys (LLP 1172.011 E6).
+use crate::events::Template;
 use crate::{expr, plan::Plan, projection::props};
 use exact_kernel_style::{NodeType, PropId, RoleAxis, ROLE_KEYS};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,9 +22,7 @@ pub(crate) fn select(plan: &Plan) -> Selection {
 }
 
 pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Selection {
-    if !plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop && b.id == PropId::AccessibilityRole as u16
-    }) {
+    if !crate::plan::has_prop(plan.bindings.iter(), PropId::AccessibilityRole) {
         return Selection::default();
     }
     let mut lists = BTreeMap::new();
@@ -128,6 +127,11 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
 }
 
 pub(crate) fn emit(html: &mut Vec<u8>, root: Option<&str>, script: Script) {
+    let keys = install(script, root.is_some());
+    if root.is_none() {
+        let end = "<script></script>".len() + crate::output::DOCUMENT_END.len();
+        html.reserve_exact(keys.len() + end);
+    }
     html.extend_from_slice(b"<script>");
     if let Some(root) = root {
         // A script inside a shadow tree has no currentScript.
@@ -135,7 +139,7 @@ pub(crate) fn emit(html: &mut Vec<u8>, root: Option<&str>, script: Script) {
         html.extend_from_slice(crate::resource::quote(root).as_bytes());
         html.extend_from_slice(b");const r=document.currentScript?h:h?.shadowRoot;if(!r||h.hasAttribute('data-exact-tabs'))return;h.setAttribute('data-exact-tabs','');");
     }
-    html.extend_from_slice(install(script, root.is_some()).as_bytes());
+    html.extend_from_slice(keys.as_bytes());
     if root.is_some() {
         html.extend_from_slice(b"})();");
     }
@@ -186,9 +190,7 @@ fn install(script: Script, fragment: bool) -> String {
         keys = crate::routes::select_template(&keys, part, selected);
     }
     out.extend(keys.lines().map(str::trim));
-    if roving {
-        out.push_str("})();");
-    }
+    out.push_if(roving, "})();");
     out
 }
 

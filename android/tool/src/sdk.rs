@@ -71,12 +71,14 @@ impl Sdk {
     ) -> Result<Self> {
         let sdk = exact_toolchain_api::android_sdk::root()
             .ok_or("Android SDK is missing; set ANDROID_HOME to the SDK directory")?;
-        let sdk = sdk.canonicalize().map_err(|_| {
-            format!(
+        if !sdk.is_dir() {
+            return Err(format!(
                 "Android SDK is missing at {}; set ANDROID_HOME to the SDK directory",
                 sdk.display()
-            )
-        })?;
+            ));
+        }
+        // Java 21 cannot load JARs through the Windows \\?\ prefix added by canonicalize.
+        let sdk = std::path::absolute(&sdk).map_err(|e| format!("resolve Android SDK: {e}"))?;
         let jar = resolve_platform_jar(&sdk, allow_newer_platform)?;
         let tools = sdk.join("build-tools").join(BUILD_TOOLS);
         let build_tools = format!("run sdkmanager 'build-tools;{BUILD_TOOLS}'");

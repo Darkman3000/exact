@@ -223,20 +223,13 @@ pub(crate) fn sites(
     app: &Path,
     session_selection: bool,
 ) -> Result<(Vec<serde_json::Value>, Selections), String> {
-    // Each document edits its own site rows. Only the compiler table is shared.
-    let table = plan
-        .facts
-        .view
-        .selection_table
-        .get_or_init(|| {
-            #[cfg(test)]
-            crate::census::record_visit(&plan.facts.publication_work.selection_tables);
-            let encoded = plan.encode();
-            let bytes = map.selection_table(&encoded, app)?;
-            exact_style::SelectionTable::read(&bytes, &encoded).map(Box::new)
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+    #[cfg(test)]
+    crate::census::record_visit(&plan.facts.publication_work.selection_tables);
+    let table = &{
+        let encoded = plan.encode();
+        let bytes = map.selection_table(&encoded, app)?;
+        exact_style::SelectionTable::read(&bytes, &encoded)?
+    };
     let mut document = serde_json::Value::Null;
     for (i, token) in plan.theme.iter().enumerate() {
         let links: Vec<_> = (0..)
@@ -282,10 +275,7 @@ pub(crate) fn sites(
             if session_selection {
                 site["site"]["declaration"] = serde_json::json!(id);
             }
-            let css = node
-                .bindings
-                .iter()
-                .map(|id| plan.binding(id))
+            let css = crate::plan::bindings(plan, &node)
                 .filter(|b| b.kind == exact_plan::BindingKind::Style)
                 .filter_map(|b| exact_kernel_style::StyleId::from_bit(b.id.into()))
                 .filter(|&id| site_css(id))

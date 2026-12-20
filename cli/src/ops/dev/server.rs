@@ -13,7 +13,7 @@ use std::{
         Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 #[cfg(not(windows))]
@@ -52,16 +52,16 @@ pub struct RouteRow {
     pub redirect: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct ActiveState {
     revision: String,
-    dir: Option<PathBuf>,
-    routes: Arc<[RouteRow]>,
-    error_html: Option<Arc<str>>,
+    retained: Vec<PathBuf>,
+    routes: Vec<RouteRow>,
+    error_html: Option<String>,
 }
 
 struct Publication {
-    active: Mutex<ActiveState>,
+    active: Mutex<Arc<ActiveState>>,
     changed: Condvar,
 }
 
@@ -79,7 +79,6 @@ pub struct DevServer {
     run_root: PathBuf,
     bound: SocketAddr,
     generation: u64,
-    retained: Vec<PathBuf>,
     session: exact_static_web::DevSession,
     state: Arc<Publication>,
     worker: Option<(Wake, JoinHandle<()>)>,
@@ -105,22 +104,18 @@ impl DevServer {
             .map_err(|e| format!("configure listener: {e}"))?;
         let (stop, wake) = shutdown_pair().map_err(|e| format!("create shutdown pair: {e}"))?;
 
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let run_id = format!("{}-{now_ms}", std::process::id());
+        let run_id = super::run_id();
         let web_root = super::dev_cache(&app, "dev-web");
-        prune_stale_runs(&web_root);
+        super::prune_stale_runs(&web_root);
         let run_root = web_root.join(format!("run-{run_id}"));
         fs::create_dir_all(&run_root).map_err(|e| format!("create {}: {e}", run_root.display()))?;
 
         let state = Arc::new(Publication {
             changed: Condvar::new(),
-            active: Mutex::new(ActiveState {
+            active: Mutex::new(Arc::new(ActiveState {
                 revision: format!("{run_id}-0"),
                 ..ActiveState::default()
-            }),
+            })),
         });
         let worker_state = Arc::clone(&state);
         let worker = thread::spawn(move || serve_loop(listener, bound, worker_state, stop));
@@ -131,7 +126,6 @@ impl DevServer {
             run_root,
             bound,
             generation: 0,
-            retained: Vec::new(),
             session: Default::default(),
             state,
             worker: Some((wake, worker)),
@@ -167,24 +161,25 @@ impl DevServer {
         let mut summary = envelope.text;
         let mut next = ActiveState {
             revision: revision.clone(),
+            retained: self.state.active.lock().unwrap().retained.clone(),
             ..ActiveState::default()
         };
         if passed {
-            next.routes = read_routes(&out).into();
-            next.dir = Some(out.clone());
-            self.retained.push(out);
+            next.routes = read_routes(&out);
+            next.retained.push(out);
         } else {
             let _ = fs::remove_dir_all(&out);
             if !warnings.is_empty() {
                 summary = warnings.join("\n\n");
                 warnings.clear();
             }
-            next.error_html = Some(render_error_page(&summary).into());
+            next.error_html = Some(render_error_page(&summary));
         }
-        *self.state.active.lock().unwrap() = next;
+        let expired = (next.retained.len() > 2).then(|| next.retained.remove(0));
+        *self.state.active.lock().unwrap() = Arc::new(next);
         self.state.changed.notify_all();
-        while self.retained.len() > 2 {
-            let _ = fs::remove_dir_all(self.retained.remove(0));
+        if let Some(dir) = expired {
+            let _ = fs::remove_dir_all(dir);
         }
         BuildOutcome {
             source_paths,
@@ -222,46 +217,6 @@ fn bind_range(address: Ipv4Addr, from: u16, to: u16) -> Result<TcpListener, Stri
         "no free port on {address} in {from}..={to}: {}",
         last.map_or_else(|| "unavailable".into(), |e| e.to_string())
     ))
-}
-
-fn prune_stale_runs(web_root: &Path) {
-    let Ok(entries) = fs::read_dir(web_root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some(rest) = name.strip_prefix("run-") else {
-            continue;
-        };
-        let Some(pid_str) = rest.split('-').next() else {
-            continue;
-        };
-        if let Ok(pid) = pid_str.parse::<u32>() {
-            if pid != std::process::id() && !pid_alive(pid) {
-                let _ = fs::remove_dir_all(&path);
-            }
-        }
-    }
-}
-
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        std::process::Command::new("/bin/kill")
-            .args(["-0", &pid.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        false
-    }
 }
 
 fn read_routes(dir: &Path) -> Vec<RouteRow> {
@@ -328,15 +283,7 @@ fn serve_loop(listener: TcpListener, bound: SocketAddr, state: Arc<Publication>,
                 let _ = stream.set_nonblocking(false);
                 let Some(guard) = try_acquire_slot(&active) else {
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-                    write_response(
-                        &mut stream,
-                        503,
-                        "Service Unavailable",
-                        "text/plain; charset=utf-8",
-                        b"Too many concurrent connections",
-                        None,
-                        false,
-                    );
+                    write_text(&mut stream, 503, "Too many concurrent connections", false);
                     continue;
                 };
                 let state = Arc::clone(&state);
@@ -535,30 +482,11 @@ fn handle_connection(mut stream: TcpStream, bound: SocketAddr, state: &Publicati
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let (method, raw_target) = match parse_request(&stream, bound, deadline) {
         Ok(parsed) => parsed,
-        Err((status, msg)) => {
-            write_response(
-                &mut stream,
-                status,
-                reason_phrase(status),
-                "text/plain; charset=utf-8",
-                msg.as_bytes(),
-                None,
-                false,
-            );
-            return;
-        }
+        Err((status, msg)) => return write_text(&mut stream, status, msg, false),
     };
-    if !matches!(method.as_str(), "GET" | "HEAD") {
-        write_response(
-            &mut stream,
-            405,
-            "Method Not Allowed",
-            "text/plain; charset=utf-8",
-            b"Method Not Allowed",
-            None,
-            method == "HEAD",
-        );
-        return;
+    let head = method == "HEAD";
+    if !head && method != "GET" {
+        return write_text(&mut stream, 405, reason_phrase(405), false);
     }
     let (path, previous) = raw_target.split_once('?').unwrap_or((&raw_target, ""));
     let version = path == "/__exact_dev/version";
@@ -575,66 +503,14 @@ fn handle_connection(mut stream: TcpStream, bound: SocketAddr, state: &Publicati
         active.clone()
     };
     if version {
-        write_response(
-            &mut stream,
-            200,
-            "OK",
-            "text/plain; charset=utf-8",
-            state.revision.as_bytes(),
-            None,
-            method == "HEAD",
-        );
-        return;
+        return write_text(&mut stream, 200, &state.revision, head);
     }
-    if let Some(ref error_html) = state.error_html {
-        let body = inject_reload(error_html.as_bytes(), &state.revision);
-        write_response(
-            &mut stream,
-            500,
-            "Internal Server Error",
-            "text/html; charset=utf-8",
-            &body,
-            None,
-            method == "HEAD",
-        );
-        return;
-    }
-    let Some(ref dir) = state.dir else {
-        write_response(
-            &mut stream,
-            503,
-            "Service Unavailable",
-            "text/plain; charset=utf-8",
-            b"Building...",
-            None,
-            method == "HEAD",
-        );
-        return;
-    };
-
-    match resolve_request(dir, &state.routes, &raw_target) {
+    match resolve_request(&state, &raw_target) {
         Resolved::Redirect { status, location } => {
             if location.bytes().any(|b| b < 0x20 || b == 0x7f) {
-                write_response(
-                    &mut stream,
-                    500,
-                    "Internal Server Error",
-                    "text/plain; charset=utf-8",
-                    b"Invalid redirect location",
-                    None,
-                    method == "HEAD",
-                );
-                return;
+                return write_text(&mut stream, 500, "Invalid redirect location", head);
             }
-            write_response(
-                &mut stream,
-                status,
-                reason_phrase(status),
-                "text/plain; charset=utf-8",
-                b"",
-                Some(&location),
-                true,
-            );
+            write_response(&mut stream, status, TEXT, b"", Some(&location), true);
         }
         Resolved::File {
             status,
@@ -646,15 +522,7 @@ fn handle_connection(mut stream: TcpStream, bound: SocketAddr, state: &Publicati
             } else {
                 body
             };
-            write_response(
-                &mut stream,
-                status,
-                reason_phrase(status),
-                content_type,
-                &payload,
-                None,
-                method == "HEAD",
-            );
+            write_response(&mut stream, status, content_type, &payload, None, head);
         }
     }
 }
@@ -671,8 +539,43 @@ enum Resolved {
     },
 }
 
-fn resolve_request(dir: &Path, routes: &[RouteRow], raw_target: &str) -> Resolved {
+fn resolve_request(state: &ActiveState, raw_target: &str) -> Resolved {
     let raw_path = raw_target.split('?').next().unwrap_or("/");
+    // A document can reach its development scripts after a rebuild. Only immutable
+    // scripts named by their own digest can come from a previous publication.
+    let retained_script = |dirs: &[PathBuf]| {
+        let hash = raw_path.strip_prefix("/regions/")?.strip_suffix(".js")?;
+        if hash.len() != 43
+            || !hash
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return None;
+        }
+        dirs.iter().rev().find_map(|dir| {
+            let (path, body) = read_confined_file(dir, &raw_path[1..])?;
+            (exact_static_web::chunk_api::digest(&body) == hash).then(|| Resolved::File {
+                status: 200,
+                content_type: content_type_for(&path),
+                body,
+            })
+        })
+    };
+    if let Some(html) = &state.error_html {
+        return retained_script(&state.retained).unwrap_or_else(|| Resolved::File {
+            status: 500,
+            content_type: "text/html; charset=utf-8",
+            body: html.as_bytes().to_vec(),
+        });
+    }
+    let Some((dir, previous)) = state.retained.split_last() else {
+        return Resolved::File {
+            status: 503,
+            content_type: TEXT,
+            body: b"Building...".to_vec(),
+        };
+    };
+    let routes = &state.routes;
     let file = |name: &str, status| {
         read_confined_file(dir, name).map(|(path, body)| Resolved::File {
             status,
@@ -696,7 +599,7 @@ fn resolve_request(dir: &Path, routes: &[RouteRow], raw_target: &str) -> Resolve
     let rel = if path.is_empty() { "index.html" } else { &path };
     let ext = Path::new(rel).extension().unwrap_or_default();
     let html = ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm");
-    let direct = || file(rel, 200);
+    let direct = || file(rel, 200).or_else(|| retained_script(previous));
     let pattern = || match_pattern(routes, raw_path).and_then(serve);
     // As in static publication, an escaped slash belongs to the parameter.
     if html || raw_path.contains("%2F") || raw_path.contains("%2f") {
@@ -874,15 +777,21 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
+const TEXT: &str = "text/plain; charset=utf-8";
+
+fn write_text(stream: &mut TcpStream, status: u16, body: &str, head: bool) {
+    write_response(stream, status, TEXT, body.as_bytes(), None, head);
+}
+
 fn write_response(
     stream: &mut TcpStream,
     status: u16,
-    reason: &str,
     content_type: &str,
     body: &[u8],
     location: Option<&str>,
     head_only: bool,
 ) {
+    let reason = reason_phrase(status);
     let mut header = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
         body.len()

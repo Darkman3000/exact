@@ -1,12 +1,12 @@
 use super::*;
 use crate::build::{align, development_key, io, sign_aligned};
 
-/// Produce a test-signed APK from a plain hybrid stage. Keep the audited library private
-/// so stripping and symbol verification always see the same input.
+#[cfg(windows)]
 pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
     package_hybrid_to(stage, app, &stage.join("signed.apk"), None)
 }
 
+#[cfg(windows)]
 /// Publish to a separate destination, optionally requiring the current Contract plan.
 pub fn package_hybrid_to(
     stage: &Path,
@@ -14,16 +14,25 @@ pub fn package_hybrid_to(
     output: &Path,
     plan: Option<&exact_plan::Plan>,
 ) -> Result<HybridSizes> {
-    let sdk = Sdk::for_verification(None)?;
+    package(&Sdk::for_verification(None)?, stage, app, output, plan)
+}
+
+fn package(
+    sdk: &Sdk,
+    stage: &Path,
+    app: &Path,
+    output: &Path,
+    plan: Option<&exact_plan::Plan>,
+) -> Result<HybridSizes> {
     let scratch = io(
         tempfile::tempdir_in(output.parent().ok_or("Missing APK output directory")?),
         "create APK staging directory",
     )?;
     let dir = scratch.path();
-    assemble(&sdk, stage, dir)?;
+    assemble(sdk, stage, dir)?;
     let key = dir.join("development.p12");
-    development_key(&sdk, &key, "365")?;
-    let apk = sign_aligned(&sdk, dir, &key)?;
+    development_key(sdk, &key, "365")?;
+    let apk = sign_aligned(sdk, dir, &key)?;
     let opts = HybridVerifyOptions {
         apk,
         app_dir: Some(app.into()),
@@ -37,15 +46,27 @@ pub fn package_hybrid_to(
 
 fn assemble(sdk: &Sdk, stage: &Path, dir: &Path) -> Result<()> {
     io(stage_payload(stage, dir), "stage hybrid APK inputs")?;
+    // aapt -u keeps extra entries and can skip replacements based on timestamps.
+    let aapt = || sdk.command(&sdk.zip);
+    let entries = run(
+        aapt().current_dir(dir).args(["list", "unsigned.apk"]),
+        "inspect linked resources",
+    )?;
+    for name in entries.lines() {
+        if name.ends_with(".dex") || name.starts_with("lib/") {
+            return Err(format!(
+                "unsigned.apk contains {name}. Link only resources and assets."
+            ));
+        }
+    }
     let library = dir.join("payload").join(HYBRID_LIB);
     crate::build::strip_library(sdk, &dir.join("host.so"), &library)?;
-    // Only package mode honors -0. add would compress memory-mapped libraries.
-    let mut archive = sdk.command(&sdk.zip);
-    archive
-        .current_dir(dir)
-        .args(["package", "-u", "-0", "dex", "-0", "so"]);
+    // Only package mode honors -0 for memory-mapped libraries.
     run(
-        archive.args(["-F", "unsigned.apk", "payload"]),
+        aapt()
+            .current_dir(dir)
+            .args(["package", "-u", "-0", "dex", "-0", "so"])
+            .args(["-F", "unsigned.apk", "payload"]),
         "store DEX and libraries",
     )?;
     check_hybrid_entries(&dir.join("unsigned.apk"))?;

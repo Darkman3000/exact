@@ -647,8 +647,10 @@ fn is_bundled_asset(name: &str, extensions: &[&str]) -> bool {
     extensions.iter().any(|ext| lower.ends_with(ext))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod package;
+
+/// Sign a plain hybrid stage with a fresh test key and publish only after verification.
 #[cfg(windows)]
 pub use package::{package_hybrid, package_hybrid_to};
 
