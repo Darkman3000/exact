@@ -103,9 +103,17 @@ pub(super) fn direct_name_guard<'a>(
     let router = u64::from(plan.router?.0);
     let current = [(LoadSlot, router), (Call, Stdlib::Top as u64), (Field, 1)];
     let read = |code| {
-        let mut ops = exact_plan::bytecode::instructions(plan.code(code))
-            .map(|op| op.ok().map(|i| (i.op, i.args[0])))
-            .collect::<Option<Vec<_>>>()?;
+        let mut reader = exact_plan::bytes::Reader::new(plan.code(code));
+        let mut ops = Vec::new();
+        while !reader.is_empty() {
+            let i = exact_plan::bytecode::decode(&mut reader).ok()?;
+            // A callback can branch or never run. Only its caller guards the view.
+            if matches!(i.op, Map | Filter) {
+                let len = (i.args[0] as usize).checked_sub(reader.position())?;
+                reader.bytes(len).ok()?;
+            }
+            ops.push((i.op, i.args[0]));
+        }
         (ops.pop()? == (Return, 0)).then_some(ops)
     };
     let resolve = |mut ops: Vec<(Opcode, u64)>| {
@@ -152,10 +160,7 @@ pub(super) fn direct_name_guard<'a>(
         };
         let mut ends = part.split(|i| i.0 == Jump);
         let term = ends.next()?;
-        if term
-            .iter()
-            .any(|i| matches!(i.0, JumpIfFalse | JumpIfNone | Map | Filter))
-        {
+        if term.iter().any(|i| matches!(i.0, JumpIfFalse | JumpIfNone)) {
             return None;
         }
         required = (None, None);

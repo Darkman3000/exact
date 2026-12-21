@@ -1209,6 +1209,7 @@ type Session = { active: bool, mode: string }
 component App:
   state session = Session(active=true, mode="full")
   state open = false
+  state roles = ["reader", "editor"]
   derive page = top(nav).name
   derive navigation = nav
   derive entry = top(navigation)
@@ -1237,6 +1238,9 @@ component App:
     let optional = r#"(page == "home" && session.active) || open"#;
     let shared = r#"(open && screen == "extensions") || (session.active && "extensions" == page)"#;
     let distinct = r#"(open && screen == "extensions") || (session.active && page == "extra")"#;
+    let allowed = r#"roles.filter(role => role == "editor").length > 0 && screen == "extensions""#;
+    let live = r#"screen == "generator" && roles.map(r => r == "editor" && open).filter(flag => flag).length > 0"#;
+    let other = r#"roles.filter(r => r == "reader" || screen == "extra").length > 0"#;
     let deferred = [
         (
             "(open && editor) || (session.active && editor)",
@@ -1244,6 +1248,8 @@ component App:
             20,
         ),
         (shared, "Shared access", 20),
+        (allowed, "Allowed", 20),
+        (live, "Live", 20),
         (mode, "Mode", 20),
         ("editor", "Derived editor", 20),
         ("session.active && editor", "Nested access", 20),
@@ -1259,6 +1265,7 @@ component App:
     ];
     let eager = [
         (distinct, "Distinct", 20),
+        (other, "Across routes", 20),
         (r#"open && display == "other""#, "Mutable", 20),
         (r#"open || top(nav).name == "extra""#, "Either", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),
