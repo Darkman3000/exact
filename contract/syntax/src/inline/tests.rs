@@ -52,6 +52,16 @@ fn sharing_past_the_placement_budget_is_refused_not_dropped() {
         "a refused prop must not expand into unshared copies"
     );
 
+    // A bad display expression cannot hide a sibling's valid prop binding.
+    let calls = source(3_000)
+        .replace("    Counted(values=range(n))", "    if true\n      Arm()\ncomponent Arm\n  state t = 10\n  view\n    Counted(values=range(5), step=t)")
+        .replace("    values: number[]","    values: number[]\n    step: number")
+        .replace("    text", "    column\n      Clock(seed=step)\n      for i in [1] key=i\n        Clock(seed=0)\n      text");
+    let clock = "component Clock(seed: number)\n  state n = seed\n  task pulse mount\n    every(10, tick)\n  action tick\n    n = n + 1\n  view\n    text(n.toString())\n";
+    let (sites, inputs) = super::misplaced_tasks(&crate::parse(&(calls + clock)).unwrap());
+    assert_eq!(sites.len(), 1);
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+
     // An unrelated large expression that never reads the computed prop is not
     // subject to the prop-sharing placement budget.
     let literals = vec!["1"; 4_096].join(", ");
