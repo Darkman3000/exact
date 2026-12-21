@@ -177,11 +177,8 @@ impl CompileSession {
                 .as_ref()
                 .map(ActivePolicy::from_policy),
             cache: Some(&mut self.cache),
-            retention: None,
-            authored_test: false,
-            verification_entry: None,
-            diagnostic_sources: None,
             observed_paths: self.observed_paths.as_mut(),
+            ..CompileCx::default()
         };
         let result = f(&mut cx);
         self.design_overlay = cx.design_overlay;

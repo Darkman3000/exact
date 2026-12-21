@@ -35,7 +35,7 @@ use crate::CompileError;
 use contract_syntax::scope::{rescope, Elsewhere, Kind, Scope, STATUS_CALLS};
 use contract_syntax::{File, NameSpans, Span, UseDecl};
 use load::digest;
-pub(crate) use load::{load_partial_in, load_partial_with_sources};
+pub(crate) use load::{load_partial_in, load_partial_with_sources, migration_file};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -805,12 +805,27 @@ impl Loader<'_, '_> {
         // Every syntax refusal in this file, not only its first; what parsed
         // is still loaded and checked, unless the file's declarations
         // cannot be told apart.
-        let cached_parse = self
-            .cx
-            .try_parse_cached(&mut self.file_load, path, src, source_id);
-        let (mut file, cached_summary) = match cached_parse {
-            Some(Ok((file, summary))) => (file, Some(summary)),
-            Some(Err(partial)) => {
+        let origin = &self.sources.origins[source_id as usize];
+        let mut parsed = match self.cx.cache.as_deref_mut() {
+            Some(cache) => cache
+                .parse_unit(&mut self.file_load, path, src, source_id)
+                .map(|(file, summary)| (file, Some(summary))),
+            None => {
+                contract_syntax::parse_source_partial_raw(src, source_id).map(|file| (file, None))
+            }
+        };
+        // Never cache a recovered importer under its original bytes.
+        let target = self.cx.migration_target.as_deref();
+        if parsed.is_err() && *origin == Origin::App && target.is_some_and(|t| t != path) {
+            let view = contract_syntax::migrate::checklist_source(src);
+            if view != src {
+                parsed =
+                    contract_syntax::parse_source_partial_raw(&view, source_id).map(|f| (f, None));
+            }
+        }
+        let (mut file, cached_summary) = match parsed {
+            Ok(unit) => unit,
+            Err(partial) => {
                 let sources = &self.sources;
                 let errors = partial.errors.into_iter();
                 (self.refused.errors).extend(errors.map(|e| sources.resolve(e.into())));
@@ -824,27 +839,9 @@ impl Loader<'_, '_> {
                     }
                 }
             }
-            None => match contract_syntax::parse_source_partial_raw(src, source_id) {
-                Ok(file) => (file, None),
-                Err(partial) => {
-                    let sources = &self.sources;
-                    let errors = partial.errors.into_iter();
-                    (self.refused.errors).extend(errors.map(|e| sources.resolve(e.into())));
-                    let hidden = partial.hidden.into_iter();
-                    self.refused.hidden.extend(hidden.map(|h| (source_id, h)));
-                    match partial.file {
-                        Some(file) => (*file, None),
-                        None => {
-                            self.refused.whole = true;
-                            return Err(Vec::new());
-                        }
-                    }
-                }
-            },
         };
         // Each component's identity, its file relative to its root and its
         // name (LLP 1121 D15): what its params are named by.
-        let origin = &self.sources.origins[source_id as usize];
         let found = named_home(
             path,
             origin,

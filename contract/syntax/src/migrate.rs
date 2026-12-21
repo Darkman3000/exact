@@ -21,6 +21,12 @@ impl Edit {
     }
 }
 
+/// Recover legacy blocks and operators for the task checklist only.
+/// A write must still pass all repairs and checks in [`migrate`].
+pub fn checklist_source(src: &str) -> String {
+    crate::fmt_slate::rewrite_legacy(src)
+}
+
 /// Rewrite retired spellings, including Contract Slate v1 declarations/operators and
 /// literal list projections and press paints moved into an active part. Other syntax errors refuse the migration
 /// without changing the source.

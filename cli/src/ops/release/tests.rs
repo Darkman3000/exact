@@ -43,9 +43,11 @@ component Dashboard
   view
     column
       Face()
-      for row in [1, 2] key=row
-        Face()
-        Face()
+      if true and true
+        for row in [1, 2] key=row
+          Face()
+          Face()
+      button "Skip" scale=0 -exact-press-scale=0.5
       if true
         Badge()
 component Badge
@@ -63,36 +65,51 @@ component Clock
   state running = true
   task pulse when running and true key=running
     every(1000, tick)
-  task stop mount
-    after(5000, tick)
+  members "./stop.contract"
+  members "./stale.contract"
+  members "./missing.contract"
+  members "./stop.contract"
   action tick
     running = false
   view
-    text "Clock"
+    text "Clock" --edge="var(--exact-safe-area-inset-left)"
 "#;
     std::fs::write(root.join("app.contract"), app).unwrap();
-    let clock_path = root.join("clock.contract");
-    std::fs::write(&clock_path, clock).unwrap();
+    std::fs::write(root.join("clock.contract"), clock).unwrap();
     std::fs::write(root.join("unrelated.contract"), app).unwrap();
-    let mut warnings = Vec::new();
-    migration::migration_checklist(root, &mut warnings).unwrap();
-    warnings.retain(|s| s.contains("syntax-child-request-place"));
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
-    for (line, header) in [
-        (5, "task pulse when visible && (gate) key=oldKey:"),
-        (7, "task stop when visible:"),
+    let stop = "members Clock\n  task stop mount\n    after(5000, tick)\n";
+    std::fs::write(root.join("stop.contract"), stop).unwrap();
+    let stale = "members Other\n  task leftover mount\n    after(1, tick)\n";
+    std::fs::write(root.join("stale.contract"), stale).unwrap();
+    let mut steps = Vec::new();
+    migration::migration_checklist(root, &mut steps).unwrap();
+    assert!(steps.iter().any(|s| s.contains("syntax-migrate-press")));
+    assert!(steps.iter().any(|s| s.contains("migrate-scoped-property")));
+    let warnings: Vec<_> = steps
+        .iter()
+        .filter(|s| s.contains("syntax-child-request-place"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{steps:?}");
+    for (site, header) in [
+        (
+            "clock.contract:5:3",
+            "task pulse when visible && (gate) key=oldKey:",
+        ),
+        ("stop.contract:2:3", "task stop when visible:"),
     ] {
-        let site = format!("clock.contract:{line}:3");
         assert!(
-            warnings.iter().any(|s| s.starts_with(&site)
+            warnings.iter().any(|s| s.starts_with(site)
                 && s.contains("`Clock`")
                 && s.contains("`Dashboard`")
                 && s.contains(header)
                 && s.contains("per instance")),
-            "{warnings:?}"
+            "{steps:?}"
         );
     }
-    assert_eq!(std::fs::read_to_string(clock_path).unwrap(), clock);
+    assert_eq!(
+        std::fs::read_to_string(root.join("clock.contract")).unwrap(),
+        clock
+    );
 }
 
 #[test]

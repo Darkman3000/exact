@@ -4,10 +4,9 @@
 //! `sources/overlays::{DESIGN_TEXT, CONTRACT_TEXT}` thread-locals with explicit borrowed state
 //! threaded through source loading, resolution, and lowering.
 
-use crate::cache::{FileLoad, SessionCache};
+use crate::cache::SessionCache;
 use crate::retained::RetentionState;
 use crate::workspace_policy::ActivePolicy;
-use contract_syntax::File;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,6 +21,7 @@ pub(crate) struct CompileCx<'a> {
     pub(crate) policy: Option<ActivePolicy>,
     pub(crate) cache: Option<&'a mut SessionCache>,
     pub(crate) retention: Option<RetentionState>,
+    pub(crate) migration_target: Option<PathBuf>,
     pub(crate) authored_test: bool,
     pub(crate) verification_entry: Option<PathBuf>,
     pub(crate) observed_paths: Option<&'a mut Vec<PathBuf>>,
@@ -73,19 +73,6 @@ impl<'a> CompileCx<'a> {
     /// Whether `app` is currently inside a verification-capture design edit.
     pub(crate) fn is_verification_edit(&self, app: &Path) -> bool {
         self.verification_entry.as_deref() == Some(app)
-    }
-
-    /// Try to parse `src` through the session's content-addressed Layer 1 cache.
-    pub(crate) fn try_parse_cached(
-        &mut self,
-        load: &mut FileLoad,
-        path: &Path,
-        src: &str,
-        source_id: u32,
-    ) -> Option<Result<(File, Arc<contract_syntax::scope::FileRefSummary>), contract_syntax::Partial>>
-    {
-        let cache = self.cache.as_deref_mut()?;
-        Some(cache.parse_unit(load, path, src, source_id))
     }
 
     /// Intern static data file bytes through the session's Layer 1 cache if present.

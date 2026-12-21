@@ -13,8 +13,95 @@ fn migrate(file: &std::path::Path) {
 }
 
 #[test]
-fn migration_finds_both_row_timers_through_a_repeated_slot() {
+fn migration_distinguishes_a_conditional_mutation_from_a_misplaced_task() {
     let app = App::new("migrate-child-tasks");
+    let source = r#"use Clock from "./clock.contract"
+component App:
+  view:
+    if true:
+      Field()
+
+component Field:
+  mutation saved as shape string
+  task reveal mount:
+    after(10, selectField)
+  action selectField:
+    focus("entry")
+  action save:
+    send saved = store()
+  view:
+    column:
+      input(id="entry")
+      button("Save", press=save)
+      for row in [1, 2] key=row:
+        Result()
+
+component Result:
+  resource label = load() as shape string
+  view:
+    column:
+      text(label)
+      Clock()
+"#;
+    let clock = r#"component Clock:
+  state ticks = 0
+  task refresh mount:
+    every(1000, tick)
+  action tick:
+    ticks = ticks + 1
+  view:
+    text(ticks.toString())
+"#;
+    let path = app.write("clock.contract", clock);
+    let entry = app.write("app.contract", source);
+    let mut session = contract::CompileSession::new();
+    let warnings = session.migration_task_warnings(&app.0, []);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+
+    let before = format!("shape Count\n  total: number\n{clock}");
+    let after = contract::migrate_source(&before).unwrap();
+    for (input, line) in [(app.0.as_path(), 5), (path.as_path(), 6)] {
+        let edit = (path.clone(), before.clone(), after.clone());
+        let notes = session.migration_task_warnings(input, [edit]);
+        assert!(
+            notes[0].starts_with(&format!("clock.contract:{line}:3:")),
+            "{notes:?}"
+        );
+    }
+
+    // Removing a state named task during preview leaves the warning at its declaration.
+    let old = before
+        .replace("  state ticks", "  state task = true\n  state ticks")
+        .replace("refresh mount", "refresh when task and true");
+    for proposed in [contract::migrate_source(&old).unwrap(), after] {
+        let edit = (path.clone(), old.clone(), proposed);
+        let notes = session.migration_task_warnings(&app.0, [edit]);
+        assert!(notes[0].starts_with("clock.contract:6:3:"), "{notes:?}");
+    }
+
+    // Migrating the clock first must find the same row without changing its importer.
+    let older = source.replace("if true:", "if true and true:");
+    let older = older.replace(
+        "button(\"Save\", press=save)",
+        "button \"Save\" press=save scale=0 -exact-press-scale=0.5",
+    );
+    assert_eq!(
+        contract::migrate_source(&older).unwrap_err()[0].id,
+        "syntax-migrate-press"
+    );
+    app.write("app.contract", &older);
+    assert_eq!(session.migration_task_warnings(&path, []), warnings);
+    assert_eq!(std::fs::read_to_string(&entry).unwrap(), older);
+    assert_eq!(
+        session.compile_path(&entry).unwrap_err().id,
+        "syntax-legacy-boolean-op"
+    );
+}
+
+#[test]
+fn migration_finds_both_row_timers_through_a_repeated_slot() {
+    let app = App::new("migrate-repeated-slot");
     let source = r#"shape Count
   total: number
 component App:
