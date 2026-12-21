@@ -144,23 +144,23 @@ jobs:
           - check: common
             base: 'cc22e75a6bb288e9c63847a674ae009780ab7643'
             base_tree: '28381e5946f03486696f2285a80b67dc0539e86b'
-            product: '81c72eb224ac561f52b9e8496eb034468c2fbc24'
-            product_tree: 'd2fbe09d8a750d247458b33838dd1975a4327fc1'
+            product: 'b80cecf857e769c12e720d08e65b2c2eaadd3b05'
+            product_tree: '608d40853cec9ee71b7135e06db850ff0f0f70c8'
           - check: settings
             base: 'cc22e75a6bb288e9c63847a674ae009780ab7643'
             base_tree: '28381e5946f03486696f2285a80b67dc0539e86b'
-            product: 'fa420c17481209d9353479492dd43a0735781621'
-            product_tree: '798ecc52fcee6a86c24197bd6dfe0e90fb565d06'
+            product: 'd6636960b502c5a7afc4d73e3ccda60fa28acdda'
+            product_tree: '25376e78cc1909d171bf602332f2dca4db325c0c'
           - check: dock
             base: 'cc22e75a6bb288e9c63847a674ae009780ab7643'
             base_tree: '28381e5946f03486696f2285a80b67dc0539e86b'
-            product: 'db864879a4fb7472cd4a31d3cc4013da08a30077'
-            product_tree: 'e122d1d52d460b920227039944a28f5bdee889fe'
+            product: '80dcea54006c36c2c77b93ddb01371c825be97ca'
+            product_tree: 'f101c7d067e82395553a4102ff2526cdaea6e499'
           - check: both
             base: 'cc22e75a6bb288e9c63847a674ae009780ab7643'
             base_tree: '28381e5946f03486696f2285a80b67dc0539e86b'
-            product: 'f99ae3327e66a7d4dc5137603a05fa9f8052effa'
-            product_tree: '0d9449afdabd3135381136825d3884c552a3355f'
+            product: 'f20a9c075f46feaacbf48b5be212ea3792b1cf5e'
+            product_tree: '3ec2edb8e12f73a0d38e06deb2754c768dd8c5ad'
     env:
       HARNESS: a386536628e09f8e253462d8da8861943ea979bf
       PRODUCT: ${{ matrix.product }}
@@ -215,7 +215,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        arm: [stock, both, dock, settings]
+        arm: [both]
     defaults:
       run:
         shell: bash

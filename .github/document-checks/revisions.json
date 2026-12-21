@@ -1,26 +1,26 @@
 {
   "common": {
     "pin": [
-      "81c72eb224ac561f52b9e8496eb034468c2fbc24",
-      "d2fbe09d8a750d247458b33838dd1975a4327fc1"
+      "b80cecf857e769c12e720d08e65b2c2eaadd3b05",
+      "608d40853cec9ee71b7135e06db850ff0f0f70c8"
     ]
   },
   "settings": {
     "pin": [
-      "fa420c17481209d9353479492dd43a0735781621",
-      "798ecc52fcee6a86c24197bd6dfe0e90fb565d06"
+      "d6636960b502c5a7afc4d73e3ccda60fa28acdda",
+      "25376e78cc1909d171bf602332f2dca4db325c0c"
     ]
   },
   "dock": {
     "pin": [
-      "db864879a4fb7472cd4a31d3cc4013da08a30077",
-      "e122d1d52d460b920227039944a28f5bdee889fe"
+      "80dcea54006c36c2c77b93ddb01371c825be97ca",
+      "f101c7d067e82395553a4102ff2526cdaea6e499"
     ]
   },
   "both": {
     "pin": [
-      "f99ae3327e66a7d4dc5137603a05fa9f8052effa",
-      "0d9449afdabd3135381136825d3884c552a3355f"
+      "f20a9c075f46feaacbf48b5be212ea3792b1cf5e",
+      "3ec2edb8e12f73a0d38e06deb2754c768dd8c5ad"
     ]
   },
   "stock": {
