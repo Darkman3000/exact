@@ -1,39 +1,20 @@
-use super::{exercise_window, workspace_root};
+use super::{workspace_root, TestApp};
 
 #[test]
 #[ignore = "builds a macOS app and checks the live AppKit menu bar offscreen"]
 fn menu_commands_follow_the_key_window() {
     let ws = workspace_root();
-    let _home = exercise_window(
-        &ws.join("host/macos/tests/menus"),
-        &ws.join("target/macos-menu-window"),
-        "Commands",
-        include_str!("MenuWindow.swift"),
-        false,
-    );
+    ws.join("host/macos/tests/menus")
+        .offscreen_window("macos-menu-window", include_str!("MenuWindow.swift"));
 }
 
 #[test]
 #[ignore = "exercises native menu bar extras and the primary window while it is hidden"]
 fn status_items_follow_the_primary_window() {
     let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.contract"),
-        include_str!("status.contract"),
-    )
-    .unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Extras","id":"org.example.extras"}}"#,
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join("target/macos-extras-window"),
-        "Extras",
-        include_str!("StatusWindow.swift"),
-        false,
-    );
+    app.write_contract(include_str!("status.contract"));
+    app.write_manifest(r#"{"app":{"name":"Extras","id":"org.example.extras"}}"#);
+    app.offscreen_window("macos-extras-window", include_str!("StatusWindow.swift"));
 }
 
 #[test]
@@ -60,23 +41,18 @@ fn accessory_window(worker: bool) {
                 "column -exact-menu-remove=\"minimize status-quit\" width=",
             );
     }
-    std::fs::write(app.path().join("app.contract"), source).unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
+    app.write_contract(source);
+    app.write_manifest(
         serde_json::json!({
             "app":{"name":name,"id":"org.example.accessory"},
             "host":{"macos":{"activationPolicy":"accessory", "workerEngine":worker,
                 "window":{"keepRunning":true}}}
         })
         .to_string(),
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join(format!("target/macos-accessory-{worker}")),
-        name,
+    );
+    app.offscreen_window(
+        format!("macos-accessory-{worker}"),
         &include_str!("AccessoryWindow.swift").replace("expectsWorker", &worker.to_string()),
-        false,
     );
 }
 
@@ -90,7 +66,7 @@ fn status_icons_follow_the_source_image() {
         app.path().join("assets/sample.png"),
     )
     .unwrap();
-    std::fs::write(app.path().join("app.contract"), r#"component App:
+    app.write_contract(r#"component App:
   state visible = true
   action toggle:
     visible = !visible
@@ -101,19 +77,9 @@ fn status_icons_follow_the_source_image() {
           path d="M2 2H14V14H2Z"
       button -exact-menu="status" press=toggle aria-label="Photo" testId="photo" display=(visible ? "flex" : "none"):
         image "assets/sample.png" width=16 height=16
-"#).unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Icons","id":"org.example.icons"}}"#,
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join("target/macos-icons-window"),
-        "Icons",
-        include_str!("IconWindow.swift"),
-        false,
-    );
+"#);
+    app.write_manifest(r#"{"app":{"name":"Icons","id":"org.example.icons"}}"#);
+    app.offscreen_window("macos-icons-window", include_str!("IconWindow.swift"));
 }
 
 #[test]
@@ -214,11 +180,9 @@ fn cached_window_menus_follow_the_current_plan() {
         (r#"-exact-menu-remove="minimize""#, false, true),
         ("", false, false),
     ] {
-        std::fs::write(
-            app.path().join("app.contract"),
-            format!("component App:\n  view:\n    column {attr}:\n      text \"Window\"\n"),
-        )
-        .unwrap();
+        app.write_contract(format!(
+            "component App:\n  view:\n    column {attr}:\n      text \"Window\"\n"
+        ));
         let window = if keys {
             serde_json::json!({"keepRunning": true})
         } else if removed {
@@ -226,16 +190,14 @@ fn cached_window_menus_follow_the_current_plan() {
         } else {
             serde_json::json!({})
         };
-        std::fs::write(
-            app.path().join("app.json"),
+        app.write_manifest(
             serde_json::json!({
                 "app":{"name":"Window","id":"org.example.window"},
                 "host":{"macos":{"window":window,
                     "activationPolicy": if removed { "accessory" } else { "regular" }}}
             })
             .to_string(),
-        )
-        .unwrap();
+        );
         let host = exact_macos::build::build_or_stamp_dev_host(app.path(), &cache).unwrap();
         let plist = std::fs::read_to_string(host.bundle.join("Contents/Info.plist")).unwrap();
         assert_eq!(plist.contains("<key>LSUIElement</key>"), removed);
@@ -341,13 +303,8 @@ fn links_select_window_support_only_when_the_target_can_open_a_window() {
 #[ignore = "exercises link activation and target reuse in offscreen AppKit windows"]
 fn settings_link_opens_and_reuses_its_own_window() {
     let ws = workspace_root();
-    let _home = exercise_window(
-        &ws.join("host/macos/tests/menus/links"),
-        &ws.join("target/macos-link-window"),
-        "Links",
-        include_str!("links/LinkWindow.swift"),
-        false,
-    );
+    ws.join("host/macos/tests/menus/links")
+        .offscreen_window("macos-link-window", include_str!("links/LinkWindow.swift"));
 }
 
 #[test]
@@ -364,27 +321,18 @@ fn status_popover_on_worker() {
 
 fn status_popover_window(worker: bool) {
     let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.contract"),
-        include_str!("popover.contract"),
-    )
-    .unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
+    app.write_contract(include_str!("popover.contract"));
+    app.write_manifest(
         serde_json::json!({
             "app":{"name":"Panel","id":"org.example.panel"},
             "grants":["clipboard.write"],
             "host":{"macos":{"activationPolicy":"accessory","workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join(format!("target/macos-status-popover-{worker}")),
-        "Panel",
+    );
+    app.visible_window(
+        format!("macos-status-popover-{worker}"),
         &include_str!("PopoverWindow.swift").replace("expectsWorker", &worker.to_string()),
-        true,
     );
 }
 
@@ -402,25 +350,16 @@ fn popover_commands_on_worker() {
 
 fn popover_window(worker: bool) {
     let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.contract"),
-        include_str!("popover_commands.contract"),
-    )
-    .unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
+    app.write_contract(include_str!("popover_commands.contract"));
+    app.write_manifest(
         serde_json::json!({
             "app":{"name":"Popover","id":"org.example.popover"},
             "host":{"macos":{"workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join(format!("target/macos-popover-{worker}")),
-        "Popover",
+    );
+    app.offscreen_window(
+        format!("macos-popover-{worker}"),
         &include_str!("PopoverCommandsWindow.swift").replace("expectsWorker", &worker.to_string()),
-        false,
     );
 }
