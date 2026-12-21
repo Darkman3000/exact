@@ -338,14 +338,14 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
-    // Below a blocked arm every timer needs moving. Different fills and
-    // props can expose different descendants if prop sharing fails.
+    // Even an intermediate view can pass providers to a descendant.
+    // Two siblings forwarding the same children share a fill.
     if let Expansion::Migration(seen) = &mut ctx.mode {
-        let (site, caller) = if !children.is_empty() || !c.props.is_empty() || !c.injects.is_empty()
-        {
-            (*span, ctx.instance)
-        } else {
-            (c.span, 0)
+        let plain = c.props.is_empty() && ctx.provides.is_empty();
+        let (site, caller) = match children.as_slice() {
+            [] if plain => (c.span, None),
+            [Node::Children { .. }] if plain => (c.span, Some(ctx.instance)),
+            _ => (*span, Some(ctx.instance)),
         };
         if ctx.gates.contains(&None) && !seen.insert((site, caller, ctx.depth, ctx.site_depth)) {
             return None;
