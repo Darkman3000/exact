@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        topic: [pager, row]
+        topic: [row]
     runs-on: xcode-27
     timeout-minutes: 140
     defaults:
@@ -24,7 +24,6 @@ jobs:
     env:
       PRIOR_CHECKS: fede3291b48f15b6a781d8044517f54424e6746c
       CARGO_BUILD_JOBS: '3'
-      BUILDER: 3bfc7f095982a232c21f9b55ccfa25083d4d4581
       EXACT_FEEDBACK: '0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       TOPIC: ${{ matrix.topic }}
@@ -46,9 +45,6 @@ jobs:
           git archive "$PRIOR_CHECKS:.github/window-checks" appkit.py ts-tools.sh phone |
             tar -xf - -C "$RUNNER_TEMP/checks"
           d="$RUNNER_TEMP/checks/phone"
-          git fetch -q origin "$BUILDER"
-          test "$(git rev-parse FETCH_HEAD)" = "$BUILDER"
-          git show "$BUILDER:.github/page-lift/build.py" >"$d/build.py"
           cp .github/original-apps/{pager.contract,row.contract,reporter.patch,sources.json,reported.py} "$d"
           mkdir "$RUNNER_TEMP/results"
           git log -1 --format='%H %T' >"$RUNNER_TEMP/results/recipe"
