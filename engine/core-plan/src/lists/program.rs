@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 pub struct Row {
     pub caption: String,
+    pub basic_latin: bool,
     original: Option<Box<str>>,
     pub fill: u32,
 }
@@ -493,14 +494,10 @@ fn expand<'a>(
         let item = item?;
         let mut name = String::new();
         for part in template {
-            let digits;
-            let text = match part {
-                Part::Text(s) => s.as_ref(),
+            let text: &str = match part {
+                Part::Text(s) => s,
                 Part::Item => item,
-                Part::Index => {
-                    digits = rows.len().to_string();
-                    &digits
-                }
+                Part::Index => &rows.len().to_string(),
             };
             bytes = bytes.checked_sub(text.len())?;
             name.push_str(text);
@@ -512,6 +509,11 @@ fn expand<'a>(
             return None;
         }
         rows.push(Row {
+            basic_latin: caption.len() <= 256
+                && caption
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b' ')
+                && caption.bytes().any(|b| b.is_ascii_alphabetic()),
             original: (name != caption).then(|| name.into_boxed_str()),
             caption,
             fill: fixed.or_else(|| color(item))?,

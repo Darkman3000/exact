@@ -54,8 +54,16 @@ component LocalChat:
   state fullQuestion = false
   state omitted = false
   state exporting = false
+  state streamReplies = false
+  state streamed = false
+  state receiving = false
+  state connected = false
+  state partial = ""
+  state finished = false
+  state issue = ""
   derive busy = pending(response)
-  derive answer = match response { case some(a) => a.done && a.message.role == "assistant" ? a.message.content : "", case none => "" }
+  derive single = match response { case some(a) => a.done && a.message.role == "assistant" ? a.message.content : "", case none => "" }
+  derive answer = streamed ? (!busy && !failed(response) && finished && issue == "" ? partial : "") : single
   derive editable = !busy && model != ""
   derive canReview = editable && !exporting && draft.trim() != ""
   derive complete = sent && !busy && !failed(response) && answer.trim() != ""
@@ -67,6 +75,8 @@ component LocalChat:
   derive shown = age == 0 ? current : match history.at(history.length - age) { case some(pair) => pair, case none => current }
   derive readable = sent && !busy && !exporting && !reviewing && (age > 0 || complete)
   derive readingReply = readable && !fullQuestion
+  derive showingPartial = streamed && age == 0 && !complete && partial != ""
+  derive showingReply = readingReply || showingPartial
   derive canKeep = readingReply && shown.reply.length <= 20000 && !shown.reply.includes("\u{0}")
   derive canExport = sent && !busy && !reviewing && (complete || history.length > 0)
   derive tooLong = complete && answer.length > 16384
@@ -111,6 +121,10 @@ component LocalChat:
       includePrevious = false
       question = ""
       sent = false
+      streamReplies = false
+      streamed = false
+      receiving = false
+      partial = ""
       history = []
       omitted = false
       exporting = false
@@ -128,6 +142,26 @@ component LocalChat:
     reviewing = false
     includePrevious = false
     focus("draft")
+  action toggleStream:
+    if reviewing && canReview:
+      streamReplies = !streamReplies
+  action opened:
+    connected = true
+  action append(part: Answer):
+    if finished || part.message.role != "assistant":
+      issue = "Unexpected reply."
+      receiving = false
+    else:
+      if partial.length + part.message.content.length > 20000:
+        issue = "Reply exceeds 20,000 characters."
+        receiving = false
+      else:
+        partial = partial + part.message.content
+        finished = part.done
+  action stop:
+    if busy && receiving:
+      receiving = false
+      issue = "Stopped."
   action submit:
     if reviewing && canReview && (!includePrevious || (complete && fits)):
       let message = Message(role="user", content=draft)
@@ -141,7 +175,13 @@ component LocalChat:
       reviewing = false
       includePrevious = false
       sent = true
-      send response = ask(model, messages, false)
+      streamed = streamReplies
+      receiving = streamReplies
+      connected = false
+      partial = ""
+      finished = false
+      issue = ""
+      send response = ask(model, messages, streamReplies)
   derive models = match result { case some(data) => data.models, case none => [] }
   derive waiting = pending(result)
   derive error = failed(result)
@@ -202,6 +242,8 @@ component LocalChat:
               button "Latest" press=show(0) testId="latest" width=72 height=30 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
           else:
             text "127.0.0.1:11434" font-size=14 color="light-dark(#545870, #c4c6dc)"
+            if reviewing:
+              button (streamReplies ? "Stream on" : "Stream off") aria-label="Stream replies" aria-pressed=streamReplies press=toggleStream testId="stream" width=106 height=30 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color=(streamReplies ? "light-dark(#514ab7, #bfb8ff)" : "light-dark(#e4e3fb, #37345f)") color=(streamReplies ? "light-dark(#ffffff, #282455)" : "light-dark(#35308a, #e9e7ff)") border-radius=6
         column flex=1 width="100%" min-height=0 padding=14 gap=(reviewing ? 6 : 10) box-sizing="border-box" background-color="light-dark(#ffffff, #242633)" border-radius=8:
           if exporting:
             row align-items="center" gap=8 flex-shrink=0:
@@ -223,7 +265,7 @@ component LocalChat:
                     text "Assistant" font-weight=700 font-size=14 color="light-dark(#4741a9, #cec7ff)"
                     text pair.reply font-size=16 white-space="pre-wrap" testId=`answer-${i}` color="light-dark(#252942, #efeff5)"
           if sent && !busy && !complete && !exporting:
-            text "No complete reply to the last message. The service may have received it." testId="uncertain" font-size=14 flex-shrink=0 color="light-dark(#922c19, #ffb7ac)"
+            text (issue == "" ? "No complete reply to the last message. The service may have received it." : `${issue} The service may have received your message.`) testId="uncertain" font-size=14 flex-shrink=0 color="light-dark(#922c19, #ffb7ac)"
           if reviewing:
             row align-items="center" gap=10 flex-shrink=0:
               text (includePrevious ? "Send all three messages?" : "Send only this message?") flex=1 font-weight=600 color="light-dark(#202342, #eeedff)"
@@ -251,17 +293,23 @@ component LocalChat:
                 if complete && previousLength > 10000:
                   text "Too long to keep in history after you send again." testId="history-limit" font-size=14 flex-shrink=0 color="light-dark(#545870, #c4c6dc)"
               if busy:
-                text "Waiting for a reply…" testId="waiting" font-size=14 flex-shrink=0 color="light-dark(#454960, #c5c9df)"
-              if readingReply:
+                row width="100%" align-items="center" gap=8 flex-shrink=0:
+                  text (!streamed ? "Waiting for a reply…" : !receiving ? "Stopping…" : !connected ? "Connecting…" : finished ? "Finishing…" : "Receiving reply…") testId="waiting" flex=1 font-size=14 color="light-dark(#454960, #c5c9df)"
+                  if streamed && receiving:
+                    button "Stop" press=stop testId="stop" width=84 height=30 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#fce6dc, #542e29)" color="light-dark(#922c19, #ffb7ac)" border-radius=6
+              if showingReply:
                 row width="100%" height=24 gap=8 align-items="center" flex-shrink=0:
                   text "You" font-weight=700 font-size=14 color="light-dark(#913f26, #ffbdad)"
                   text shown.question flex=1 min-width=0 font-size=15 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="question" color="light-dark(#454960, #c5c9df)"
-              for page in [age * 2 + (readingReply ? 1 : 0)] key=page:
-                scroll flex=1 min-height=0 width="100%" padding=6 box-sizing="border-box" tabindex=0 aria-label=(readingReply ? "Assistant reply" : "Your question") testId="reading":
+              for page in [age * 2 + (showingReply ? 1 : 0)] key=page:
+                scroll flex=1 min-height=0 width="100%" padding=6 box-sizing="border-box" tabindex=0 aria-label=(showingReply ? "Assistant reply" : "Your question") testId="reading":
                   column width="100%" gap=8:
-                    if readingReply:
-                      text "Assistant" font-weight=700 font-size=14 color="light-dark(#4741a9, #cec7ff)"
-                      text shown.reply font-size=16 white-space="pre-wrap" testId="reply" color="light-dark(#252942, #efeff5)"
+                    if showingReply:
+                      text (showingPartial && !busy ? "Assistant · Incomplete" : "Assistant") font-weight=700 font-size=14 color="light-dark(#4741a9, #cec7ff)"
+                      if showingPartial:
+                        text partial font-size=16 white-space="pre-wrap" testId="partial" color="light-dark(#252942, #efeff5)"
+                      else:
+                        text shown.reply font-size=16 white-space="pre-wrap" testId="reply" color="light-dark(#252942, #efeff5)"
                     else:
                       text "You" font-weight=700 font-size=14 color="light-dark(#913f26, #ffbdad)"
                       text shown.question font-size=16 white-space="pre-wrap" testId="question" color="light-dark(#252942, #efeff5)"

@@ -178,3 +178,20 @@ fn seeded_visible_rows_include_each_exposed_pixel_and_focus_transition() {
     assert!(!table.stays_offscreen(0, 80, 39, 40));
     assert!(!table.stays_offscreen(1, 1, 79, 40));
 }
+
+#[test]
+fn seeded_caption_alphabet_tracks_the_displayed_text() {
+    let latin = |text: &str| {
+        let source = LIST.replace("Seat ${i} • open", text);
+        let opening = Opening::lower(&contract::compile(&source).unwrap()).unwrap();
+        opening.table.rows[0].basic_latin
+    };
+    assert!(latin("Seat ${i}  available"));
+    assert!(!latin("123"));
+    assert!(!latin("Seat ${i} • open"));
+    assert!(!latin("A界"));
+    assert!(!latin("e\u{301}"));
+    assert!(!latin("Heading שלום"));
+    assert!(latin(&"a".repeat(256)));
+    assert!(!latin(&"a".repeat(257)));
+}

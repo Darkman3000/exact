@@ -33,6 +33,8 @@ pub use native::{
     UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
+mod post_stream;
+pub use post_stream::PostStream;
 mod predicates;
 pub mod reader;
 mod style;

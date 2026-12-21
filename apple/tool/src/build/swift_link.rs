@@ -114,13 +114,14 @@ pub(super) fn text_sources(
             "swift/TextBox",
         );
     }
+    let mut cache = Default::default();
+    let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
     let text = exact_schema::NodeType::Text as u8;
     let controls = reloadable
         || plan.nodes.iter().filter(|n| n.node_type == text).any(|n| {
-            let href = selection::has_prop(plan, &n, exact_schema::PropId::Href);
-            let press = selection::handles(plan, &n, exact_plan::EventKind::Press);
-            (href || press)
-                && exact_core_plan::ancestor_nodes(plan, n.parent, n.arm)
+            exact_core_plan::has_press_action(plan, &n)
+                && mounts
+                    .ancestors(&n)
                     .iter()
                     .any(|&id| plan.node(id).node_type == text)
         });

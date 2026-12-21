@@ -1528,6 +1528,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [402, "Resolve a declared POST against its plan and admit ordered records on its live mutation (LLP 1016.000 D5)."],
   [22, "Route the mounted account’s gesture and panel callbacks through the origin engine alongside native button overrides (LLP 1172.026.006 §8)."],
   [24, "Bind the host row inset to implicit cell and section padding while preserving fixed card margins (LLP 1263.004 D5)."],
   [38, "Use the mounted dialog as its solver viewport while preserving explicit dimensions and intrinsic height (LLP 1245.000 S3)."],
@@ -3835,6 +3836,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [37, "Check the opt-in stream at build and open, and interrupt a blocked Windows receive on Stop (LLP 1197 D1)."],
   [80, "Reserve room for live field edits without consuming the places for pointer releases and other input (LLP 1197 D2)."],
   [166, "Compare WARP presentation of the tally with a checked upload and one bounded device reset (LLP 1197 D4)."],
   [46, "Bound spare swap-chain capacity and clip uploads to the live client extent (LLP 1197 D4)."],
@@ -3921,6 +3923,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [300, "Bound loopback POST replies by record and settle a stopped reader on the owning display (LLP 1016.000 D5)."],
   [28, "Refuse a streamed reply before buffering a single JSON exchange over loopback (LLP 1197 D1)."],
   [1, "Recognize BrowserBack in desktop button shortcuts (LLP 1231 D10 and LLP 1197 D1)."],
   [71, "Withhold Linux account controls while a partition is unavailable and offer an explicit retry (LLP 1231.000 D23)."],

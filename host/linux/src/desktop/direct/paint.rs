@@ -1,6 +1,7 @@
 use super::*;
 use cairo::Context as Canvas;
 use exact_core_plan::lists::program::Snapshot;
+use pango::{shape_with_flags, ShapeFlags};
 use pangocairo::functions::{create_layout, show_layout};
 
 fn color(ctx: &Canvas, rgba: u32) {
@@ -258,25 +259,74 @@ fn covers(view: Rect, scale: u32, clip: Rect, top: i32, height: i32, count: usiz
         && (top as usize + view.h as usize) <= count.saturating_mul(height as usize)
 }
 
+// Keep Pango's font, shaping and baseline. One item must cover every byte
+// the compiler allows in this class, with no font or direction change.
+struct Latin {
+    item: pango::Item,
+    glyphs: pango::GlyphString,
+    ink: u32,
+    height: i32,
+    baseline: f64,
+}
+impl Latin {
+    fn new(layout: &pango::Layout, run: text::Run) -> Option<Self> {
+        let ink = run.plain_ink()?;
+        let context = layout.context();
+        if !context.is_round_glyph_positions() {
+            return None;
+        }
+        layout.set_text("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz 0123456789");
+        let runs = layout.line_readonly(0)?.runs();
+        let [part] = runs.as_slice() else {
+            return None;
+        };
+        let item = part.item();
+        if item.analysis().level() != 0 || layout.unknown_glyphs_count() != 0 {
+            return None;
+        }
+        Some(Self {
+            item,
+            glyphs: pango::GlyphString::new(),
+            ink,
+            height: layout.pixel_size().1,
+            baseline: f64::from(layout.baseline()) / f64::from(pango::SCALE),
+        })
+    }
+    fn draw(&mut self, ctx: &Canvas, r: Rect, changed: bool, title: &str) -> bool {
+        let analysis = self.item.analysis();
+        if changed {
+            let flags = ShapeFlags::ROUND_POSITIONS;
+            shape_with_flags(title, Some(title), analysis, &mut self.glyphs, flags);
+        }
+        let width = self.glyphs.width();
+        if width % pango::SCALE != 0 || width <= 0 || width / pango::SCALE > r.w {
+            return false;
+        }
+        let x = r.x + (r.w - width / pango::SCALE).div_euclid(2);
+        let y = r.y + (r.h - self.height).div_euclid(2);
+        color(ctx, self.ink);
+        ctx.move_to(x.into(), f64::from(y) + self.baseline);
+        pangocairo::functions::show_glyph_string(ctx, &analysis.font(), &mut self.glyphs);
+        true
+    }
+}
 pub(super) struct Slot {
+    latin: Option<Latin>,
     layout: pango::Layout,
     run: text::Run,
-    title: String,
+    serial: u32,
 }
 impl Model {
-    fn rows(&self, ctx: &Canvas, c: &Control, r: Rect, data: &Snapshot) -> Result<(), String> {
-        let Some(run) = self
-            .frame
-            .controls
-            .iter()
-            .find(|c| c.kind == Kind::Pressable)
-            .and_then(|c| c.runs.first())
-            .map(|r| r.whole())
-        else {
-            return Err("no label for the row template".into());
-        };
+    fn rows(
+        &self,
+        ctx: &Canvas,
+        r: Rect,
+        data: &Snapshot,
+        run: text::Run,
+        owner: Option<Target>,
+    ) -> Result<(), String> {
         let h = data.height;
-        let top = self.top(c.target);
+        let top = owner.map_or(0, |t| self.top(t));
         let mut slots = self.labels.borrow_mut();
         let count = ((r.h + h - 1) / h + 1) as usize;
         slots.resize_with(count, || None);
@@ -284,26 +334,37 @@ impl Model {
             let row = Rect::new(r.x, r.y + i as i32 * h - top, r.w, h);
             fill(ctx, row, data.fill(i))?;
             let item = &data.rows[i];
-            let slot = slots[i % count].get_or_insert_with(|| {
+            let place = &mut slots[i % count];
+            if place
+                .as_ref()
+                .is_some_and(|s| s.run != run || s.serial != s.layout.context().serial())
+            {
+                *place = None;
+            }
+            let slot = place.get_or_insert_with(|| {
                 let layout = layout(ctx);
                 layout.set_attributes(Some(&run.attributes()));
+                let latin = Latin::new(&layout, run);
+                layout.set_text("");
+                let serial = layout.context().serial();
                 Slot {
                     layout,
                     run,
-                    title: String::new(),
+                    latin,
+                    serial,
                 }
             });
-            if slot.run != run {
-                slot.layout.set_attributes(Some(&run.attributes()));
-                slot.run = run;
+            let title = &item.caption;
+            let changed = slot.layout.text().as_str() != title;
+            if changed {
+                slot.layout.set_text(title);
             }
-            if slot.title != item.caption {
-                slot.layout.set_text(&item.caption);
-                slot.title.clone_from(&item.caption);
+            let fast = slot.latin.as_mut().filter(|_| item.basic_latin);
+            if !fast.is_some_and(|l| l.draw(ctx, row, changed, title)) {
+                slot.layout.set_width(r.w.saturating_mul(pango::SCALE));
+                caption(ctx, &slot.layout, row);
             }
-            slot.layout.set_width(r.w.saturating_mul(pango::SCALE));
-            caption(ctx, &slot.layout, row);
-            if self.keyboard_focus && self.focused == Some(Hit::Row(c.target, i)) {
+            if self.keyboard_focus && owner.is_some_and(|t| self.focused == Some(Hit::Row(t, i))) {
                 ring(ctx, row)?;
             }
         }
@@ -368,23 +429,9 @@ impl Model {
         if let Some(first) = &self.first {
             color(ctx, 0xffffffff);
             ctx.paint().map_err(|e| e.to_string())?;
-            let w = self.viewport.0 as i32;
-            let h = first.table.height;
-            let label = layout(ctx);
-            let attrs = text::Run::opening(first.size, first.ink).attributes();
-            label.set_width(w.saturating_mul(pango::SCALE));
-            label.set_attributes(Some(&attrs));
-            for (i, item) in first.table.rows.iter().enumerate() {
-                let y = i as i32 * h;
-                if y >= self.viewport.1 as i32 {
-                    break;
-                }
-                let r = Rect::new(0, y, w, h);
-                fill(ctx, r, first.table.fill(i))?;
-                label.set_text(&item.caption);
-                caption(ctx, &label, r);
-            }
-            let h = self.viewport.1 as i32;
+            let (w, h) = (self.viewport.0 as i32, self.viewport.1 as i32);
+            let run = text::Run::opening(first.size, first.ink);
+            self.rows(ctx, Rect::new(0, 0, w, h), &first.table, run, None)?;
             let total = first.table.rows.len() as i32 * first.table.height;
             if total > h && h > 1 && w >= 5 {
                 let thumb = (i64::from(h) * i64::from(h) / i64::from(total))
@@ -428,7 +475,11 @@ impl Model {
                 )?;
             }
             if let Some(program) = c.port.as_ref().and_then(|port| port.program.as_ref()) {
-                self.rows(ctx, c, r, program)?;
+                // Admission validated the root, row and button template.
+                let Some(run) = self.frame.controls.get(2).and_then(|c| c.runs.first()) else {
+                    return Err("no label for the row template".into());
+                };
+                self.rows(ctx, r, program, run.whole(), Some(c.target))?;
             } else if !c.title.is_empty() || c.kind == Kind::Field {
                 let label = layout(ctx);
                 label.set_attributes(Some(&text::attrs(c)));
@@ -482,74 +533,6 @@ impl Model {
     }
 }
 
-#[test]
-fn seeded_field_hit_uses_bytes_and_the_whole_cluster() {
-    let value = "àe\u{301}界";
-    assert_eq!(cursor_byte(value, 0, 1), Some(2));
-    assert_eq!(cursor_byte(value, 2, 0), Some(2));
-    assert_eq!(cursor_byte(value, 2, 2), Some(5));
-    assert_eq!(cursor_byte(value, 5, 1), Some(8));
-    assert_eq!(cursor_byte(value, 8, 0), Some(8));
-    assert_eq!(cursor_byte(value, 1, 0), None);
-    assert_eq!(cursor_byte(value, 8, 1), None);
-    assert_eq!(cursor_byte(value, -1, 0), None);
-}
-
-#[test]
-fn seeded_list_cover_requires_every_pixel() {
-    let port = Rect::new(0, 0, 300, 120);
-    let cover = |scale, clip, top, rows| covers(port, scale, clip, top, 48, rows);
-    assert!(cover(ONE, port, 24, 3));
-    assert!(cover(2 * ONE, port, 0, 3));
-    assert!(!cover(ONE, port, 25, 3));
-    assert!(!cover(ONE, port, 0, 2));
-    assert!(!cover(ONE, Rect::new(1, 0, 299, 120), 0, 3));
-    assert!(!cover(ONE * 5 / 4, port, 0, 3));
-}
-
-#[test]
-fn seeded_click_maps_the_visible_composition_to_the_stored_selection() {
-    let hit = |shown: &str, i| committed_hit("aé😀c", shown, Some(("仮名", 1, 7)), i);
-    assert_eq!(hit("a仮名c", 0), Some(0));
-    assert_eq!(hit("a仮名c", 4), Some(1));
-    assert_eq!(hit("a仮名c", 7), Some(7));
-    assert_eq!(hit("a仮名c", 8), Some(8));
-    assert_eq!(hit("a仮名c", 2), None);
-    assert_eq!(hit("a仮称c", 7), None);
-    assert_eq!(hit("b仮名c", 0), None);
-    assert_eq!(hit("a仮名d", 8), None);
-    assert_eq!(
-        committed_hit("ac", "a仮名c", Some(("仮名", 1, 1)), 8),
-        Some(2)
-    );
-    assert_eq!(committed_hit("ac", "a仮名c", None, 8), None);
-    assert_eq!(committed_hit("ac", "ac", None, 1), Some(1));
-}
-
-#[test]
-fn seeded_accessible_characters_reject_old_text_and_visual_reordering() {
-    let canvas = cairo::ImageSurface::create(cairo::Format::Rgb24, 240, 40).unwrap();
-    let ctx = Canvas::new(&canvas).unwrap();
-    let layout = layout(&ctx);
-    for (value, rtl) in [("abcé", false), ("שלום", true)] {
-        layout.set_text(value);
-        let mut run = accesskit::Node::new(accesskit::Role::TextRun);
-        locate(&mut run, value, &layout, -8, 3);
-        assert_eq!(run.bounds().unwrap().x0, -8.);
-        assert_eq!(run.character_widths().unwrap().len(), value.chars().count());
-        assert_eq!(
-            run.text_direction(),
-            Some(if rtl {
-                accesskit::TextDirection::RightToLeft
-            } else {
-                accesskit::TextDirection::LeftToRight
-            })
-        );
-    }
-    layout.set_text("abcאב");
-    for value in ["old", "abcאב"] {
-        let mut run = accesskit::Node::new(accesskit::Role::TextRun);
-        locate(&mut run, value, &layout, 0, 0);
-        assert!(run.bounds().is_none());
-    }
-}
+#[cfg(test)]
+#[path = "paint_tests.rs"]
+mod tests;

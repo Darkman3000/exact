@@ -122,9 +122,9 @@ pub(crate) fn with_text_styles(
                 // A route that says it has no bar (LLP 1115.000 D5.2) draws its header as written.
                 let no_bar = literal(attrs, "navigationBar") == Some("none");
                 if route && !no_bar {
-                    header_bar::route_header(children, &[], &mut out);
-                    nested_header::nested_header(children, &mut out);
                     let styles = &checked.file.styles;
+                    header_bar::route_header(children, &[], styles, &mut out);
+                    nested_header::nested_header(children, &mut out);
                     fixed_beside::fixed_beside((tag, attrs), children, styles, &mut out);
                 }
                 if let (true, Some(name)) = (route, back) {
@@ -237,6 +237,33 @@ struct Tokens {
 
 fn has(attrs: &[Attr], name: &str) -> bool {
     attrs.iter().any(|a| a.name == name)
+}
+
+fn styled_attrs(tag: &str, attrs: &[Attr], styles: &[StyleDecl]) -> Option<Vec<Attr>> {
+    let unwritten: Vec<_> = crate::tags::tag(tag)?
+        .fixed_styles
+        .iter()
+        .map(|(id, value)| (*id, Expr::Str((*value).into(), Span::default())))
+        .collect();
+    let class = crate::class::rows(
+        attrs,
+        &|name| {
+            styles
+                .iter()
+                .find(|s| s.name == name)
+                .map(|s| s.attrs.as_slice())
+        },
+        &unwritten,
+    )
+    .ok()?
+    .map(|(_, rows)| rows)
+    .unwrap_or_default();
+    Some(
+        class
+            .into_iter()
+            .chain(attrs.iter().filter(|a| a.name != "class").cloned())
+            .collect(),
+    )
 }
 
 /// An attribute's value when it is a string literal (the last one written).

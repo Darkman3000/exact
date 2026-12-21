@@ -306,6 +306,20 @@ impl<C: Calls> Host<C> {
         self.loopback = Some(Box::new(crate::Loopback::open(plan)?));
         Ok(())
     }
+
+    #[cfg(feature = "loopback-stream")]
+    pub fn stream_with(
+        &mut self,
+        stream: crate::PostStream,
+        interrupt: fn(&std::thread::JoinHandle<()>),
+    ) -> Result<(), String> {
+        let local = self
+            .loopback
+            .as_mut()
+            .ok_or("a POST stream needs loopback")?;
+        local.stream = Some(crate::ndjson::Streams::new(stream, interrupt));
+        Ok(())
+    }
 }
 
 impl<C: Calls, H: Http> Host<C, H> {
@@ -494,12 +508,20 @@ where
     }
 
     fn settle_from(&mut self, press: bool) -> Result<(), String> {
+        #[cfg(feature = "loopback-stream")]
+        let mut _resume = None;
         for turn in 0..64 {
             self.drain_input();
             // This display never replays old turns. Each can hold a whole field.
             self.engine.forget_turns(self.engine.next_turn_index());
             let calls: Vec<exact_engine_api::Call<Capability>> = self.engine.released_calls();
+            #[cfg(not(feature = "loopback-stream"))]
             let work = self.engine.take_work();
+            #[cfg(feature = "loopback-stream")]
+            let work = match self.loopback.as_mut().and_then(|l| l.stream.as_mut()) {
+                Some(s) => s.release(&mut self.engine),
+                None => self.engine.take_work(),
+            };
             if C::cancellable() {
                 for retired in self.engine.take_cancelled() {
                     self.asked.retain(|key, capability| {
@@ -534,6 +556,12 @@ where
                 calls.is_empty() && work.is_empty() && commands.is_empty() && mail.is_empty();
             for arrived in mail {
                 match arrived {
+                    #[cfg(feature = "loopback-stream")]
+                    Mail::Records(batch) => {
+                        if let Some(s) = self.loopback.as_mut().and_then(|l| l.stream.as_mut()) {
+                            _resume = s.deliver(&mut self.engine, batch);
+                        }
+                    }
                     Mail::Called(call, reply) => {
                         if let Some(capability) = self.asked.remove(&call) {
                             self.engine.deliver(&capability, Reply::Called(reply));

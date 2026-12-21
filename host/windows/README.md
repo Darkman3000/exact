@@ -197,6 +197,13 @@ by default. Any program listening on that port can keep what it receives.
 You can keep typing while waiting for a reply. Ctrl+A selects the draft
 for replacement. Editing cancels an open review.
 
+To watch an answer arrive, choose **Stream off** during Review.
+Check that it reads **Stream on**, then choose **Send once**.
+The choice lasts until you change it or choose **Models**. Use
+**Stop** to disconnect. An incomplete reply stays readable until
+you send again or leave the model. Only complete replies can enter
+history, a follow-up, a file or the clipboard.
+
 After a complete reply, choose **New message** to clear the sent
 text and focus the editor. Ctrl+Z restores it. The exchange stays
 visible. This action disappears if you edit the draft, browse an
@@ -234,9 +241,10 @@ to read and search the conversation after you close Local Chat.
 Each message must fit in 16,384 UTF-16 units with no nulls. The
 complete JSON file must fit in 64 KiB.
 
-A slow model can exceed the 15-second request limit. If the app
-cannot confirm a complete reply, the service may have received
-your message. Only review and send again if you want another request.
+A slow model can exceed the default 15-second request limit. Streaming
+allows a minute of inactivity and up to 20,000 UTF-16 units of text.
+If the app cannot confirm a complete reply, the service may have
+received your message. Only review and send again if you want another request.
 
 ### Declare a local request
 
@@ -246,7 +254,7 @@ and the packaged app.json with an exact `net.fetch` origin grant.
 Use 127.0.0.1, an explicit decimal port and path segments made of
 ASCII letters, digits, hyphens or underscores.
 
-Return one JSON value per GET or POST. The loopback worker refuses
+By default return one JSON value per GET or POST. The loopback worker refuses
 NDJSON, JSON sequences and server-sent events at the response headers.
 Even a single complete row on a stream fails the exchange. A failed
 POST may have reached the service.
@@ -259,6 +267,44 @@ within 64 KiB and responses within 8 MiB. A single press can start
 one exchange while the window is idle. The host refuses automatic
 loads, query strings, credentials and custom headers. It cannot
 recover or replay a submission after interruption.
+
+### Stream a POST response
+
+Enable `local-stream`. In [app.json](../../apps/local-chat/app.json)
+declare one source under `ndjson_posts`. For example, the corresponding
+[Contract](../../apps/local-chat/app.contract) declares an `ask` source
+with a `stream` boolean parameter and an `Answer` result.
+
+```json
+{
+  "ndjson_posts": {
+    "ask": {
+      "gate": "receiving",
+      "when_body": "stream",
+      "on_open": "opened",
+      "on_record": "append",
+      "idle_ms": 60000
+    }
+  }
+}
+```
+
+Check the manifest against the compiled plan during packaging as in
+[build.rs](build.rs). Keep the same origin grant and LocalForm.
+Set the root boolean `receiving` to the value of `stream` in the
+action that sends the request. False uses a single JSON reply.
+True asks for HTTP 200 with Content-Type `application/x-ndjson`.
+Set `receiving` to false to disconnect.
+
+Use `opened` to mark the connection open and `append(part: Answer)`
+to apply each record. End each line with LF or CRLF. Keep each JSON
+record within 64 KiB and the full response within 8 MiB. The worker
+waits for each batch to settle and applies `idle_ms` to transport I/O.
+The mutation stays pending until the stream ends. It then holds the
+last record or reports a failure through `failure(response)`.
+Check the service's completion marker before accepting the answer.
+
+### Keep a reply
 
 To offer `copyText`, add the `copy-text` feature and grant
 `clipboard.write`. For `saveFile` with text, use `text-export` and

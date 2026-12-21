@@ -324,6 +324,12 @@ impl LocalGet {
         }
         let manifest: serde_json::Value =
             serde_json::from_str(&self.manifest).map_err(|e| format!("app.json: {e}"))?;
+        if manifest.get("event_streams").is_some() {
+            return Err("event_streams requires the web publisher".into());
+        }
+        if manifest.get("ndjson_posts").is_some() && !cfg!(feature = "local-stream") {
+            return Err("enable local-stream for ndjson_posts".into());
+        }
         let grant = format!("net.fetch {origin}");
         if !manifest["grants"]
             .as_array()
@@ -339,6 +345,8 @@ impl LocalGet {
 /// no application functions, network, picture loader or native editor.
 pub struct Program {
     app: Arc<ExactApp>,
+    #[cfg(feature = "local-stream")]
+    stream: Option<display::PostStream>,
     #[cfg(windows)]
     caption: bool,
     links: Links,
@@ -565,8 +573,16 @@ impl Program {
             return Err("Windows preview does not support link targets".into());
         }
         exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
+        let app = ExactApp::new(plan);
+        #[cfg(feature = "local-stream")]
+        let stream = match _calls.local_get() {
+            Some(local) => display::PostStream::from_manifest(app.plan(), &local.manifest)?,
+            None => None,
+        };
         Ok(Self {
-            app: ExactApp::new(plan),
+            app,
+            #[cfg(feature = "local-stream")]
+            stream,
             #[cfg(windows)]
             caption,
             links,
@@ -821,6 +837,22 @@ impl<C: Sources> Display<C> {
             #[cfg(feature = "loopback")]
             if !program.app.plan().fetches.is_empty() {
                 host.loopback_with(program.app.plan())?;
+                #[cfg(feature = "local-stream")]
+                if let Some(stream) = &program.stream {
+                    host.stream_with(stream.clone(), |_thread| {
+                        // Socket shutdown can leave a synchronous receive waiting for the peer.
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::io::AsRawHandle;
+                            // SAFETY: the dedicated reader owns this thread until its handle drops.
+                            unsafe {
+                                windows_sys::Win32::System::IO::CancelSynchronousIo(
+                                    _thread.as_raw_handle(),
+                                );
+                            }
+                        }
+                    })?;
+                }
             }
             host.wake_with(Box::new(move || {
                 if let Some(wake) = notify.upgrade() {

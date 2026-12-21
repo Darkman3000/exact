@@ -142,6 +142,8 @@ impl Reads {
 /// One declared JSON exchange per press. Only the owning window can use it.
 #[cfg(feature = "loopback")]
 pub struct Loopback {
+    #[cfg(feature = "loopback-stream")]
+    pub(crate) stream: Option<crate::ndjson::Streams>,
     plan: Arc<exact_plan::Plan>,
     active: Option<(exact_engine_api::Ticket, bool)>,
     reads: Reads,
@@ -188,6 +190,8 @@ impl Loopback {
         }
         let agent = agent();
         Ok(Self {
+            #[cfg(feature = "loopback-stream")]
+            stream: None,
             plan: plan.clone(),
             active: None,
             reads: Reads::workers(&agent, 1, 1, single_json)?,
@@ -226,6 +230,18 @@ impl Loopback {
             && (1..=65536).contains(&work.body.len())
             && matches!(work.headers.as_slice(), [a, (k,v)] if accept(a) && k.eq_ignore_ascii_case("content-type") && v == "application/json")
         {
+            #[cfg(feature = "loopback-stream")]
+            if let Some(stream) = &mut self.stream {
+                match stream.selected(work) {
+                    Ok(true) => {
+                        self.active = Some((id, false));
+                        stream.start(work, answer);
+                        return;
+                    }
+                    Err(reason) => return answer.give(refused(reason)),
+                    Ok(false) => (),
+                }
+            }
             self.active = Some((id, true));
             self.reads
                 .post_json(work.url.clone(), work.body.clone(), answer);

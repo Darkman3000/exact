@@ -1787,8 +1787,8 @@
         "image-clear-unreported"
       ],
       "infrastructure": false,
-      "find": "      }\n      if source.isEmpty { onNatural?(nil) }\n    }\n    if kind == 2 && (changed || self.symbolFont != symbolFont) {\n",
-      "replace": "      }\n      if source.isEmpty && !seeded(\"image-clear-unreported\") { onNatural?(nil) }\n    }\n    if kind == 2 && (changed || self.symbolFont != symbolFont) {\n"
+      "find": "      if source.isEmpty { onNatural?(nil) }\n",
+      "replace": "      if source.isEmpty && !seeded(\"image-clear-unreported\") { onNatural?(nil) }\n"
     },
     {
       "file": "ImageView.swift",

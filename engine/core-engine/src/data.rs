@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(not(exact_core_no_std))]
+pub mod stream;
 #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
 mod subscriptions;
 use crate::input::WindowCommit;
@@ -26,6 +28,13 @@ impl Capability {
 
 /// Products without sources link no delivery, release or replay handlers.
 pub trait DataPath {
+    #[cfg(not(exact_core_no_std))]
+    fn deliver_record(
+        &mut self,
+        stream: &mut stream::ResponseStream,
+        sequence: u64,
+        event: stream::Record<'_>,
+    ) -> Verdict;
     /// Check the owner before handing queued HTTP work to a transport in the same turn.
     fn http_owner(&self, _: &Capability) -> Option<HttpOwner<'_>> {
         None
@@ -60,6 +69,15 @@ pub trait DataPath {
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     for CoreEngine<false, EDITS, ROUTES, SELECT>
 {
+    #[cfg(not(exact_core_no_std))]
+    fn deliver_record(
+        &mut self,
+        _: &mut stream::ResponseStream,
+        _: u64,
+        _: stream::Record<'_>,
+    ) -> Verdict {
+        Verdict::UnknownCapability
+    }
     fn deliver_reply(&mut self, _: &Capability, _: Reply) -> Verdict {
         Verdict::UnknownCapability
     }
@@ -127,6 +145,15 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
+    #[cfg(not(exact_core_no_std))]
+    fn deliver_record(
+        &mut self,
+        stream: &mut stream::ResponseStream,
+        sequence: u64,
+        event: stream::Record<'_>,
+    ) -> Verdict {
+        stream.deliver(self, sequence, event)
+    }
     fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
         CoreEngine::deliver_reply(self, cap, reply)
     }
