@@ -83,8 +83,7 @@ pub(crate) fn framed_candidate<'a>(
             action_props.insert(p.name.as_str(), params.len());
         }
     }
-    let props_ok = ct.props.iter().all(Ty::is_complete)
-        && (untyped.is_empty() || called_without_arguments(c, &untyped));
+    let props_ok = ct.props.iter().all(Ty::is_complete);
     let states_ok =
         ct.slots.iter().all(Ty::is_complete) && c.states.iter().all(|s| !c.persists(&s.name));
     let derives_ok = ct.derives.iter().all(Ty::is_complete);
@@ -175,9 +174,13 @@ pub(crate) fn action_prop_params(ty: &Ty) -> Option<&[Ty]> {
     }
 }
 
-/// Statement calls already have their arity checked by `framed_statements`.
-/// Elsewhere a bare action may only name a handler that can take no arguments.
-fn called_without_arguments(c: &Component, untyped: &BTreeSet<&str>) -> bool {
+/// A bare prop can pass through another shared body that checks the
+/// destination prop by the same rule. An inline helper needs the caller.
+pub(crate) fn called_without_arguments(
+    c: &Component,
+    untyped: &BTreeSet<&str>,
+    forwards: impl Fn(&str, &str) -> bool,
+) -> bool {
     let mut reads = BTreeSet::new();
     for s in &c.states {
         collect_expr_idents(&s.expr, &mut reads);
@@ -204,6 +207,12 @@ fn called_without_arguments(c: &Component, untyped: &BTreeSet<&str>) -> bool {
                     continue;
                 }
                 collect_expr_idents(&attr.value, &mut reads);
+            }
+        } else if let Node::Use { name, args, .. } = node {
+            for a in args {
+                if !matches!(a.value, Expr::Ident(..)) || !forwards(name, &a.name) {
+                    collect_expr_idents(&a.value, &mut reads);
+                }
             }
         } else {
             for e in node.exprs() {
@@ -472,14 +481,8 @@ pub(crate) fn extra_framed_reads<'a>(c: &'a Component, names: &mut BTreeSet<&'a 
 
 fn collect_expr_idents<'a>(e: &'a Expr, names: &mut BTreeSet<&'a str>) {
     for node in e.walk() {
-        match node {
-            Expr::Ident(n, _) => {
-                names.insert(n.as_str());
-            }
-            Expr::Call(n, _, _) => {
-                names.insert(n.as_str());
-            }
-            _ => {}
+        if let Expr::Ident(n, _) | Expr::Call(n, _, _) = node {
+            names.insert(n);
         }
     }
 }
