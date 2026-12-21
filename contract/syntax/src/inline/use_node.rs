@@ -338,10 +338,11 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
-    // Under a row or panel no descendant can lift a timer. At equal
-    // depth only a new slot fill can change which declarations we see.
+    // Below a blocked arm every timer needs moving. Different fills and
+    // props can expose different descendants if prop sharing fails.
     if let Expansion::Migration(seen) = &mut ctx.mode {
-        let (site, caller) = if c.slot && !children.is_empty() {
+        let (site, caller) = if !children.is_empty() || !c.props.is_empty() || !c.injects.is_empty()
+        {
             (*span, ctx.instance)
         } else {
             (c.span, 0)
