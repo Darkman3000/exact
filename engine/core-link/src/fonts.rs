@@ -117,3 +117,16 @@ pub fn plan_uses_select(p: &exact_plan::Plan) -> bool {
             })
     })
 }
+
+/// Android sp samples for named styles, or zero for the default window font.
+pub fn material_sp(plan: &exact_plan::Plan) -> String {
+    let links = crate::dynamic(exact_core_plan::StyleColumn::Web);
+    let named = |binding| exact_core_plan::names_text_style(plan, &binding, links);
+    if plan.bindings.iter().any(named) {
+        exact_core::style_ir::named::MATERIAL_SP
+            .map(|n| n.to_string())
+            .join(",")
+    } else {
+        "0".into()
+    }
+}

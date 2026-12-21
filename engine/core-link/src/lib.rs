@@ -44,7 +44,7 @@ pub mod tier2;
 
 pub use development::development;
 pub use fonts::{
-    plan_uses_android_typography, plan_uses_custom_fonts, plan_uses_font_typography,
+    material_sp, plan_uses_android_typography, plan_uses_custom_fonts, plan_uses_font_typography,
     plan_uses_select, serialize_custom_font_stacks,
 };
 pub use predicates::{

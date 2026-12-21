@@ -41,7 +41,7 @@ fn main() {
                 "--has-fonts" => exact_core_link::plan_uses_custom_fonts(&plan),
                 "--has-font-typography" => exact_core_link::plan_uses_android_typography(&plan),
                 "--material-sp" => {
-                    answers.push(material_sp(&plan));
+                    answers.push(exact_core_link::material_sp(&plan));
                     continue;
                 }
                 "--has-color-scheme" => exact_core_link::plan_uses_color_scheme(&plan),
@@ -120,23 +120,11 @@ fn read_plan(input: &str) -> exact_plan::Plan {
     exact_plan::Plan::decode(&bytes).unwrap_or_else(|e| fail(format_args!("decode {input}: {e}")))
 }
 
-fn material_sp(plan: &exact_plan::Plan) -> String {
-    let links = exact_core_link::dynamic(exact_core_plan::StyleColumn::Web);
-    let named = |binding| exact_core_plan::names_text_style(plan, &binding, links);
-    if plan.bindings.iter().any(named) {
-        exact_core::style_ir::named::MATERIAL_SP
-            .map(|n| n.to_string())
-            .join(",")
-    } else {
-        "0".into()
-    }
-}
-
 #[test]
 fn only_named_text_selects_material_samples() {
     let samples = |node| {
         let source = format!("component App:\n  state flag = true\n  view:\n    {node}\n");
-        material_sp(&contract::compile(&source).unwrap())
+        exact_core_link::material_sp(&contract::compile(&source).unwrap())
     };
     for node in [
         r#"text "a""#,

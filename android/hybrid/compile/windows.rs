@@ -10,11 +10,44 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(crate) const KOTLIN: &str = "android/hybrid/app/src/main/java/exact/android";
-const BASE: [&str; 3] = [
-    "--cfg=exact_android_canvas",
-    "--cfg=exact_native",
-    "--cfg=exact_no_scene_colours",
-];
+
+#[derive(Default)]
+pub(crate) struct Features {
+    pub images: bool,
+    pub paragraphs: bool,
+    pub colours: bool,
+    pub material: Option<String>,
+    pub link_flags: Vec<&'static str>,
+}
+
+impl Features {
+    pub fn for_plan(plan: &Plan) -> Self {
+        let images = link::plan_uses_images(plan);
+        let colours = link::plan_uses_colour_roles(plan);
+        let samples = link::material_sp(plan);
+        let material = (samples != "0").then_some(samples);
+        let mut flags = vec!["--cfg=exact_android_canvas", "--cfg=exact_native"];
+        if !colours {
+            flags.push("--cfg=exact_no_scene_colours");
+        }
+        if images || material.is_some() || link::plan_uses_android_typography(plan) {
+            flags.push("--cfg=exact_typography");
+        }
+        if images {
+            flags.push("--cfg=exact_canvas_images");
+        }
+        if link::plan_uses_color_scheme(plan) || link::plan_uses_accent_color(plan) {
+            flags.push("--cfg=exact_scene_admission");
+        }
+        Self {
+            images,
+            paragraphs: link::plan_uses_paragraphs(plan),
+            colours,
+            material,
+            link_flags: flags,
+        }
+    }
+}
 
 pub(crate) fn check_host_api<'a>(
     entries: impl Iterator<Item = Result<crate::verify::Entry<'a>>>,
@@ -153,15 +186,23 @@ pub(crate) fn compile_rust(
     sdk: &Sdk,
     dir: &Path,
     input: &Path,
-    images: bool,
+    features: &Features,
     min_sdk: u32,
 ) -> Result<()> {
     let clang = linker(sdk, min_sdk)?;
     let step = "prepare Android source inputs";
     let links = dir.join("core-links.rs");
     let map = dir.join("jni.map");
+    let palette = if features.colours {
+        "Java_exact_android_DynamicPaletteNative_*;"
+    } else {
+        ""
+    };
     io(
-        fs::write(&map, "{ global: Java_exact_android_Native_*; local: *; };"),
+        fs::write(
+            &map,
+            format!("{{ global: Java_exact_android_Native_*; {palette} local: *; }};"),
+        ),
         step,
     )?;
     let target = dir.join("target");
@@ -174,19 +215,22 @@ pub(crate) fn compile_rust(
             .env_remove("EXACT_CORE_LINKS");
         cmd
     };
-    let mut flags = BASE.to_vec();
-    if images {
-        flags.extend(["--cfg=exact_typography", "--cfg=exact_canvas_images"]);
-    }
+    let mut flags = features.link_flags.clone();
     run(
         command("run", "exact-core-link")
             .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
             .arg("--")
             .arg(input)
             .arg(&links)
-            .args(images.then_some("--images")),
+            .args(features.images.then_some("--images")),
         "generate Android core links",
     )?;
+    if features.colours {
+        flags.push("--cfg=exact_dynamic_colours");
+    }
+    if features.material.is_some() {
+        flags.push("--cfg=exact_material_type");
+    }
     let script = format!("-Clink-arg=--version-script={}", map.display());
     flags.extend([
         "--cfg=exact_core_product",
@@ -199,6 +243,7 @@ pub(crate) fn compile_rust(
     ]);
     run(
         command("build", "exact-android")
+            .args(features.paragraphs.then_some("--features=inline-text"))
             .args(["--target", RUST_TARGET])
             .args(["--config", "profile.host-dev.strip=false"])
             .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", clang)
@@ -258,7 +303,25 @@ pub fn stage(app: &Path, dir: &Path, plan: &Plan) -> Result<PathBuf> {
 
 pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
     use exact_core_plan::vocab::{NodeType, StyleId::*};
+    let paragraphs = link::plan_uses_paragraphs(plan);
+    if plan.nodes.iter().any(|node| {
+        node.node_type == NodeType::Text as u8
+            && node
+                .parent
+                .is_some_and(|id| plan.node(id).node_type == NodeType::Text as u8)
+            && exact_core_plan::node_bindings(plan, &node).any(|b| b.is_style(BackgroundColor))
+    }) {
+        return Err("Android cannot paint a background on an inline text run. Set background-color on the paragraph instead.".into());
+    }
     let supported = |b: exact_plan::BindingsRow| {
+        if paragraphs
+            && matches!(
+                b.style_id(),
+                Some(LineHeight | LineClamp | WhiteSpace | TextAlign)
+            )
+        {
+            return false;
+        }
         if b.is_prop(PropId::ImageSource) {
             return b
                 .direct_text(plan)
@@ -267,25 +330,39 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
         if b.is_prop(PropId::Text) {
             return b.direct_text(plan).is_some();
         }
-        matches!(
-            b.style_id(),
-            Some(
-                Width
-                    | Height
-                    | PaddingTop
-                    | PaddingRight
-                    | PaddingBottom
-                    | PaddingLeft
-                    | Display
-                    | FlexDirection
-                    | AlignItems
-                    | JustifyContent
-                    | RowGap
-                    | ColumnGap
-                    | TextColor
-                    | BackgroundColor
-            )
-        ) && exact_core_plan::literal_value(plan, &b).is_some()
+        (b.is_prop(PropId::FontShorthand)
+            || matches!(
+                b.style_id(),
+                Some(
+                    Width
+                        | Height
+                        | PaddingTop
+                        | PaddingRight
+                        | PaddingBottom
+                        | PaddingLeft
+                        | Display
+                        | FlexDirection
+                        | AlignItems
+                        | JustifyContent
+                        | RowGap
+                        | ColumnGap
+                        | AccentColor
+                        | ColorScheme
+                        | FontSize
+                        | FontWeight
+                        | FontStyle
+                        | FontFamily
+                        | FontVariantNumeric
+                        | LetterSpacing
+                        | LineHeight
+                        | LineClamp
+                        | WhiteSpace
+                        | TextAlign
+                        | TextColor
+                        | BackgroundColor
+                )
+            ))
+            && exact_core_plan::literal_value(plan, &b).is_some()
     };
     if !plan.nodes.iter().all(|n| {
         matches!(
@@ -304,8 +381,6 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
         || !plan.keyframes.is_empty()
         || plan.root_settings_required()
         || exact_core_plan::wakelock_required(plan)
-        || link::plan_uses_colour_roles(plan)
-        || link::plan_uses_paragraphs(plan)
         || link::plan_needs_tier2_text(plan)
         || link::plan_uses_gradient(plan)
     {
