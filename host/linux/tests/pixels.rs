@@ -98,6 +98,24 @@ fn disagreements(source: &str, page: &str) -> Vec<(u32, u32)> {
 }
 
 #[test]
+fn the_switch_thumb_follows_the_checked_state() {
+    let frame = painted(
+        r#"component App:
+  view:
+    column:
+      input type="checkbox" switch checked=false aria-label="Sound" width=40 height=20
+      input type="checkbox" switch checked=true aria-label="Alerts" width=40 height=20
+"#,
+        (40, 40),
+    );
+    let middle = |y| [frame.pixel(10, y), frame.pixel(30, y)];
+    let ink = Some(0xff000000);
+    let ground = Some(0xffffffff);
+    assert_eq!(middle(10), [ink, ground]);
+    assert_eq!(middle(30), [ground, ink]);
+}
+
+#[test]
 fn frames_agree_with_exact2s_cpu_painter() {
     for page in PAGES {
         let differ = disagreements(&source(page), page);

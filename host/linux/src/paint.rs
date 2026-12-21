@@ -1065,6 +1065,24 @@ fn face<const HARDWARE: bool>(
         white_space,
     };
     match kind {
+        Kind::Switch => {
+            finish::<HARDWARE>(frame, batch, native);
+            draw_face(frame, grid.radii(CONTROL_RADII));
+            let checked = view
+                .snapshot
+                .row::<Authored>(id)
+                .is_some_and(|(row, _)| row.state & state::CHECKED != 0);
+            let mut thumb = bounds.inset([2; 4]);
+            let width = thumb.h.min(thumb.w / 2);
+            if checked {
+                thumb.x += thumb.w - width;
+            }
+            thumb.w = width;
+            let radius = width / 2;
+            let corners = grid.radii([(radius, radius); 4]);
+            frame.fill(grid.rect(thumb), corners, clip, ink);
+            CONTROL_RADII
+        }
         Kind::Progress => {
             finish::<HARDWARE>(frame, batch, native);
             draw_face(frame, SQUARE);
