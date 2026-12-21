@@ -19,7 +19,7 @@ use exact_schema::{NodeType, PropId, StyleId};
 macro_rules! selection_flags {
     (
         core { $($core:ident: $linked:literal,)* }
-        swift { $($flag:ident: $enabled:literal $(=> $name:literal)?,)* }
+        swift { $($enabled:literal => [$($flag:ident $(=> $name:literal)?),+ $(,)?],)+ }
     ) => {
         /// Resolved single-archive build selection for a macOS Core product (`P11`).
         #[derive(Clone, Debug, Default)]
@@ -36,14 +36,14 @@ macro_rules! selection_flags {
             pub launch: Vec<String>,
             pub(crate) world_selector: String,
             pub captured: Option<CapturedInputs>,
-            $(pub $flag: bool,)*
+            $($(pub $flag: bool,)+)+
             pub no_std: bool,
         }
 
         /// Full-capability selection for the cached dynamic-core `ExactDevHost.app` template.
         pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
             SelectedPlan {
-                $($flag: $enabled,)*
+                $($($flag: $enabled,)+)+
                 archive_plan: CoreArchivePlan {
                     $($core: $linked,)*
                     target: macos_target_triple().to_owned(),
@@ -70,9 +70,9 @@ macro_rules! selection_flags {
         impl SelectedPlan {
             pub(crate) fn emit_swift_flags(&self, swift: &mut String) {
                 use std::fmt::Write;
-                $(
+                $($(
                     $(writeln!(swift, "let {}: Bool = {}", $name, self.$flag).unwrap();)?
-                )*
+                )+)+
             }
 
             pub(crate) fn capabilities(&self) -> std::collections::BTreeSet<&'static str> {
@@ -82,7 +82,7 @@ macro_rules! selection_flags {
                 } = &self.archive_plan;
                 let mut flags = std::collections::BTreeSet::new();
                 let mut add = |name, enabled: bool| flags.extend(enabled.then_some(name));
-                $(add(stringify!($flag), self.$flag);)*
+                $($(add(stringify!($flag), self.$flag);)+)+
                 $(add(concat!("core.", stringify!($core)), *$core);)*
                 add("data_actor", data_actor.is_some());
                 add("image_load", self.image_events.load);
@@ -144,125 +144,52 @@ selection_flags! {
         shared_settings: false,
         timer_delays: true,
     }
+    // Group related flags by whether the development host provides them.
     swift {
-        worker_engine: false,
-        typography: true => "macosHasTypography",
-        custom_fonts: true,
-        font_families: true,
-        native_hints: true,
-        native_events: true,
-        scene_admission: true => "macosHasSceneAdmission",
-        caret_color: true,
-        appearance: true,
-        visual_effects: true => "macosHasVisualEffects",
-        snap: true => "macosHasSnap",
-        scroll_indicators: true => "macosHasScrollIndicators",
-        scroll_policy: true,
-        refresh: true,
-        scroll_positions: true,
-        scroll_geometry: true,
-        scroll: true => "macosHasScroll",
-        virtual_lists: true,
-        pinned_headers: true,
-        grouped_rows: true,
-        viewport: true,
-        system_scheme: true,
-        window_content_insets: true,
-        screen_insets: true,
-        native_chain: true,
-        opening_cover: false,
-        window_page: true,
-        window_name: true,
-        keep_running: true,
-        accessory: true,
-        image_data: true,
-        image_edges: true,
-        symbol_paint: true,
-        field: true,
-        field_submit: true,
-        recipient_fields: true,
-        markdown_editor: true,
-        textarea: true,
-        growing_textarea: true,
-        form_controls: true,
-        tab_strips: true,
-        radio_strips: true,
-        choice_states: true,
-        vectors: true,
-        vector_metrics: true,
-        transport: true,
-        clock: true,
-        frame_timers: true,
-        heading: true => "macosHasHeading",
-        test_identifiers: true => "macosHasTestIdentifiers",
-        router: true => "macosHasRouter",
-        route_sheets: true,
-        route_inspectors: false,
-        menus: true,
-        dock: true,
-        status_items: true,
-        tooltips: true,
-        tab_indices: true,
-        return_presses: true,
-        retain_focus: true,
-        dialogs: true => "macosHasDialogs",
-        dialog_commands: true,
-        dialog_sheets: true,
-        toggle_events: true => "macosHasToggleEvents",
-        shortcuts: true,
-        opening_keys: false,
-        ordered_keys: false,
-        prepare_editor: false,
-        select_text: true,
-        field_selection: true,
-        document_selection: true,
-        range_frame: true,
-        replace_text: true,
-        context_menus: true,
-        multi_window: true => "macosHasMultiWindow",
-        host_commands: true,
-        share: true,
-        open_url: true,
-        reveal: true,
-        window_commands: true,
-        page_zoom: true,
-        nav_chrome: true => "macosHasNavChrome",
-        navigation_scroll: true,
-        header_search: true,
-        hrefs: true => "macosHasHrefs",
-        drag_links: true,
-        local_drops: true,
-        spring_links: true,
-        material: true => "macosHasMaterial",
-        button_face: true,
-        box_shadow: true,
-        gradient: true,
-        text_selection: true,
-        paragraph_links: true,
-        inline_paragraphs: true,
-        transform: true,
-        fades: true,
-        transitions: true,
-        layout_transitions: true,
-        hover: true,
-        pointer: true,
-        wheel: true,
-        history_swipe: true,
-        mouse_press: true,
-        field_keys: true,
-        editor_keys: true,
-        key_capture: true,
-        focus_ring_override: true,
-        video: true,
-        video_controls: false,
-        webview: false,
-        prewarm_reader: false,
-        native_views: false,
-        worlds: false,
-        origin: false => "macosUsesOrigin",
-        workspace: true,
-        styled_measure: true,
-        tier2: false,
+        false => [worker_engine],
+        true => [
+            typography => "macosHasTypography", custom_fonts, font_families,
+            native_hints, native_events, scene_admission => "macosHasSceneAdmission",
+            caret_color, appearance, visual_effects => "macosHasVisualEffects",
+            snap => "macosHasSnap", scroll_indicators => "macosHasScrollIndicators",
+            scroll_policy, refresh, scroll_positions, scroll_geometry, scroll => "macosHasScroll",
+            virtual_lists, pinned_headers, grouped_rows, viewport, system_scheme,
+            window_content_insets, screen_insets, native_chain,
+        ],
+        false => [opening_cover],
+        true => [
+            window_page, window_name, keep_running, accessory, dock_when_open,
+            image_data, image_edges, symbol_paint,
+            field, field_submit, recipient_fields, markdown_editor, textarea, growing_textarea,
+            form_controls, tab_strips, radio_strips, choice_states,
+            vectors, vector_metrics, transport, clock, frame_timers,
+            heading => "macosHasHeading", test_identifiers => "macosHasTestIdentifiers",
+            router => "macosHasRouter", route_sheets,
+        ],
+        false => [route_inspectors],
+        true => [
+            menus, dock, status_items, tooltips, tab_indices, return_presses, retain_focus,
+            dialogs => "macosHasDialogs", dialog_commands, dialog_sheets,
+            toggle_events => "macosHasToggleEvents", shortcuts,
+        ],
+        false => [opening_keys, ordered_keys, prepare_editor],
+        true => [
+            select_text, field_selection, document_selection, range_frame, replace_text,
+            context_menus, multi_window => "macosHasMultiWindow", named_sizes,
+            host_commands, share, open_url, reveal, window_commands, page_zoom,
+            nav_chrome => "macosHasNavChrome", navigation_scroll, header_search,
+            hrefs => "macosHasHrefs", drag_links, local_drops, spring_links,
+            material => "macosHasMaterial", button_face, box_shadow, gradient,
+            text_selection, paragraph_links, inline_paragraphs, transform, fades,
+            transitions, layout_transitions, hover, pointer, wheel, history_swipe, mouse_press,
+            field_keys, editor_keys, key_capture, focus_ring_override, video,
+        ],
+        false => [
+            video_controls, webview, prewarm_reader, native_views, worlds,
+            origin => "macosUsesOrigin",
+        ],
+        true => [workspace, styled_measure],
+        false => [tier2],
     }
 }
 
@@ -625,8 +552,10 @@ pub(crate) fn select_with_modules(
     s.opening_cover = s.worker_engine
         && s.viewport
         && exact_core_plan::native_tables::opening_viewport_cover(plan);
+    s.named_sizes = !config.named_windows.is_empty();
     s.keep_running = config.window.keep_running;
     s.accessory = config.accessory;
+    s.dock_when_open = config.dock_when_open;
     s.window_name = selection::reads_resource(plan, exact_plan::page::SOURCE, &["name"]);
     s.window_page = plan
         .resources

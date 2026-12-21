@@ -27,6 +27,32 @@ fn workspace_root() -> PathBuf {
         .unwrap()
 }
 
+trait TestApp: AsRef<Path> {
+    #[track_caller]
+    fn write_manifest(&self, manifest: impl AsRef<[u8]>) {
+        fs::write(self.as_ref().join("app.json"), manifest).unwrap();
+    }
+
+    #[track_caller]
+    fn write_contract(&self, contract: impl AsRef<[u8]>) {
+        fs::write(self.as_ref().join("app.contract"), contract).unwrap();
+    }
+
+    fn offscreen_window(&self, cache: impl AsRef<Path>, source: &str) -> WindowFixture {
+        WindowMode::Offscreen.exercise(self, &fixture_output(cache), source)
+    }
+
+    fn visible_window(&self, cache: impl AsRef<Path>, source: &str) -> WindowFixture {
+        WindowMode::Visible.exercise(self, &fixture_output(cache), source)
+    }
+}
+
+impl<T: AsRef<Path> + ?Sized> TestApp for T {}
+
+fn fixture_output(cache: impl AsRef<Path>) -> PathBuf {
+    workspace_root().join("target").join(cache)
+}
+
 fn run_with_probe_and_script(
     exec: &Path,
     probe_path: &Path,
@@ -486,8 +512,7 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
     //    scroll quiet-band skips, and `RowRecycle` adoption (`LLP 1251`, `LLP 1252` D3/W10).
     let bench_dir = out_root.join("list-bench-app");
     fs::create_dir_all(&bench_dir).unwrap();
-    fs::write(
-        bench_dir.join("app.contract"),
+    bench_dir.write_contract(
         r##"component ListBench:
   state cursor = 0
   state batch = 0
@@ -507,8 +532,7 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
           row height=36 padding=6 background-color=(i == cursor ? "#dceaff" : "#ffffff"):
             text `Batch ${batch} Row ${i} — subject line` font-size=13 color="#111111"
 "##,
-    )
-    .unwrap();
+    );
     let bench = build_app(&bench_dir, &release_in(out_root.join("list-bench-build")))
         .expect("build 1000-row virtualized list benchmark");
 
@@ -611,9 +635,7 @@ fn slice1c_verifies_vectors_images_transport_notes_and_dev_host_stamping() {
         img_dir.join("assets/sample.png"),
     )
     .unwrap();
-    fs::write(
-        img_dir.join("app.contract"),
-        r##"component MacImages:
+    img_dir.write_contract(r##"component MacImages:
   state tinted = false
   action toggleTint:
     tinted = !tinted
@@ -624,9 +646,7 @@ fn slice1c_verifies_vectors_images_transport_notes_and_dev_host_stamping() {
       image "symbol:sf/star.fill" width=40 height=40 color=(tinted ? "#ff3b30" : "#007aff") aria-label="Favourite" testId="symbol"
       image "assets/sample.png" width=80 height=40 object-fit="contain" aria-label="Bundled" testId="asset"
       image "assets/sample.png" width=80 height=80 object-fit="cover" aria-label="Cover" testId="cover"
-"##,
-    )
-    .unwrap();
+"##);
     let img_app = build_app(&img_dir, &release_in(out_root.join("mac-images-build")))
         .expect("build release mac-images-app");
     let img_probe = run_with_probe_and_script(
@@ -909,9 +929,7 @@ fn slice2_and_3_verifies_origin_control_server_metal_world_and_dmg_packaging() {
 fn reversing_keyed_siblings_reorders_existing_views() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(
-        root.join("app.contract"),
-        r##"component Cards:
+    root.write_contract(r##"component Cards:
   state reverse = false
   action flip:
     reverse = !reverse
@@ -922,9 +940,7 @@ fn reversing_keyed_siblings_reorders_existing_views() {
       box width=240 height=240 position="relative" background-color="#ababab":
         for i in range(3) key=(reverse ? 2 - i : i):
           box width=150 height=150 position="absolute" top=16 left=16 background-color=((reverse ? 2 - i : i) == 0 ? "#ff8800" : "#123456")
-"##,
-    )
-    .unwrap();
+"##);
     let app = build_app(
         root,
         &MacosBuildOptions {
@@ -1001,9 +1017,7 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
     //    editable input can take focus, so the input is bound and the script focuses it.
     let hk_dir = out_root.join("hover-key-app");
     fs::create_dir_all(&hk_dir).unwrap();
-    fs::write(
-        hk_dir.join("app.contract"),
-        r##"component HoverKey:
+    hk_dir.write_contract(r##"component HoverKey:
   state hovered = 0
   state lastKey = "none"
   state draft = ""
@@ -1017,9 +1031,7 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
       input bind=draft keydown=onKey aria-label="Key input" width=180 height=36 testId="keybox"
       column hover=onHover width=160 height=44 background-color="#e5e5ea" border-radius=8 testId="target":
         text "Target"
-"##,
-    )
-    .unwrap();
+"##);
     let hk = build_dev(&hk_dir, "hover-key-out");
     let hk_probe = run_with_probe_and_script(
         &hk.executable,
@@ -1190,14 +1202,10 @@ fn check_viewport(parts: &[&str]) {
 fn fieldbook_uses_real_appkit_editing_and_restores_the_workspace() {
     let ws = workspace_root();
     let out = ws.join("target/macos-fieldbook-window");
-    let home = exercise_window(
-        &ws.join("apps/fieldbook"),
-        &out,
-        "Fieldbook",
-        include_str!("FieldbookWindow.swift"),
-        false,
-    );
-    let root = home.path();
+    let window = ws
+        .join("apps/fieldbook")
+        .offscreen_window(&out, include_str!("FieldbookWindow.swift"));
+    let root = window.home.path();
     for name in [
         "light", "panel", "note", "saved", "markdown", "divider", "table", "narrow", "dark",
     ] {
@@ -1220,40 +1228,32 @@ fn fieldbook_workspace_on_main() {
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(app.join("app.json")).unwrap()).unwrap();
     manifest["host"]["macos"]["workerEngine"] = false.into();
-    fs::write(direct.path().join("app.json"), manifest.to_string()).unwrap();
-    exercise_window(
-        direct.path(),
-        &ws.join("target/macos-fieldbook-direct"),
-        "Fieldbook",
+    direct.write_manifest(manifest.to_string());
+    direct.offscreen_window(
+        "macos-fieldbook-direct",
         include_str!("FieldbookWindow.swift"),
-        false,
     );
 }
 
-fn exercise_window(
-    app: &Path,
-    out: &Path,
-    name: &str,
-    exercise: &str,
-    visible: bool,
-) -> tempfile::TempDir {
-    let mode = if visible {
-        WindowMode::Visible
-    } else {
-        WindowMode::Offscreen
-    };
-    let home = build_window_fixture(app, out, name, exercise, mode);
-    run_window(&home, name, (!visible).then_some("--exact-background"));
-    home
+impl WindowMode {
+    fn exercise(self, app: impl AsRef<Path>, out: &Path, source: &str) -> WindowFixture {
+        let args: &[&str] = match self {
+            Self::Offscreen => &["--exact-background"],
+            Self::Visible | Self::Live => &[],
+        };
+        let window = build_window_fixture(app.as_ref(), out, source, self);
+        window.run(args);
+        window
+    }
 }
 
-fn build_window_fixture(
-    app: &Path,
-    out: &Path,
-    name: &str,
-    exercise: &str,
-    mode: WindowMode,
-) -> tempfile::TempDir {
+struct WindowFixture {
+    home: tempfile::TempDir,
+    bundle: PathBuf,
+    executable: PathBuf,
+}
+
+fn build_window_fixture(app: &Path, out: &Path, exercise: &str, mode: WindowMode) -> WindowFixture {
     let live = matches!(mode, WindowMode::Live);
     let ws = workspace_root();
     let product = build_app(app, &release_in(out.to_owned())).unwrap();
@@ -1262,13 +1262,15 @@ fn build_window_fixture(
     let selected = exact_macos::select::select_for_plan(&plan, &config, true);
     let work = out.join("work");
     let host = ws.join("host/macos/swift");
-    let home = tempfile::tempdir_in(out).unwrap();
-    let root = home.path().canonicalize().unwrap();
-    let contents = root.join(format!("{name}.app/Contents"));
-    let executable = contents.join("MacOS").join(name);
+    let home = tempfile::tempdir_in(fs::canonicalize(out).unwrap()).unwrap();
+    let root = home.path();
+    let name = config.executable_name();
+    let bundle = root.join(product.bundle.file_name().unwrap());
+    let contents = bundle.join("Contents");
+    let executable = contents.join("MacOS").join(&name);
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     let shipped = product.bundle.join("Contents");
-    package::window_plist(&shipped, &contents, &root, name, mode);
+    package::window_plist(&shipped, &contents, root, &name, mode);
     assert!(Command::new("/bin/cp")
         .arg("-R")
         .arg(shipped.join("Resources"))
@@ -1303,16 +1305,12 @@ fn build_window_fixture(
             &exact_macos::select::swift_target_triple(&config.minimum_os),
             "-whole-module-optimization",
             "-Osize",
-            "-framework",
-            "Security",
-            "-framework",
-            "QuartzCore",
             "-Xlinker",
             "-dead_strip",
             "-import-objc-header",
         ])
         .arg(if live {
-            mail::live_bridge(&root, selected.worker_engine)
+            mail::live_bridge(root, selected.worker_engine)
         } else {
             work.join("Bridge.h")
         })
@@ -1320,74 +1318,21 @@ fn build_window_fixture(
         .arg(&work)
         .arg("-I")
         .arg(ws.join("apple/include"));
-    for &source in exact_macos::build::HOST_SOURCES {
-        let path = match source {
-            "App.swift" => entry.clone(),
-            "Input.swift" if live => mail::window_input(&root, "MailWheelWindow"),
-            "Input.swift" if name == "ListWeights" => mail::window_input(&root, "LabelScaleWindow"),
-            _ => host.join(source),
-        };
-        compile.arg(path);
-    }
-    compile.args([work.join("Links.swift"), work.join("Scene.swift")]);
-    let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
-    let chrome = selected.nav_chrome
-        || selected.material
-        || selected.multi_window
-        || selected.router
-        || selected.workspace;
-    for (enabled, file) in [
-        (
-            selected.workspace || selected.field || selected.field_keys || menus || chrome,
-            "WorkspaceRules",
-        ),
-        (config.store || app.join("app.ts").is_file(), "Calls"),
-        (selected.scroll, "Scroll"),
-        (selected.scroll, "ScrollReports"),
-        (selected.scroll, "RowRecycle"),
-        (menus, "Menus"),
-        (selected.field, "DragDrop"),
-        (selected.field, "Field"),
-        (selected.recipient_fields, "Recipients"),
-        (selected.workspace, "Workspace"),
-        (selected.workspace, "Documents"),
-        (selected.router, "Router"),
-        (selected.dialogs, "Dialogs"),
-        (
-            selected.form_controls && selected.native_hints,
-            "FormControls",
-        ),
-        (chrome, "Chrome"),
-        (selected.archive_plan.images, "Images"),
-        (selected.tier2, "GlyphText"),
-        (selected.vectors, "Vectors"),
-        (selected.custom_fonts, "Fonts"),
-        (selected.clock, "Wake"),
-        (selected.transport, "TransportHost"),
-        (selected.video_controls, "VideoControls"),
-    ] {
-        if enabled {
-            compile.arg(host.join(format!("{file}.swift")));
-        }
-    }
-    if selected.box_shadow && selected.native_hints {
-        compile.args([host.join("BoxShadow.swift"), work.join("ShadowWire.swift")]);
-    }
-    if selected.tier2 {
-        compile.arg(ws.join("apple/selection/GlyphLayout.swift"));
-        compile.arg(work.join("ExglWire.swift"));
-    }
-    if selected.transport {
-        compile.arg(ws.join("apple/transport/Carrier.swift"));
-    }
+    compile.args(exact_macos::build::frameworks(&selected));
     if selected.worker_engine {
         compile.args(["-D", "TEST_WORKER_ENGINE"]);
-        compile.arg(ws.join("apple/worker/CoreTextMeasure.swift"));
     }
-    if selected.video {
-        compile
-            .arg(host.join("VideoView.swift"))
-            .args(["-framework", "AVFoundation"]);
+    let calls = config.store || shipped.join("Resources/app.ibc").is_file();
+    for path in exact_macos::build::host_sources(&selected, &work, calls) {
+        let file = path.strip_prefix(&host).ok().and_then(Path::to_str);
+        compile.arg(match file {
+            Some("App.swift") => entry.clone(),
+            Some("Input.swift") if live => mail::window_input(root, "MailWheelWindow"),
+            Some("Input.swift") if name == "ListWeights" => {
+                mail::window_input(root, "LabelScaleWindow")
+            }
+            _ => path,
+        });
     }
     if name == "ProcessIdentity" {
         compile
@@ -1399,14 +1344,7 @@ fn build_window_fixture(
             .args(["-lLocalDiagnostics", "-lExactAppModules", "-lExactModules"]);
     }
     if selected.archive_plan.clipboard_writer {
-        mail::clipboard::link_named_board(&mut compile, &ws, &work, &root);
-    }
-    if selected.webview {
-        compile.arg(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
-        compile.args(["-framework", "WebKit"]);
-    }
-    if selected.vectors {
-        compile.arg(ws.join("apple/vectors/swift/VectorRecord.swift"));
+        mail::clipboard::link_named_board(&mut compile, &ws, &work, root);
     }
     let core = if selected.tier2 {
         "rust-core-tier2"
@@ -1423,25 +1361,36 @@ fn build_window_fixture(
         .status()
         .unwrap();
     assert!(status.success(), "compile {name} AppKit fixture");
-    home
+    WindowFixture {
+        home,
+        bundle,
+        executable,
+    }
 }
 
-fn run_window<'a>(home: &tempfile::TempDir, name: &str, args: impl IntoIterator<Item = &'a str>) {
-    let root = home.path().canonicalize().unwrap();
-    let executable = root.join(format!("{name}.app/Contents/MacOS/{name}"));
-    let result = Command::new(executable)
-        .args(args)
-        .current_dir(&root)
-        .env("HOME", &root)
-        .env("CFFIXED_USER_HOME", &root)
-        .env("TMPDIR", &root)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    if !result.status.success() || (name == "Fieldbook" && stderr.contains("exact-macos refusal:"))
-    {
-        let report = fs::read_to_string(root.join("report.json")).unwrap_or_default();
-        panic!("{name} window {}: {stderr}\n{report}", result.status);
+impl WindowFixture {
+    #[track_caller]
+    fn run(&self, args: &[&str]) {
+        let root = self.home.path();
+        let name = self.executable.file_name().unwrap().to_str().unwrap();
+        let result = Command::new(&self.executable)
+            .args(args)
+            .current_dir(root)
+            .env("HOME", root)
+            .env("CFFIXED_USER_HOME", root)
+            .env("TMPDIR", root)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if !result.status.success()
+            || (name == "Fieldbook" && stderr.contains("exact-macos refusal:"))
+        {
+            let report = fs::read_to_string(root.join("report.json")).unwrap_or_default();
+            panic!(
+                "{name} {args:?} exited with {}: {stderr}\n{report}",
+                result.status
+            );
+        }
     }
 }
 

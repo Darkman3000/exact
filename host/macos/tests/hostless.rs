@@ -854,8 +854,6 @@ component Detail:
     assert!(transport.contains("Bundle.main.bundleIdentifier"));
     assert!(transport.contains("carrier.openKept(location: location, kept: kept)"));
     assert!(session.contains("openAppSession(self, raw, startURL)"));
-    let select_rs = include_str!("../src/select.rs");
-    assert!(select_rs.contains("video: true,"));
     assert!(build_rs.contains("let candidate_bundle = stage.path().join(&name)"));
     assert!(build_rs.contains("let contents = candidate_bundle.join(\"Contents\")"));
     assert!(build_rs.contains("compiled.stage(&app_dir, &contents,"));
@@ -1238,6 +1236,7 @@ fn macos_wave6_dogfood_regressions_hold() {
     let cfg = MacosAppConfig::parse_json(
         r#"{
           "app": { "name": "Chrono", "id": "com.exact.chrono", "version": "2.4.0", "buildNumber": "99" },
+          "start_url": "/open?x=1&y=2",
           "protocol_handlers": [{ "protocol": "chrono", "url": "/open?u=%s" }]
         }"#,
         "chrono",
@@ -1251,6 +1250,7 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(plist.contains("<string>99</string>"));
     assert!(plist.contains("<key>CFBundleURLTypes</key>"));
     assert!(plist.contains("<string>chrono</string>"));
+    assert!(plist.contains("<string>/open?x=1&amp;y=2</string>"));
 
     // 4. `Images.swift`: post-decode EXIC persistence, `object-fit: none` full-res decode,
     //    broken-URL clear on failure, raster tinting, and SF Symbol layout crispness (`Wave 6b`).
@@ -1335,9 +1335,6 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
         .ends_with("package::checked("));
     let strip = build_rs[strip_idx..].split_once(';').unwrap().0;
     assert!(strip.contains("args([\"-S\", \"-x\"]") && strip.ends_with(")?"));
-    let select_rs = include_str!("../src/select.rs");
-    assert!(select_rs.contains("dialog_commands: true,"));
-    assert!(select_rs.contains("appkit_host: true,"));
     assert!(build_rs.contains("dev_host_cache_key("));
     assert!(build_rs.contains("fs::copy(&template_exec"));
     assert!(build_rs.contains("codesign failed on dev host"));

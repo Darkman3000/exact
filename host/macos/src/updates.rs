@@ -1,29 +1,26 @@
 //! The delegate pins one generation for all windows, including the embedded fallback.
 
+use super::SelectedPlan;
 use exact_apple_tool::swift_sources;
 
-/// Selection flags that shape the build or the window, not what a plan can call. `styled_measure`
-/// follows the archive choice that the core flags already name. A native store or data actor
-/// stays in the list: it changes which provider answers a call.
-const BUILD_ONLY: &str =
-    "core.development core.debug_info styled_measure keep_running accessory launch workspace";
+/// Window and build options stay with the executable. Core flags already cover
+/// the archive choice behind `styled_measure`. A native store or data actor
+/// remains a plan requirement because it decides which provider answers a call.
+const BUILD_ONLY: &str = "core.development core.debug_info styled_measure launch workspace \
+                          keep_running accessory named_sizes dock_when_open";
 
 /// The final selection's features that a delivered plan can need, and the engine's native
 /// tables, which the core link emits only for a build with native hints.
-pub(crate) fn host_features(
-    selected: &super::SelectedPlan,
-    plan: &exact_plan::Plan,
-) -> Vec<String> {
+pub(crate) fn host_features(selected: &SelectedPlan, plan: &exact_plan::Plan) -> Vec<String> {
     use exact_core_plan::native_tables::selection_for_native as tables;
-    let linked = selected
-        .capabilities()
-        .into_iter()
-        .filter(|name| !BUILD_ONLY.split(' ').any(|flag| flag == *name));
     let tables = selected
         .native_hints
         .then(|| tables(plan, selected.scene_admission));
     let bits = (0..8).filter(|bit| tables.unwrap_or(0) & (1 << bit) != 0);
-    linked
+    selected
+        .capabilities()
+        .into_iter()
+        .filter(|name| !BUILD_ONLY.split(' ').any(|flag| flag == *name))
         .map(str::to_owned)
         .chain(bits.map(|bit| format!("tables.{bit}")))
         .collect()
@@ -32,7 +29,7 @@ pub(crate) fn host_features(
 /// Adds the final selection to the bundled `delivery.json`.
 pub(crate) fn record_host(
     bootstrap: Option<Vec<u8>>,
-    selected: &super::SelectedPlan,
+    selected: &SelectedPlan,
     (plan, bytes): (&exact_plan::Plan, &[u8]),
 ) -> Result<Option<Vec<u8>>, String> {
     let linked = host_features(selected, plan);

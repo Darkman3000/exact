@@ -279,13 +279,10 @@ fn seeded_probe_waits_only_for_the_named_mount() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     fs::create_dir_all(app.join("modules/apple")).unwrap();
-    fs::write(
-        app.join("app.json"),
+    app.write_manifest(
         r#"{"app":{"id":"org.example.probewait","name":"ProbeWait"},"modules":["sample-panel","sample-typist"]}"#,
-    )
-    .unwrap();
-    fs::write(
-        app.join("app.contract"),
+    );
+    app.write_contract(
         r#"component App:
   state playing = false
   state ready = false
@@ -343,8 +340,7 @@ fn seeded_probe_waits_only_for_the_named_mount() {
       scroll height=24:
         text "Scrolled"
 "#,
-    )
-    .unwrap();
+    );
     fs::write(
         app.join("modules/apple/Panel.swift"),
         r#"import AppKit
@@ -590,13 +586,8 @@ fn seeded_probe_settings_stay_in_the_selected_directory() {
         "org.example.settings.{}",
         root.file_name().unwrap().to_str().unwrap().replace('.', "")
     );
-    fs::write(
-        root.join("app.json"),
-        format!(r#"{{"app":{{"id":"{id}","name":"Probe"}}}}"#),
-    )
-    .unwrap();
-    fs::write(
-        root.join("app.contract"),
+    root.write_manifest(format!(r#"{{"app":{{"id":"{id}","name":"Probe"}}}}"#));
+    root.write_contract(
         r#"component App:
   state n = 0 persist
   action inc():
@@ -605,8 +596,7 @@ fn seeded_probe_settings_stay_in_the_selected_directory() {
     button(testId="inc", press=inc()):
       text `Count ${n}`
 "#,
-    )
-    .unwrap();
+    );
     let product = build_app(
         root,
         &MacosBuildOptions {
@@ -750,23 +740,21 @@ fn shop_search(release: bool) {
 fn check_app_modules(cache: &Path) {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
-    fs::write(app.join("app.contract"), include_str!("Panel.contract")).unwrap();
+    app.write_contract(include_str!("Panel.contract"));
     fs::create_dir_all(app.join("modules/apple")).unwrap();
     fs::write(
         app.join("modules/apple/Panel.swift"),
         include_str!("../NativePanel.swift"),
     )
     .unwrap();
-    fs::write(
-        app.join("app.json"),
+    app.write_manifest(
         r#"{
         "app":{"id":"org.example.launchparts","name":"LaunchParts"},
         "modules":["sample-panel","later-panel"],
         "launch":["reader","gate"],
         "host":{"macos":{"resources":[{"from":"sample","to":"Resources/Example/data.txt"}]}}
     }"#,
-    )
-    .unwrap();
+    );
     fs::write(app.join("sample"), "sample data").unwrap();
     for (name, source) in [
         (
@@ -870,7 +858,7 @@ pub(super) fn check_image_results(app: &Path, out: &Path) {
       image "symbol:sf/star.fill" width=40 height=40 load=symbolLoaded
       text `${reason} ${failures}, photo ${photos}, symbol ${symbols}`
 "#;
-    fs::write(app.join("app.contract"), fixture).unwrap();
+    app.write_contract(fixture);
     let product = build_app(app, &release_in(out.join("image-results-build"))).unwrap();
     let report = out.join("image-results.json");
     let mut cmd = Command::new(&product.executable);
@@ -925,17 +913,15 @@ fn fresh_and_reused_hosts_render_the_same_plan() {
 #[test]
 #[ignore = "builds the module guide example and launches two AppKit processes"]
 fn process_identity_survives_refresh_windows_and_runtime_replacement() {
-    let name = "ProcessIdentity";
-    let home = build_window_fixture(
+    let window = build_window_fixture(
         &workspace_root().join("apps/process-identity"),
         &workspace_root().join("target/macos-process-identity"),
-        name,
         include_str!("ProcessIdentity.swift"),
         WindowMode::Offscreen,
     );
     let launch = || {
-        run_window(&home, name, ["--exact-background"]);
-        let report = fs::read(home.path().join("identity.json")).unwrap();
+        window.run(&["--exact-background"]);
+        let report = fs::read(window.home.path().join("identity.json")).unwrap();
         serde_json::from_slice::<[String; 4]>(&report).unwrap()
     };
     let stable = |values: &[String; 4]| {
