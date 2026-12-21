@@ -47,7 +47,8 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
       get end() { return take('end', 5); },
       toJSON() { throw new Error('sent the source object'); },
     };
-    const sixth = appFetch('https://x.test/up', { method: 'PUT', headers, exactIndependentHttp: options.exactIndependentHttp, get exactBodyFrom() { return take('from', range); } });
+    const sixth = appFetch('https://x.test/up', { method: 'PUT', headers, exactIndependentHttp: options.exactIndependentHttp, get exactBodyFrom() { return take('from', range); },
+      get nextPart() { headers.set('x-part', '4'); return 4; } });
     open = false;
     headers.set('x-part', '4');
     options.exactIndependentHttp.maxResponseBytes = 1;

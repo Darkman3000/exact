@@ -1,6 +1,6 @@
 // App-module bindings, injected by the bundler, never installed as page-wide
 // globals. Host modules keep the browser's functions at every load time.
-import { socketProtocols, FetchError, fetchTarget, fetchWith, inOverlay, overlaying, ownWithout, redirectOf, signalDeadline } from './admission.js';
+import { socketProtocols, FetchError, fetchTarget, fetchWith, inOverlay, overlaying, redirectOf, signalDeadline } from './admission.js';
 import { tsGrantSet } from './admission-data.js';
 // A stream or an upload takes the redirect mode as `fetch` is called, as Hermes
 // does: a bad one rejects before a file is read or a stream registered.
@@ -186,24 +186,26 @@ function arming(lease, input, options) {
 }
 // What `fetch` reads of its options, read now (inherited ones too), with
 // the headers and a body that can change copied. `kept`: `keepaliveOf`'s answer, whose reads are not made again.
-const POLICY = ['mode', 'credentials', 'cache', 'referrer', 'referrerPolicy', 'integrity'];
-const OPTIONS = ['method', 'body', 'redirect', 'signal', ...POLICY, 'keepalive', 'priority', 'exactTimeout'];
+const OPTIONS = ['method', 'body', 'redirect', 'signal', 'mode', 'credentials', 'cache', 'referrer', 'referrerPolicy', 'integrity', 'keepalive', 'priority', 'exactTimeout'];
 const STREAM = ['method', 'body', 'signal', 'mode', 'credentials', 'cache', 'exactTimeout',
   'exactStream', 'exactUploadProgress', 'exactLongPoll', 'exactIdleTimeout', 'exactStreamOpen'];
-function snapshot(init, input, { headers = input instanceof Request ? input.headers : undefined, exactIndependentHttp }) {
-  if (exactIndependentHttp !== undefined) init.exactIndependentHttp = { maxResponseBytes: exactIndependentHttp?.maxResponseBytes };
-  if (headers !== undefined) init.headers = new Headers(headers);
-}
-function captured(options, kept, streamInput) {
-  if (options == null) return options;
+const FILE = [...OPTIONS, 'duplex'];
+function requestOptions(options, kept, input, fields) {
   const init = {};
-  for (const key of streamInput !== undefined ? STREAM : OPTIONS) {
+  for (const key of fields) {
     if (kept !== undefined && (key === 'keepalive' || key === 'body' && kept)) continue;
     const value = options[key]; if (value !== undefined) init[key] = value;
   }
   if (kept != null) init.keepalive = !!kept;
   if (kept?.body !== undefined) init.body = kept.body;
-  snapshot(init, streamInput, options);
+  const { headers = input instanceof Request ? input.headers : undefined, exactIndependentHttp } = options;
+  if (exactIndependentHttp !== undefined) init.exactIndependentHttp = { maxResponseBytes: exactIndependentHttp?.maxResponseBytes };
+  if (headers !== undefined) init.headers = new Headers(headers);
+  return init;
+}
+function captured(options, kept, input) {
+  if (options == null) return options;
+  const init = requestOptions(options, kept, input, input !== undefined ? STREAM : OPTIONS);
   const body = init.body;
   if (body instanceof ArrayBuffer) init.body = body.slice(0);
   else if (ArrayBuffer.isView(body)) init.body = new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
@@ -211,16 +213,12 @@ function captured(options, kept, streamInput) {
   else if (typeof FormData === 'function' && body instanceof FormData) { init.body = new FormData(); for (const [k, v] of body) init.body.append(k, v); }
   return init;
 }
-const INHERITED = ['redirect', 'method', 'body', 'exactStream', 'signal', 'exactTimeout'];
 function fileOptions(input, options, kept, exactBodyTo) {
-  const inherited = { exactBodyTo };
-  const own = ownWithout(options, ['exactBodyFrom', 'exactBodyTo', 'headers', 'exactIndependentHttp', 'keepalive', 'exactPreload', 'exactPrefetch']);
-  snapshot(own, input, options);
-  // Fetch reads policy by name. Keep inherited bodies separate for the file checks above.
-  for (const key of POLICY) if (!Object.hasOwn(own, key)) own[key] = options[key];
-  if (kept === false) own.keepalive = false;
-  for (const key of INHERITED) if (!Object.hasOwn(own, key)) inherited[key] = options[key];
-  return Object.assign(Object.create(inherited), own);
+  const init = requestOptions(options, kept, input, FILE);
+  // An inherited body still conflicts with exactBodyFrom, but a download never sends it.
+  if (init.body !== undefined) Object.defineProperty(init, 'body', { enumerable: Object.prototype.propertyIsEnumerable.call(options, 'body') });
+  init.exactBodyTo = exactBodyTo;
+  return init;
 }
 // The origin a fetch carries (LLP 1133.036 D6, LLP 1133.002 D12): on the full runtime, the least privileged cause
 // in flight (`Origin.dataCause`), matching data-code module calls; on a minimal stub, the active or least-privileged
