@@ -54,12 +54,17 @@ extension FrameObserver {
         let nav = controller.presentedViewController as? UINavigationController,
         let owner = nav.topViewController, let page = owner.viewIfLoaded,
         let layer = page.layer.presentation(),
-        let port = owner.contentScrollView(for: .top)?.layer.presentation()
+        let scroll = owner.contentScrollView(for: .top), let port = scroll.layer.presentation()
       {
         // The sheet scales in window coordinates. Both edges belong to the moving page.
         let guide = layer.bounds.inset(by: page.safeAreaInsets)
         let frame = port.convert(port.bounds, to: layer)
         let checkpoint = walk.count - 1
+        if awaitingDrag, steps[checkpoint]["in-content"] != nil {
+          let y = abs(port.bounds.minY + scroll.adjustedContentInset.top)
+          let peak = walk[checkpoint]["peakSheetScrollY"] as? CGFloat ?? 0
+          walk[checkpoint]["peakSheetScrollY"] = max(peak, y)
+        }
         var samples = walk[checkpoint]["sheetFrames"] as? [[[Double]]] ?? []
         let sample = [rect(guide), rect(frame)]
         if sample != samples.last {
@@ -311,6 +316,7 @@ extension FrameObserver {
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
           if let port = stack.topViewController?.contentScrollView(for: .top) {
             reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
+            reading["sheetScrollY"] = port.contentOffset.y + port.adjustedContentInset.top
           }
         }
       }

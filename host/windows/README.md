@@ -300,6 +300,12 @@ Use Up and Down to move between matches. Home and End jump to the
 first and last match. F5 switches between all messages and assistant
 replies within the results.
 
+Choose **Latest** in an unfiltered conversation to open its last
+message. After choosing a message, use Page Up and Page Down to read
+it without moving the list. Selecting another message starts at the
+top. To give each message its own scroll position in Contract, key
+the reading pane by message number and focus its scroll box.
+
 Choose **Show in chat** or press Ctrl+Enter outside the search field
 to read the messages around a match. Use Up and Down to browse the
 conversation. **Back to results** or Ctrl+Enter takes you back to the

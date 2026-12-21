@@ -1106,9 +1106,7 @@ fn duo_sheet_grabber_preserves_the_native_stop() -> Result<()> {
 #[path = "../support/ui.rs"]
 mod drag_ui;
 
-#[test]
-#[ignore = "drag the native sheet handle and check its content during travel and release"]
-fn duo_sheet_drag_tracks_the_native_guide() -> Result<()> {
+fn sheet_gestures(name: &str, steps: &[super::Value]) -> Result<Vec<super::Value>> {
     let product = build::build_app(
         Options {
             simulator: true,
@@ -1117,32 +1115,32 @@ fn duo_sheet_drag_tracks_the_native_guide() -> Result<()> {
         },
         "duo-lab",
     )?;
-    let mut device = Simulator::named(&format!("duo-touch-{}", std::process::id()))?;
-    let steps = [
-        json!({"press":"Open the 300 / large sheet","wait-for-clock":"settle"}),
-        json!({"press":"Large","wait-for-clock":"settle"}),
-        json!({"sheet-drag":"0.68"}),
-        json!({"press":"Press behind the sheet"}),
-        json!({"press":"Large","wait-for-clock":"settle"}),
-        json!({"sheet-drag":"0.24"}),
-        json!({"sheet-drag":"0.68"}),
-        json!({"sheet-drag":"-0.68"}),
-    ];
+    let mut device = Simulator::named(&format!("duo-{name}-{}", std::process::id()))?;
     let result = walk_with_capture(
         &mut device,
         &product,
         "/safe-areas/sheet-detents",
-        &steps,
+        steps,
         "",
         &[],
         |device, _, record, i, _| {
             let Some(fraction) = steps.get(i).and_then(|s| s["sheet-drag"].as_str()) else {
                 return Ok(None);
             };
-            let top = |step: usize| record["walk"][step]["sheetFrame"][1].as_f64().unwrap();
-            let y = top(i) + 7.;
-            let dy = (top(1) - top(2)) * fraction.parse::<f64>().unwrap();
-            let test = format!("testDuoMotion{i}");
+            let frame = |step: usize| -> Frame {
+                serde_json::from_value(record["walk"][step]["sheetFrame"].clone()).unwrap()
+            };
+            let [left, top, width, height] = frame(i);
+            let distance = fraction.parse::<f64>().unwrap();
+            let (x, y, dy) = if steps[i]["in-content"].is_string() {
+                // Start inside the content, clear of the grabber and the controls.
+                let start = if distance < 0. { 0.79 } else { 0.21 };
+                (left + width * 0.38, top + height * start, height * distance)
+            } else {
+                let travel = frame(1)[1] - frame(2)[1];
+                (left + width / 2., top + 7., travel * distance)
+            };
+            let test = format!("testDuo{name}{i}");
             let source = format!(
                 r#"import XCTest
 final class Observe: XCTestCase {{
@@ -1150,9 +1148,9 @@ final class Observe: XCTestCase {{
     let app = XCUIApplication(bundleIdentifier: "{}")
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
     let origin = app.coordinate(withNormalizedOffset: .zero)
-    let grabber = origin.withOffset(CGVector(dx: app.frame.midX, dy: {y}))
-    grabber.press(
-      forDuration: 0.1, thenDragTo: grabber.withOffset(CGVector(dx: 0, dy: {dy})),
+    let start = origin.withOffset(CGVector(dx: {x}, dy: {y}))
+    start.press(
+      forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: {dy})),
       withVelocity: 510, thenHoldForDuration: 0.18)
   }}
 }}"#,
@@ -1163,8 +1161,23 @@ final class Observe: XCTestCase {{
         },
     );
     device.delete()?;
-    let record = result?;
-    let states = record["walk"].as_array().unwrap();
+    Ok(serde_json::from_value(result?["walk"].take()).unwrap())
+}
+
+#[test]
+#[ignore = "drag the native sheet handle and check its content during travel and release"]
+fn duo_sheet_drag_tracks_the_native_guide() -> Result<()> {
+    let steps = [
+        json!({"press":"Open the 300 / large sheet","wait-for-clock":"settle"}),
+        json!({"press":"Large","wait-for-clock":"settle"}),
+        json!({"sheet-drag":"0.68"}),
+        json!({"press":"Press behind the sheet"}),
+        json!({"press":"Large","wait-for-clock":"settle"}),
+        json!({"sheet-drag":"0.24"}),
+        json!({"sheet-drag":"0.68"}),
+        json!({"sheet-drag":"-0.68"}),
+    ];
+    let states = sheet_gestures("Handle", &steps)?;
     let height = |i: usize| states[i]["sheetBounds"][3].as_f64().unwrap();
     assert!(height(2) > height(1) + 100.);
     for (i, stop) in [(3, 1), (4, 1), (5, 2), (6, 2), (7, 1), (8, 2)] {
@@ -1203,6 +1216,105 @@ final class Observe: XCTestCase {{
                     .any(|[guide, _]| (guide[3] - start[3]).abs() > 20.
                         && (guide[3] - end[3]).abs() > 20.),
             "step {i} {start:?} -> {end:?}: {frames:?}"
+        );
+    }
+    Ok(())
+}
+
+fn follows_content_swipe(
+    frames: &[GuideSample],
+    start: Frame,
+    end: Frame,
+    peak_offset: f64,
+    expands: bool,
+) -> bool {
+    if expands {
+        peak_offset < 0.5 && follows_resize(frames, start, end)
+    } else {
+        peak_offset > 50.
+            && matches_guide([start, end])
+            && !frames.is_empty()
+            && frames.iter().all(|&[guide, frame]| {
+                matches_guide([guide, frame]) && matches_guide([start, guide])
+            })
+    }
+}
+
+#[test]
+fn sheet_swipes_reject_double_motion_and_no_motion() {
+    let low = [0., 0., 402., 300.];
+    let mid = [0., 0., 402., 500.];
+    let high = [0., 0., 402., 778.];
+    let fixed = [[low, low]];
+    let move_sheet = [[mid, mid], [high, high]];
+    assert!(follows_content_swipe(&fixed, low, low, 120., false));
+    assert!(follows_content_swipe(&move_sheet, low, high, 0., true));
+    assert!(!follows_content_swipe(&fixed, low, low, 0., false));
+    assert!(!follows_content_swipe(&move_sheet, low, high, 120., true));
+    assert!(!follows_content_swipe(
+        &[[mid, mid], [low, low]],
+        low,
+        low,
+        120.,
+        false
+    ));
+}
+
+#[test]
+#[ignore = "swipe inside a sheet with scroll expansion disabled and with UIKit defaults"]
+fn duo_sheet_scroll_expansion_follows_uikit() -> Result<()> {
+    let open = |title: &str, scroll: &str| {
+        json!({
+            "press":title,"wait-for-clock":"settle","check-safe-frame":scroll,"sample-sheet-resize":"yes"
+        })
+    };
+    let swipe = |fraction: &str| json!({"sheet-drag":fraction, "in-content":"yes"});
+    let steps = [
+        open("Open the 300 / large sheet", "sheet-detents-sheet-scroll"),
+        swipe("-0.52"),
+        swipe("0.68"),
+        json!({"press":"Done"}),
+        open(
+            "Open the medium / large sheet",
+            "sheet-detents-medium-scroll",
+        ),
+        swipe("-0.65"),
+        swipe("0.37"),
+    ];
+    let states = sheet_gestures("Content", &steps)?;
+    check_scroll_transitions(&states[0..=1]);
+    check_scroll_transitions(&states[4..=5]);
+    let y = |i: usize| states[i]["sheetScrollY"].as_f64().unwrap();
+    let height = |i: usize| states[i]["sheetBounds"][3].as_f64().unwrap();
+    assert!(y(1).abs() < 0.5 && y(2) > 50. && y(3).abs() < 0.5);
+    assert!(height(6) > height(5) + 100. && (height(7) - height(5)).abs() < 0.5);
+    for i in [1, 2, 3, 5, 6, 7] {
+        let first = if i <= 3 { 1 } else { 5 };
+        assert_eq!(states[i]["sheetIdentity"], states[first]["sheetIdentity"]);
+        check_guide(
+            i,
+            &states[i]["sheetScrollFrame"],
+            &states[i]["sheetContentFrame"],
+        );
+        if first == 1 {
+            assert!((height(i) - height(1)).abs() < 0.5);
+        } else {
+            assert!(y(i).abs() < 0.5);
+        }
+    }
+    for i in [1, 2, 5, 6] {
+        let samples: Vec<GuideSample> =
+            serde_json::from_value(states[i]["sheetFrames"].clone()).unwrap();
+        let peak = states[i]["peakSheetScrollY"].as_f64().unwrap();
+        assert!(
+            follows_content_swipe(
+                &samples,
+                guide_at(&states[i]),
+                guide_at(&states[i + 1]),
+                peak,
+                i >= 5
+            ),
+            "step {i}, peak offset {peak}, frames {samples:?}"
         );
     }
     Ok(())
