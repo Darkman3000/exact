@@ -57,11 +57,15 @@ component Clock:
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
 
-    // The proposed edit removes an unused state named task.
-    let before = source.replace("component App:", "component App:\n  state task = 0");
-    let edit = (path.clone(), before, source.to_owned());
-    let preview = session.migration_task_warnings(&path, [edit]);
-    assert!(preview[0].starts_with("app.contract:31:3:"), "{preview:?}");
+    // `task` can also name a state. Neither conversion nor removing the
+    // state in a proposed edit should move the warning into the new file.
+    let before = source.replace("if true:", "if task and true:");
+    let before = before.replacen("  view:", "  state task = true\n  view:", 1);
+    for after in [before.replace(" and ", " && "), source.to_owned()] {
+        let edit = (path.clone(), before.clone(), after);
+        let preview = session.migration_task_warnings(&path, [edit]);
+        assert!(preview[0].starts_with("app.contract:31:3:"), "{preview:?}");
+    }
 }
 
 #[test]

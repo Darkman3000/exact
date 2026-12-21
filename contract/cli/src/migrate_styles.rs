@@ -219,8 +219,8 @@ fn inline(migrated: &str) -> Result<Option<String>, SyntaxError> {
 type Site = (u32, u32);
 
 // Slate conversion can insert whole lines. Match repeated declarations by
-// order only when both versions have the same number. A state or parameter
-// named `task` has no following declaration name.
+// order only when both versions have the same number. Ignore uses of the
+// name `task` in expressions and look for the start of a member.
 fn original_sites(before: &str, after: &str, at: Span) -> BTreeMap<Site, Site> {
     let new = scan_raw(after);
     let Some(token) = new.iter().find(|t| (t.line, t.col) == (at.line, at.col)) else {
@@ -229,18 +229,15 @@ fn original_sites(before: &str, after: &str, at: Span) -> BTreeMap<Site, Site> {
     let spelling = token.text(after);
     let task = token.kind == RawKind::Ident && spelling == "task";
     let sites = |text: &str, tokens: &[RawToken]| {
-        let mut iter = tokens
-            .iter()
-            .filter(|t| t.kind != RawKind::Whitespace)
-            .peekable();
         let mut sites = Vec::new();
-        while let Some(t) = iter.next() {
-            if t.kind == token.kind
-                && t.text(text) == spelling
-                && (!task || iter.peek().is_some_and(|n| n.kind == RawKind::Ident))
-            {
+        let mut start = true;
+        for t in tokens.iter().filter(|t| t.kind != RawKind::Whitespace) {
+            if start && t.kind == token.kind && t.text(text) == spelling {
                 sites.push((t.line, t.col));
             }
+            start = !task
+                || matches!(t.kind, RawKind::Newline | RawKind::Slashdash | RawKind::Bom)
+                || matches!(t.text(text), "{" | "}" | ";");
         }
         sites
     };
