@@ -385,24 +385,11 @@ fn window_regions(plan: &Plan) -> BTreeSet<usize> {
     regions
 }
 
-pub(crate) fn owns_intersection(plan: &Plan, node: &NodesRow) -> bool {
-    contains(plan, node, true) || first_prop(plan, node, PropId::IntersectMargin).is_some()
-}
-
 pub(crate) fn contains_node(plan: &Plan, node: &NodesRow) -> bool {
-    contains(plan, node, false)
-}
-
-fn contains(plan: &Plan, node: &NodesRow, stop_at_list: bool) -> bool {
-    for site in crate::mode::ancestry(plan, crate::mode::parent(plan, node)) {
-        if NodeType::from_wire(plan.node(site).node_type) == Some(NodeType::List) {
-            let window = pitch(plan, site).is_some();
-            if window || stop_at_list {
-                return window;
-            }
-        }
-    }
-    false
+    crate::mode::ancestry(plan, crate::mode::parent(plan, node)).any(|site| {
+        NodeType::from_wire(plan.node(site).node_type) == Some(NodeType::List)
+            && pitch(plan, site).is_some()
+    })
 }
 
 pub(crate) fn enabled(plan: &Plan) -> bool {

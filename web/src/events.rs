@@ -168,16 +168,8 @@ pub(crate) fn admit(kind: EventKind) -> Result<Lowered, String> {
     admit_for(kind, false)
 }
 pub(crate) fn admit_for(kind: EventKind, window: bool) -> Result<Lowered, String> {
-    if !window {
-        match kind {
-            EventKind::Reachstart => {
-                return Err("reachstart needs an admitted windowed list with keyed rows".into())
-            }
-            EventKind::Intersect => {
-                return Err("intersect needs a row inside an admitted windowed list".into())
-            }
-            _ => {}
-        }
+    if kind == EventKind::Reachstart && !window {
+        return Err("reachstart needs an admitted windowed list with keyed rows".into());
     }
     match disposition(kind) {
         Disposition::Lowered(row) => Ok(row),
@@ -360,6 +352,7 @@ pub(crate) fn extended_events(
         EventKind::Selectionchange,
         EventKind::Wheel,
         EventKind::Resize,
+        EventKind::Intersect,
         EventKind::Pointerdown,
         EventKind::Pointermove,
         EventKind::Pointerup,

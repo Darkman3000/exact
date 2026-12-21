@@ -312,6 +312,21 @@ fn counter_closure_ratchet() {
 }
 
 #[test]
+fn a_marker_outside_a_list_observes_intersections_without_a_margin() {
+    let source = r#"component App:
+  state visible = false
+  action observe(entry: IntersectionObserverEntry):
+    visible = entry.isIntersecting
+  view:
+    column:
+      text (visible ? "Shown" : "Hidden")
+      view height=1 intersect=observe
+"#;
+    let html = expr_tests::build(source).unwrap();
+    assert!(html.contains("IntersectionObserver"));
+}
+
+#[test]
 fn read_only_bindings_omit_unused_transaction_helpers() {
     let temp = tempfile::tempdir().unwrap();
     let app = recorded::root().join("apps/web-fixture/state-inputs");

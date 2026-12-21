@@ -844,11 +844,8 @@ impl<'a> NodeContext<'a> {
                 } else {
                     crate::commands::handler_body(plan, census, &action_scope, &h, node_site, &site)
                 };
-            let in_window = match h.event {
-                EventKind::Reachstart => crate::list_window::pitch(plan, node_site).is_some(),
-                EventKind::Intersect => crate::list_window::owns_intersection(plan, &node),
-                _ => false,
-            };
+            let in_window = h.event == EventKind::Reachstart
+                && crate::list_window::pitch(plan, node_site).is_some();
             let event = match crate::active::events::admit_for(h.event, in_window) {
                 Ok(mut event)
                     if node.node_type == NodeType::Image as u8 && h.event == EventKind::Error =>
