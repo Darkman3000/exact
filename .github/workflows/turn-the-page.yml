@@ -67,7 +67,7 @@ jobs:
       with:
         name: sealed
         path: ${{ runner.temp }}/check/sealed
-    - name: Check what we’ll open
+    - name: "Check what we\u2019ll open"
       run: cd "$RUNNER_TEMP/check/sealed" && shasum -a 256 -c ../kit/inputs.sha256 >../results/checked
     - name: Run the visit
       run: |-
@@ -77,7 +77,7 @@ jobs:
         mkdir -m700 "$PWD/device-state"
         export AGENT_DEVICE_HOME="$PWD/device-state" AGENT_DEVICE_NO_UPDATE_NOTIFIER=1
         { sw_vers; xcodebuild -version; python3 --version; node --version; } >results/machine
-        xcodebuild -version | grep -qx "Xcode ${IOS_VERSION}"
+        grep -Fxq "Xcode ${IOS_VERSION}" results/machine
         xcrun swiftc -O kit/bands.swift -o bands
         exec python3 -EsBu "kit/pan.py"
         VISIT
