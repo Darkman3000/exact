@@ -1,0 +1,21 @@
+{
+  "run": 50772681234,
+  "recipe": "f0d54c6c3bb2dfe222b01f0c622dc8c08c683985",
+  "id": 17429027174,
+  "digest": "sha256:905e421038dfcd234b828b02f0eb5a145f9a4217f1abb1a2eb7b24e40ece2e56",
+  "apps": {
+    "stock/delivery": {
+      "uuid": "54CEEFF5-A449-3D4C-A06A-C89B7745BC13",
+      "files": {
+        "_CodeSignature/CodeResources": "03c1c0a447c0640ed8f438157d3a297d97857f38ea495af682f11cd2d69ebd3c",
+        "Loans": "074e95de3888e2ef50b7b759255e8cba4f6d0cfe2a1546da6051a177d2cd7959",
+        "hello.plan": "2fbda187292094db6dd3b0214a1afda6c230066134b2faf82c806efc66c7059c",
+        "Info.plist": "f1f9d6a072c3ce07c349519fc6bf77b3af2199be7c902133b931521a851586c1"
+      },
+      "zip_sha256": "0eb7f0b79a3be53686bc0c90f92c8b424ba586b05b9c4211786765c7bbab4cce",
+      "contract": "f9c054311c63345e9e49616fc79f0966f435e88bc2495d76630275cf190330d2",
+      "manifest": "1c2d1bf32621d13e125066e62407b7482ccfed47ca349b447190f9a662766ab7",
+      "context": "a4c202ffa6bac299321f79f829327518de304220c17a6dcfe71556fdf90c9bed"
+    }
+  }
+}

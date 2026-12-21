@@ -1,0 +1,348 @@
+diff --git a/Borrow.swift b/Borrow.swift
+--- a/Borrow.swift
++++ b/Borrow.swift
+@@ -13,7 +13,8 @@
+       id = s.identifier
+       type = UInt(s.elementType.rawValue)
+       text = s.label
+-      value = s.value as? String ?? ""
++      let value = s.value
++      self.value = value as? String ?? (value as? NSNumber)?.stringValue ?? ""
+       enabled = s.isEnabled
+       let f = s.frame
+       rect = [f.minX, f.minY, f.width, f.height].map { Double($0) }
+@@ -35,6 +36,20 @@
+       return found.count == 1 ? found[0] : nil
+     }
+     func item(_ id: String) -> LoanElement? { unique { $0.id == id } }
++
++    var refused: Bool {
++      items.contains { $0.text.contains("CommitRefused") || $0.value.contains("CommitRefused") }
++    }
++
++    func option(_ label: String) -> LoanElement? {
++      let rows = items.filter { $0.text == label }
++      let order: [XCUIElement.ElementType] = [.menuItem, .button, .cell, .staticText]
++      for type in order {
++        let targets = rows.filter { $0.type == UInt(type.rawValue) }
++        if targets.count == 1 { return targets.first }
++      }
++      return nil
++    }
+
+     var cancel: LoanElement? {
+       unique { $0.type == UInt(XCUIElement.ElementType.button.rawValue) && $0.text == "Cancel" }
+@@ -79,7 +94,11 @@
+     var description: String
+   }
+
+-  func visitLoans(_ app: XCUIApplication, _ token: String) throws -> Bool {
++  func visitLoans(_ app: XCUIApplication, _ visit: String) throws -> Bool {
++    let parts = visit.split(separator: "/")
++    guard parts.count == 2 else { throw MissedLoanStep(description: visit) }
++    let path = String(parts[0])
++    let token = String(parts[1])
+     var reachedEnd = false
+     func timestamp() -> Double { ProcessInfo.processInfo.systemUptime }
+     func require(_ okay: Bool, _ what: String) throws {
+@@ -119,11 +138,11 @@
+       XCTAssertTrue(markLastScreen())
+     }
+     let info = ProcessInfo.processInfo
+-    let visit = [
++    let stamp = [
+       "phone": info.environment["SIMULATOR_UDID"] ?? "",
+       "system": info.operatingSystemVersionString, "token": token,
+     ]
+-    print("LOAN PHONE " + String(decoding: try JSONEncoder().encode(visit), as: UTF8.self))
++    print("LOAN PHONE " + String(decoding: try JSONEncoder().encode(stamp), as: UTF8.self))
+
+     func tap(_ f: LoanScreen, _ target: LoanElement?) throws {
+       try front()
+@@ -142,6 +161,84 @@
+       }
+       let touch = Touch(from: f.name, start: start, end: timestamp(), target: target)
+       print("LOAN TAP " + String(decoding: try JSONEncoder().encode(touch), as: UTF8.self))
++    }
++
++    if path != "loan" {
++      var f = try photo("opened") {
++        $0.item("shelf") != nil && $0.item("label")?.text == "Alpha"
++      }
++      func reveal(_ ids: [String]) throws {
++        for attempt in 0...12 {
++          try front()
++          let visible = try loanScreen(app, "scroll")
++          if ids.allSatisfy({ visible.item($0) != nil }) { return }
++          guard attempt < 12,
++            let scroll = visible.unique({ $0.type == UInt(XCUIElement.ElementType.scrollView.rawValue) }),
++            let root = visible.items.first
++          else { throw MissedLoanStep(description: "could not reveal \(ids)") }
++          // Drag within the 16 pt page padding, clear of each switch.
++          let x = scroll.rect[0] - root.rect[0] + 8
++          let y = scroll.rect[1] - root.rect[1] + scroll.rect[3] * 0.75
++          let end = y - scroll.rect[3] * 0.23
++          let a = app.coordinate(withNormalizedOffset: .zero)
++          let start = timestamp()
++          a.withOffset(CGVector(dx: x, dy: y)).press(forDuration: 0.05,
++            thenDragTo: a.withOffset(CGVector(dx: x, dy: end)),
++            withVelocity: .slow, thenHoldForDuration: 0.12)
++          let gesture = ["from": y, "to": end, "x": x, "start": start, "end": timestamp()]
++          print("LOAN DRAG " + String(decoding: try JSONEncoder().encode(gesture), as: UTF8.self))
++        }
++      }
++      func expect(_ name: String, _ check: @escaping (LoanScreen) -> Bool) throws {
++        f = try photo(name) { $0.refused || check($0) }
++      }
++      if path == "menu" {
++        try tap(f, f.item("shelf"))
++        try expect("options") { $0.option("Large print") != nil }
++        if !f.refused {
++          try tap(f, f.option("Large print"))
++          try expect("chosen") {
++            $0.item("label")?.text == "Large print" && $0.item("choices")?.text == "Selections · 1"
++          }
++          for (step, caption) in [("from-code", "かわせみ"), ("back", "Alpha")] where !f.refused {
++            try tap(f, f.item("update"))
++            try expect(step) {
++              $0.item("label")?.text == caption && $0.item("choices")?.text == "Selections · 1"
++            }
++          }
++        }
++      } else {
++        let expected: [String: [String]]
++        let face: String
++        switch path {
++        case "pickup":
++          face = path
++          expected = ["delivery": ["Send by mail", "Collect at desk", "Send by mail"]]
++        case "remind":
++          face = path
++          expected = [
++            "changes": (0...2).map { "Changes · \($0)" },
++            "presses": (0...2).map { "Presses · \($0)" },
++          ]
++        case "reserve":
++          face = "reserved"
++          expected = ["reserve": ["Reserve", "Release", "Reserve"]]
++        default: throw MissedLoanStep(description: path)
++        }
++        try reveal([face] + Array(expected.keys))
++        for (n, name) in ["ready", "on", "off"].enumerated() {
++          if f.refused { break }
++          if n != 0 { try tap(f, f.item(path)) }
++          try expect(name) { screen in
++            screen.item(face)?.value == (n == 1 ? "1" : "0")
++              && expected.allSatisfy { screen.item($0.key)?.text == $0.value[n] }
++          }
++        }
++      }
++      // A visible refusal is a product result. Keep that screen for review.
++      _ = try photo("last") { _ in true }
++      reachedEnd = true
++      return true
+     }
+
+     func face(
+diff --git a/loan.py b/loan.py
+--- a/loan.py
++++ b/loan.py
+@@ -1,6 +1,6 @@
+-"""Read the first assigned and committed date boxes, then change the loan by touch."""
+-import json,os,plistlib,re,shutil,stat,subprocess as sp,time,traceback,uuid
++"""Shorten the loan, change delivery and choose a shelf by touch."""
++import hashlib,json,os,plistlib,re,shutil,stat,subprocess as sp,time,traceback,uuid
+ from pathlib import Path, PurePosixPath
+ from zipfile import ZipFile
+ from cold import SIM,PHONE,devices,fresh_phone
+ from receipts import logged,read,sha,write
+@@ -28,24 +28,30 @@
+     assert read("dwarfdump","--uuid",app/"Loans").split()[:3]==["UUID:",release["uuid"],"(arm64)"]
+     read("codesign","--verify","--strict",app)
+     return files
+
+-def unpack(dest,signed,info):
+-    dest.mkdir()
+-    app=signed/"loans"
+-    book=app/"Loans.zip"
+-    assert sha(book)==info["app"]["zip_sha256"]
+-    assert (signed/"recipe").read_text().split()==info["recipe"]
+-    assert json.loads((signed/"source.json").read_bytes())["pin"].split()==info["exact"]
+-    assert sha(app/"app.contract")==info["example_contract"]
++def unpack(dest,folder,pin):
++    dest.mkdir(parents=True)
++    assert sha(folder.parent/"product.json")==pin["context"]
++    assert sha(folder/"app.contract")==pin["contract"]
++    assert sha(folder/"app.json")==pin["manifest"]
++    book = folder/"Loans.zip"
++    assert sha(book)==pin["zip_sha256"]
+     with ZipFile(book) as z:
++        files={}
+         for f in z.infolist():
+-            path=PurePosixPath(f.filename)
+-            assert ".." not in path.parts and not path.is_absolute() and not stat.S_ISLNK(f.external_attr>>16)
++            p=PurePosixPath(f.filename)
++            assert p.as_posix()==f.filename.rstrip("/") and ".." not in p.parts
++            name=p.relative_to("Loans.app").as_posix()
++            assert stat.S_IFMT(f.external_attr >> 16) in (0,stat.S_IFDIR if f.is_dir() else stat.S_IFREG)
++            if not f.is_dir():
++                assert name not in files
++                files[name]=hashlib.sha256(z.read(f)).hexdigest()
++        assert files==pin["files"]
+     read("ditto","-x","-k",book,dest)
+-    installed=dest/"Loans.app"
+-    checked(installed,info["app"])
+-    return installed
++    app = dest/"Loans.app"
++    checked(app,pin)
++    return app
+
+ def flush(unit,token,out,device,original,identity,observing):
+     path=Path(read(*SIM,"get_app_container",unit,BUNDLE,"data")).resolve(strict=True)
+     assert path.parent==(device/"data/Containers/Data/Application").resolve(strict=True)
+@@ -73,17 +79,24 @@
+         assert not end.exists()
+     assert identity()==original
+     write(out/"data.json",dict(unit=unit,data=str(path),observed=observing))
+
+-def evidence(unit,raw,result,out):
++def evidence(unit,raw,result,out,scenario,token):
+     body=raw.read_text(errors="replace")
+     names=re.findall(r"LOAN SCREEN ([a-z-]+)\s*$",body,re.M)
+     def marks(key):
+         return [json.loads(x) for x in re.findall("LOAN "+key+" (\\{[^\\n]+\\})$",body,re.M)]
+     taps=marks("TAP")
+     phones=marks("PHONE")
+-    write(out/"events.json",dict(screens=names,touches=taps,phones=phones))
+-    assert len(names)==len(set(names)) and set(names)<=set(STAGES+["stopped"])
++    write(out/"events.json",dict(screens=names,touches=taps,drags=marks("DRAG"),phones=phones))
++    if scenario=="loan":
++        wanted,bookends=STAGES,1
++    elif scenario=="menu":
++        wanted,bookends=["opened","options","chosen","from-code","back","last"],2
++    else:
++        assert scenario in ("pickup","remind","reserve")
++        wanted,bookends=["opened","ready","on","off","last"],3
++    assert len(names)==len(set(names)) and set(names)<=set(wanted+["stopped"])
+     export=raw.parent/"images"
+     read("xcrun","xcresulttool","export","attachments","--path",result,"--output-path",export)
+     expected={kind+"-"+name for kind in ["Loan","Tree"] for name in names}
+     seen={}
+@@ -107,11 +120,23 @@
+             shutil.copyfile(source,copy)
+             seen[name]=dict(when=mark["timestamp"],sha256=sha(copy))
+     write(out/"screens.json",seen)
+     assert seen.keys()==expected,(sorted(seen),sorted(expected))
+-    return names==STAGES and len(taps)==len(STAGES)-1 and len(phones)==1 and phones[0]["phone"]==unit
+-
+-def drive(unit,category,app,pin,out,watch):
++    refused=[]
++    for name in names:
++        f=json.loads((out/("Tree-"+name+".json")).read_bytes())["items"]
++        if any("CommitRefused" in x["text"] or "CommitRefused" in x["value"] for x in f):
++            refused.append(name)
++    recorded=names==wanted or (
++        scenario!="loan" and refused and names[-1]=="last"
++        and names[-2] in refused and names[:-1]==wanted[:len(names)-1])
++    checked=bool(recorded and len(taps)==len(names)-bookends and len(phones)==1
++                 and (phones[0]["phone"],phones[0]["token"])==(unit,token))
++    # Success here means we collected the visit. The control itself can fail.
++    write(out/"outcome.json",dict(complete=checked,refused=refused))
++    return checked
++
++def drive(unit,category,app,pin,out,watch,scenario):
+     out.mkdir()
+     scratch=TEMP/"scratch"/out.relative_to(OUT)
+     scratch.mkdir(parents=True)
+     raw=scratch/"test.log"
+@@ -123,9 +148,9 @@
+                       SIMCTL_CHILD_DYLD_INSERT_LIBRARIES=str(HERE/"observe.dylib"))
+     args=["-AppleLanguages","(en)","-AppleLocale","en_US"]
+     assert not any(k.startswith("SIMCTL_CHILD_") for k in os.environ)
+     write(out/"request.json",dict(unit=unit,category=category,app=pin["uuid"],token=token,
+-        observed=watch,launch=launch,arguments=args))
++        observed=watch,scenario=scenario,launch=launch,arguments=args))
+
+     def check(when):
+         actual=read(*SIM,"ui",unit,"content_size")
+         bundle=Path(read(*SIM,"get_app_container",unit,BUNDLE,"app")).resolve(strict=True)
+@@ -138,9 +163,9 @@
+     try:
+         path=check("before")/"Loans"
+         failure=None
+         def done(*details):flush(unit,token,out,*details,watch)
+-        os.environ.update(TEST_RUNNER_ACCOUNT_APP=BUNDLE, TEST_RUNNER_ACCOUNT_SCRIPT="activate;loan "+token)
++        os.environ.update(TEST_RUNNER_ACCOUNT_APP=BUNDLE, TEST_RUNNER_ACCOUNT_SCRIPT="activate;loan "+scenario+"/"+token)
+         with record(unit,scratch,out):
+             try:
+                 with live_app(unit,BUNDLE,path,out,abrupt=False,after_visit=done,
+                               arguments=args,launch_environment=launch):
+@@ -152,9 +177,9 @@
+         assert check("after")/"Loans"==path
+         if raw.is_file():
+             shutil.copyfile(raw.with_suffix(".step.json"),out/"test.json")
+             if result.is_dir():
+-                complete=evidence(unit,raw,result,out)
++                complete=evidence(unit,raw,result,out,scenario,token)
+                 if not failure:assert complete,"incomplete visit"
+             elif not failure:raise RuntimeError("no XCTest result")
+         if failure:raise failure
+         assert raw.is_file()
+@@ -171,27 +196,47 @@
+     options=json.loads(read(*SIM,"list","runtimes","-j"))["runtimes"]
+     matching=[x for x in options if x["identifier"]==runtime and x["isAvailable"]
+               and "arm64" in x["supportedArchitectures"]]
+     build,=set(x["buildversion"] for x in matching)
+-    pin=json.loads((HERE/"release.json").read_bytes())
++    collection=json.loads((HERE/"release.json").read_bytes())
+     write(OUT/"visit.json",dict(runtime=runtime,build=build,phone=PHONE,runner=read("xcodebuild","-version"),
+-        pin=pin,recipe=os.environ["GITHUB_SHA"],driver=sha(HERE/"Observe.swift"),meter=sha(HERE/"observe.dylib")))
+-    app=unpack(TEMP/"unchanged",TEMP/"sealed",pin)
++        pin=collection,recipe=os.environ["GITHUB_SHA"],driver=sha(HERE/"Observe.swift"),meter=sha(HERE/"observe.dylib")))
++    case=os.environ["BOOK"]
++    assert case in ("loans","delivery")
++    apps={}
++    for key,pin in collection["apps"].items():
++        arm,book=key.split("/")
++        assert arm in ("stock","date") and book in ("loans","delivery")
++        if book==case:
++            apps[arm]=(unpack(TEMP/"unchanged"/arm,TEMP/"sealed"/key,pin),pin)
++    assert apps
++    if case=="loans":
++        paths=[("loan",False),("loan",True)]
++        bigger="accessibility-extra-large"
++    else:
++        paths=[(p,False) for p in ("menu","pickup","remind","reserve")]
++        bigger="accessibility-extra-extra-extra-large"
++
+     used={uuid.UUID(d["udid"]) for group in devices().values() for d in group}
+     errors={}
+     with fresh_phone(OUT/"template",runtime,used) as template:
+         logged(OUT/"shutdown.log",*SIM,"shutdown",template,timeout=300)
+-        for category in ("accessibility-extra-large","large"):
++        order=sorted(apps,reverse=os_version=="26.5")
++        for category in (bigger,"large"):
+             dest=OUT/category
+             with fresh_phone(dest,runtime,used,template) as unit:
+                 logged(dest/"text.log",*SIM,"ui",unit,"content_size",category,timeout=120)
+-                for label,observe in [("as-shipped",False),("first-layout",True)]:
+-                    print(category,label,flush=True)
+-                    try:drive(unit,category,app,pin["app"],dest/label,observe)
+-                    except Exception:
++                for arm in order:
++                    app,pin=apps[arm]
++                    for path,observe in paths:
++                        label=arm+"-"+path+("-first" if observe else "")
+                         key=category+"/"+label
+-                        errors[key]=traceback.format_exc()
+-                        print(errors[key],flush=True)
++                        print(key,flush=True)
++                        try:
++                            drive(unit,category,app,pin,dest/label,observe,path)
++                        except Exception:
++                            errors[key]=traceback.format_exc()
++                            print(errors[key],flush=True)
+     write(OUT/"missed.json",errors)
+     if errors:raise SystemExit("Missing "+", ".join(errors))
+
+ if __name__=="__main__":main()
