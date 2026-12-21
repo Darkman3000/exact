@@ -595,6 +595,11 @@ impl Expr {
         })
     }
 
+    pub(crate) fn fits_depth(&self) -> bool {
+        self.at_depth()
+            .all(|(_, _, depth)| depth < crate::parser::MAX_TREE_DEPTH)
+    }
+
     fn at_depth(&self) -> impl Iterator<Item = (&Expr, Binds<'_>, usize)> {
         let mut parents = Stack::<_, EXPR_WALK_INLINE>::new((self, 0));
         std::iter::once((self, Binds::NONE, 0)).chain(std::iter::from_fn(move || {
