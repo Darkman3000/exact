@@ -452,6 +452,8 @@ pub trait LayoutDriver: core::any::Any {
     fn set_native_button_sizing(&mut self, _enabled: bool) {}
     #[cfg(any(exact_host_appkit, exact_button_metrics))]
     fn remeasure_text(&mut self) {}
+    #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+    fn remeasure_popups(&mut self) {}
     fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault>;
 
     /// Revalidate dirty subtrees and invoke `emit` only for nodes whose settled

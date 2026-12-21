@@ -353,6 +353,8 @@ impl CoreSession {
     ) -> Result<(), crate::CoreVerdict> {
         self.turn(|turn| {
             turn.set_font_viewport([space.width as f32 / 64., space.height as f32 / 64.])?;
+            #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+            turn.set_popup_font(body)?;
             turn.set_body_font(roots, body)?;
             roots
                 .iter()
@@ -374,7 +376,7 @@ pub struct TextSource {
     buttons: Option<Rc<ButtonMetrics>>,
     #[cfg(exact_switch_control)]
     pub switch_size: Option<[i32; 2]>,
-    #[cfg(all(exact_host_appkit, exact_select_control))]
+    #[cfg(exact_select_control)]
     pub popup_font: BodyFont,
 }
 
@@ -534,7 +536,7 @@ impl SessionInputs {
             buttons: self.buttons,
             #[cfg(exact_switch_control)]
             switch_size: self.switch_size,
-            #[cfg(all(exact_host_appkit, exact_select_control))]
+            #[cfg(exact_select_control)]
             popup_font: self.body,
         };
         result.layout_links.native_button_sizing = self.native_button_sizing;
@@ -557,6 +559,11 @@ impl CoreSession {
         if let Some(held) = self.layout.named.as_mut() {
             held.paint = None;
         }
+    }
+
+    #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+    pub(crate) fn restore_popup_font(&mut self, font: BodyFont) {
+        self.layout_links.text.popup_font = font;
     }
 
     /// Set native button caption sizing for current and future layout drivers (`LLP 1258.003` D1).
@@ -1255,6 +1262,25 @@ impl Turn<'_> {
                 .restyle(id, &mut s.scratch.journal, &mut s.layout_links.driver)
         })
     }
+    /// UIKit sizes the indicator with Dynamic Type, even for a fixed title font.
+    #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+    pub fn set_popup_font(&mut self, host: BodyFont) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            let links = &mut s.layout_links;
+            if links.native_button_sizing && links.text.popup_font != host {
+                let journal = &mut s.scratch.journal;
+                journal.reserve_one()?;
+                journal.record(crate::journal::Undo::PopupFont(links.text.popup_font));
+                links.text.popup_font = host;
+                if let Some(driver) = &mut links.driver {
+                    driver.remeasure_popups();
+                    s.layout.needs_flush = true;
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_body_font(&mut self, roots: &[SlotId], body: BodyFont) -> Result<(), CoreFault> {
         self.stage(|s| {
             s.layout.set_body(

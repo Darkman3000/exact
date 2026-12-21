@@ -302,6 +302,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let body = self.state.effective(host)?;
         let edit = move |turn: &mut exact_core::Turn<'_>| {
             change(turn)?;
+            #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+            turn.set_popup_font(host)?;
             turn.set_body_font(roots, body)?;
             roots
                 .iter()

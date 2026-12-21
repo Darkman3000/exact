@@ -29,6 +29,8 @@ pub(crate) enum Undo {
     Layout(u32, TouchStamp),
     LayoutPage(u32),
     Body(crate::style_ir::BodyFont),
+    #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+    PopupFont(crate::style_ir::BodyFont),
     Named(u32),
     Insets([i32; 4]),
     LayoutEnv(Box<crate::layout_seam::LayoutEnv>),
@@ -391,6 +393,8 @@ impl TxnJournal {
                 }
                 Undo::LayoutPage(slot) => session.layout.rollback_page(slot)?,
                 Undo::Body(old) => session.layout.body = old,
+                #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+                Undo::PopupFont(old) => session.restore_popup_font(old),
                 Undo::Insets(old) => session.layout.restore_insets(old),
                 Undo::FontViewport(old) => session.layout.restore_font_viewport(old),
                 Undo::LayoutEnv(old) => session.layout.restore_layout_env(*old),

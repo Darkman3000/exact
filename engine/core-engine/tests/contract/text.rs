@@ -922,29 +922,34 @@ fn native_popup_fits_the_title_at_each_host_font_and_respects_fixed_sizes() {
     column:
       select font-size="1rem" align-self="flex-start" min-height=44 aria-label="Size":
         option "عربي" value="a"
+      select font-size=17 align-self="flex-start" aria-label="Caption":
+        option "عربي" value="a"
       select font-size="1rem" width=164 height=40 aria-label="Fixed":
         option "Alpha" value="b"
 "#,
     );
-    // The grid measures the Arabic title at 2em. AppKit keeps its opening font.
-    let check = |scene: &Snapshot, width, height| {
+    // The indicator follows Dynamic Type even if the title has a fixed font.
+    let check = |scene: &Snapshot, body: f32, space| {
         let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        let face = scene.item(controls[0]).unwrap().node;
-        let fixed = scene.item(controls[1]).unwrap().node;
-        let expected = if cfg!(exact_host_appkit) {
-            (80., 44.)
+        let [auto, caption, fixed] = [0, 1, 2].map(|i| scene.item(controls[i]).unwrap().node);
+        let (body, title, space) = if cfg!(exact_host_appkit) {
+            (VIEWPORT.font, VIEWPORT.font, super::MENU_PAD)
         } else {
-            (width, height)
+            (body, 17., space)
         };
-        assert_eq!((face.width, face.height), expected);
+        assert_eq!(
+            (auto.width, auto.height),
+            (2. * body + space, body.max(44.))
+        );
+        assert_eq!(caption.width, 2. * title + space);
         assert_eq!((fixed.width, fixed.height), (164., 40.));
     };
-    check(&scene, 72., 44.);
-    for (font, width) in [(53., 161.), (60., 175.), (40., 122.), (16., 72.)] {
+    check(&scene, 16., 40.);
+    for (font, space) in [(53., 57.), (60., 57.), (40., 44.), (16., 40.)] {
         let viewport = exact_engine_api::Viewport { font, ..VIEWPORT };
         assert_eq!(engine.resize(viewport), Verdict::Accepted);
         super::present(&mut engine, &mut scene);
-        check(&scene, width, font.max(44.));
+        check(&scene, font, space);
     }
 }
 

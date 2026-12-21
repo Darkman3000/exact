@@ -55,18 +55,29 @@ impl CoreLeaf {
         if let Some((m, _)) = self.intrinsic.get() {
             return Ok([m.width, m.height]);
         }
-        let font = self.popup_font(font)?;
-        let Some((w, h)) = self.reservation_bounds(&self.measurer.borrow(), font)? else {
+        let measurer = self.measurer.borrow();
+        let body = exact_core::layout_seam::point_units(measurer.popup_font.points())
+            .map_err(|_| LeafFailure::InvalidReply)?;
+        #[cfg(exact_host_appkit)]
+        let font = {
+            let mut style = ComputedStyle::default();
+            style.font_size = body;
+            MeasureFont {
+                size: font_size(LayoutKind::Select, &style),
+                typography: None,
+                ..font
+            }
+        };
+        let Some((w, h)) = self.reservation_bounds(&measurer, font)? else {
             return Ok(default);
         };
         let chrome = if cfg!(exact_host_appkit) {
             // Regular, text-only NSPopUpButton. Small and mini add 40 and 32 pt.
             48 * 64
         } else {
-            // At 53 pt UIKit can take 54 pt for the indicator and title insets.
+            // With 53 pt bold text the indicator and title insets can take 56 pt.
             // Leave one more point for rounding.
-            let em = font.size.units;
-            em.saturating_add(2 * 64).clamp(40 * 64, 55 * 64)
+            body.saturating_add(4 * 64).clamp(40 * 64, 57 * 64)
         };
         let m = Measurement {
             width: default[0].max(w.saturating_add(chrome)),
@@ -75,22 +86,5 @@ impl CoreLeaf {
         };
         self.intrinsic.set(Some((m, None)));
         Ok([m.width, m.height])
-    }
-
-    fn popup_font<'a>(&self, font: MeasureFont<'a>) -> Result<MeasureFont<'a>, LeafFailure> {
-        // SceneSelectView keeps the system font sampled when the window opens.
-        #[cfg(exact_host_appkit)]
-        let font = {
-            let mut style = ComputedStyle::default();
-            style.font_size =
-                exact_core::layout_seam::point_units(self.measurer.borrow().popup_font.points())
-                    .map_err(|_| LeafFailure::InvalidReply)?;
-            MeasureFont {
-                size: font_size(LayoutKind::Select, &style),
-                typography: None,
-                ..font
-            }
-        };
-        Ok(font)
     }
 }

@@ -1323,6 +1323,19 @@ impl LayoutDriver for CoreLayoutDriver {
         self.refresh_text_leaves();
     }
 
+    #[cfg(all(exact_select_control, not(exact_host_appkit)))]
+    fn remeasure_popups(&mut self) {
+        let popups: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|(_, meta)| meta.kind == LayoutKind::Select)
+            .filter_map(|(_, meta)| self.key_to_slot.find(&meta.key?).copied())
+            .collect();
+        for id in popups {
+            self.mark_button_dirty(id);
+        }
+    }
+
     fn set_native_button_sizing(&mut self, enabled: bool) {
         self.native_button_sizing = enabled;
     }
