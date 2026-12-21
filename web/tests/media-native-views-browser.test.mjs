@@ -245,7 +245,6 @@ component App
   await send('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor: 1, mobile: false });
 
   // Synthesize a valid 400ms VP8 WebM clip inside headless Chrome so <video>.play() genuinely plays frames.
-  await openUrl(`http://127.0.0.1:${server.port}/`, 'true');
   const b64 = await evaluate(`(async () => {
     const c = document.createElement('canvas');
     c.width = 64; c.height = 64;
@@ -304,7 +303,7 @@ test('web <video> plays, dispatches media events, and pauses cleanly across gall
     `document.querySelector('[data-testid="status"]').textContent.includes('play;')`,
   );
 
-  // Keep a JS reference to the departing video element to assert mediaUnmount pauses it on slide transition.
+  // Keep the old player reachable after its slide leaves the gallery.
   await evaluate(`window.__departedVideo = document.querySelector('[data-testid="v0"]');`);
 
   // Transition to slide 1 (an inert gallery slide with paused=false):
@@ -320,10 +319,14 @@ test('web <video> plays, dispatches media events, and pauses cleanly across gall
   const slide1 = await evaluate(`({
     departedPaused: window.__departedVideo.paused,
     departedConnected: window.__departedVideo.isConnected,
+    departedSource: window.__departedVideo.getAttribute('src'),
+    departedBuffers: window.__departedVideo.buffered.length,
     inertPaused: document.querySelector('[data-testid="v1-inert"]').paused,
   })`);
   expect(slide1.departedPaused).toBe(true);
   expect(slide1.departedConnected).toBe(false);
+  expect(slide1.departedSource).toBeNull();
+  expect(slide1.departedBuffers).toBe(0);
   expect(slide1.inertPaused).toBe(true);
 
   // Transition to slide 2 (still photo) -> back to slide 0 (video resumes cleanly because paused=false).
