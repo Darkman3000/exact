@@ -562,7 +562,7 @@ component App
 
 #[test]
 fn horizontal_snap_reports_the_selected_page_with_or_without_explicit_overflow() {
-    use exact_engine_api::{Event, scroll_observation};
+    use exact_engine_api::{scroll_observation, Event};
     use exact_scene::{ScrollExtent, Target};
 
     for overflow in [r#"overflow-x="auto""#, ""] {
