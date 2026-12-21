@@ -1,10 +1,8 @@
 //! App-owned Swift packages (LLP 1172.008.003 D2–D5).
 use crate::build::swift_link::{self, SimulatorJobs};
 use crate::{root, run_swift, strings};
-use exact_apple_stamp::{
-    plist::{Entitlements, APPLE_SIGN_IN},
-    SdkTarget,
-};
+pub use exact_apple_stamp::plist::APPLE_SIGN_IN;
+use exact_apple_stamp::{plist::Entitlements, SdkTarget};
 use exact_module_schema::{codegen, local, Target};
 use exact_plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub struct Packages {
     providers: Vec<Provider>,
     temporary_files: bool,
-    apple_sign_in: bool,
+    pub apple_sign_in: bool,
     pub(in crate::build) receipt: Option<Vec<u8>>,
     graph: super::sdk::Graph,
     lock: PathBuf,

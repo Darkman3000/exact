@@ -328,6 +328,13 @@ impl Wake {
         Wake(Arc::downgrade(events))
     }
 
+    #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+    pub(crate) fn close(&self) {
+        if let Some(events) = self.0.upgrade() {
+            let _ = events.send(Event::Close);
+        }
+    }
+
     /// Wakes the loop; false when nothing is left to wake.
     pub fn wake(&self) -> bool {
         let events = self.0.upgrade();

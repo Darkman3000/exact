@@ -11,6 +11,10 @@ private final class ResizingStrip: MountedScroll {
     willSet { requestedX.append(newValue.x) }
   }
 
+  func scrollBy(_ dx: Float, _ dy: Float) {
+    host!.revealElement([(54, UInt32(tag)), (55, dx.bitPattern), (56, dy.bitPattern)])
+  }
+
   func checkReturnToClamp(_ pixel: CGFloat, resize: (CGFloat, CGFloat, CGFloat) -> Void) {
     func roundTrip(_ action: () -> Void) -> CGFloat {
       resize(374, 565, 673)
@@ -21,6 +25,23 @@ private final class ResizingStrip: MountedScroll {
       resize(374, 565, 673)
       return contentOffset.y
     }
+    let owner = host!
+    let window = UIWindow(frame: owner.bounds)
+    window.addSubview(owner)
+    defer { owner.removeFromSuperview() }
+    let limited = roundTrip {
+      contentOffset.y += pixel
+      scrollBy(0, 2)
+      FoldHostProbeMain.check(contentOffset.y == 33, "command left the inspector overscrolled")
+    }
+    FoldHostProbeMain.check(limited == 69, "settling a bounce replaced the inspector row")
+    let command = roundTrip {
+      scrollBy(0, -2)
+      FoldHostProbeMain.check(contentOffset.y == 31, "relative command missed the inspector")
+      scrollBy(0, 2)
+      FoldHostProbeMain.check(contentOffset.y == 33, "inspector did not return to the limit")
+    }
+    FoldHostProbeMain.check(command == 33, "relative command restored the old inspector row")
     let sideways = roundTrip {
       motion = .dragging
       contentOffset.x = pixel
@@ -194,6 +215,21 @@ extension FoldHostProbeMain {
     strip.contentOffset.x = 10
     strip.motion = .idle
     resize(375, 54)
+    let window = UIWindow(frame: host.bounds)
+    window.addSubview(host)
+    defer { host.removeFromSuperview() }
+    strip.contentOffset.x = 54
+    resize(648, 10)
+    strip.contentOffset.x += pixel
+    strip.scrollBy(2, 0)
+    check(strip.contentOffset.x == 10, "command left the strip overscrolled")
+    resize(375, 54)
+    resize(648, 10)
+    strip.scrollBy(-2, 0)
+    check(strip.contentOffset.x == 8, "relative command missed the strip")
+    strip.scrollBy(2, 0)
+    check(strip.contentOffset.x == 10, "strip did not return to the limit")
+    resize(375, 283)
     // End a swipe at the same offset UIKit chose during the resize.
     for motion in [ResizingStrip.Motion.dragging, .decelerating, .tracking, .idle] {
       strip.contentOffset.x = 54

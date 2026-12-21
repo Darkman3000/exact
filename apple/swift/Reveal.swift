@@ -17,11 +17,21 @@ extension SessionView {
     let inset = scroll.adjustedContentInset
     let width = scroll.contentSize.width - scroll.bounds.width
     let height = scroll.contentSize.height - scroll.bounds.height
-    let next = CGPoint(
-      x: max(-inset.left, min(current.x + dx, width + inset.right)),
-      y: max(-inset.top, min(current.y + dy, height + inset.bottom)))
-    if next != current { scroll.setContentOffset(next, animated: false) }
+    func clamp(_ point: CGPoint) -> CGPoint {
+      CGPoint(
+        x: max(-inset.left, min(point.x, width + inset.right)),
+        y: max(-inset.top, min(point.y, height + inset.bottom)))
+    }
+    let next = clamp(CGPoint(x: current.x + dx, y: current.y + dy))
+    guard next != current else { return }
+    scroll.setContentOffset(next, animated: false)
+    acceptRelativeScroll(scroll, id: id, from: current, clamp: clamp)
   }
+
+  // A command-only host has no viewport positions to update.
+  @inline(__always) private func acceptRelativeScroll<T>(
+    _ scroll: T, id: UInt32, from: CGPoint, clamp: (CGPoint) -> CGPoint
+  ) {}
 
   // Only list products need the scroll report's axis and signed offset.
   @inline(__always) private func restoreRowOffset<T>(_ scroll: T, _ rect: CGRect, _ kind: UInt32) {}

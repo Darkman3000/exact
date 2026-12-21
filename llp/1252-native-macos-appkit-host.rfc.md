@@ -1482,6 +1482,8 @@ A burst of scripted reveals inside the quiet range reports the final offset once
 
 ### D4. Staged Vertical Slices (`W4`, Hardware-Measured Between Every Slice)
 
+When a selected local provider has the app’s `signin.apple` grant, refuse ad hoc and Developer ID signing before staging. Use `--unsigned` and sign externally with a matching Mac development or Mac App Store profile because the builder cannot embed profiles and [Developer ID cannot authorize Sign in with Apple](https://developer.apple.com/help/account/reference/supported-capabilities-macos/).
+
 #### Slice 1a (Immediate First Implementation & Hardware Measurement Gate)
 - **Objective:** One thin, rock-solid end-to-end native macOS `.app` pipeline (`exact build macos`) + ABI lock + `no_std` `apps/hello` + interactive paint/button/text app + external `NSAccessibility` + `LLP 1158.003` floor benchmark.
 - **Deliverables:**

@@ -380,6 +380,16 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       }
     }
 
+    func acceptRelativeScroll(
+      _ scroll: UIScrollView, id: UInt32, from current: CGPoint, clamp: (CGPoint) -> CGPoint
+    ) {
+      // Settling an elastic edge alone does not select a different card or row.
+      let before = clamp(current)
+      let after = clamp(scroll.contentOffset)
+      let axes: UInt32 = (before.x == after.x ? 0 : 1) | (before.y == after.y ? 0 : 2)
+      if axes != 0 { acceptScrollPosition(scroll, id: id, axes: axes) }
+    }
+
     func acceptScrollPosition(_ scroll: UIScrollView, id: UInt32, axes: UInt32) {
       if let prior = scrollInsets.beforeWindowChange[id] {
         let current = ViewportScrollInsets.Position(scroll)

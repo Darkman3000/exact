@@ -522,6 +522,14 @@ it without moving the list. Selecting another message starts at the
 top. To give each message its own scroll position in Contract, key
 the reading pane by message number and focus its scroll box.
 
+Choose **Read thread** or press Ctrl+R outside the search field
+to read consecutive messages. Clear any search and turn off
+**Replies only** first. Page Up and Page Down move through the
+text, even within one long reply. Home and End go to the beginning
+and end. **Details** opens that message for images, copying or
+export. Escape returns to the message where you started reading.
+Ctrl+F starts a new search.
+
 Choose **Show in chat** or press Ctrl+Enter outside the search field
 to read the messages around a match. Use Up and Down to browse the
 conversation. **Back to results** or Ctrl+Enter takes you back to the
@@ -903,6 +911,9 @@ the Menu key for the shortcut menu. Escape dismisses it.
 To return to a folder's results, choose **Back** or press Alt+Left
 or Browser Back in the list. Files remembers up to 32 parent pages
 and name searches. It keeps any new text you typed in the filter.
+Back highlights the folder you left if its name is still visible.
+Use Up or Down to continue from that row. Editing the filter while
+the parent loads cancels the highlight.
 Choose **Forward** or press Alt+Right or Browser Forward in the list
 to retrace those steps. The folder must still appear on the current
 page under the same name. After a text search, Forward opens page one
@@ -966,6 +977,13 @@ replacements can still exhaust a limit and end the preview.
 The window keeps the editor mounted across frames. While the field has
 focus, Windows handles text and editing shortcuts. Tab and Shift+Tab
 use the display's reading order.
+
+To reveal a row after a resource loads, use a keyed change task
+like the one in [Files](../../apps/files/app.contract). With one
+native input, the task can run one `scrollIntoView` command. Use
+literal arguments or read state and derives directly. Put the
+condition in the task gate. This keeps the task from writing the
+draft, changing focus or triggering itself.
 
 Add `submit=searchFolder` to a single-line input to handle Enter.
 Use an action without parameters. Read the bound string there and

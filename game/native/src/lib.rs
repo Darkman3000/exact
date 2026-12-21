@@ -30,6 +30,8 @@ pub mod metal;
 pub mod reload;
 mod screens;
 mod shelf;
+#[cfg(all(unix, any(test, feature = "save-on-signals")))]
+mod signals;
 mod start;
 #[cfg(target_os = "linux")]
 pub mod vulkan;
@@ -581,6 +583,8 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
     // The display's size is validated on the caller's thread before transferring
     // any window surface onto the world thread.
     let pixels = start::sized(seed).pixels(points, scale)?;
+    #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+    let (mut end, live) = signals::live(&options.start, &command, wake.as_ref())?.unzip();
     let body = move |first: Option<S>| {
         let ran = std::cell::Cell::new(false);
         let note = world::caught(|| {
@@ -629,13 +633,25 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
             world.timing = timing;
             ran.set(true);
             let note = world.run_notifying(events, |on| tell(Ok(Note::PointerWanted(on))));
-            // Releasing the display or a consumer can block. A quit must see
-            // the failure even while that cleanup delays the final note.
+            // Releasing the display or a consumer can block. Record the quit
+            // failure and confirm the signal's save before cleanup starts.
             if matches!(note, Note::Stopped(_)) {
                 on_stop();
             }
+            #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+            if let Some(end) = end.take() {
+                let _ = end.send(matches!(note, Note::Closed(_)));
+            }
             Ok(note)
         });
+        #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+        if let Some(live) = live {
+            // A refusal before the world ran has no close note.
+            if let Some(end) = end {
+                let _ = end.send(false);
+            }
+            live.settle();
+        }
         tell(match note {
             Err(refusal) if !ran.get() => Err(refusal),
             note => Ok(note.unwrap_or_else(Note::Stopped)),
@@ -651,4 +667,37 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
             .spawn(move || body(None)),
     };
     thread.map_err(|e| format!("no world thread: {e}; fix: free a thread"))
+}
+
+/// Call once from `main` with the game's options and its entry, such as
+/// `run` or a closure that calls `run_overlay`. Requires `save-on-signals`.
+/// A successful run exits with status 0. A setup or run failure exits with 1.
+///
+/// On Unix this takes SIGTERM and SIGINT for the rest of the process.
+/// The first signal asks a live window or offscreen world with a store to
+/// close. The process ends by that signal after the save, or exits with 1
+/// if the save fails or takes more than 10 seconds. Only one world at a
+/// time can save this way. A second signal, or one without such a world,
+/// ends the process immediately. Simultaneous signals may count as one.
+///
+/// Previously ignored signals now end the process. A handler installed
+/// outside `signal-hook` still runs. Other platforms just run the game.
+#[cfg(any(test, feature = "save-on-signals"))]
+pub fn run_saving_on_signals<G: Game>(
+    options: Options<G>,
+    run: impl FnOnce(Options<G>) -> ExitCode,
+) -> ! {
+    #[cfg(unix)]
+    let (options, received) = signals::watch(options).unwrap_or_else(|error| {
+        let _ = ended(Err(error));
+        std::process::exit(1)
+    });
+    let status = run(options);
+    #[cfg(unix)]
+    if received.load(std::sync::atomic::Ordering::SeqCst) {
+        // The signal thread owns the exit even after the last world has settled.
+        std::thread::sleep(window::QUIT_WAIT);
+        std::process::exit(1);
+    }
+    std::process::exit(i32::from(status != ExitCode::SUCCESS))
 }

@@ -95,6 +95,7 @@ fn check_damaged_bundle(build_image: bool) {
         identifier: "test.sample".into(),
         signed: true,
         hardened_runtime: false,
+        entitlements_path: None,
         catalogue: String::new(),
         piece: String::new(),
         no_std: false,
@@ -104,6 +105,16 @@ fn check_damaged_bundle(build_image: bool) {
         plan_digest: String::new(),
     };
     let dmg = dir.path().join("Sample.dmg");
+    let external = MacosProduct {
+        signed: false,
+        entitlements_path: Some(dir.path().join("Sample.entitlements.plist")),
+        ..product.clone()
+    };
+    let why = package_dmg(&external, &plist, Some("Example")).unwrap_err();
+    assert!(
+        why.contains("Developer ID") && why.contains("--unsigned"),
+        "{why}"
+    );
     if build_image {
         let package = package_dmg(&product, dir.path(), None).unwrap();
         assert_eq!(package.dmg, dmg);

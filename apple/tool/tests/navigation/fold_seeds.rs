@@ -5,6 +5,7 @@ pub const CLOCK: &str = include_str!("FoldClock.swift");
 pub const STRIPS: &str = concat!(
     include_str!("../../../swift/ScrollPositionAxes.swift"),
     include_str!("../../../swift/ScrollPosition.swift"),
+    include_str!("../../../swift/Reveal.swift"),
     include_str!("../ScrollPositionScene.swift"),
     include_str!("InsetStrips.swift"),
     include_str!("CompactStrip.swift"),
@@ -12,7 +13,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 82] {
+) -> [(PathBuf, &'static str, bool); 86] {
     [
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
@@ -347,6 +348,30 @@ pub fn viewport_seeds(
             "bounds.width >= contentSize.width && newValue.width",
             "bounds.width == contentSize.width && newValue.width",
             "compact gallery at width 382.0 expected 190.0, got 276.0",
+        ),
+        (
+            "relative_strip",
+            "before.x == after.x ? 0 : 1",
+            "0",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "relative_inspector",
+            "if axes != 0 { acceptScrollPosition",
+            "if axes != 0 && scrollInsets.inspectorReader?.id != id { acceptScrollPosition",
+            "relative command restored the old inspector row",
+        ),
+        (
+            "relative_bounce",
+            "let before = clamp(current)",
+            "let before = current",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "relative_axes",
+            "id: id, axes: axes)",
+            "id: id, axes: 3)",
+            "horizontal scrollBy lost the pending window position",
         ),
         (
             "swipe_drag",
