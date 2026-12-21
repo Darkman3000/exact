@@ -186,7 +186,66 @@ async function replace(page, letters) {
 async function compose(cdp, value) {
   await cdp.send('Input.imeSetComposition', {text:value,selectionStart:value.length,selectionEnd:value.length});
 }
+const contextMenu = `component App:
+  state actions = ""
+  action aim:
+    actions = actions + "aim"
+  action choose:
+    actions = actions + " choose"
+    hidePopover("menu")
+  view:
+    column:
+      link href="https://example.org/detail" contextmenu=aim contextPopover="menu" testId="row":
+        text "Row"
+      button "More" contextPopover="menu" testId="more"
+      column id="menu" popover="auto" role="menu" aria-label="Row":
+        button "Choose" press=choose testId="item"
+      text actions testId="actions"
+`;
 for (const mode of ['release','development']) {
+  for (const engine of browserEngines) test(`${mode} ${engine} keeps the context menu usable after right button release`, async () => {
+    await drive(engineBrowser(engine), publish('context-menu', mode, contextMenu), async page => {
+      const row = page.getByTestId('row');
+      const item = page.getByTestId('item');
+      await row.evaluate(node => node.addEventListener('contextmenu', e => { window.menuEvent = e; }, true));
+      await row.hover();
+      await page.mouse.down({button:'right'});
+      await page.mouse.up({button:'right'});
+      expect(await page.evaluate(() => window.menuEvent.defaultPrevented)).toBe(true);
+      expect(await item.isVisible()).toBe(true);
+      expect(await item.evaluate(node => node === document.activeElement)).toBe(true);
+      await page.keyboard.press('Enter');
+      expect(await text(page, 'actions')).toBe('aim choose');
+      expect(await item.isVisible()).toBe(false);
+      const more = page.getByTestId('more');
+      await more.dispatchEvent('contextmenu', {buttons:0});
+      expect(await item.isVisible()).toBe(true);
+      await more.click();
+      expect(await item.isVisible()).toBe(false);
+    });
+  });
+  test(`${mode} a pending context menu belongs to its pointer and row`, async () => {
+    await drive(chromium, publish('context-menu', mode, contextMenu), async page => {
+      const row = page.getByTestId('more');
+      const item = page.getByTestId('item');
+      const start = () => row.evaluate(node => node.dispatchEvent(new PointerEvent('contextmenu',
+        {bubbles:true, cancelable:true, button:2, buttons:2, pointerId:7})));
+      expect(await start()).toBe(false);
+      await row.dispatchEvent('pointerup', {pointerId:8});
+      expect(await item.isVisible()).toBe(false);
+      await row.dispatchEvent('pointerup', {pointerId:7});
+      expect(await item.isVisible()).toBe(true);
+      await page.keyboard.press('Escape');
+      await start();
+      await row.dispatchEvent('pointercancel', {pointerId:7});
+      await row.dispatchEvent('pointerup', {pointerId:7});
+      expect(await item.isVisible()).toBe(false);
+      await start();
+      await row.evaluate(node => node.remove());
+      await page.locator('body').dispatchEvent('pointerup', {pointerId:7});
+      expect(await item.isVisible()).toBe(false);
+    });
+  });
   test(`1 ${mode} key wiring crosses the control classes`, async () => {
     const failures = [];
     for (const [kind, sibling] of [

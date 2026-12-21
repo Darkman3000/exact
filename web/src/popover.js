@@ -15,11 +15,35 @@ function popoverCommand([method,id,source],key){
 /*context{*/function contextPopover(e){
   const trigger=e.target.closest('[data-exact-context]');
   if(!trigger?.dataset.exactContext||!r.contains(trigger))return;
-  const menu=popoverCommand(['showPopover',trigger.dataset.exactContext,trigger],trigger.dataset.k?.replace(/^n[0-9]+/,''));
-  if(!menu)return;
+  const {exactContext:id,k:row}=trigger.dataset;
+  const key=row?.replace(/^n[0-9]+/,'');
+  function show(){
+    const menu=popoverCommand(['showPopover',id,trigger],key);
+    if(menu&&!menu.contains(menu.getRootNode().activeElement))
+      menu.querySelector('button:enabled:not([aria-disabled=true]),a[href],[tabindex="0"]')?.focus();
+    return menu;
+  }
+  if(!e.buttons||e.pointerType==='touch'){
+    if(show())e.preventDefault();
+    return;
+  }
+  // A popover opened on press can be dismissed by the same button's release.
+  const menu=focusById(id,key,node=>node);
+  if(menu?.popover==null)return;
   e.preventDefault();
-  if(!menu.contains(menu.getRootNode().activeElement))
-    menu.querySelector('button:enabled:not([aria-disabled=true]),a[href],[tabindex="0"]')?.focus();
+  if(menu.popover==='manual')return show();
+  const listeners=new AbortController(),{signal}=listeners;
+  const cancel=()=>listeners.abort();
+  function finish(event){
+    if(e.pointerId!=null&&event.pointerId!==e.pointerId)return;
+    cancel();
+    if(event.type==='pointerup'&&r.contains(trigger)&&r.contains(menu)&&
+       trigger.dataset.k===row&&trigger.dataset.exactContext===id)show();
+  }
+  for(const type of ['pointerup','pointercancel','pointerdown'])
+    window.addEventListener(type,finish,{signal,capture:true});
+  for(const type of ['blur','pagehide'])window.addEventListener(type,cancel,{signal});
+  r.addEventListener('exact-retire',cancel,{signal});
 }
 r.addEventListener('contextmenu',contextPopover);
 /*}else{*//*}context*/
