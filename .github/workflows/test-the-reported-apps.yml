@@ -1,86 +1,122 @@
-name: Try the reported apps
-
+name: Delete a row in the reported app
 on:
   push:
     branches: [checks/test-the-reported-apps-056e3a]
     paths: [.github/workflows/test-the-reported-apps.yml, '.github/original-apps/**']
-
 permissions: {}
 
 jobs:
-  release:
+  read:
     if: github.repository == 'expo/exact'
-    name: Optional menus · ${{ matrix.topic }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Get the signed releases from run 50712632093
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=repos/expo/exact/actions/artifacts/17401930857
+          info=$(gh api "$archive" --jq '[.workflow_run.id, .workflow_run.head_sha, .size_in_bytes, .digest] | join(" ")')
+          test "$info" = '50712632093 d08c146620d642fb08ecf6a2862201840dd08952 15689855 sha256:1367ee2a7891dd2c53414376296264f45d80b04e64ba83a73ec759e5e4c424e6'
+          gh api "$archive/zip" >releases-row.zip
+          echo '1367ee2a7891dd2c53414376296264f45d80b04e64ba83a73ec759e5e4c424e6  releases-row.zip' | sha256sum -c
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: releases
+          path: ${{ runner.temp }}/releases-row.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  visit:
+    needs: read
+    runs-on: xcode-27
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
-        topic: [row]
-    runs-on: xcode-27
-    timeout-minutes: 140
+        arm: [stock, optional]
     defaults:
       run:
         shell: bash
     env:
-      PRIOR_CHECKS: fede3291b48f15b6a781d8044517f54424e6746c
-      CARGO_BUILD_JOBS: '3'
-      EXACT_FEEDBACK: '0'
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      TOPIC: ${{ matrix.topic }}
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
+      ARM: ${{ matrix.arm }}
     steps:
-      - name: Read the review script at this commit
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: releases
+          path: ${{ runner.temp }}
+      - name: Prepare the cover screen and the external recorder
         run: |
-          git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
-            https://github.com/expo/exact.git .
-          git fetch --quiet origin "$GITHUB_SHA"
-          git checkout --quiet --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git fetch --quiet origin "$PRIOR_CHECKS"
-          test "$(git rev-parse FETCH_HEAD)" = "$PRIOR_CHECKS"
-          mkdir "$RUNNER_TEMP/checks"
-          git archive "$PRIOR_CHECKS:.github/window-checks" appkit.py ts-tools.sh phone |
-            tar -xf - -C "$RUNNER_TEMP/checks"
-          d="$RUNNER_TEMP/checks/phone"
-          git archive "$GITHUB_SHA:.github/original-apps" | tar -xf - -C "$d"
-          mkdir "$RUNNER_TEMP/results"
-          git log -1 --format='%H %T' >"$RUNNER_TEMP/results/recipe"
-          (cd "$d" && shasum -a256 ./*.{contract,patch,json,py} ../appkit.py) >"$RUNNER_TEMP/results/kit"
-      - name: Record the host and prepare the pinned tools
-        run: |
-          sw_vers
-          uname -m
-          df -h .
-          xcodebuild -version
-          xcodebuild -showsdks
-          xcrun simctl list runtimes
-          xcrun simctl list devicetypes iPhone
-          xcrun swiftc --version
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
-            --target wasm32-unknown-unknown --target aarch64-apple-ios-sim --component rustfmt --component clippy
-          printf 'pub fn main() {}\n' | rustc +1.100.1 - --target wasm32-unknown-unknown \
-            -o "$RUNNER_TEMP/check.wasm"
-          rustc +1.100.1 -Vv
+          git clone -q --filter=blob:none --no-checkout --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$GITHUB_SHA" a97e87425ff6f87c2476ea489860807cf7f99715 8a78a316a201ec8575b0f05fc06c5ed0d4916921 fede3291b48f15b6a781d8044517f54424e6746c; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          kit="$RUNNER_TEMP/checks"
+          temp="$RUNNER_TEMP/recipe"
+          out="$RUNNER_TEMP/results"
+          mkdir "$temp" "$out"
+          mkdir "$kit"
+          git archive fede3291b48f15b6a781d8044517f54424e6746c:.github/window-checks appkit.py phone/Window.m phone/class_table.py phone/paired.py phone/watch.py | tar -xf - -C "$kit"
+          git archive 8a78a316a201ec8575b0f05fc06c5ed0d4916921:.github/page-lift Observe.swift build.py check.py | tar -xf - -C "$kit/phone"
+          git archive "$GITHUB_SHA:.github/original-apps/press" | tar -xf - -C "$temp"
+          git -C "$kit" apply "$temp/from-the-last-visit.patch"
+          cp "$temp/"{press.py,releases.json} "$kit/phone/"
+          cp "$temp/kit.sha256" "$kit/"
+          (cd "$kit" && echo '7a50bc59f2658332f1efb4bdc85f4e54c8c0db0a92bb97bfab2ca2807f273c13  kit.sha256' | shasum -a256 -c && shasum -a256 -c kit.sha256)
+          cp "$kit/kit.sha256" "$kit/phone/releases.json" "$out/"
+          git log -1 --format='%H %T' "$GITHUB_SHA" >"$out/recipe"
+          { sw_vers; uname -m; xcodebuild -version; df -h .; } >"$out/machine"
+          git switch -q --detach a97e87425ff6f87c2476ea489860807cf7f99715
+          test "$(git rev-parse HEAD)" = a97e87425ff6f87c2476ea489860807cf7f99715
+          echo "SIMCTL_TOOL=$(xcrun --find simctl)" >>"$GITHUB_ENV"
+          git fetch -q origin tag exact2-final
+          test "$(git rev-parse 'exact2-final^{commit}')" = 6c5aa5ea7ce7436deecdc363df92dac5e390a3f2
+          git worktree add -q --detach "$RUNNER_TEMP/exact2" exact2-final
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
-          bun-version: 1.4.5
+          bun-version: 1.4.2
           no-cache: true
-      - name: Prepare Exact’s TypeScript tools
-        id: ready
-        run: bash "$RUNNER_TEMP/checks/ts-tools.sh"
-      - name: Build and sign each app
-        id: builds
-        run: |
-          { sw_vers; uname -m; rustc -Vv; xcodebuild -version; df -h .; } >"$RUNNER_TEMP/results/host"
-          python3 -B "$RUNNER_TEMP/checks/phone/reported.py" "$TOPIC"
-      - name: Keep the releases
-        if: ${{ !cancelled() && steps.builds.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - name: Install the hinge driver’s dependencies
+        run: cd "$RUNNER_TEMP/exact2" && bun install --frozen-lockfile
+      - name: Inspect the bundles and build the gesture test
+        id: prep
+        run: python3 -B "$RUNNER_TEMP/checks/phone/press.py" setup
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.prep.outcome != 'skipped' }}
         with:
-          name: releases-${{ matrix.topic }}
+          name: ${{ matrix.arm }}-prep
           path: ${{ runner.temp }}/results
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 7
+      - name: Hold, delete, cancel and restore
+        id: delete
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: python3 -B "$RUNNER_TEMP/checks/phone/press.py" visit Delete
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.delete.outcome != 'skipped' }}
+        with:
+          name: ${{ matrix.arm }}-delete
+          path: ${{ runner.temp }}/results/Delete
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 7
+      - name: Tap and restore the row with no menu
+        id: tap
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: python3 -B "$RUNNER_TEMP/checks/phone/press.py" visit Tap
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.tap.outcome != 'skipped' }}
+        with:
+          name: ${{ matrix.arm }}-tap
+          path: ${{ runner.temp }}/results/Tap
+          compression-level: 1
           if-no-files-found: error
           retention-days: 7

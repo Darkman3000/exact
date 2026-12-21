@@ -1,0 +1,38 @@
+--- a/phone/Observe.swift
++++ b/phone/Observe.swift
+@@ -8,10 +8,7 @@
+   func testTap() throws { try visit("tap") }
+
+   private func visit(_ name: String) throws {
+-    let app = XCUIApplication(bundleIdentifier: "org.example." + name)
+-    if let path = ProcessInfo.processInfo.environment["ROW_PROBE"] {
+-      app.launchEnvironment["DYLD_INSERT_LIBRARIES"] = path
+-    }
++    let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.\(name)-core.release")
+     func gesture(_ target: XCUICoordinate, _ action: String, hold: Bool = false) {
+       let point = target.screenPoint
+       func time() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+--- a/phone/paired.py
++++ b/phone/paired.py
+@@ -14,7 +14,6 @@
+ from watch import require
+
+ WINDOW = HERE / "row-window"
+-LAYERS = HERE / "layers.dylib"
+
+
+ def build():
+@@ -26,11 +25,8 @@
+
+     clang("macosx", ["-mmacosx-version-min=15.0", HERE/"Window.m", "-o", WINDOW],
+           "AppKit ScreenCaptureKit CoreGraphics CoreMedia CoreVideo")
+-    clang("iphonesimulator", ["-target", "arm64-apple-ios27.1-simulator", "-dynamiclib",
+-                              HERE/"Layers.m", "-o", LAYERS], "UIKit QuartzCore CoreGraphics Foundation")
+-    for exe in (WINDOW, LAYERS):
+-        run("codesign", "-f", "-s", "-", exe)
+-        run("codesign", "--verify", "--strict", exe)
++    run("codesign", "-f", "-s", "-", WINDOW)
++    run("codesign", "--verify", "--strict", WINDOW)
+
+
+ def digest(stream):

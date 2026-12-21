@@ -1,0 +1,41 @@
+{
+  "runner": "a97e87425ff6f87c2476ea489860807cf7f99715",
+  "base": "fa8b8f3f3a0356ef5d40a0ae866ff1d6d6a46965",
+  "recipe": "d08c146620d642fb08ecf6a2862201840dd08952",
+  "run": 50712632093,
+  "archive": {
+    "id": 17401930857,
+    "sha256": "1367ee2a7891dd2c53414376296264f45d80b04e64ba83a73ec759e5e4c424e6",
+    "bytes": 15689855
+  },
+  "trees": {
+    "stock": "de1be88f34815dc38ea87af8eddbb2f4865437cc",
+    "optional": "060ecc237e4d89a7cb36fdb7caaade9d49eae2da"
+  },
+  "apps": {
+    "stock/empty": {
+      "hello.plan": "65e8919b8c27546e3404417def8b5747edec40c132bea3a61341d4b91ae02e54",
+      "Hello": "965cb79783e84a91fa5f2dc9d443ef43b3769099c78ee5e61d480d7c3b03f43f",
+      "Info.plist": "9dc062fba171a87cace3fda512162802aac0dbd98d22e31395cdf2facbfe72de",
+      "_CodeSignature/CodeResources": "1578b4e8b9aabb5df92f7b45414354daebfd0914f80faed5531497bacc9b97bf"
+    },
+    "stock/tap": {
+      "hello.plan": "70379f0674c86b58e14864d7db732949563531571a5459f01a6e133d35f7baaa",
+      "Hello": "2f30429fcd0c41503d4e1819f7df7ed8adfc84e44a6f97cc519d048dcb62a41c",
+      "Info.plist": "0fc807f3f9e83829de8e98dc0ea0936c2c9ef2b12ddc035403011b2ade93df1f",
+      "_CodeSignature/CodeResources": "ba3f533bd77007c755218adfcddaa76b9e3dcb7902fcf38e3bbc281eff30e157"
+    },
+    "optional/empty": {
+      "hello.plan": "65e8919b8c27546e3404417def8b5747edec40c132bea3a61341d4b91ae02e54",
+      "Hello": "b3ea0a6d71ee22ebfc4f16186342c9eb1515da54b4d76beb2ebf6174266d0b73",
+      "Info.plist": "9dc062fba171a87cace3fda512162802aac0dbd98d22e31395cdf2facbfe72de",
+      "_CodeSignature/CodeResources": "1578b4e8b9aabb5df92f7b45414354daebfd0914f80faed5531497bacc9b97bf"
+    },
+    "optional/tap": {
+      "hello.plan": "70379f0674c86b58e14864d7db732949563531571a5459f01a6e133d35f7baaa",
+      "Hello": "d215598769a2b7287fbc8eacca2b24acedfaadb809d30ddc4a81daddd61c3b85",
+      "Info.plist": "0fc807f3f9e83829de8e98dc0ea0936c2c9ef2b12ddc035403011b2ade93df1f",
+      "_CodeSignature/CodeResources": "ba3f533bd77007c755218adfcddaa76b9e3dcb7902fcf38e3bbc281eff30e157"
+    }
+  }
+}
