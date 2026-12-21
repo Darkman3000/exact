@@ -1,14 +1,23 @@
 #[test]
+fn seeded_intl_static_global_member_is_a_reference() {
+    assert!(
+        super::Bundle::new("globalThis.Intl.DateTimeFormat().format(1)")
+            .intl()
+            .0
+    );
+    assert!(!super::Bundle::new("const obj = {}; obj.Intl;").intl().0);
+}
+
+#[test]
 fn browser_map_rebases_utf16_columns_after_edits() {
-    let source = "a𐐀:b\r\n c!d\u{2028}e\u{2029}f";
-    let start = source.find(':').unwrap();
-    let end = source.find('c').unwrap();
-    let replace = source.find('!').unwrap();
-    let edits = [
-        (start, end, String::new()),
-        (replace, replace + 1, "xyz".into()),
-    ];
-    let map = super::SourceMap::edited("nested/app.ts", source, &edits).unwrap();
+    let mut writer = crate::MapWriter::default();
+    writer.copy("a𐐀");
+    writer.remove(":b\r\n ");
+    writer.copy("c");
+    writer.remove("!");
+    writer.insert("xyz");
+    writer.copy("d\u{2028}e\u{2029}f");
+    let map = writer.finish("nested/app.ts");
     let mut offsets = [0; 5];
     let mut read = |line: &str| {
         offsets[0] = 0;
@@ -33,30 +42,19 @@ fn browser_map_rebases_utf16_columns_after_edits() {
     assert_eq!(read(lines.next().unwrap()), [(0, Some((2, 0)))]);
     assert_eq!(read(lines.next().unwrap()), [(0, Some((3, 0)))]);
     assert!(lines.next().is_none());
-    assert!(super::SourceMap::edited("app.ts", source, &[(2, 3, "".into())]).is_err());
 }
 
 #[test]
 fn private_map_omits_rewritten_code_and_preserves_the_next_location() {
     let source = "const dep = bad;\nfunction run() { return dep; }\nexport {\n  run\n};\n";
     let bundle = super::format_exports(source.replace("bad", "someOtherExpression()")).unwrap();
-    let map = r#"{"version":3,"sources":["app.ts","dep.js"],"sourcesContent":["private","private"],"names":["run","bad"],"mappings":"ACAAC;ADECD,EAAC,A;AAAA"}"#;
-    let output = super::source_map(source, &bundle, map).unwrap().unwrap();
+    let raw = r#"{"version":3,"sources":["app.ts","dep.js"],"sourcesContent":["private","private"],"names":["run","bad"],"mappings":"ACAAC;ADECD,EAAC,A;AAAA"}"#;
+    let output = super::private_map(source, &bundle, raw).unwrap();
     let map: serde_json::Value = serde_json::from_str(&output).unwrap();
     assert_eq!(map["mappings"], ";AAECA,EAAC,A");
     assert!(map.get("sourcesContent").is_none());
     let moved = super::format_exports(source.replace("bad", "(\nreplaced)")).unwrap();
-    assert!(super::source_map(source, &moved, &output)
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn seeded_intl_static_global_member_is_a_reference() {
-    assert!(super::detect_uses_intl(
-        "globalThis.Intl.DateTimeFormat().format(1)"
-    ));
-    assert!(!super::detect_uses_intl("const obj = {}; obj.Intl;"));
+    assert!(super::private_map(source, &moved, raw).is_err());
 }
 
 #[test]
@@ -131,3 +129,6 @@ fn local_browser_names_are_not_host_access() {
     assert!(admit(&mixed).unwrap_err().message.contains("parent"));
     assert!(admit("function part(parent) { return parent;").is_err());
 }
+
+#[path = "sdk_refusals_tests.rs"]
+mod sdk;

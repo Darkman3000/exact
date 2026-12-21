@@ -525,6 +525,57 @@ component Panel:
         }
 
         #[test]
+        fn uikit_rotation_follows_direct_and_derived_viewport_comparisons() {
+            let (mut engine, mut scene) = open_ios(
+                r#"type Screen = { width: number }
+component App:
+  resource screen = exactViewport() as shape Screen
+  derive wide = screen.width >= 600
+  view:
+    column:
+      text("A", testId="direct", rotate=screen.width >= 600 ? "-90deg" : "90deg")
+      text("B", testId="derived", rotate=wide ? "-90deg" : "90deg")
+"#,
+            );
+            let labels = ["direct", "derived"].map(|id| find_by_test_id(&mut engine, id));
+            let poses = |scene: &Snapshot| labels.map(|node| rotation(scene, node));
+            let z = [0., 0., 1.];
+            assert_eq!(poses(&scene), [Some((z, 90.)); 2]);
+            for (width, angle) in [(600., -90.), (599., 90.)] {
+                let viewport = Viewport {
+                    width,
+                    ..exact_engine_api::DEFAULT_VIEWPORT
+                };
+                assert_eq!(engine.resize(viewport), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+                assert_eq!(poses(&scene), [Some((z, angle)); 2]);
+            }
+        }
+
+        #[test]
+        fn uikit_rotation_follows_a_trimmed_query_and_clears_both_fields() {
+            let (mut engine, mut scene) = open_ios(
+                r#"component App:
+  state query = " "
+  action change:
+    query = query == "North" ? "" : "North"
+  view:
+    column:
+      button "Change" press=change testId="change"
+      text "Next" testId="arrow" rotate=(query.trim().isEmpty() ? "none" : "y 90deg")
+"#,
+            );
+            let [change, arrow] = ["change", "arrow"].map(|id| find_by_test_id(&mut engine, id));
+            assert_eq!(rotation(&scene, arrow), None);
+            for pose in [Some(([0., 1., 0.], 90.)), None] {
+                assert_eq!(engine.post(Event::Press { node: change }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+                assert_eq!(rotation(&scene, arrow), pose);
+            }
+        }
+
+        #[test]
         fn uikit_rotation_tracks_short_circuit_inputs_when_the_active_guard_changes() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:
@@ -640,6 +691,27 @@ component Panel:
         }
 
         #[test]
+        fn photo_release_distinguishes_zero_rotation_from_an_unbound_angle() {
+            let (mut engine, scene) = open_ios(
+                r#"component App:
+  state size = 1
+  action released(x: number, y: number, s: number, vx: number, vy: number, vs: number):
+    size = s
+  view:
+    column:
+      view testId="free" gesture="photo-transform()" transformrelease=released scale=size
+      view testId="upright" gesture="photo-transform()" transformrelease=released scale=size rotate=0
+"#,
+            );
+            for (name, bound) in [("free", false), ("upright", true)] {
+                let id = find_by_test_id(&mut engine, name);
+                let row = scene.row::<exact_scene::Gesture>(id).unwrap().0;
+                assert_eq!(row.style_mask & 4 != 0, bound, "{name}");
+                assert_eq!(row.rotate, 0.);
+            }
+        }
+
+        #[test]
         fn uikit_rotation_selects_numeric_degrees_and_resets_a_gesture() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:
@@ -669,6 +741,35 @@ component Panel:
                 let row = scene.row::<exact_scene::Gesture>(pan).unwrap().0;
                 assert_ne!(row.style_mask & 4, 0);
                 assert_eq!(row.rotate, gesture);
+            }
+        }
+
+        #[test]
+        fn uikit_rotation_turns_only_the_expanded_keyed_disclosure() {
+            let (mut engine, mut scene) = open_ios(
+                r#"component App:
+  state rows = ["a", "b"]
+  state selected = ""
+  action toggle(key: string):
+    selected = selected == key ? "" : key
+  view:
+    column:
+      for r in rows key=r:
+        button r testId=`toggle-${r}` press=toggle(r)
+        Disclosure(label=r, expanded=(r == selected))
+component Disclosure(label: string, expanded: bool):
+  view:
+    image "symbol:forward-chevron" width=10 height=10 testId=label rotate=(expanded ? "90deg" : "0deg")
+"#,
+            );
+            let [toggle, a, b] = ["toggle-b", "a", "b"].map(|id| find_by_test_id(&mut engine, id));
+            let poses = |scene: &Snapshot| [a, b].map(|node| rotation(scene, node));
+            assert_eq!(poses(&scene), [None, None]);
+            for expected in [Some(([0., 0., 1.], 90.)), None] {
+                assert_eq!(engine.post(Event::Press { node: toggle }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+                assert_eq!(poses(&scene), [None, expected]);
             }
         }
 

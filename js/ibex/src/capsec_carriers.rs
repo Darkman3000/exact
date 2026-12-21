@@ -83,11 +83,22 @@ pub trait HttpTransport: Send + Sync {
 pub struct ExactHttpCarrier {
     session: CapSecSession,
     transport: Arc<dyn HttpTransport>,
+    armed: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl ExactHttpCarrier {
     pub fn new(session: CapSecSession, transport: Arc<dyn HttpTransport>) -> Self {
-        Self { session, transport }
+        Self {
+            session,
+            transport,
+            armed: None,
+        }
+    }
+
+    /// Refuse every request while `armed` is clear.
+    pub fn gated(mut self, armed: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.armed = Some(armed);
+        self
     }
 
     /// Execute an HTTP request with manual redirect re-admission and SSRF protection.
@@ -100,6 +111,23 @@ impl ExactHttpCarrier {
         body: Vec<u8>,
         vm_heap_headroom: usize,
     ) -> Result<HttpResponse, CarrierError> {
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|armed| !armed.load(std::sync::atomic::Ordering::Acquire))
+        {
+            let denial = DenialRecord {
+                turn_id: self.session.turn_id(),
+                principal: principal.to_string(),
+                cap: "net.fetch".into(),
+                operation_summary: "request outside a declared HTTP operation".into(),
+                reason: DenialReason::OutsideGrant,
+                untrusted: true,
+                suggested_minimal_grant: None,
+            };
+            self.session.emit_denial(&denial);
+            return Err(CarrierError::Denied(denial));
+        }
         let mut current_url = url.to_string();
         let mut current_method = HttpMethod::parse(method_str).ok_or_else(|| {
             CarrierError::InvalidInput(format!("unsupported HTTP method `{method_str}`"))
@@ -170,11 +198,11 @@ impl ExactHttpCarrier {
             }
 
             let req = HttpRequest {
-                url: current_url.clone(),
-                origin: current_origin.clone(),
+                url: current_url,
+                origin: current_origin,
                 method: current_method,
-                headers: current_headers.clone(),
-                body: current_body.clone(),
+                headers: current_headers,
+                body: current_body,
             };
             self.session
                 .debit_response_bytes(&lease, 0)
@@ -199,7 +227,9 @@ impl ExactHttpCarrier {
                 let Some(location) = find_header(&resp.headers, "location") else {
                     return Ok(resp);
                 };
-                let next_url = resolve_redirect_url(&current_url, location)?;
+                let next_url = resolve_redirect_url(&req.url, location)?;
+                current_headers = req.headers;
+                current_body = req.body;
                 if resp.status == 303
                     || ((resp.status == 301 || resp.status == 302)
                         && current_method == HttpMethod::Post)
@@ -207,7 +237,7 @@ impl ExactHttpCarrier {
                     current_method = HttpMethod::Get;
                     current_body.clear();
                 }
-                prev_origin = Some(current_origin);
+                prev_origin = Some(req.origin);
                 current_url = next_url;
                 continue;
             }
@@ -235,13 +265,15 @@ impl ExactHttpCarrier {
         method: HttpMethod,
         ip: IpAddr,
     ) -> bool {
+        // The global check excludes metadata addresses, including embedded IPv4.
+        // Only the remaining addresses need formatting for the grant checks.
+        if is_globally_routable_ip(ip) {
+            return true;
+        }
         // Cloud instance metadata endpoints (including CGNAT metadata 100.100.100.200)
         // are NEVER permitted under any grant.
         if is_disallowed_metadata_ip(ip) {
             return false;
-        }
-        if is_globally_routable_ip(ip) {
-            return true;
         }
         let ip_host = match ip {
             IpAddr::V4(v4) => v4.to_string(),
@@ -437,9 +469,14 @@ fn read_response(
                         "response exceeds VM heap headroom".into(),
                     ));
                 }
-                body.try_reserve_exact(count).map_err(|_| {
-                    CarrierError::HeapBudgetExceeded("response allocation failed".into())
-                })?;
+                let spare = body.capacity() - body.len();
+                if spare < count {
+                    let rem = headroom - body.len();
+                    let want = count.max(body.len()).min(rem);
+                    body.try_reserve_exact(want).map_err(|_| {
+                        CarrierError::HeapBudgetExceeded("response allocation failed".into())
+                    })?;
+                }
                 body.extend_from_slice(&chunk[..count]);
             }
             Err(error) => {

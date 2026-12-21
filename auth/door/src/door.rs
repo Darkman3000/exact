@@ -22,7 +22,7 @@
 //! pumps it after each wake and after each call into its engine, dispatches the HTTP work it
 //! hands out, runs its sign-in steps and answers the app calls it passes on.
 use crate::fence::{Engine, Fence, Fenced, FencedDirectory};
-use crate::refresh::{Refreshes, Resend};
+use crate::refresh::{RefreshWork, Refreshes, Resend};
 use crate::sign_in::{Attempt, Deferred, Kept, SignInWork, Slot};
 use crate::{account, Committed, DoorWork, SharedStore, Unheld};
 use exact_auth_oauth::AuthSessionController;
@@ -66,6 +66,8 @@ pub type Directories<D> = Arc<dyn Fn(u128) -> D + Send + Sync>;
 /// What the door is given once.
 pub struct DoorConfig {
     pub auth: exact_auth_oauth::AuthConfig,
+    /// Client ID and resource for a second API at the same issuer.
+    pub second_client: Option<(String, String)>,
     /// The account envelope, as the build emitted it.
     pub envelope: Vec<u8>,
     /// The product's reader of the inner origin.
@@ -113,6 +115,17 @@ impl DoorCapability {
     pub fn engine(&self) -> &Capability {
         &self.inner
     }
+}
+
+/// Work ready for the host at one door generation. Send each request through
+/// [`AccountDoor::dispatch`], which checks the login again at handoff.
+#[derive(Default)]
+#[must_use]
+pub struct Outbound {
+    pub sign_in: Vec<SignInWork>,
+    pub refresh: Vec<RefreshWork>,
+    pub requests: Vec<DoorWork>,
+    pub calls: Vec<Call<DoorCapability>>,
 }
 
 /// Where the door is.
@@ -196,6 +209,7 @@ where
     /// Bearer requests waiting on a refresh, and the refresh step.
     pub(crate) refresh: Refreshes,
     refused: Option<StartRefused>,
+    writer_wake: std::sync::Weak<Arc<dyn Fn() + Send + Sync>>,
     /// When a start refused for this door's own held lease is tried again, and how often
     /// it was.
     retry: Option<Instant>,
@@ -210,7 +224,7 @@ where
 impl<'a, B: LeasedBackend + 'static> AccountDoor<'a, B> {
     /// Load the committed login, with no network, and open its engine: inside the account's
     /// partition, in the native store directory, when signed in; outside any otherwise.
-    /// `wake` is called whenever a writer has an answer; the host then pumps.
+    /// `wake` asks the host to pump after a writer answers or a call releases more work.
     pub fn open(
         config: DoorConfig,
         backend: &'a SharedStore<B>,
@@ -241,6 +255,11 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         let transport = Deferred(slot.clone());
         let mut controller = AuthSessionController::new(config.auth.clone(), backend, transport)
             .map_err(|e| e.to_string())?;
+        if let Some((client, resource)) = &config.second_client {
+            controller = controller
+                .with_second_client(client, resource)
+                .map_err(|e| e.to_string())?;
+        }
         let mut id = [0; 16];
         getrandom::fill(&mut id).map_err(|_| AuthError::RandomUnavailable.to_string())?;
         // A store that cannot be read is reported by kind in the snapshot (E11).
@@ -273,6 +292,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             kept: None,
             refresh: Refreshes::default(),
             refused: None,
+            writer_wake: std::sync::Weak::new(),
             retry: None,
             retries: 0,
             released: None,
@@ -313,6 +333,15 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             Stage::Starting(_, key) | Stage::Retrying(key) | Stage::Inside(_, key) => Some(key),
             _ => None,
         }
+    }
+
+    /// A directory and lease tied to the currently mounted account. A queued
+    /// operation must hold this fence while it touches the file system.
+    pub fn account_files(&self) -> Option<(PathBuf, Fence)> {
+        let Stage::Inside(_, key) = &self.stage else {
+            return None;
+        };
+        Some((account_root(&self.config.base, key)?, self.fence()))
     }
 
     /// Stop accepting input and drain this window's writer without changing the login.
@@ -396,6 +425,29 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         }
     }
 
+    /// The refusal keeping the current login outside its partition.
+    pub fn refused_start(&self) -> Option<&StartRefused> {
+        match &self.stage {
+            Stage::Outside(_, under) if under.refused => self.refusal(),
+            _ => None,
+        }
+    }
+
+    /// A prompt belongs to one generation of this door. A timed-out writer
+    /// can still hold the lease until its last callback is dropped.
+    pub fn retry_start(&mut self, generation: u64) {
+        self.follow();
+        if !self.contended
+            && self.generation() == generation
+            && self.writer_wake.strong_count() == 0
+            && self
+                .refused_start()
+                .is_some_and(|why| why.retry() == exact_origin_start::Retry::Later)
+        {
+            self.retry_unlock();
+        }
+    }
+
     /// Ask the store again after a lock, an unavailable store or a refused start; the engine
     /// follows.
     pub fn retry_unlock(&mut self) {
@@ -453,9 +505,35 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         self.advance_refresh();
     }
 
+    /// Pump once and collect every outbound queue. A busy store withholds them
+    /// all until the host retries at [`Self::deadline`].
+    pub fn take_outbound(&mut self) -> Outbound {
+        self.pump();
+        if self.contended {
+            return Outbound::default();
+        }
+        // A writer answer or a newly opened partition can release work after
+        // the pump's last scan. Answer late calls before the host sleeps. If
+        // an answer releases another turn, yield to the host between turns.
+        self.collect_work();
+        if self.answer_calls() && !self.contended {
+            (self.wake)();
+        }
+        Outbound {
+            sign_in: self.drain_sign_in(),
+            refresh: self.drain_refresh(),
+            requests: self.drain_work(),
+            calls: self.drain_calls(),
+        }
+    }
+
     /// The app calls the door does not answer, for the host's carrier.
     pub fn take_calls(&mut self) -> Vec<Call<DoorCapability>> {
         self.pump();
+        self.drain_calls()
+    }
+
+    fn drain_calls(&mut self) -> Vec<Call<DoorCapability>> {
         if self.contended {
             return Vec::new();
         }
@@ -639,14 +717,15 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
 
     /// The login the account record shows: a signed-in login whose partition was refused
     /// says why in its `error`, which names the collection and no file.
-    fn shown(&self) -> AccountSnapshot {
-        let mut snapshot = self.controller.snapshot().clone();
-        if let (Stage::Outside(_, under), Some(refused)) = (&self.stage, &self.refused) {
-            if under.refused {
+    fn shown(&self) -> std::borrow::Cow<'_, AccountSnapshot> {
+        match (&self.stage, &self.refused) {
+            (Stage::Outside(_, under), Some(refused)) if under.refused => {
+                let mut snapshot = self.controller.snapshot().clone();
                 snapshot.error = refused.message();
+                std::borrow::Cow::Owned(snapshot)
             }
+            _ => std::borrow::Cow::Borrowed(self.controller.snapshot()),
         }
-        snapshot
     }
 
     /// Answer an account operation's `call` with `outcome`. A changed login raises the
@@ -876,7 +955,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
 
     /// Start the account's partition. Its directory refuses every commit once this login's
     /// generation has passed, so the writer's thread fences what was posted before it rose.
-    fn start(&self, snapshot: &AccountSnapshot) -> Result<Starting<Engine>, StartRefused> {
+    fn start(&mut self, snapshot: &AccountSnapshot) -> Result<Starting<Engine>, StartRefused> {
         let account = AccountDirectory::new(&self.config.base, &snapshot.account_key)?;
         let plan = self.decode().map_err(|error| StartRefused {
             name: self.name.clone(),
@@ -892,7 +971,11 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             collection: CollectionLinks::for_admitted_plan(&plan),
             writer,
         };
-        let (opener, wake) = (self.opener.clone(), self.wake.clone());
+        let opener = self.opener.clone();
+        // The door keeps its own wake for future starts. Track just this
+        // writer's copies, including one held past a startup timeout.
+        let wake = Arc::new(self.wake.clone());
+        self.writer_wake = Arc::downgrade(&wake);
         let (directories, fence) = (self.directories.clone(), self.fence());
         exact_origin_start::start_account(
             plan,
@@ -918,23 +1001,21 @@ pub(crate) fn current(stage: &mut Stage) -> Option<&mut AccountEngine> {
 /// Maximum size of an account-scoped `kept.exkp` image read from disk (`LLP 1162.000` D2).
 const ACCOUNT_KEPT_MAX_BYTES: u64 = 512 * 1024;
 
-/// Returns `<base>/Accounts/<account_key>/kept.exkp` using `AccountDirectory`'s validated path.
-fn account_kept_path(base: &std::path::Path, key: &str) -> Option<PathBuf> {
+/// Returns `<base>/Accounts/<account_key>` using `AccountDirectory`'s validated path.
+fn account_root(base: &std::path::Path, key: &str) -> Option<PathBuf> {
     let dir = AccountDirectory::new(base, key).ok()?;
-    Some(dir.path().parent()?.join("kept.exkp"))
+    Some(dir.path().parent()?.to_owned())
 }
 
 fn read_account_kept(base: &std::path::Path, key: &str) -> Vec<u8> {
-    let Some(path) = account_kept_path(base, key) else {
-        return Vec::new();
-    };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return Vec::new();
-    };
-    if meta.len() > ACCOUNT_KEPT_MAX_BYTES {
-        return Vec::new();
-    }
-    std::fs::read(&path).unwrap_or_default()
+    account_root(base, key)
+        .map(|dir| dir.join("kept.exkp"))
+        .filter(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.len() <= ACCOUNT_KEPT_MAX_BYTES)
+        })
+        .and_then(|path| std::fs::read(path).ok())
+        .unwrap_or_default()
 }
 
 fn write_account_kept(base: &std::path::Path, key: &str, bytes: &[u8]) {
@@ -942,13 +1023,11 @@ fn write_account_kept(base: &std::path::Path, key: &str, bytes: &[u8]) {
     if bytes.len() as u64 > ACCOUNT_KEPT_MAX_BYTES {
         return;
     }
-    let Some(path) = account_kept_path(base, key) else {
+    let Some(parent) = account_root(base, key) else {
         return;
     };
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
+    let path = parent.join("kept.exkp");
+    if std::fs::create_dir_all(&parent).is_err() {
         return;
     }
     let mut nonce_bytes = [0u8; 8];
@@ -1025,11 +1104,7 @@ mod kept_tests {
         });
         let read_back = read_account_kept(base, key);
         assert!(read_back == payload_a || read_back == payload_b);
-        let parent = account_kept_path(base, key)
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let parent = account_root(base, key).unwrap();
         let leftover_tmps: Vec<_> = std::fs::read_dir(&parent)
             .unwrap()
             .filter_map(|e| e.ok())

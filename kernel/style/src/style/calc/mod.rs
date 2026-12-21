@@ -16,8 +16,8 @@ mod text;
 mod wire;
 
 pub(crate) use owner::substitutes;
-pub use parse::nonnegative_row;
 pub(crate) use parse::{font_length, grid, is_env, names_math, refusal, signed};
+pub use parse::{font_size_template, nonnegative_row};
 #[doc(hidden)]
 pub use parse::{parse, Refused};
 
@@ -132,6 +132,9 @@ pub enum EnvTerm {
     /// `env(titlebar-area-<var>)` (Window Controls Overlay). No compact
     /// [`Dimension`] holds it: a length that reads it is always a tree.
     TitleBar(TitleBarVar),
+    /// An owner's `env(titlebar-area-<var>, <fallback>)`: the fallback as
+    /// the f32 bits of a percentage of its basis and of px, one of them zero.
+    TitleBarOr(TitleBarVar, u32, u32),
     /// `var(--exact-safe-area-inset-<edge>)` (LLP 1123 D5, D9): the local
     /// inset of the content owner a node is in, which a host sets per
     /// owner, so it resolves per node ([`Env::local_inset`]). A
@@ -143,6 +146,12 @@ pub enum EnvTerm {
     WindowInset(bool, Edge, Option<u32>),
     /// Transient owner operand. Only Core knows the reading box's keyboard overlap.
     KeyboardBottom,
+    /// Adjacent controller navigation. True selects inline end.
+    Bar(bool),
+    /// Source, inline end and optional fallback in f32 bits. The box resolves direction.
+    Inline(env::InlineInset, bool, Option<u32>),
+    /// The pixel term supplied by a binding in a generated calculation.
+    InputPx,
 }
 
 impl EnvTerm {
@@ -154,9 +163,17 @@ impl EnvTerm {
             EnvTerm::Segment(var, x, y) => env::resolve_wide(var, x, y, env),
             EnvTerm::Region(region, edge) => Some(f64::from(env.region_inset(region, edge))),
             EnvTerm::TitleBar(var) => env.titlebar(var).map(f64::from),
+            EnvTerm::TitleBarOr(var, percent, px) => match env.titlebar(var) {
+                Some(v) => Some(f64::from(v)),
+                None => (f32::from_bits(percent) == 0.).then(|| f64::from(f32::from_bits(px))),
+            },
             EnvTerm::Local(edge) => Some(f64::from(env.local_inset(edge))),
             EnvTerm::WindowInset(_, _, fallback) => fallback.map(f32::from_bits).map(f64::from),
-            EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) => None,
+            EnvTerm::Inline(..)
+            | EnvTerm::Bar(_)
+            | EnvTerm::KeyboardBottom
+            | EnvTerm::LocalRegion(..)
+            | EnvTerm::InputPx => None,
         }
     }
 }
@@ -238,7 +255,8 @@ impl Node {
 
     fn font_operands(&self, id: StyleId) -> bool {
         !self.any(&|n| {
-            matches!(n, Node::Env(_) | Node::Value(_, Unit::Container(_)))
+            matches!(n, Node::Env(term) if *term != EnvTerm::InputPx)
+                || matches!(n, Node::Value(_, Unit::Container(_)))
                 || (id == StyleId::LineHeight && matches!(n, Node::Value(_, Unit::Percent)))
         })
     }
@@ -378,10 +396,14 @@ fn env_dimension(term: EnvTerm, plus: f32) -> Option<Dimension> {
         EnvTerm::Segment(var, x, y) => Dimension::Segment(var, x, y, plus),
         EnvTerm::Region(region, edge) => Dimension::Region(region, edge, plus),
         EnvTerm::TitleBar(_)
+        | EnvTerm::TitleBarOr(..)
         | EnvTerm::Local(_)
         | EnvTerm::WindowInset(..)
         | EnvTerm::LocalRegion(..)
-        | EnvTerm::KeyboardBottom => return None,
+        | EnvTerm::Inline(..)
+        | EnvTerm::Bar(_)
+        | EnvTerm::KeyboardBottom
+        | EnvTerm::InputPx => return None,
     })
 }
 
@@ -447,14 +469,14 @@ impl Comparison {
     }
 
     fn intern_entry(entry: Entry) -> Comparison {
-        let mut w = crate::wire::codec::Writer::new();
-        wire::encode(&entry, &mut w);
-        if let Entry::Text { row, .. } = &entry {
-            // The row is no part of the wire form, which the decoder reads
-            // for its own row: it keys the entry here
-            w.u16(*row as u16);
-        }
-        Comparison(Table::intern(&TABLE, Arc::from(w.into_vec()), entry))
+        Comparison(Table::intern_encoded(&TABLE, entry, |entry, w| {
+            wire::encode(entry, w);
+            if let Entry::Text { row, .. } = entry {
+                // The row is no part of the wire form, which the decoder reads
+                // for its own row: it keys the entry here
+                w.u16(*row as u16);
+            }
+        }))
     }
 
     #[doc(hidden)]
@@ -535,14 +557,11 @@ impl Comparison {
     /// computed-value time. A tree is itself.
     #[doc(hidden)]
     pub fn substituted(&self, env: &Env) -> Option<Dimension> {
-        let text = self.with(|e| match e {
-            Entry::Tree(_) => None,
-            Entry::Text { text, row } => Some((text.clone(), *row)),
-        });
-        match text {
-            None => Some(Dimension::Compare(self.clone())),
-            Some((text, row)) => {
-                let text = substitute::substitute(&text, env)?;
+        match &self.0.value {
+            Entry::Tree(_) => Some(Dimension::Compare(self.clone())),
+            Entry::Text { text, row } => {
+                let row = *row;
+                let text = substitute::substitute(text, env)?;
                 if let Some(tree) = owner::expression(&text, false) {
                     return Some(dimension(tree));
                 }
@@ -550,9 +569,10 @@ impl Comparison {
                 // conversion `set_dynamic` makes (`ch`, `in`, `auto` and the
                 // rest); a fallback refuses `rem` and `em`
                 // (`refusal::RELATIVE_FALLBACK`)
-                let value = match parse::is_keyword(&text, "auto") {
-                    true => crate::StyleValue::Auto,
-                    false => crate::StyleValue::Text(text.into()),
+                let value = if parse::is_keyword(&text, "auto") {
+                    crate::StyleValue::Auto
+                } else {
+                    crate::StyleValue::Text(std::borrow::Cow::Borrowed(&text))
                 };
                 let mut props = crate::StyleProps::default();
                 props.set_dynamic(row, &value).ok()?;
@@ -662,12 +682,16 @@ impl Comparison {
     pub fn reads_local_edge(&self, edge: Edge) -> bool {
         self.with(|e| match e {
             Entry::Tree(t) => t.any(&|n| matches!(n, Node::Env(EnvTerm::Local(e)) if *e == edge)),
-            Entry::Text { text, .. } => {
-                text.contains(&format!("{}{}", env::LOCAL_PREFIX, edge.name()))
-                    || env::Region::ALL
-                        .iter()
-                        .any(|r| text.contains(&format!("-{}{}", r.prefix(), edge.name())))
-            }
+            Entry::Text { text, .. } => text.match_indices("--exact-").any(|(start, _)| {
+                let name = &text[start..];
+                name.strip_prefix(env::LOCAL_PREFIX)
+                    .or_else(|| {
+                        Region::ALL
+                            .iter()
+                            .find_map(|r| name[1..].strip_prefix(r.prefix()))
+                    })
+                    .is_some_and(|tail| tail.starts_with(edge.name()))
+            }),
         })
     }
 
@@ -712,6 +736,40 @@ impl std::fmt::Debug for Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_edges_follow_the_environment_names_in_fallback_text() {
+        for edge in Edge::ALL {
+            let local = format!("{}{}", env::LOCAL_PREFIX, edge.name());
+            let regions = Region::ALL.map(|region| format!("-{}{}", region.prefix(), edge.name()));
+            for name in std::iter::once(local).chain(regions) {
+                let text = format!("env(titlebar-area-height, var({name}))");
+                let value = Comparison::substitution(&text, StyleId::Height);
+                for other in Edge::ALL {
+                    assert_eq!(value.reads_local_edge(other), edge == other, "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_font_template_marks_only_the_complete_interpolated_pixel_token() {
+        assert_eq!(
+            font_size_template("max(0px, ", "px)"),
+            Some(Node::Max(vec![
+                Node::Value(0., Unit::Px),
+                Node::Env(EnvTerm::InputPx)
+            ]))
+        );
+        for (prefix, suffix) in [
+            ("calc(1", "px)"),
+            ("min(0px, ", "rem)"),
+            ("calc(0px /* ", "px */)"),
+            ("max(env(safe-area-inset-top), ", "px)"),
+        ] {
+            assert_eq!(font_size_template(prefix, suffix), None);
+        }
+    }
 
     #[test]
     fn detached_calculations_own_entries_and_release_their_index_keys() {

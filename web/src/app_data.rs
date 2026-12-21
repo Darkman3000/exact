@@ -95,15 +95,11 @@ pub(crate) fn specialize(
     map: &contract::SourceMap,
     app: &Path,
     manifest: &serde_json::Value,
+    test_hooks: bool,
     resolve: &mut crate::ResolveInput,
-    maps: Option<&mut esm::PrivateMaps>,
+    private: Option<&mut esm::PrivateMaps>,
 ) -> Result<Option<Input>, Box<Diagnostic>> {
-    let names: Vec<String> = compiled
-        .sources
-        .iter()
-        .map(|s| compiled.str(s.name).to_owned())
-        .filter(|name| app_source(compiled, name))
-        .collect();
+    let names = source_names(compiled);
     let Some(name) = names.first().map(String::as_str) else {
         return Ok(None);
     };
@@ -142,17 +138,22 @@ pub(crate) fn specialize(
             "Give this source fixed publication arguments without refresh or use a declared source",
         )
     };
-    if manifest["modules"]
-        .as_array()
-        .is_some_and(|tags| tags.iter().any(|tag| tag == "app-sources"))
-    {
+    if crate::modules::app_sources(manifest) {
         if !resolve(&app.join("modules/web/index.mjs"))
             .is_ok_and(|p| p.starts_with(app) && p.is_file())
         {
-            return Err(diagnostic(
-                "needs modules/web/index.mjs",
-                "Provide the app-sources implementation or remove the opt-in",
-            ));
+            if app.join("modules/web").exists() {
+                return Err(diagnostic(
+                    "needs modules/web/index.mjs because modules/web takes precedence over app.ts",
+                    "Export implementation() from modules/web/index.mjs with all source methods and file handlers, or move them to named exports in app.ts and move modules/web outside the app",
+                ));
+            }
+            if !app.join(MODULE).is_file() {
+                return Err(diagnostic(
+                    "needs modules/web/index.mjs or app.ts",
+                    "Export the source from app.ts or provide implementation() in modules/web/index.mjs",
+                ));
+            }
         }
         esm::admit_resources(compiled, &names).map_err(|reason| carrier(&reason))?;
         return Ok(Some(Input::Owned(esm::AppModule::owned(names))));
@@ -163,8 +164,11 @@ pub(crate) fn specialize(
         return Err(ineligible("app.ts must be a file inside the app directory"));
     }
     let bytes = esm::read_module(&path, MODULE).map_err(|reason| ineligible(&reason))?;
-    let try_count_bake =
-        names.len() == 1 && compiled.mutations.is_empty() && bytes.len() as u64 <= MODULE_BYTES;
+    // A runner can replace even a call whose arguments are fixed at publication.
+    let try_count_bake = !test_hooks
+        && names.len() == 1
+        && compiled.mutations.is_empty()
+        && bytes.len() as u64 <= MODULE_BYTES;
     if try_count_bake {
         if let Some(mut data) = Count::read(name, &bytes) {
             let plan = Plan::new(compiled);
@@ -211,7 +215,7 @@ pub(crate) fn specialize(
         }
     }
     esm::admit_resources(compiled, &names).map_err(|reason| carrier(&reason))?;
-    let (inputs, module) = esm::prepare(app, &path, bytes, &names, compiled, resolve, maps)
+    let (inputs, module) = esm::prepare(app, &path, bytes, &names, compiled, resolve, private)
         .map_err(|reason| ineligible(&reason))?;
     Ok(Some(Input::TypeScript(inputs, module)))
 }
@@ -236,10 +240,81 @@ fn seed_literals(
     Ok(builder)
 }
 
+pub(crate) fn source_names(plan: &exact_plan::Plan) -> Vec<String> {
+    plan.sources
+        .iter()
+        .map(|s| plan.str(s.name))
+        .filter(|name| app_source(plan, name))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn app_source(plan: &exact_plan::Plan, name: &str) -> bool {
     !exact_plan::host_owned_source(name)
         && plan.fetch_named(name).is_none()
         && plan.module_named(name).is_none()
+}
+
+/// These fields describe the publication. An update sequence or staging
+/// state still needs an installed delivery host.
+pub(crate) fn delivery(
+    compiled: &mut exact_plan::Plan,
+    manifest: &contract::Manifest,
+    production: bool,
+) -> Result<(), Box<Diagnostic>> {
+    use exact_plan_analysis::delivery::{Delivery, SOURCE};
+    if !compiled
+        .resources
+        .iter()
+        .any(|r| compiled.str(r.source) == SOURCE)
+    {
+        return Ok(());
+    }
+    let metadata = Delivery {
+        version: manifest.version().unwrap_or("1.0.0").into(),
+        build_number: manifest.build_number("web").unwrap_or("1").into(),
+        production,
+        ..Default::default()
+    };
+    let mut selected = vec![false; compiled.resources.len()];
+    let mut builder = PlanBuilder::from_plan(compiled.clone());
+    for (index, row) in compiled.resources.iter().enumerate() {
+        if compiled.str(row.source) != SOURCE || !fixed_lifetime(row) || !row.args.is_empty() {
+            continue;
+        }
+        let fields = compiled
+            .type_(row.ty)
+            .fields
+            .iter()
+            .map(|field| {
+                let name = compiled.str(compiled.field(field).name);
+                match name {
+                    "version" | "buildNumber" | "production" => metadata.field(name),
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(fields) = fields else { continue };
+        let value = Value::record(fields);
+        if value.conforms(compiled, row.ty) {
+            let id = exact_plan::ResourcesId(index as u32);
+            builder.set_resource_initial(id, &value);
+            builder.set_resource_initial_args(id, &[]);
+            selected[index] = true;
+        }
+    }
+    if selected.contains(&true) {
+        *compiled = resource_steps(compiled)
+            .and_then(|reads| fold(builder, &reads, &selected))
+            .map_err(|reason| {
+                diagnostic::refusal(
+                    diagnostic::STATIC,
+                    format!("Cannot publish exactDelivery(): {reason}"),
+                    "Read version, buildNumber or production without refreshing the resource",
+                )
+            })?;
+    }
+    Ok(())
 }
 
 fn fixed_lifetime(row: &exact_plan::ResourcesRow) -> bool {
@@ -262,7 +337,7 @@ fn resource_steps(
     plan: &exact_plan::Plan,
 ) -> Result<Vec<exact_plan::bytecode::Instruction>, String> {
     let mut reads = Vec::new();
-    for step in instructions(&plan.code) {
+    for step in instructions(&plan.code_bytes()) {
         let step = step.map_err(|error| format!("cannot read plan code ({error:?})"))?;
         if step.op.operands() != [Operand::Idx("resources")] {
             continue;
@@ -326,7 +401,7 @@ fn fold(
     }
     for step in reads {
         let index = step.args[0] as usize;
-        let code = folded.code.to_mut();
+        let code = folded.code_mut();
         let id = if let Some(position) = positions[index] {
             position.0
         } else {
@@ -364,10 +439,10 @@ fn fold(
         let key = exact_plan::bytecode::page_query_key(&folded, resource, page.next_expr)?.finish();
         if folded.code(page.query_key_expr) != key {
             folded.resource_pages[i].query_key_expr = exact_plan::Code {
-                offset: folded.code.len() as u32,
+                offset: folded.code_len() as u32,
                 len: key.len() as u32,
             };
-            folded.code.to_mut().extend(key);
+            folded.code_mut().extend(key);
         }
         folded.resource_pages[i].resource = resource;
     }

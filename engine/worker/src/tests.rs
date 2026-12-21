@@ -14,25 +14,15 @@ pub(super) enum Seed {
     Reorder,
     Unbounded,
 }
-pub(super) fn wake_on_acceptance(seed: Seed, n: Option<&Notification>) -> bool {
-    seed == Seed::AcceptedWake
-        && matches!(
-            n,
-            Some(Notification::Verdict {
-                verdict: Verdict::Accepted,
-                ..
-            })
-        )
-}
-pub(super) fn quiet_delay(seed: Seed, n: Option<&Notification>) -> bool {
-    seed == Seed::QuietDelay
-        && matches!(
-            n,
-            Some(Notification::Verdict {
-                verdict: Verdict::Delayed,
-                ..
-            })
-        )
+pub(super) fn seed_wake(seed: Seed, note: &Notification, wake: bool) -> bool {
+    let Notification::Verdict { verdict, .. } = note else {
+        return wake;
+    };
+    match (seed, verdict) {
+        (Seed::AcceptedWake, Verdict::Accepted) => true,
+        (Seed::QuietDelay, Verdict::Delayed) => false,
+        _ => wake,
+    }
 }
 pub(super) fn after_drain<C>(s: &mut State<C>) {
     // A stale drain races a queued publication and leaves its wake marked as sent.
@@ -112,7 +102,12 @@ impl Engine for Probe {
         Ok(u.into())
     }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        Ok(self.revisions.try_recv().ok())
+        let revision = self.revisions.try_recv().ok();
+        if revision.as_ref().is_some_and(|r| r.utf8 == b"hold take") {
+            self.entered.send(()).unwrap();
+            self.release.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        Ok(revision)
     }
     fn take_work(&mut self) -> Vec<Work<u64>> {
         vec![]
@@ -172,6 +167,20 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
             } => probe.record(format!("page {focused} {kept} {restores}")),
             #[cfg(exact_host_appkit)]
             WindowEvent::TextScale(scale) => probe.record(format!("scale {scale}")),
+            WindowEvent::Inspector(visit, id, attached) => probe.record(format!(
+                "inspector {visit} {} {} {attached}",
+                id.node, id.generation
+            )),
+            WindowEvent::Column(id, sample, geometry) => probe.record(format!(
+                "column {} {} {} {} {}",
+                id.node,
+                id.generation,
+                sample.safe_area.top,
+                geometry.0.presenter_safe.top,
+                geometry.1.content_safe.top
+            )),
+            #[cfg(exact_host_appkit)]
+            WindowEvent::PlaceLists(pixel) => probe.record(format!("place {pixel}")),
             WindowEvent::Sheet(id, sample, geometry) => probe.record(format!(
                 "sheet {} {} {} {}",
                 id.node, id.generation, sample.safe_area.top, geometry.presenter_safe.top
@@ -180,7 +189,7 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
                 "scroll {rev} {} {} {:?}",
                 id.node,
                 id.generation,
-                edges.map(|e| e.left)
+                edges.map(|e| (e.adjusted.left, e.frame.y, e.content.height))
             )),
             WindowEvent::Owner(id, report) => probe.record(format!(
                 "owner {} {} {:?}",
@@ -188,8 +197,15 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
                 id.generation,
                 report.map(|s| s.safe_area.top)
             )),
-            WindowEvent::ResizeWithInsets(v, safe, _) => {
-                probe.record(format!("insets {} {}", v.width, safe.top))
+            WindowEvent::ResizeWithInsets(v, safe, window) => {
+                if let Some(frames) = window.and_then(|w| w.frames) {
+                    probe.record(format!(
+                        "zoom {} {} {}",
+                        frames.page_zoom, safe.top, frames.content_safe.top
+                    ))
+                } else {
+                    probe.record(format!("insets {} {}", v.width, safe.top))
+                }
             }
             WindowEvent::PresentedDialogs(stack) => probe.record(format!("dialogs {stack:?}")),
         }),
@@ -211,6 +227,33 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
 }
 
 #[test]
+fn geometry_admission_is_fenced_from_the_start_of_a_take_until_drain() {
+    let h = harness(8, false, Seed::None);
+    h.sibling
+        .send(Revision {
+            utf8: b"hold take".to_vec(),
+            ..Revision::default()
+        })
+        .unwrap();
+    h.worker.mailbox().request_revision();
+    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    let sample = || h.worker.post_before_revision(Event::Press { node: 2 });
+    assert_eq!(sample(), Err(Verdict::Dropped));
+    let ordinary = h.worker.post(Event::Press { node: 1 }).unwrap();
+    h.release.send(()).unwrap();
+    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(sample(), Err(Verdict::Dropped));
+    assert!(h.worker.drain().revision.unwrap().is_some());
+    barrier(&h.worker);
+    assert_eq!(sample(), Ok(ordinary + 1));
+    barrier(&h.worker);
+    assert_eq!(
+        h.log.try_iter().collect::<Vec<_>>(),
+        ["Press { node: 1 }", "Press { node: 2 }"]
+    );
+}
+
+#[test]
 fn pending_input_and_unread_revisions_hold_close_review() {
     let h = harness(4, true, Seed::None);
     barrier(&h.worker);
@@ -229,6 +272,48 @@ fn pending_input_and_unread_revisions_hold_close_review() {
     assert!(!h.worker.is_settled());
     h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(h.worker.drain().revision_through, second);
+    assert!(h.worker.is_settled());
+}
+
+#[cfg(not(exact_mac_replacements))]
+#[test]
+fn seeded_dialog_worker_publishes_without_reading_edit_holds() {
+    let h = harness(4, false, Seed::None);
+    // A barrier after publication would request another take behind the unread update.
+    barrier(&h.worker);
+    // Poison the test-only slot. A dialog-only archive has no such state.
+    h.worker.mailbox.shared.state.lock().unwrap().revision_holds = 1;
+    h.sibling.send(Revision::default()).unwrap();
+    let through = h.worker.set_presented_dialogs(vec![7]).unwrap();
+    h.wakes
+        .recv_timeout(Duration::from_secs(2))
+        .expect("expected a dialog update even with an edit hold");
+    assert_eq!(h.log.try_recv().unwrap(), "dialogs [7]");
+    let update = h.worker.drain();
+    assert!(update.revision.unwrap().is_some());
+    assert_eq!(update.revision_through, through);
+    assert!(h.worker.is_settled());
+}
+
+#[cfg(exact_mac_replacements)]
+#[test]
+fn a_command_batch_runs_each_turn_before_publishing_through_the_last() {
+    let h = harness(4, false, Seed::None);
+    let batch = h.worker.hold_revisions();
+    h.sibling.send(Revision::default()).unwrap();
+    h.worker.post(Event::Press { node: 1 }).unwrap();
+    barrier(&h.worker);
+    assert!(h.worker.drain().revision.unwrap().is_none());
+    assert!(!h.worker.is_settled());
+    let last = h.worker.post(Event::Press { node: 2 }).unwrap();
+    barrier(&h.worker);
+    assert_eq!(h.log.try_iter().count(), 2);
+    assert!(h.worker.drain().revision.unwrap().is_none());
+    drop(batch);
+    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    let published = h.worker.drain();
+    assert!(published.revision.unwrap().is_some());
+    assert_eq!(published.revision_through, last);
     assert!(h.worker.is_settled());
 }
 
@@ -353,6 +438,29 @@ fn host_calls_do_not_wait_for_a_slow_turn() {
 #[test]
 fn seeded_post_waits_for_a_turn() {
     assert!(latency(Seed::Wait) >= Duration::from_millis(300));
+}
+
+#[test]
+fn window_zoom_and_raw_edges_travel_together() {
+    let h = harness(2, false, Seed::None);
+    let inset = |top| SafeAreaInsets {
+        top,
+        ..Default::default()
+    };
+    let sample = WindowInsets {
+        frames: Some(WindowFrames {
+            page_zoom: 1.5,
+            content_safe: inset(61.5),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    h.worker
+        .resize_with_window_insets(viewport(800), inset(52.), Some(sample))
+        .unwrap();
+    barrier(&h.worker);
+    assert!(h.log.try_iter().any(|line| line == "zoom 1.5 52 61.5"));
+    assert!(mem::size_of::<WindowEvent>() <= 144);
 }
 
 fn bounded(seed: Seed) -> bool {
@@ -961,13 +1069,15 @@ fn scroll_coalesce_keeps_publication_generations_apart() {
     );
 }
 
-#[test]
-fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
+fn held_clock_worker(
+    capacity: usize,
+    times: impl Iterator<Item = f64> + Send + 'static,
+) -> (Worker<Probe>, mpsc::Sender<()>, Receiver<String>) {
     let (release, wait) = channel();
     let (tx, log) = channel();
-    let times = Mutex::new([10., 11., f64::NAN].into_iter());
+    let times = Mutex::new(times);
     let worker = Worker::start_with_clock(
-        2,
+        capacity,
         move || {
             wait.recv_timeout(Duration::from_secs(2)).unwrap();
             Probe {
@@ -987,6 +1097,12 @@ fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
         |probe, event, at| probe.record(format!("{at} {event:?}")),
     )
     .unwrap();
+    (worker, release, log)
+}
+
+#[test]
+fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
+    let (worker, release, log) = held_clock_worker(2, [10., 11., f64::NAN].into_iter());
     let first = worker.post_scroll_coalesced(motion(1, 1, 10.)).unwrap();
     let newer = worker.post_scroll_coalesced(motion(1, 2, 20.)).unwrap();
     let refused = worker.post_scroll_coalesced(motion(1, 3, 300.));
@@ -1225,6 +1341,10 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
     sample.safe_area.top = 22.;
     h.worker.update_owner(id, Some(sample)).unwrap();
     assert_eq!(h.worker.update_owner(id, None), Err(Verdict::QueueFull));
+    assert_eq!(
+        h.worker.attach_inspector(12, id, true),
+        Err(Verdict::QueueFull)
+    );
     let acked = h.worker.acknowledge(ack(7));
     h.release.send(()).unwrap();
     assert!(acked.is_ok());
@@ -1233,15 +1353,29 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
     assert!(h.worker.drain().revision.unwrap().is_none());
     let mut geometry = SheetGeometry::default();
     geometry.presenter_safe.top = 19.;
+    h.worker.attach_inspector(12, id, true).unwrap();
+    barrier(&h.worker);
+    let mut frames = WindowFrames::default();
+    frames.content_safe.top = 8.;
+    h.worker
+        .update_column(id, sample, geometry, frames)
+        .unwrap();
+    barrier(&h.worker);
+    h.worker.attach_inspector(12, id, false).unwrap();
+    barrier(&h.worker);
     h.worker.update_sheet(id, sample, geometry).unwrap();
     barrier(&h.worker);
     h.worker
         .update_scroll_geometry(
             10,
             id,
-            Some(SafeAreaInsets {
-                left: -2.5,
-                ..Default::default()
+            Some(ScrollMeasurement {
+                adjusted: SafeAreaInsets {
+                    left: -2.5,
+                    ..Default::default()
+                },
+                frame: SegmentRect::new(1., -4.5, 100., 200.),
+                content: SegmentRect::new(0., 0., 100., 432.25),
             }),
         )
         .unwrap();
@@ -1256,10 +1390,86 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
             "Back",
             "owner 9 4 Some(22.0)",
             "ack 7",
+            "inspector 12 9 4 true",
+            "column 9 4 22 19 8",
+            "inspector 12 9 4 false",
             "sheet 9 4 22 19",
-            "scroll 10 9 4 Some(-2.5)",
+            "scroll 10 9 4 Some((-2.5, -4.5, 432.25))",
             "scroll 11 9 4 None",
             "owner 9 4 None"
         ]
     );
 }
+
+#[cfg(exact_native)]
+fn native(target: Target, kind: NativeEvent, request: u64, value: &str) -> Event {
+    Event::Shown {
+        revision: target.revision,
+        generation: target.generation,
+        input: Box::new(Event::Native {
+            target,
+            kind,
+            request,
+            value: value.into(),
+        }),
+    }
+}
+
+#[cfg(exact_native)]
+fn moved(node: u32, x: u32) -> Event {
+    native(
+        Target::new(4, node, 1),
+        NativeEvent::PointerMove,
+        0,
+        &x.to_string(),
+    )
+}
+
+#[cfg(exact_native)]
+#[test]
+fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
+    let h = harness(6, true, Seed::None);
+    h.worker.post(Event::Back).unwrap();
+    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    // More moves than the queue holds keep one slot and the newest position.
+    let (first, _) = h.worker.post_pointer_coalesced(moved(7, 0)).unwrap();
+    for x in 1..128 {
+        let posted = h.worker.post_pointer_coalesced(moved(7, x));
+        assert_eq!(posted, Ok((first, true)));
+    }
+    let press = Event::Shown {
+        revision: 4,
+        generation: 1,
+        input: Box::new(Event::Press { node: 7 }),
+    };
+    let (pressed, _) = h.worker.post_pointer_coalesced(press.clone()).unwrap();
+    let after = h.worker.post_pointer_coalesced(moved(7, 128)).unwrap();
+    let other = h.worker.post_pointer_coalesced(moved(8, 129)).unwrap();
+    assert!(first < pressed && pressed < after.0 && after.0 < other.0);
+    assert!(
+        !after.1 && !other.1,
+        "a move passed a press or another node"
+    );
+    // Presses never replace, so a full queue still refuses one.
+    let full = h.worker.post_pointer_coalesced(press.clone());
+    assert_eq!(full, Err(Verdict::QueueFull));
+    h.release.send(()).unwrap();
+    barrier(&h.worker);
+    let order = [moved(7, 127), press, moved(7, 128), moved(8, 129)];
+    let mut expected = vec!["Back".to_string()];
+    expected.extend(order.iter().map(|e| format!("{e:?}")));
+    assert_eq!(h.log.try_iter().collect::<Vec<_>>(), expected);
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+mod wheel;
+
+#[cfg(exact_host_appkit)]
+#[path = "scroll_publish_tests.rs"]
+mod scroll_publish_tests;
+
+#[path = "tests/retention.rs"]
+mod retention;
+
+#[path = "deliver_batch_tests.rs"]
+mod deliver_batch_tests;

@@ -5,8 +5,8 @@ use exact_apple_session::{exact_session_run, Session};
 #[cfg(exact_canvas_seek)]
 use exact_engine_api::ArmedDeadline;
 use exact_engine_api::Deadline;
-#[cfg(exact_apple_canvas)]
-use exact_engine_api::{Deadlines, Engine, Verdict};
+#[cfg(all(exact_apple_canvas, not(exact_canvas_seek)))]
+use exact_engine_api::Deadlines;
 #[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
 use {exact_engine_api::Event, exact_scene::Target, std::ffi::c_void};
 
@@ -38,63 +38,107 @@ pub unsafe extern "C" fn exact_session_scrolled(
     s.post(Event::Observed { record, value }) && exact_session_run(raw)
 }
 
-/// # Safety
-/// Session is live and exclusive; `min` and `max` are writable.
-#[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
-#[cfg_attr(exact_apple_canvas, no_mangle)]
-pub unsafe extern "C" fn exact_session_scroll_quiet(
-    raw: *mut c_void,
-    node: u32,
-    min: *mut f64,
-    max: *mut f64,
-) -> bool {
-    let s = &mut *raw.cast::<Session>();
-    let Some((lo, hi)) = s
-        .engine()
-        .ok()
-        .and_then(|e| e.engine.scroll_quiet_interval(node))
-    else {
-        return false;
+macro_rules! scroll_entries {
+    ($prefix:literal, $session:ty, $export:meta, $scroll_quiet:ident, $scroll_interactive:ident, $take_renewed:ident) => {
+        /// # Safety
+        /// Session is live and exclusive; `min` and `max` are writable.
+        #[cfg_attr($export, export_name = concat!($prefix, "scroll_quiet"))]
+        pub unsafe extern "C" fn $scroll_quiet(
+            raw: *mut c_void,
+            node: u32,
+            min: *mut f64,
+            max: *mut f64,
+        ) -> bool {
+            let s = &mut *raw.cast::<$session>();
+            let Some((lo, hi)) = s
+                .engine()
+                .ok()
+                .and_then(|e| e.engine.scroll_quiet_interval(node))
+            else {
+                return false;
+            };
+            *min = lo;
+            *max = hi;
+            true
+        }
+
+        /// # Safety
+        /// Session is live and exclusive.
+        #[cfg_attr($export, export_name = concat!($prefix, "scroll_interactive"))]
+        pub unsafe extern "C" fn $scroll_interactive(raw: *mut c_void, active: bool) {
+            let s = &mut *raw.cast::<$session>();
+            if let Ok(e) = s.engine() {
+                e.engine.set_scroll_interactive(active);
+            }
+        }
+
+        /// # Safety
+        /// Session is live and exclusive; `emit` may be called for each renewed node id.
+        #[cfg_attr($export, export_name = concat!($prefix, "take_renewed"))]
+        pub unsafe extern "C" fn $take_renewed(
+            raw: *mut c_void,
+            context: *mut c_void,
+            emit: extern "C" fn(*mut c_void, u32),
+        ) {
+            let s = &mut *raw.cast::<$session>();
+            let Ok(e) = s.engine() else { return };
+            for id in e.engine.take_renewed_views() {
+                emit(context, id);
+            }
+        }
     };
-    *min = lo;
-    *max = hi;
-    true
 }
+pub(crate) use scroll_entries;
 
-/// # Safety
-/// Session is live and exclusive.
 #[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
-#[cfg_attr(exact_apple_canvas, no_mangle)]
-pub unsafe extern "C" fn exact_session_scroll_interactive(raw: *mut c_void, active: bool) {
-    let s = &mut *raw.cast::<Session>();
-    if let Ok(e) = s.engine() {
-        e.engine.set_scroll_interactive(active);
-    }
-}
-
-/// # Safety
-/// Session is live and exclusive; `emit` may be called for each renewed node id.
-#[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
-#[cfg_attr(exact_apple_canvas, no_mangle)]
-pub unsafe extern "C" fn exact_session_take_renewed(
-    raw: *mut c_void,
-    context: *mut c_void,
-    emit: extern "C" fn(*mut c_void, u32),
-) {
-    let s = &mut *raw.cast::<Session>();
-    let Ok(e) = s.engine() else { return };
-    for id in e.engine.take_renewed_views() {
-        emit(context, id);
-    }
-}
+scroll_entries!(
+    "exact_session_",
+    Session,
+    exact_apple_canvas,
+    exact_session_scroll_quiet,
+    exact_session_scroll_interactive,
+    exact_session_take_renewed
+);
 
 /// The wake to arm for a deadline read at `now`: when, on the host's clock, and how late it
 /// may come. The leeway is the timers' declared tolerance, or a tenth of the wait (the
 /// platform's guidance for timer tolerance), whichever is larger.
 pub fn arm(deadline: Option<Deadline>, now: f64) -> Option<(f64, f64)> {
-    let d = deadline?;
-    let wait = (d.at_ms - now).max(0.0);
-    Some((d.at_ms, d.tolerance_ms.max(wait / 10.0)))
+    Some(project_deadline(deadline?, now, 0.0))
+}
+
+/// Convert an engine deadline to host uptime milliseconds without rounding below `at_ms`.
+pub(crate) fn host_deadline_ms(at_ms: f64, base: f64) -> f64 {
+    if base == 0. {
+        return at_ms;
+    }
+    let mut host_when = at_ms + base;
+    if !host_when.is_finite() {
+        return host_when;
+    }
+    for _ in 0..8 {
+        if host_when - base < at_ms {
+            host_when = host_when.next_up();
+            continue;
+        }
+        // Swift schedules DispatchTime via ceil(ms * 1e6) ns and reads Double(ns) / 1e6.
+        let ns = (host_when * 1_000_000.).ceil();
+        if ns.is_finite() && (ns / 1_000_000.) - base < at_ms {
+            host_when = ((ns + 1.0) / 1_000_000.).max(host_when.next_up());
+            continue;
+        }
+        break;
+    }
+    host_when
+}
+
+/// Project a concrete deadline onto the host clock with platform leeway.
+pub(crate) fn project_deadline(d: Deadline, host_now: f64, base: f64) -> (f64, f64) {
+    let wait = (d.at_ms - (host_now - base)).max(0.0);
+    (
+        host_deadline_ms(d.at_ms, base),
+        d.tolerance_ms.max(wait / 10.0),
+    )
 }
 
 /// # Safety
@@ -106,16 +150,7 @@ pub unsafe extern "C" fn exact_session_live_clock(
     raw: *mut c_void,
     now: crate::captured::Now,
 ) -> bool {
-    let s = &mut *raw.cast::<Session>();
-    let r = s
-        .engine()
-        .and_then(|e| match e.engine.live_clock(Box::new(move || now())) {
-            Verdict::Accepted => Ok(()),
-            v => Err(format!(
-                "live clock {v:?}; lend the clock after the session opens"
-            )),
-        });
-    s.record(r)
+    crate::captured::lend(&mut *raw.cast::<Session>(), now, |e| e.now_ms())
 }
 
 /// # Safety
@@ -131,10 +166,10 @@ pub unsafe extern "C" fn exact_session_deadline(
     leeway: *mut f64,
 ) -> bool {
     let s = &mut *raw.cast::<Session>();
-    let Some((when, late)) = s.engine().ok().and_then(|e| arm(e.engine.deadline(), now)) else {
+    let Some(deadline) = s.engine().ok().and_then(|e| e.engine.deadline()) else {
         return false;
     };
-    (*at, *leeway) = (when, late);
+    (*at, *leeway) = project_deadline(deadline, now, s.uptime_at_zero());
     true
 }
 
@@ -147,6 +182,7 @@ pub unsafe extern "C" fn exact_session_deadline(
 #[no_mangle]
 pub unsafe extern "C" fn exact_session_wake(raw: *mut c_void, now: f64) -> bool {
     let s = &mut *raw.cast::<Session>();
+    let base = s.uptime_at_zero();
     let Some(from) = s
         .engine()
         .ok()
@@ -157,7 +193,7 @@ pub unsafe extern "C" fn exact_session_wake(raw: *mut c_void, now: f64) -> bool 
         return true;
     };
     s.post(Event::Clock {
-        by_ms: Some((now - from).max(0.0)),
+        by_ms: Some((now - base - from).max(0.0)),
     }) && exact_session_run(raw)
 }
 
@@ -173,31 +209,12 @@ pub unsafe extern "C" fn exact_canvas_deadline(
     leeway: *mut f64,
     token: *mut *mut ArmedDeadline,
 ) -> bool {
-    let session = &mut *raw.cast::<Session>();
-    let Some(next) = session
-        .engine()
-        .ok()
-        .and_then(|e| e.engine.armed_deadline())
-    else {
+    let arm = crate::captured::deadline(&mut *raw.cast::<Session>(), now, &mut *at, &mut *leeway);
+    if arm.is_null() {
         return false;
-    };
-    (*at, *leeway) = arm(Some(next.time), now).expect("an armed deadline has timing");
-    *token = Box::into_raw(Box::new(next));
-    true
-}
-
-#[cfg(exact_apple_canvas)]
-#[cfg(exact_canvas_seek)]
-fn run_canvas_turn(session: &mut Session) -> Result<(Verdict, bool), String> {
-    let settle = session.settler();
-    let loaded = session.engine()?;
-    let before = loaded.engine.next_turn_index();
-    let verdict = loaded.run();
-    let recorded = loaded.engine.next_turn_index() != before;
-    if recorded {
-        settle(loaded);
     }
-    Ok((verdict, recorded))
+    *token = arm;
+    true
 }
 
 /// # Safety
@@ -213,44 +230,8 @@ pub unsafe extern "C" fn exact_canvas_wake(
 ) -> bool {
     let session = &mut *raw.cast::<Session>();
     *ran = false;
-    loop {
-        let (verdict, recorded) = match run_canvas_turn(session) {
-            Ok(step) => step,
-            Err(error) => return session.record(Err(error)),
-        };
-        *ran |= recorded;
-        match verdict {
-            Verdict::Idle => break,
-            Verdict::Accepted
-            | Verdict::Dropped
-            | Verdict::WrongSession
-            | Verdict::StaleGeneration
-            | Verdict::OwnerGone => {}
-            verdict => {
-                return session.record(Err(format!("turn {verdict:?}; inspect the engine record")));
-            }
-        }
+    if let Err(error) = crate::captured::drain(session, &mut *ran) {
+        return session.record(Err(error));
     }
-    let result = (|| {
-        let verdict = session.engine()?.engine.post_deadline(*token, now);
-        let verdict = if verdict == Verdict::Queued {
-            let (verdict, recorded) = run_canvas_turn(session)?;
-            *ran |= recorded;
-            verdict
-        } else {
-            verdict
-        };
-        match verdict {
-            Verdict::Accepted => Ok(true),
-            Verdict::WrongSession | Verdict::StaleGeneration | Verdict::OwnerGone => Ok(false),
-            verdict => Err(format!(
-                "wake {verdict:?}; inspect the clock input and queue"
-            )),
-        }
-    })();
-    match result {
-        Ok(false) => true,
-        Ok(true) => session.record(Ok(())),
-        Err(error) => session.record(Err(error)),
-    }
+    crate::captured::run_wake(session, *token, now, &mut *ran)
 }

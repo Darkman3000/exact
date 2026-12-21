@@ -96,9 +96,15 @@ test('the same generated app entry builds for web and ibex without modifying the
           expect(build.status).not.toBe(0);
           expect(JSON.parse(build.stdout)[0].message).toContain('ungranted Date clock access');
         }
-        const web = spawnSync('exact', ['--static-web', 'build', app, '--out', join(root, 'clock'), '--json']);
-        expect(web.status).not.toBe(0);
-        expect(JSON.parse(web.stdout).findings[0].message).toContain('forbidden global `Date`');
+        const out = join(root, `clock-${wrapped}-${granted}`);
+        const web = spawnSync('exact', ['--static-web', 'build', app, '--out', out, '--json']);
+        if (granted) {
+          expect(web.status).toBe(0);
+          expect(readFileSync(join(out, 'index.html'), 'utf8')).toContain('Sentry Local');
+        } else {
+          expect(web.status).not.toBe(0);
+          expect(JSON.parse(web.stdout).findings[0].message).toContain('forbidden global `Date`');
+        }
       }
     }
   } finally {

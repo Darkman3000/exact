@@ -174,6 +174,81 @@ component App:
 }
 
 #[test]
+fn local_view_events_take_their_payload_from_the_resolved_view() {
+    let app = meters();
+    let module = r#"type Sample = { value: number }
+module:
+  view meter-view:
+    event ended(sample: Sample)
+    event change(sample: Sample)
+"#;
+    app.write("modules/one/module.contract", module);
+    let source = r#"use { meter-view as level-meter, Sample } from "local/one"
+component App:
+  state level = 0
+  action accept(s: Sample):
+    level = s.value
+  action clear:
+    level = 0
+  action scale(factor: number):
+    level = level * factor
+  view:
+    column:
+      level-meter ended=accept change=accept height=60
+      Meter(onEnd=accept)
+      audio "https://example.com/a.mp3" ended=clear
+      video "https://example.com/v.mp4" ended=clear
+component Meter(onEnd: action(Sample)):
+  view:
+    level-meter ended=onEnd height=60
+"#;
+    let path = app.0.join("app.contract");
+    let compile = |src: &str| contract::compile_path_source(&path, src);
+    let plan = compile(source).unwrap();
+    let mut events: Vec<_> = plan
+        .handlers
+        .iter()
+        .filter_map(|h| plan.view_event_name(h))
+        .collect();
+    events.sort_unstable();
+    assert_eq!(events, ["change", "ended", "ended"]);
+
+    let hole = compile(&source.replace("ended=accept", "ended=?"))
+        .err()
+        .unwrap();
+    let info = contract_types::HoleInfo::from_message(&hole.message).unwrap();
+    assert_eq!(info.expected, "action(Sample)");
+    assert_eq!(info.candidates, ["accept"]);
+    let missing = source.replace("ended=accept", "ended=clear");
+    assert_eq!(compile(&missing).err().unwrap().id, "lower-handler-arity");
+
+    let media = source.replace("ended=clear", "ended=accept");
+    let errors = contract::compile_path_source_all(&path, &media, false)
+        .err()
+        .unwrap();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|e| e.id == "analyze-handler-arity"));
+
+    for (wrong, id) in [
+        (
+            module.replace("ended(sample: Sample)", "ended()"),
+            "lower-handler-arity",
+        ),
+        (
+            module.replace("ended(sample: Sample)", "ended(sample: string)"),
+            "lower-handler-type",
+        ),
+        (
+            module.replace("event change(sample: Sample)", ""),
+            "type-handler-payload",
+        ),
+    ] {
+        app.write("modules/one/module.contract", &wrong);
+        assert_eq!(compile(source).err().unwrap().id, id);
+    }
+}
+
+#[test]
 fn local_imports_require_roster_and_real_interface_despite_installed_namesake() {
     let app = meters();
     let shadow = app.0.join("node_modules/local");
@@ -454,4 +529,31 @@ fn android_permission_approval_names_are_unique_and_literal() {
             "{errors:?}"
         );
     }
+}
+
+#[test]
+fn a_package_imports_a_local_provider_the_app_lists() {
+    let app = meters();
+    std::fs::create_dir_all(app.0.join("node_modules/@acme/ui")).unwrap();
+    app.write(
+        "node_modules/@acme/ui/package.json",
+        r#"{"name":"@acme/ui","version":"1.0.0","exports":{".":"./index.contract"}}"#,
+    );
+    app.write(
+        "node_modules/@acme/ui/index.contract",
+        "use read from \"local/one\"\ncomponent Sampler\n  action sample\n    read(label=\"L\")\n  view\n    button \"Sample\" press=sample\n",
+    );
+    app.write(
+        "app.contract",
+        "use Sampler from \"@acme/ui\"\ncomponent App:\n  view:\n    Sampler()\n",
+    );
+    app.run(PREFLIGHT, 0);
+    let plan = contract::compile_path(&app.0.join("app.contract")).unwrap();
+    assert_eq!(
+        contract::reached_module_slices(&plan),
+        [("local/one".into(), "core".into())]
+    );
+    app.manifest(&json!({"app":{"id":"example.meters","name":"Meters"},"packages":["local/two"]}));
+    let errors = app.run(PREFLIGHT, 1);
+    assert_eq!(errors[0]["id"], "contract-use-local", "{errors:?}");
 }

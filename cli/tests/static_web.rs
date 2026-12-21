@@ -14,7 +14,7 @@ fn a_private_map_refusal_keeps_the_requested_map_in_the_suggested_command() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("outside the published directory"));
     assert!(text.contains("exact --static-web build APP --out DIRECTORY --map --json"));
-    assert!(text.contains("web/README.md#private-typescript-source-maps"));
+    assert!(text.contains("web/REFERENCE.md#private-typescript-source-maps"));
 }
 
 #[test]

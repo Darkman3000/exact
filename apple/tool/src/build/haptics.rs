@@ -32,19 +32,14 @@ impl Patterns {
         plan: &exact_plan::Plan,
     ) -> Result<Self, String> {
         let patterns = Self::read(app, manifest)?;
-        if !patterns.cues.is_empty()
+        reject_if!(!patterns.cues.is_empty()
             && !exact_core_plan::haptic_commands_required(plan)
             && !crate::selection::press_haptics(plan)
             && !super::swift_hooks::needs_gesture_bridge(plan)
             && super::publication::worlds(manifest)
                 .map_err(|e| e.to_string())?
-                .is_empty()
-        {
-            return Err(
-                "apple.haptics needs a haptic action, press cue, gesture or game world to play its cues"
-                    .into(),
-            );
-        }
+                .is_empty() =>
+            "apple.haptics needs a haptic action, press cue, gesture or game world to play its cues".into());
         Ok(patterns)
     }
 
@@ -57,35 +52,27 @@ impl Patterns {
             .as_object()
             .ok_or("apple.haptics must map cues to AHAP paths")?
         {
-            let key = format!("apple.haptics.{kind}");
-            if !exact_plan::HAPTIC_KINDS.contains(&kind.as_str()) {
-                return Err(format!(
-                    "{key}: choose a cue from {}",
-                    exact_plan::HAPTIC_KINDS.join(", ")
-                ));
-            }
+            reject_if!(!exact_plan::HAPTIC_KINDS.contains(&kind.as_str()) =>
+                "apple.haptics.{kind}: choose a cue from {}",
+                exact_plan::HAPTIC_KINDS.join(", "));
             let file = path
                 .as_str()
                 .filter(|p| p.ends_with(".ahap"))
-                .ok_or_else(|| format!("{key}: use a .ahap file under haptics/"))?;
+                .ok_or_else(|| format!("apple.haptics.{kind}: use a .ahap file under haptics/"))?;
             let cue = if kind == "impact" {
                 "impact-medium"
             } else {
                 kind
             };
-            if patterns.cues.insert(cue.into(), file.into()).is_some() {
-                return Err(
-                    "apple.haptics: impact and impact-medium name the same cue; bind it once"
-                        .into(),
-                );
-            }
-            let bytes = resource(app, file).map_err(|e| format!("{key}: {e}"))?;
-            let validated =
-                super::ahap::validate(&bytes).map_err(|e| format!("{key} ({file}): {e}"))?;
+            reject_if!(patterns.cues.insert(cue.into(), file.into()).is_some() =>
+                "apple.haptics: impact and impact-medium name the same cue; bind it once");
+            let bytes = resource(app, file).map_err(|e| format!("apple.haptics.{kind}: {e}"))?;
+            let validated = super::ahap::validate(&bytes)
+                .map_err(|e| format!("apple.haptics.{kind} ({file}): {e}"))?;
             patterns.audio |= validated.audio;
             for audio in validated.waveforms {
                 let data = resource(app, &audio)
-                    .map_err(|e| format!("{key} ({file}) EventWaveformPath: {e}"))?;
+                    .map_err(|e| format!("apple.haptics.{kind} ({file}) EventWaveformPath: {e}"))?;
                 patterns.files.insert(audio, data);
             }
             patterns.files.insert(file.into(), bytes);
@@ -108,14 +95,12 @@ impl Patterns {
 
 // Both paths are bundle-relative. A symlink at any depth could import undeclared files.
 fn resource(app: &Path, name: &str) -> Result<Vec<u8>, String> {
-    if !name.starts_with("haptics/")
+    reject_if!(!name.starts_with("haptics/")
         || name.ends_with('/')
         || name.ends_with("/.")
         || name.contains(['\\', ':'])
-        || name.chars().any(char::is_control)
-    {
-        return Err(format!("use a relative path under haptics/ for {name:?}"));
-    }
+        || name.chars().any(char::is_control) =>
+        format!("use a relative path under haptics/ for {name:?}"));
     fs_confined::join_confined(app, Path::new(name))
         .and_then(|file| fs_confined::read_no_follow(&file))
         .map_err(|e| format!("check {name:?} under haptics/: {e}"))
@@ -163,7 +148,9 @@ impl Patterns {
         }
         swift.push_str("enum HapticCue: UInt8 {\n");
         for kind in exact_plan::HAPTIC_KINDS {
-            writeln!(swift, "  case {}", swift_name(kind)).unwrap();
+            swift.push_str("  case ");
+            write_swift_name(swift, kind);
+            swift.push('\n');
         }
         swift.push_str("}\n@MainActor struct LinkedHapticPatterns {\n");
         if self.cues.is_empty() {
@@ -185,16 +172,13 @@ impl Patterns {
 "#,
         );
         for (kind, file) in &self.cues {
-            let cases = if kind == "impact-medium" {
-                "impact, .impactMedium".into()
+            swift.push_str("    case .");
+            if kind == "impact-medium" {
+                swift.push_str("impact, .impactMedium");
             } else {
-                swift_name(kind)
-            };
-            writeln!(
-                swift,
-                "    case .{cases}: player.play({file:?}, fallback: fallback)"
-            )
-            .unwrap();
+                write_swift_name(swift, kind);
+            }
+            writeln!(swift, ": player.play({file:?}, fallback: fallback)").unwrap();
         }
         if self.cues.len() + 1 < exact_plan::HAPTIC_KINDS.len() {
             swift.push_str("    default: player.play(nil, fallback: fallback)\n");
@@ -203,14 +187,17 @@ impl Patterns {
     }
 }
 
-fn swift_name(kind: &str) -> String {
+fn write_swift_name(out: &mut String, kind: &str) {
     let mut parts = kind.split('-');
-    let mut name = parts.next().unwrap().to_owned();
-    for part in parts {
-        name.push_str(&part[..1].to_ascii_uppercase());
-        name.push_str(&part[1..]);
+    if let Some(first) = parts.next() {
+        out.push_str(first);
     }
-    name
+    for part in parts {
+        if let Some(&head) = part.as_bytes().first() {
+            out.push(head.to_ascii_uppercase() as char);
+            out.push_str(&part[1..]);
+        }
+    }
 }
 
 #[cfg(test)]

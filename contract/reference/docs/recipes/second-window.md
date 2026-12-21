@@ -47,19 +47,28 @@ route transitions in a hostless session (`exact open /`, `exact press new-messag
 What to know:
 
 - **Names.** Empty, `_self`, `_parent` and `_top`, in any case, navigate in
-  place. `_blank` opens a new window each press, with no name. A literal name
+  place. `_blank` requests a new unnamed window on each press. A literal name
   that starts with `_` and is no keyword, or is `window-<n>` (the agent's label
   for a window with no name), is refused; a bound one that starts with `_` acts
   as `_blank`.
-- **Which window.** `exactPage().name` is `main` in the app's first window on
-  every host, the `target` in a window a link opened, and empty in a `_blank`
-  one. Every window runs the root's `task`s, so gate work the app does once:
-  `task sync when page.name == "main"`.
-- **One store.** A `persist` state or a store write in one window reaches the
-  others' readers. So does an `app:/` file write, and a SQLite statement that
-  changed rows (an `INSERT`, `UPDATE` or `DELETE`; a `CREATE TABLE` does not
-  count): a resource that read that file or database is asked again. On the
-  web, two tabs cannot open one SQLite database at once.
+- **iPad.** The link above runs `follow` and opens New Message in the
+  current window. To request a second scene, replace the link with a button
+  whose action calls `openWindow("/compose")`. A standalone iOS app built
+  with `core` can open a second scene rooted at `/compose`. An app stamped
+  on a prebuilt host (`exact build ios --host-pack`) keeps one scene and
+  opens `/compose` in the current window.
+- **Which window.** On the Mac, `exactPage().name` is `main` in the first
+  window, the `target` in a named window and empty in a `_blank` window.
+  On iPad it is empty in every scene. Each window runs the root's tasks.
+  If a saved value changes an enabled task's key, the task restarts in
+  each window that takes the value. To limit a task to the Mac's first
+  window, use `task sync when page.name == "main"`.
+- **One store.** Store writes reach readers in the other windows. On a Mac,
+  saving a root `persist` state wakes the other windows. Each reads the latest
+  saved value before its next action. If two windows append to the draft in
+  turn, both edits survive. Concurrent replacements keep the last save.
+  Web tabs share settings unless scoped to the window. UIKit scenes and
+  Android activities read the saved value only when they open.
 - **Closing.** Closing a window ends its session. `main` holds the app: under
   `keepRunning` or with a status item placed, closing it hides it, and a Dock
   click shows it again.

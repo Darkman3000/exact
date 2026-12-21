@@ -14,11 +14,11 @@
 //!   sheets and a dedicated modal sheet `Dialog` with its own `ExactCanvasView` and
 //!   `ExactFieldHost` for custom `<dialog>` sheets).
 
-use exact_engine_api::{DialogAction, DialogCommand};
+use exact_engine_api::{ContentOwnerId, DialogAction, DialogCommand, OwnerSample, Verdict};
 use exact_scene::{
     Dialog, DialogPart, Invocation, Kind, NativeEvent, Revision, Snapshot, Table, Text,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// 4-byte magic (`"EXDG"`, little-endian) identifying the trailing dialog table in a delta frame.
 pub const DIALOG_TAIL_MAGIC: u32 = 0x4558_4447;
@@ -33,6 +33,12 @@ pub(crate) struct PendingInvokerTransition {
     pub(crate) command: u32,
 }
 
+impl PendingInvokerTransition {
+    fn opens(&self, dialogs: &DialogHostState) -> bool {
+        matches!(self.command, 1 | 4) || (self.command == 6 && !dialogs.is_open(self.target))
+    }
+}
+
 /// Per-session dialog presentation state owned by [`crate::Session`] (`P12`).
 #[derive(Default)]
 pub struct DialogHostState {
@@ -41,7 +47,7 @@ pub struct DialogHostState {
     pub(crate) open: Vec<(u32, u32)>,
     /// Live commanded dialog root IDs currently marked `FLAG_DIALOG_ROOT` on the wire (`P1`).
     pub(crate) hidden_roots: BTreeSet<u32>,
-    /// Last encoded `EXDG` snapshot emitted to Kotlin so unchanged frames emit 0 tail bytes (`P1`).
+    /// Cache only nonempty `EXDG` tables so removing the last dialog sends one clear.
     pub(crate) last_tail: Option<DialogTail>,
     /// Whether local dialog state changed and requires emitting a lightweight tail-only delta.
     pub(crate) pending_tail_sync: bool,
@@ -80,7 +86,9 @@ pub struct DialogTailRow {
     pub commanded: bool,
     pub closedby: u8,
     pub open: bool,
+    pub grabber: u8,
     pub title: String,
+    pub detents: String,
     pub message: String,
     pub actions: Vec<DialogTailAction>,
 }
@@ -100,9 +108,7 @@ impl DialogHostState {
     /// True when any deferred declarative invoker is queued to open a dialog (`show-modal`,
     /// `show-popover`, or `toggle-popover` on a currently closed target).
     pub(crate) fn has_pending_open(&self) -> bool {
-        self.deferred_invokers.iter().any(|item| {
-            matches!(item.command, 1 | 4) || (item.command == 6 && !self.is_open(item.target))
-        })
+        self.deferred_invokers.iter().any(|item| item.opens(self))
     }
 
     pub fn open_ids(&self) -> Vec<u32> {
@@ -229,22 +235,19 @@ impl DialogHostState {
     /// changed generation, lost their commanded `Dialog` row, or became inert.
     /// Returns retired `(node, generation)` pairs from topmost down and whether `open` changed.
     pub fn reconcile(&mut self, snapshot: &Snapshot) -> (Vec<(u32, u32)>, bool) {
-        let mut changed = false;
         let mut retired = Vec::new();
         self.open.retain(|&(id, gen)| {
             let live = snapshot.item(id).is_some_and(|i| i.node.generation == gen)
                 && Self::is_commanded_dialog(snapshot, id)
                 && !snapshot.inert(id);
             if !live {
-                changed = true;
                 retired.push((id, gen));
             }
             live
         });
         retired.reverse();
-        if changed {
-            self.projection_dirty = true;
-        }
+        let changed = !retired.is_empty();
+        self.projection_dirty |= changed;
         (retired, changed)
     }
 
@@ -375,7 +378,7 @@ fn build_dialog_tail(
 ) -> DialogTail {
     let mut rows: Vec<DialogTailRow> = Vec::with_capacity(state.hidden_roots.len());
     for &id in &state.hidden_roots {
-        let Some((dlg, title)) = snapshot.row::<Dialog>(id) else {
+        let Some((dlg, text)) = snapshot.row::<Dialog>(id) else {
             continue;
         };
         if dlg.commanded == 0 {
@@ -383,6 +386,11 @@ fn build_dialog_tail(
         }
         let Some(item) = snapshot.item(id) else {
             continue;
+        };
+        let (title, detents) = if dlg.kind == 1 && dlg.has_detents != 0 {
+            (String::new(), text.clone())
+        } else {
+            (text.clone(), String::new())
         };
         let (message, actions) = if dlg.kind == 0 || dlg.kind == 2 {
             collect_dialog_message_and_actions(snapshot, id, test_ids)
@@ -396,23 +404,16 @@ fn build_dialog_tail(
             commanded: true,
             closedby: dlg.closedby.min(u32::from(u8::MAX)) as u8,
             open: state.is_open(id),
-            title: title.clone(),
+            grabber: dlg.grabber.min(2) as u8,
+            title,
+            detents,
             message,
             actions,
         });
     }
-    let open_map: BTreeMap<u32, usize> = state
-        .open
-        .iter()
-        .enumerate()
-        .map(|(i, &(id, _))| (id, i))
-        .collect();
-    let mut open_stack: Vec<u32> = rows
-        .iter()
-        .filter(|r| open_map.contains_key(&r.node))
-        .map(|r| r.node)
-        .collect();
-    open_stack.sort_by_key(|id| open_map[id]);
+    // The session keeps stack order. Rows follow the node order of hidden_roots.
+    let mut open_stack = state.open_ids();
+    open_stack.retain(|id| rows.binary_search_by_key(id, |row| row.node).is_ok());
     DialogTail {
         dialogs: rows,
         open_stack,
@@ -425,28 +426,21 @@ fn build_dialog_tail(
 pub(crate) fn encode_dialog_tail(
     buf: &mut Vec<u8>,
     whole: bool,
-    force_emit: bool,
     snapshot: &Snapshot,
     test_ids: &std::collections::HashMap<u32, String>,
     state: &mut DialogHostState,
 ) {
-    let empty_now = state.hidden_roots.is_empty() && state.open.is_empty();
-    let had_prior = state
-        .last_tail
-        .as_ref()
-        .is_some_and(|t| !t.dialogs.is_empty() || !t.open_stack.is_empty());
-    if empty_now && !had_prior {
-        state.last_tail = None;
+    let force_emit = std::mem::take(&mut state.pending_tail_sync) || whole;
+    if state.hidden_roots.is_empty() && state.open.is_empty() && state.last_tail.is_none() {
         state.projection_dirty = false;
         return;
     }
-    if !whole && !force_emit && !state.projection_dirty && state.last_tail.is_some() {
+    if !force_emit && !state.projection_dirty && state.last_tail.is_some() {
         return;
     }
     let tail = build_dialog_tail(snapshot, state, test_ids);
     state.projection_dirty = false;
-    let unchanged = !whole && !force_emit && state.last_tail.as_ref() == Some(&tail);
-    if unchanged {
+    if !force_emit && state.last_tail.as_ref() == Some(&tail) {
         return;
     }
     let is_empty_tail = tail.dialogs.is_empty() && tail.open_stack.is_empty();
@@ -459,7 +453,9 @@ pub(crate) fn encode_dialog_tail(
         buf.push(u8::from(row.commanded));
         buf.push(row.closedby);
         buf.push(u8::from(row.open));
+        buf.push(row.grabber);
         push_str(buf, &row.title);
+        push_str(buf, &row.detents);
         push_str(buf, &row.message);
         buf.extend_from_slice(&(row.actions.len() as u32).to_le_bytes());
         for act in &row.actions {
@@ -519,7 +515,7 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
         return None;
     }
     let count = take_u32(&mut off)? as usize;
-    if count > slice.len().saturating_sub(off) / 12 {
+    if count > slice.len().saturating_sub(off) / 13 {
         return None;
     }
     let mut dialogs = Vec::with_capacity(count.min(256));
@@ -530,7 +526,9 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
         let commanded = take_u8(&mut off)? != 0;
         let closedby = take_u8(&mut off)?;
         let open = take_u8(&mut off)? != 0;
+        let grabber = take_u8(&mut off).filter(|&value| value <= 2)?;
         let title = take_str(&mut off)?;
+        let detents = take_str(&mut off)?;
         let message = take_str(&mut off)?;
         let act_count = take_u32(&mut off)? as usize;
         if act_count > slice.len().saturating_sub(off) / 10 {
@@ -560,7 +558,9 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
             commanded,
             closedby,
             open,
+            grabber,
             title,
+            detents,
             message,
             actions,
         });
@@ -583,7 +583,30 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
 }
 
 impl crate::Session {
-    pub(crate) fn sync_presented_dialogs_to_engine(&mut self) {
+    /// The backdrop has already consumed the system bars and keyboard.
+    pub fn resize_sheet(&mut self, node: u32, generation: u32, width: f32, height: f32) -> bool {
+        let owner = ContentOwnerId { node, generation };
+        let sample = OwnerSample {
+            width,
+            height,
+            ..Default::default()
+        };
+        self.dialogs.open.contains(&(node, generation))
+            && self.engine.update_owner(owner, Some(sample)) == Verdict::Accepted
+    }
+
+    pub(crate) fn sync_presented_dialogs_to_engine(&mut self, closed: &[(u32, u32)]) {
+        for &(node, generation) in closed {
+            // A command batch can close and reopen the same mounted sheet.
+            let sheet = self
+                .snapshot
+                .row::<Dialog>(node)
+                .is_none_or(|(d, _)| d.kind == 1);
+            if sheet && !self.dialogs.open.contains(&(node, generation)) {
+                self.engine
+                    .update_owner(ContentOwnerId { node, generation }, None);
+            }
+        }
         if self.dialogs.dialog_commands_enabled {
             let ids = self.dialogs.open_ids();
             exact_engine_api::DialogCommands::set_presented_dialogs(&mut self.engine, &ids);
@@ -623,7 +646,7 @@ impl crate::Session {
             }
         }
         if changed {
-            self.sync_presented_dialogs_to_engine();
+            self.sync_presented_dialogs_to_engine(&closed_targets);
             self.dialogs.pending_tail_sync = true;
             let rev = self.snapshot.header.revision;
             let now_ms = self.dialogs.last_now_ms;
@@ -635,53 +658,21 @@ impl crate::Session {
     }
 
     pub(crate) fn flush_deferred_invokers(&mut self, now_ms: u64) {
-        if self.dialogs.deferred_invokers.is_empty() {
-            self.dialogs.closed_in_pending_turn.clear();
-            return;
-        }
-        if !self.dialogs.dialog_commands_enabled {
-            self.dialogs.closed_in_pending_turn.clear();
-        }
         let deferred = std::mem::take(&mut self.dialogs.deferred_invokers);
         let closed_by_handler = std::mem::take(&mut self.dialogs.closed_in_pending_turn);
-        let mut any_changed = false;
         for item in deferred {
-            match item.command {
-                1 | 4 => {
-                    if !closed_by_handler.contains(&item.target)
-                        && self.dialogs.open_dialog(&self.snapshot, item.target)
-                    {
-                        self.sync_presented_dialogs_to_engine();
-                        any_changed = true;
-                    }
+            if item.opens(&self.dialogs) {
+                if !closed_by_handler.contains(&item.target)
+                    && self.dialogs.open_dialog(&self.snapshot, item.target)
+                {
+                    self.sync_presented_dialogs_to_engine(&[]);
+                    self.dialogs.pending_tail_sync = true;
                 }
-                2 | 5 => {
-                    if self.close_dialog_and_notify(item.target, now_ms) {
-                        any_changed = true;
-                    }
-                }
-                3 => {
-                    if self.request_close_dialog(item.target, None, false, now_ms) {
-                        any_changed = true;
-                    }
-                }
-                6 => {
-                    if self.dialogs.is_open(item.target) {
-                        if self.close_dialog_and_notify(item.target, now_ms) {
-                            any_changed = true;
-                        }
-                    } else if !closed_by_handler.contains(&item.target)
-                        && self.dialogs.open_dialog(&self.snapshot, item.target)
-                    {
-                        self.sync_presented_dialogs_to_engine();
-                        any_changed = true;
-                    }
-                }
-                _ => {}
+            } else if matches!(item.command, 2 | 5 | 6) {
+                self.close_dialog_and_notify(item.target, now_ms);
+            } else if item.command == 3 {
+                self.request_close_dialog(item.target, None, false, now_ms);
             }
-        }
-        if any_changed {
-            self.dialogs.pending_tail_sync = true;
         }
     }
 
@@ -794,7 +785,7 @@ impl crate::Session {
         let Some(closed) = self.dialogs.close_dialog(dialog_node) else {
             return false;
         };
-        self.sync_presented_dialogs_to_engine();
+        self.sync_presented_dialogs_to_engine(&closed);
         self.dialogs.pending_tail_sync = true;
         let rev = self.snapshot.header.revision;
         for (id, gen) in closed {
@@ -918,15 +909,8 @@ impl crate::Session {
             }
             self.request_close_dialog(dialog_node, Some(generation), true, now_ms)
         } else {
-            let matches = self
-                .dialogs
-                .open
-                .iter()
-                .any(|&(id, gen)| id == dialog_node && gen == generation);
-            if !matches {
-                return false;
-            }
-            self.close_dialog_and_notify(dialog_node, now_ms)
+            self.dialogs.open.contains(&(dialog_node, generation))
+                && self.close_dialog_and_notify(dialog_node, now_ms)
         }
     }
 }

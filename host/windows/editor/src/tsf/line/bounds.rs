@@ -3,6 +3,30 @@ use windows::Win32::{
     Graphics::DirectWrite::{DWRITE_FONT_METRICS1, DWRITE_GLYPH_OFFSET},
 };
 
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum ColorInk {
+    #[default]
+    Plain,
+    Sparse,
+    Mixed,
+    Dense,
+}
+
+// Every pass also visits offscreen runs. Extending a selection may need
+// more passes than a scroll. Keep sparse color bitmaps for Undo in both cases.
+pub(super) fn color_ink(runs: usize, colors: usize) -> ColorInk {
+    match runs.checked_div(colors) {
+        None => ColorInk::Plain,
+        Some(4096..) => ColorInk::Sparse,
+        Some(1024..) => ColorInk::Mixed,
+        _ => ColorInk::Dense,
+    }
+}
+
+pub(super) fn can_sample(runs: usize, glyphs: usize, next: usize) -> bool {
+    runs < 512 && glyphs.saturating_add(next) <= 2048
+}
+
 /// Rows the run can touch, clipped to the field.
 pub(super) fn vertical(
     baseline: f32,
@@ -44,25 +68,40 @@ pub(super) fn first_change<T: PartialEq>(
     new: &[(T, RECT)],
     field: RECT,
     rise: i32,
-) -> RECT {
+) -> [RECT; 2] {
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let (old, new) = (&old[head..], &new[head..]);
     let backwards = old.iter().rev().zip(new.iter().rev());
     let tail = backwards.take_while(|(a, b)| a == b).count();
-    // Scrolling exposes the entire bottom strip even if all runs match.
-    let mut damage = (rise > 0).then_some(RECT {
-        top: field.bottom - rise,
-        ..field
-    });
+    let mut damage = None;
     for runs in [old, new] {
         for (_, run) in &runs[..runs.len() - tail] {
             include(&mut damage, *run);
         }
     }
-    let mut area = damage.unwrap_or_default();
-    area.left = area.left.max(field.left);
-    area.right = area.right.min(field.right);
-    area
+    let clip = |r: RECT| RECT {
+        left: r.left.max(field.left),
+        right: r.right.min(field.right),
+        ..r
+    };
+    // The newly exposed strip needs ink even if all runs match.
+    if rise != 0 {
+        let mut edge = field;
+        if rise > 0 {
+            edge.top = field.bottom - rise;
+        } else {
+            edge.bottom = -rise;
+        }
+        if let Some(ink) = damage {
+            // A second draw only pays for a wide gap between the two clips.
+            let gap = (ink.top - edge.bottom).max(edge.top - ink.bottom);
+            if gap >= rise.abs().saturating_mul(3) {
+                return [edge, clip(ink)];
+            }
+        }
+        include(&mut damage, edge);
+    }
+    [clip(damage.unwrap_or_default()), RECT::default()]
 }
 
 // Bound every pen position, including both ends of each advance.

@@ -16,7 +16,7 @@ const RUNS_ON: Duration = Duration::from_millis(500);
 fn a_client_waiting_on_a_handle_is_answered_before_the_end() {
     let (go, release) = mpsc::channel::<()>();
     let release = Mutex::new(release);
-    let verifier: crate::Verifier = Arc::new(move |_: &Path, _, _, _| {
+    let verifier: crate::Verifier = Arc::new(move |_: &Path, _| {
         let _ = release.lock().unwrap().recv();
         api::OpenVerdict {
             result: serde_json::json!({}),
@@ -28,12 +28,16 @@ fn a_client_waiting_on_a_handle_is_answered_before_the_end() {
     let path = data.path().canonicalize().unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let dir = scratch.path().join("s");
-    let session = served_with(&app(), &dir, &path, scratch, LONG, Some(verifier));
-    let verify = Op::StartVerify {
-        depth: None,
-        states: None,
-        merge: None,
-    };
+    let session = served_with(
+        &app(),
+        &dir,
+        &path,
+        scratch,
+        LONG,
+        Some(verifier),
+        Gate::default(),
+    );
+    let verify = Op::StartVerify(Default::default());
     let Ok(Answer::Handle(handle)) = session.client.call(verify) else {
         panic!("the verify starts");
     };
@@ -49,8 +53,7 @@ fn a_client_waiting_on_a_handle_is_answered_before_the_end() {
         gate.release_all();
         (answer.map(drop).map_err(|r| r.code), at)
     });
-    session.gate.hold();
-    session.add("only");
+    session.hold_add("only");
     assert_eq!(session.gate.holding(), 1, "the add's edit is held");
     let gate = session.gate.clone();
     let closing = std::thread::spawn(move || session.close());

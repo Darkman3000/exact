@@ -11,13 +11,13 @@ in an Exact checkout. Start the receiver in its own terminal.
 bunx sentry@4.8.0 local serve --host 127.0.0.1 --port 48761 --format json --attributes
 ```
 
-Follow `apps/sentry/README.md` for the platform build. Press **Send test
+Follow `apps/sentry/GUIDE.md` for the platform build. Press **Send test
 error**. Match the ID on screen to the receiver's `event_id`. Send a
 note and check its `contexts.feedback.associated_event_id`. The next
 anonymous message should have a different ID and no customer ID.
 
 To add the reporter to your own app, complete the checkout setup in
-`apps/sentry/README.md`. From that checkout, run the following for web.
+`apps/sentry/GUIDE.md`. From that checkout, run the following for web.
 
 ```sh
 uv run --no-project python -B apps/sentry/setup_reporter.py /path/to/app --web

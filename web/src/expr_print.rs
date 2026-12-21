@@ -1,6 +1,9 @@
-use super::{entry, function, function_helper, known, opcode, Checked, Disposition, Entry, Helper};
+use super::{
+    call_form, entry, known, opcode, Checked, Condition, Disposition, Entry, Helper, Scope,
+    StyleType,
+};
 use crate::plan::Plan;
-use crate::resource::{guarded, quote};
+use crate::resource::{comma, guarded, quote};
 use exact_plan::bytecode::{
     js_binary_operator, js_number_literal, stdlib_list_stepped, stdlib_returns_option, Instruction,
     MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES,
@@ -30,6 +33,71 @@ pub(crate) fn print(form: &str, args: &[impl AsRef<str>]) -> String {
     out + rest
 }
 
+impl Entry {
+    pub(super) fn simple_read(&self) -> bool {
+        !self.js.starts_with('[')
+            && self
+                .js
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_$.[]".contains(c))
+    }
+}
+
+pub(super) struct Subject {
+    name: String,
+    argument: String,
+}
+
+pub(super) fn option_test(top: &mut Entry, depth: usize, scope: &Scope, traps: bool) -> Entry {
+    // A known arm can still have a subject whose evaluation may refuse.
+    let tag = top.option_tag.filter(|_| scope.string_choices);
+    let mut test = Entry {
+        condition_taken: tag.filter(|_| traps),
+        value: tag.filter(|_| !traps).map(Value::Bool),
+        ..Entry::default()
+    };
+    if test.value.is_none() && top.value.is_none() && !top.simple_read() {
+        // JumpIfNone leaves the subject on the stack for Unwrap. The test
+        // and its arm share a name until the two paths meet.
+        let name = format!("m{depth}");
+        let argument = std::mem::replace(&mut top.js, name.clone());
+        test.condition_key = scope.alternatives.then(|| format!("{name}={argument}"));
+        test.subject = Some(std::rc::Rc::new(Subject { name, argument }));
+    }
+    test.js = format!("({}!==null)", top.js);
+    test
+}
+
+impl Condition {
+    pub(super) fn printed_len(&self) -> usize {
+        self.js.len() + self.subject.as_ref().map_or(0, |s| s.argument.len())
+    }
+
+    pub(super) fn select(&self, yes: &str, no: &str) -> String {
+        if let (None, Some(s)) = (self.taken, &self.subject) {
+            if yes == s.name {
+                return format!("({}??{no})", s.argument);
+            }
+        }
+        let body = match self.taken {
+            Some(taken) => format!("({},{})", self.js, if taken { yes } else { no }),
+            None => conditional(&self.js, yes, no),
+        };
+        match &self.subject {
+            Some(s) => format!("({}=>{body})({})", s.name, s.argument),
+            None => body,
+        }
+    }
+
+    pub(super) fn branch(&self, yes: &str, no: &str) -> String {
+        let body = format!("if({}){{{yes}}}else{{{no}}}", self.js);
+        match &self.subject {
+            Some(s) => format!("{{const {}={};{body}}}", s.name, s.argument),
+            None => body,
+        }
+    }
+}
+
 pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     // A short-circuit branch keeps its left operand on the stack. Printing
     // that operand twice doubles the script at each link in a chain.
@@ -38,44 +106,22 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     if condition == no && (no.contains('?') || no.contains("||") || no.contains("&&")) {
         return format!("({no}&&{yes})");
     }
-    if condition
-        .strip_prefix("(!")
-        .and_then(|s| s.strip_suffix(')'))
-        == Some(no)
-    {
+    let test = condition.strip_suffix(')').unwrap_or_default();
+    if test.strip_prefix("(!") == Some(no) {
         return format!("({no}||{yes})");
     }
-    format!("({condition}?{yes}:{no})")
-}
-
-#[test]
-fn short_circuit_chains_print_each_operand_once() {
-    let mut js = "(start)".to_owned();
-    for _ in 0..6 {
-        js = conditional(&format!("(!{js})"), "allow", &js);
-        js = conditional(&js, "ready", &js);
+    // $num returns a number or null. Its fallback must stay lazy even for zero.
+    if yes.starts_with("$num(") && condition == format!("({yes}!==null)") {
+        return format!("({yes}??{no})");
     }
-    assert_eq!(js.matches("start").count(), 1);
-    assert_eq!(js.matches("||").count(), 6);
-    assert_eq!(js.matches("&&").count(), 6);
+    format!("({condition}?{yes}:{no})")
 }
 
 pub(crate) fn primitive_arity(op: Opcode) -> Option<usize> {
     match op {
         Opcode::Neg | Opcode::Not => Some(1),
-        Opcode::Add
-        | Opcode::Concat
-        | Opcode::Sub
-        | Opcode::Mul
-        | Opcode::Div
-        | Opcode::Rem
-        | Opcode::Eq
-        | Opcode::Ne
-        | Opcode::Lt
-        | Opcode::Le
-        | Opcode::Gt
-        | Opcode::Ge => Some(2),
-        _ => None,
+        Opcode::Eq | Opcode::Ne => Some(2),
+        _ => js_binary_operator(op).map(|_| 2),
     }
 }
 
@@ -101,8 +147,9 @@ pub(crate) fn primitive(op: Opcode, args: &[impl AsRef<str>], scalar: bool) -> S
 pub(super) fn merge_entries(
     no: &mut [Entry],
     yes: Vec<Entry>,
-    test: &Entry,
+    test: &Condition,
     mut arms: Option<(&mut String, &mut String, String)>,
+    scope: &super::Scope,
 ) -> Checked<()> {
     if no.len() != yes.len() {
         return Err("resource conditional arms need equal stack and local shapes".into());
@@ -114,15 +161,17 @@ pub(super) fn merge_entries(
         no.needs_resource_projection |= yes.needs_resource_projection;
         let (yes_js, no_js) = (source(&yes), source(no));
         if yes_js != no_js {
+            scope.spend(test.printed_len() + yes_js.len() + no_js.len())?;
             let js = if let Some((yes, no, prefix)) = arms.as_mut() {
                 let name = format!("{prefix}{index}");
                 yes.push_str(&format!("var {name}={yes_js};"));
                 no.push_str(&format!("var {name}={no_js};"));
                 name
             } else {
-                conditional(&test.js, yes_js, no_js)
+                test.select(yes_js, no_js)
             };
             *no = Entry {
+                style_type: yes.join_type(no),
                 option: yes.option || no.option,
                 needs_resource_projection: no.needs_resource_projection,
                 ..entry(js, yes.scalar && no.scalar)
@@ -150,7 +199,8 @@ pub(super) fn resource_failure(js: String) -> Entry {
 pub(super) fn resource_value(plan: &Plan, id: u32) -> Entry {
     use crate::resource::sources::{form, Form};
     let js = format!("resources[{id}].value");
-    match form(plan.type_(plan.resources[id as usize].ty).kind) {
+    let kind = plan.type_(plan.resources[id as usize].ty).kind;
+    match form(kind) {
         Form::Scalar(_) => entry(js, true),
         _ => unprojected_payload(js),
     }
@@ -177,40 +227,15 @@ pub(crate) fn fold_function(plan: &Plan, f: Stdlib, args: &[Value]) -> Option<Va
     if f.arity() == 0 || f == Stdlib::PerformanceNow {
         return None;
     }
-    let handler = exact_core_eval::calls::handler(f)?;
-    struct FoldScope<'a> {
-        args: &'a [Value],
-    }
-    impl exact_core_eval::Scope for FoldScope<'_> {
-        fn slot(
-            &mut self,
-            _: exact_plan::SlotsId,
-            pc: usize,
-        ) -> Result<Value, exact_core_eval::Trap> {
-            Err(exact_core_eval::Trap::Malformed { pc })
-        }
-        fn executable(&self, _: u32) -> Option<std::rc::Rc<[exact_core_eval::Step]>> {
-            None
-        }
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            Some(0)
-        }
-        fn param(&self, index: u16, pc: usize) -> Result<Value, exact_core_eval::Trap> {
-            self.args
-                .get(index as usize)
-                .cloned()
-                .ok_or(exact_core_eval::Trap::BadParam { pc, index })
-        }
-    }
+    exact_core_eval::calls::handler(f)?;
     let mut asm = exact_plan::asm::Asm::new();
     for i in 0..f.arity() {
         asm.load_param(i as u16);
     }
     asm.call(f);
-    let _ = handler;
     let bytes = asm.finish();
     let steps = exact_core_eval::lower(&bytes).ok()?;
-    let mut scope = FoldScope { args };
+    let mut scope = super::calls::CallScope { params: args };
     exact_core_eval::run(&steps, plan, &mut scope).ok()
 }
 
@@ -222,27 +247,26 @@ pub(crate) fn event_arguments(
     site: &str,
     body: String,
 ) -> String {
-    if plan.view_event_name(handler).is_some() {
-        let params = plan
-            .action(handler.action)
-            .params
-            .iter()
+    let action = plan.action(handler.action);
+    let (args, body) = if let Some((_, bound)) = plan.view_event(handler) {
+        let payload = (bound.len..action.params.len)
             .enumerate()
-            .map(|(i, _)| format!("const p{i}=e.args[{i}];"))
+            .map(|(i, param)| format!("const p{param}=e.args[{i}];"))
             .collect::<String>();
-        return params + &body;
-    }
-    let authored = handler.args.len as usize;
+        (bound, payload + &body)
+    } else {
+        (handler.args, body)
+    };
+    let authored = args.len as usize;
     if authored == 0 {
         return body;
     }
-    let action = plan.action(handler.action);
     let mut scope = scope.clone();
     scope.ordered = true;
     let mut parameters = Vec::with_capacity(authored);
     let mut values = Vec::with_capacity(authored);
     let mut checks = String::new();
-    for (index, (arg, param)) in handler.args.iter().zip(action.params.iter()).enumerate() {
+    for (index, (arg, param)) in args.iter().zip(action.params.iter()).enumerate() {
         let code = plan.arg(arg).expr;
         let param = plan.param(param);
         let name = plan.str(param.name);
@@ -291,11 +315,39 @@ pub(super) fn check_list(plan: &Plan, value: &mut Entry) {
     );
 }
 
+pub(super) fn inline_derive(
+    plan: &Plan,
+    id: u32,
+    scope: &Scope,
+    errors: Option<&mut Vec<super::CollectedError>>,
+    traps: &mut bool,
+) -> Checked<Entry> {
+    let d = &plan.derives[id as usize];
+    let owner = scope.owner(plan, d.owner)?;
+    let mut value = super::lower_checked(plan, d.body, &owner, errors, traps, None)?;
+    if scope.string_choices && value.condition_key.is_none() {
+        value.condition_key = Some(value.js.clone());
+    }
+    if !super::capture_thunk(plan, d) && crate::active::numeric(plan, d.ty) && guarded(plan, None) {
+        *traps = true;
+        plan.facts.expr_finite.set(true);
+        value.js = format!("finite({},{})", value.js, quote(plan.str(d.name)));
+    }
+    if plan.facts.development {
+        value.js = format!(
+            "($work.derives[{id}]=($work.derives[{id}]||0)+1,{})",
+            value.js
+        );
+    }
+    value.option = plan.type_(d.ty).kind == exact_plan::TypeKind::Option;
+    Ok(value)
+}
+
 pub(super) fn ordered_instruction(plan: &Plan, instruction: &Instruction) -> bool {
     matches!(instruction.op, Opcode::Div | Opcode::Rem) || can_refuse(plan, instruction)
 }
 
-pub(super) fn can_refuse(plan: &Plan, instruction: &Instruction) -> bool {
+pub(crate) fn can_refuse(plan: &Plan, instruction: &Instruction) -> bool {
     let id = instruction.args[0] as usize;
     match instruction.op {
         Opcode::Concat | Opcode::Unwrap => true,
@@ -402,11 +454,7 @@ fn page_list_call(plan: &Plan, f: Stdlib, args: &[Entry]) -> Checked<Entry> {
         ),
         _ => return Err(format!("unhandled stepped page function {f:?}")),
     };
-    let args = args
-        .iter()
-        .map(|v| v.js.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    let args = comma(args.iter().map(|v| v.js.as_str()));
     let mut value = entry(
         format!("((a,b,c)=>{{{body}}})({args})"),
         matches!(f, Sum | Includes | IndexOf),
@@ -415,6 +463,14 @@ fn page_list_call(plan: &Plan, f: Stdlib, args: &[Entry]) -> Checked<Entry> {
         value.js = format!("pageValue({})", value.js);
     }
     Ok(value)
+}
+
+/// The compiler supplies an empty string for the default locale.
+pub(crate) fn check_format<'a>(f: Stdlib, text: impl Fn(usize) -> Option<&'a str>) -> Checked<()> {
+    if f.localized() && text(f.arity() - 1) != Some("") {
+        return Err(format!("Live {} needs the default en-US locale", f.name()));
+    }
+    Ok(())
 }
 
 /// A standard call, folded where its arguments are constant, else printed by its disposition.
@@ -464,41 +520,52 @@ pub(super) fn call(
             Helper::Parsed.require(plan);
             return Ok(Entry {
                 option: true,
+                style_type: Some(StyleType::Number),
                 ..entry(format!("$parsed({row},{index})"), false)
             });
         }
     }
-    if f.localized() && args.last().and_then(|a| a.value.as_ref()?.as_str()) != Some("") {
-        return Err(format!(
-            "resource standard function:{f:?} in a format locale's table"
-        ));
-    }
-    let lists = [
-        Stdlib::Concat,
-        Stdlib::Flat,
-        Stdlib::Slice,
-        Stdlib::Split,
-        Stdlib::Range,
-        Stdlib::SortBy,
-    ];
-    let mut value = match function(f) {
+    let text = |i: usize| args[i].value.as_ref()?.as_str();
+    check_format(f, text)?;
+    use Stdlib::{At, Concat, First, Flat, Range, Slice, SortBy, Split};
+    let (disposition, helper) = call_form(f, text);
+    let list = matches!(f, Concat | Flat | Slice | Split | Range | SortBy);
+    let (style_type, empty) = match f {
+        First | At => (args[0].selected_type(), false),
+        Flat | SortBy => (args[0].style_type, args[0].empty),
+        Slice => {
+            let bound = |i: usize| args[i].value.as_ref()?.as_number().map(f64::trunc);
+            let empty = match (bound(1), bound(2)) {
+                (_, Some(0.0)) => true,
+                (Some(a), Some(b)) => a >= b && (a < 0.0) == (b < 0.0),
+                _ => args[1].simple_read() && args[1].js == args[2].js,
+            };
+            (args[0].style_type, args[0].empty || empty)
+        }
+        Concat => (args[0].join_type(&args[1]), args[0].empty && args[1].empty),
+        _ => (
+            match f.returns() {
+                "string" | "list<string>" | "option<string>" => Some(StyleType::Text),
+                "number" | "list<number>" | "option<number>" => Some(StyleType::Number),
+                _ => None,
+            },
+            false,
+        ),
+    };
+    let mut value = match disposition {
         Disposition::Lowered(_) if f == Stdlib::ToString && args[0].needs_resource_projection => {
             Err("resource text needs a scalar projection".into())
         }
         Disposition::Lowered(form) => {
-            if let Some(helper) = function_helper(f) {
+            if let Some(helper) = helper {
                 *traps |= matches!(helper, Helper::Range);
                 helper.require(plan);
             }
             let option = optional_result(f);
             Ok(Entry {
                 option,
-                ..entry(print(form, &args), !option && !lists.contains(&f))
+                ..entry(print(form, &args), !option && !list)
             })
-        }
-        Disposition::Elsewhere(_) if f == Stdlib::FormatDate => {
-            Helper::Date.require(plan);
-            Ok(entry(print("$date({0},{1},{2})", &args), true))
         }
         Disposition::Elsewhere(_) if f == Stdlib::QuerySelectorAll => {
             Helper::SelectIds.require(plan);
@@ -510,6 +577,8 @@ pub(super) fn call(
         }
         _ => Err(format!("resource standard function:{f:?}")),
     }?;
+    value.style_type = style_type;
+    value.empty = empty;
     // The escape helper checks expansion before allocating its output on every path.
     if ordered && f == Stdlib::EscapeHtml {
         *traps = true;
@@ -524,3 +593,7 @@ pub(super) fn call(
     }
     Ok(value)
 }
+
+#[cfg(test)]
+#[path = "expr_print_tests.rs"]
+mod tests;

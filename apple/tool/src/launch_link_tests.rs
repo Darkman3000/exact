@@ -1,6 +1,32 @@
 use super::*;
 use serde_json::json;
 
+pub(super) fn plist(identifier: &str, images: bool) -> String {
+    plist_for_world(identifier, images, false)
+}
+fn plist_for_world(identifier: &str, images: bool, high_refresh: bool) -> String {
+    plist_with_network(identifier, "Hello", images, high_refresh, false)
+}
+fn plist_with_network(
+    identifier: &str,
+    name: &str,
+    images: bool,
+    high_refresh: bool,
+    multiple_scenes: bool,
+) -> String {
+    let opts = publication::plist_options(
+        identifier,
+        name,
+        images,
+        high_refresh,
+        multiple_scenes,
+        Vec::new(),
+        &contract::Manifest::default(),
+    )
+    .unwrap();
+    exact_apple_stamp::plist::render_info_plist(&opts)
+}
+
 #[test]
 fn manifest_launch_link_defaults_and_refuses_wrong_values() {
     for (manifest, expected) in [
@@ -60,6 +86,154 @@ fn wrong_manifest_value_refuses_before_compilation() {
             && message.contains("Write a value of type \"boolean\"."),
         "{error}"
     );
+}
+
+fn prepare_simulator(source: &Path) -> Failure {
+    build_preparing(Options::release(true), source, |_| {
+        Err("reached prebuild".into())
+    })
+    .unwrap_err()
+}
+
+fn assert_missing_extension(source: &Path, key: &str, extension: &str) {
+    let refusal = prepare_simulator(source);
+    assert_eq!(refusal.class(), exact_diag::Class::Finding, "{refusal}");
+    let message = refusal.to_string();
+    assert!(message.contains(extension), "{message}");
+    assert!(
+        message.contains(&format!("Remove `{key}` from app.json")),
+        "{message}"
+    );
+    let core = build_app_core_from(Options::release(true), "sample", source).unwrap_err();
+    assert_eq!(core.class(), exact_diag::Class::Finding, "{core}");
+    assert_eq!(core.to_string(), message);
+}
+
+#[test]
+fn seeded_widgets_stop_standalone_ios_builds_before_prebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    fs::write(
+        &source,
+        r#"component App:
+  view:
+    text "Ready"
+
+type SummaryProps = { note: string }
+component Summary:
+  props:
+    note: string
+  view:
+    text note
+"#,
+    )
+    .unwrap();
+    let write_widgets = |widgets: serde_json::Value| {
+        let app =
+            json!({"app": {"id": "org.example.sample", "name": "Sample"}, "widgets": widgets});
+        fs::write(dir.path().join("app.json"), app.to_string()).unwrap();
+    };
+    write_widgets(json!([]));
+    assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
+
+    let mut widget = json!({
+        "kind": "sample", "families": ["systemSmall"], "component": "Summary",
+        "props": "SummaryProps", "refresh": "refreshSummary", "preview": {"note": "Sample"}
+    });
+    write_widgets(json!([widget]));
+    assert_missing_extension(&source, "widgets", "WidgetKit extension");
+
+    widget.as_object_mut().unwrap().remove("refresh");
+    write_widgets(json!([widget]));
+    let invalid = build_app_core_from(Options::release(true), "sample", &source).unwrap_err();
+    assert_eq!(invalid.class(), exact_diag::Class::Finding, "{invalid}");
+    assert!(
+        invalid.to_string().contains("/widgets/0/refresh"),
+        "{invalid}"
+    );
+}
+
+#[test]
+fn seeded_share_target_stops_standalone_ios_builds_before_prebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    fs::write(
+        &source,
+        r#"routes nav:
+  home "/" Home
+  share "/share" Share
+component App:
+  view:
+    main:
+      outlet
+component Home:
+  view:
+    text "Ready"
+component Share:
+  view:
+    text "Shared"
+"#,
+    )
+    .unwrap();
+    let path = dir.path().join("app.json");
+    let mut app =
+        json!({"app": {"id": "com.example.sample", "name": "Sample"}, "host": {"ios": {}}});
+    fs::write(&path, app.to_string()).unwrap();
+    assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
+
+    app["share_target"] = json!({
+        "action": "/share", "method": "POST", "enctype": "multipart/form-data",
+        "params": {"text": "text"}
+    });
+    fs::write(&path, app.to_string()).unwrap();
+    assert_missing_extension(&source, "share_target", "share extension");
+
+    app["share_target"]
+        .as_object_mut()
+        .unwrap()
+        .remove("params");
+    fs::write(path, app.to_string()).unwrap();
+    let invalid = build_app_core_from(Options::release(true), "sample", &source).unwrap_err();
+    assert_eq!(invalid.class(), exact_diag::Class::Finding, "{invalid}");
+    assert!(
+        invalid.to_string().contains("/share_target/params"),
+        "{invalid}"
+    );
+}
+
+#[test]
+fn two_finger_input_requires_a_declared_world_before_prebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    let entry = "component App:\n  view:\n    text \"Ready\"\n";
+    fs::write(&source, entry).unwrap();
+    let plan = contract::compile(entry).unwrap();
+    let mut app = json!({
+        "app": {"id": "org.exact.game", "name": "Game"},
+        "worlds": {},
+        "apple": {"twoFingerWorlds": ["world"]}
+    });
+    let path = dir.path().join("app.json");
+    fs::write(&path, app.to_string()).unwrap();
+    let errors = crate::admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].key.as_deref(), Some("apple.twoFingerWorlds"));
+    let build = prepare_simulator(&source).outcome();
+    let [finding] = build.findings.as_slice() else {
+        panic!("{:?}", build.findings);
+    };
+    assert_eq!(finding.id, "check.finding");
+    assert_eq!(finding.actual, errors[0].key);
+    assert_eq!(finding.range, errors[0].range);
+    assert_eq!(finding.message, errors[0].message);
+    let range = finding.range.as_ref().unwrap();
+    assert_eq!(range.file, "app.json");
+    assert_eq!(&app.to_string()[range.start..range.end], r#""world""#);
+
+    app["worlds"]["world"] = json!("exact-game-plant-life");
+    fs::write(path, app.to_string()).unwrap();
+    crate::admit_ios_plan(&plan, dir.path(), false).unwrap();
+    assert_eq!(check_worlds(dir.path(), &app).unwrap().1, ["world"]);
 }
 
 #[test]
@@ -128,8 +302,7 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
 
     // LLP 1212.003 D2 / P9: UIApplicationSupportsMultipleScenes flips true ONLY on multi-window plans.
     assert!(hello_plist.contains("<key>UIApplicationSupportsMultipleScenes</key><false/>"));
-    let multi_plist =
-        publication::plist_with_network("org.exact.notes", "Hello", false, false, true);
+    let multi_plist = plist_with_network("org.exact.notes", "Hello", false, false, true);
     assert!(multi_plist.contains("<key>UIApplicationSupportsMultipleScenes</key><true/>"));
 
     let hello_plan = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
@@ -166,7 +339,8 @@ fn declared_ios_url_schemes_open_the_app_after_its_own() {
             false,
             Vec::new(),
             &manifest,
-        );
+        )
+        .unwrap();
         exact_apple_stamp::plist::render_info_plist(&opts)
     };
     // An app that declares no scheme of its own keeps exactly the Info.plist it had.
@@ -188,4 +362,63 @@ fn declared_ios_url_schemes_open_the_app_after_its_own() {
         "{declared}"
     );
     assert_eq!(declared.matches("CFBundleURLTypes").count(), 1);
+}
+
+/// Compare the record with the evaluator's actual match arms or membership index.
+pub(super) fn check_expression_record(links: &str, bodies: &[Vec<u8>]) {
+    let (source, admits) = links.split_once("fn admits_body").unwrap();
+    if let Some(line) = admits.lines().find(|s| s.contains("bodies::contains")) {
+        let keys = bodies.iter().map(Vec::as_slice).collect();
+        let index = exact_core::vm::bodies::encode(&keys).unwrap();
+        let lookup = format!(
+            "exact_core::vm::bodies::contains::<{}>(&{:?}, b\"{}\", wire)",
+            index.hashed,
+            index.directory,
+            index.data.escape_ascii()
+        );
+        assert_eq!(line.trim(), lookup);
+        return;
+    }
+    assert!(admits.contains("linked(wire).is_some()"));
+    let indexed = source.contains("static BODIES:");
+    let mut arms = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.ends_with("&[") && !line.starts_with("static "));
+    for key in bodies {
+        let arm = if indexed {
+            format!("(b\"{}\", &[", key.escape_ascii())
+        } else if key.len() > 256 {
+            format!("_ if wire == b\"{}\" => Some(&[", key.escape_ascii())
+        } else {
+            format!("{key:?} => Some(&[")
+        };
+        assert_eq!(arms.next(), Some(arm.as_str()));
+    }
+    assert_eq!(arms.next(), None);
+}
+
+#[test]
+fn expression_record_matches_generated_links() {
+    use exact_plan::{builder::PlanBuilder, TypeKind, Value};
+    let check = |plan: &exact_plan::Plan| {
+        let links = exact_core_link::emit_uikit(plan, false, false, false, false).unwrap();
+        let keys = delivery::linked_bodies(plan, false).unwrap();
+        check_expression_record(&links, &keys);
+        keys.len()
+    };
+    let text = contract::compile("component App:\n  view:\n    text \"hi\"\n").unwrap();
+    assert_eq!(check(&text), 0);
+    let mut builder = PlanBuilder::from_plan(text);
+    let number = builder.primitive(TypeKind::Number);
+    for i in 0..4097 {
+        let value = builder.constant(&Value::Number(i as f64));
+        builder.derive(&format!("n{i}"), number, value);
+    }
+    let mut plan = builder.finish().unwrap();
+    assert_eq!(check(&plan), 4098);
+    plan.derives.truncate(300);
+    assert_eq!(check(&plan), 301);
+    plan.derives.truncate(2);
+    assert_eq!(check(&plan), 3);
 }

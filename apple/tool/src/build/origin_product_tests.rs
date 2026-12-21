@@ -2,6 +2,25 @@ use super::*;
 use crate::selection::OriginCollection;
 
 #[test]
+fn origin_archives_have_distinct_directories_under_a_shared_target() {
+    use OriginCollection::{Flat, Projected};
+    let target = Path::new("shared");
+    let out = Path::new("product");
+    for (probe, timer, collection, name) in [
+        (false, false, Flat, "rust-origin"),
+        (false, false, Projected, "rust-origin-projected"),
+        (true, false, Flat, "rust-origin-probes"),
+        (true, false, Projected, "rust-origin-projected-probes"),
+        (false, true, Flat, "rust-origin-timer"),
+        (false, true, Projected, "rust-origin-projected-timer"),
+    ] {
+        let actual =
+            origin_product::archive_directory(out, Some(target), probe, (collection, timer));
+        assert_eq!(actual, target.join(name));
+    }
+}
+
+#[test]
 fn scroll_reports_use_the_origin_session_for_every_callback() {
     let (mut header, mut swift) = (String::new(), String::new());
     origin_product::startup(
@@ -51,7 +70,10 @@ const REQUEST_DRIVERS: &[&[u8]] = &[
 pub(super) type LinkEdit<'a> = dyn Fn(&mut Vec<String>) -> Result<()> + 'a;
 
 fn check_map(app: &str, map: &[u8], envelope: Option<&[u8]>) -> Result<()> {
-    let collection = envelope.map(OriginCollection::for_envelope).transpose()?;
+    let collection = envelope
+        .map(crate::selection::OriginArchive::for_envelope)
+        .transpose()?
+        .map(|archive| archive.collection);
     let projected = matches!(
         collection,
         Some(OriginCollection::Projected | OriginCollection::Notebook)
@@ -130,14 +152,14 @@ fn check_projected(app: &str, map: &[u8], projected: bool) -> Result<()> {
                     "{app}: unselected projected entry {}",
                     String::from_utf8_lossy(name)
                 )
-                .into())
+                .into());
             }
             (None, true) => {
                 return Err(format!(
                     "{app}: the declared order links no {}",
                     String::from_utf8_lossy(entry)
                 )
-                .into())
+                .into());
             }
             _ => {}
         }
@@ -295,7 +317,7 @@ fn check_origin_of(product: &Product, source: &Path, expected_open: &str) -> Res
         return Err("Notebook must compile to a collection envelope".into());
     };
     assert_eq!(
-        crate::selection::origin_open(&compiled.plan),
+        crate::selection::opener(exact_engine_origin::ClockEntries::for_plan(&compiled.plan)),
         expected_open,
         "origin_open selector must match the fixture's literal opener"
     );
@@ -410,7 +432,13 @@ fn check_ordinary(app: &str, product: &Product, controls: &Path) -> Result<()> {
         .parent()
         .ok_or("product has no build directory")?;
     assert!(!product.bundle.join(origin_product::RESOURCE).exists());
-    same_bytes(app, "Hello.app/Hello", out, &control)?;
+    let executable_rel = product
+        .executable
+        .strip_prefix(out)
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .into_owned();
+    same_bytes(app, &executable_rel, out, &control)?;
     if app == "hello" {
         let expected = fs::read_to_string(control.join("bundle-bytes"))
             .map_err(|error| format!("record the same-path Hello control's bundle-bytes: {error}"))?
@@ -599,7 +627,11 @@ fn check_output(args: &[String], out: &Path) -> Result<()> {
     let Some([_, executable]) = args.windows(2).find(|pair| pair[0] == "-o") else {
         return Err("the origin link seed has no executable output".into());
     };
-    if Path::new(executable) != out.join("Hello.app/Hello") {
+    let path = Path::new(executable);
+    let inside_out = path.parent().is_some_and(|bundle| {
+        bundle.parent() == Some(out) && bundle.extension().is_some_and(|e| e == "app")
+    });
+    if !inside_out {
         return Err("the origin link seed is outside the directory owned by the test".into());
     }
     Ok(())
@@ -650,12 +682,13 @@ fn origin_product_links_once_and_ordinary_products_keep_their_bytes() -> Result<
     // Cargo names the archive it already built.
     let envelope =
         fs::read(origin.bundle.join(origin_product::RESOURCE)).map_err(|e| e.to_string())?;
+    let selected = crate::selection::OriginArchive::for_envelope(&envelope)?;
     let archive = origin_product::archive(
         out,
         catalogue::target(RELEASE.simulator),
         "rust",
         "shown",
-        (false, OriginCollection::for_envelope(&envelope)?, false),
+        (false, selected, false),
     )?;
     assert!(archive.is_file());
     let seed = SeedDirectory::new("wrong-archive")?;
@@ -676,11 +709,11 @@ fn origin_product_links_once_and_ordinary_products_keep_their_bytes() -> Result<
     refuse(
         same_digest(
             "notes",
-            "Hello.app/Hello",
+            "Notes.app/Notes",
             &artifact(&wrong.executable)?.revision,
             &revision,
         ),
-        "notes: Hello.app/Hello differs from its recorded bytes",
+        "notes: Notes.app/Notes differs from its recorded bytes",
     );
     drop(seed);
 
@@ -855,7 +888,9 @@ fn only_a_declared_order_links_the_projected_fold() -> Result<()> {
     let swapped_out = seed.0.join("swapped");
     fs::create_dir(&swapped_out).map_err(|e| e.to_string())?;
     let swapped = build_seed_of("notebook", &notebook, true, &swapped_out, &|_| {
-        let resource = swapped_out.join("Hello.app").join(origin_product::RESOURCE);
+        let resource = swapped_out
+            .join("Notebook.app")
+            .join(origin_product::RESOURCE);
         fs::write(resource, &timed_envelope).map_err(|e| e.to_string().into())
     })?;
     check_origin_clock(

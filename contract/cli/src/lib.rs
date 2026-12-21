@@ -54,6 +54,8 @@ pub use grants::kept_names as kept_secret_names;
 /// The Lean backend: a program as a term of `semantics/` (LLP-free; see
 /// `semantics/README.md`).
 pub mod lean;
+pub use exact_module_schema::local::test_permission;
+pub use lowered::compile_path_for_authored_test;
 mod lowered;
 use lowered::{
     compile_file_inline, compile_file_once, compile_loaded, compile_path_warned,
@@ -63,12 +65,14 @@ mod manifest;
 mod migrate_styles;
 pub use migrate_styles::migrate_source;
 mod preflight;
-pub use preflight::{preflight, PreflightDiagnostic};
+pub use preflight::{module_findings, preflight, PreflightDiagnostic};
 /// Multi-file preview listing and hostless layout + a11y verification (`LLP 1223.003` D3).
 pub mod previews;
 pub use previews::{previews_path_json, verify_previews_path_json};
 mod fact_enums;
 mod map;
+mod scrolling;
+pub use scrolling::target_links;
 mod midi;
 mod module_events;
 mod module_rust;
@@ -76,6 +80,7 @@ mod modules;
 pub mod native;
 mod orientationlock;
 mod package_views;
+pub mod percentages;
 pub mod picker;
 mod resolve;
 pub mod resolved_use;
@@ -126,8 +131,9 @@ pub use contract_types::strings::Strings;
 /// crate its grants for the compatibility id (`Caltrain.grants()`).
 pub use exact_data_seam::DataSource;
 pub use manifest::{
-    web_auth, Activity, AuthManifest, CapturedManifest, Configuration, EventStream, Manifest,
-    Parameter, WebAuth, Widget, WEB_FIX, WEB_PATHS,
+    admit_external_paths, external_paths, reserved_literals_refusal, web_auth, Activity,
+    AuthManifest, CapturedManifest, Configuration, EventStream, Manifest, Parameter, WebAuth,
+    Widget, WEB_FIX, WEB_OUTPUT_DIRECTORIES, WEB_PATHS,
 };
 pub use map::{
     compile_path_mapped_inline, compile_path_mapped_with_omissions,
@@ -402,7 +408,7 @@ pub fn compile(src: &str) -> Result<Plan, CompileError> {
     contract_syntax::resolve_clock_timelines(&mut file)?;
     params(&mut file)?;
     vars(&mut file)?;
-    sources::check_text_data_decls(&file)?;
+    sources::check_text_inputs(&file)?;
     if let Some(u) = file.uses.first() {
         return Err(CompileError {
             pass: "use",
@@ -426,7 +432,7 @@ pub fn compile_at_tier(src: &str, tier: ComponentTier) -> Result<Plan, CompileEr
     contract_syntax::resolve_clock_timelines(&mut file)?;
     params(&mut file)?;
     vars(&mut file)?;
-    sources::check_text_data_decls(&file)?;
+    sources::check_text_inputs(&file)?;
     check_text_profile(&file)?;
     let checked = contract_types::check(&file, contract_lower::tags::style)?;
     let analysis = contract_analyze::check(&checked)?;
@@ -439,7 +445,7 @@ pub fn compile_inline(src: &str) -> Result<Plan, CompileError> {
     contract_syntax::resolve_clock_timelines(&mut file)?;
     params(&mut file)?;
     vars(&mut file)?;
-    sources::check_text_data_decls(&file)?;
+    sources::check_text_inputs(&file)?;
     check_text_profile(&file)?;
     compile_file_inline(
         &file,
@@ -461,7 +467,7 @@ pub fn compile_warned(src: &str) -> (Result<Plan, CompileError>, Vec<CompileErro
             contract_syntax::resolve_clock_timelines(&mut file)?;
             params(&mut file)?;
             warned.extend(vars(&mut file)?);
-            sources::check_text_data_decls(&file)?;
+            sources::check_text_inputs(&file)?;
             check_text_profile(&file)?;
             compile_file_warned(
                 &file,
@@ -484,7 +490,7 @@ pub fn compile_terminal(src: &str) -> Result<Plan, CompileError> {
     contract_syntax::resolve_clock_timelines(&mut file)?;
     params(&mut file)?;
     vars(&mut file)?;
-    sources::check_text_data_decls(&file)?;
+    sources::check_text_inputs(&file)?;
     terminal::check(&file).map_err(first)?;
     picker::check_manifest(&file, &Manifest::default())
         .and(orientationlock::check_manifest(&file, &Manifest::default()))
@@ -813,14 +819,7 @@ pub fn rerun_if_changed(path: &Path) {
     // builder tracks its selected package's optional designs by existence;
     // a linked bake records them before Cargo. Dependencies and direct Cargo
     // watch the existing parent so an unchanged package stays warm.
-    let managed = std::env::var_os("EXACT_BAKE_PACKAGE_DIR")
-        .zip(std::env::var_os("CARGO_MANIFEST_DIR"))
-        .is_some_and(|(selected, current)| {
-            std::fs::canonicalize(selected)
-                .ok()
-                .zip(std::fs::canonicalize(current).ok())
-                .is_some_and(|(selected, current)| selected == current)
-        });
+    let managed = bake_manages_package();
     for consulted in graph.consulted.iter().filter(|path| path.exists()) {
         println!("cargo:rerun-if-changed={}", consulted.display());
     }
@@ -856,6 +855,21 @@ pub fn rerun_if_changed(path: &Path) {
             }
         }
     }
+}
+
+/// Whether the bake builder selected the package whose build script runs
+/// (`EXACT_BAKE_PACKAGE_DIR` is its `CARGO_MANIFEST_DIR`), so it tracks the
+/// script's `exact-optional-input` paths by existence. Otherwise the script
+/// runs under direct Cargo or as a dependency, and Cargo alone decides.
+pub(crate) fn bake_manages_package() -> bool {
+    std::env::var_os("EXACT_BAKE_PACKAGE_DIR")
+        .zip(std::env::var_os("CARGO_MANIFEST_DIR"))
+        .is_some_and(|(selected, current)| {
+            std::fs::canonicalize(selected)
+                .ok()
+                .zip(std::fs::canonicalize(current).ok())
+                .is_some_and(|(selected, current)| selected == current)
+        })
 }
 
 /// Canvas surface arguments checked against a game's emitted declaration
@@ -1467,5 +1481,12 @@ pub fn check_plan_target(
             return Err(vec![refusal]);
         }
     }
-    module_targets::check_plan_target(plan, target, map, input)
+    if let Some(map) = map {
+        map.check_host_support(target)?;
+    }
+    module_targets::check_plan_target(plan, target, map, input)?;
+    match map.and_then(SourceMap::unpruned) {
+        Some((plan, map)) => check_plan_target(plan, target, Some(map), input),
+        None => Ok(()),
+    }
 }

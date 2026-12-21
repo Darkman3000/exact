@@ -20,6 +20,7 @@
 #![deny(missing_docs)]
 
 mod a11y_merge;
+mod action_bodies;
 mod alert_parts;
 pub mod anatomy;
 mod asserts;
@@ -28,6 +29,7 @@ mod atoms;
 mod attrs;
 mod box_transform;
 mod bundled;
+mod labelled_by;
 pub use bundled::image_svg_paths;
 mod buttons;
 mod cells;
@@ -35,7 +37,11 @@ mod chrome;
 mod class;
 mod collection;
 mod components;
+mod components_admit;
+mod components_census;
+pub use components_census::{ComponentCensus, FramingCensus, FramingStage};
 mod components_frames;
+mod components_svg_tint;
 pub use collection::check_collection_port;
 mod color_profile;
 mod contain;
@@ -43,7 +49,7 @@ mod containment;
 mod control_roles;
 pub mod controls;
 pub mod cx;
-pub use cx::{LowerCapture, LowerOptions, StopMode};
+pub use cx::{LowerCapture, LowerOptions, LowerReads, StopMode};
 pub mod dataset;
 mod decorations;
 mod disabled_look;
@@ -123,6 +129,7 @@ pub mod tags;
 pub mod termination;
 mod theme;
 mod timers;
+pub use timers::timer_interval;
 mod tips;
 mod tools;
 mod type_tokens;
@@ -146,7 +153,7 @@ pub use selection::{AttributeArms, Selection};
 pub use sites::{ButtonSite, CaptureSites, Declared, NodeSite, Origin, Sites, Written};
 pub use states::PRESS_OPACITY_TO;
 pub use swipe_rows::expand_row_deletes;
-pub use theme::{lint_folding, vocab as forma_vocab};
+pub use theme::{lint_folding, native_palette, vocab as forma_vocab};
 
 /// The base scale's names.
 pub const BASE_SCALE: [&str; 9] = theme::packages::BASE;
@@ -319,7 +326,7 @@ pub(crate) struct Lowerer<'a> {
     /// decided it: `Some(None)` when no table formats otherwise than `en`
     /// (LLP 1054.000.003 D6).
     format: Option<Option<exact_plan::SlotsId>>,
-    /// Every key a `t` call names, the only ones baked.
+    /// Only keys read by runtime `t` calls enter the locale tables.
     texts_used: std::collections::BTreeSet<String>,
     /// The surface the plan is for: a terminal entry's block link is not tinted.
     profile: Profile,
@@ -426,6 +433,7 @@ fn lower_with_sites(
         .iter()
         .map(|f| contract_syntax::share_calls(&f.body, &is_fn))
         .collect();
+    cx.scene_names = profile != Profile::Terminal && !matches!(capture, CaptureSites::Publication { .. });
     let mut l = Lowerer {
         authored_choices: (capture == CaptureSites::Selection).then(|| selection::Authored::new(file)),
         b: PlanBuilder::new(exact_kernel_style::SCHEMA_DIGEST, compiler_identity()),
@@ -737,6 +745,10 @@ fn lower_body<'a>(
             let action = l.actions[l.action_names[name.as_str()]];
             l.b.set_mutation_then(l.mutations[i], action);
         }
+        if let Some((name, _)) = &m.failed {
+            let action = l.actions[l.action_names[name.as_str()]];
+            l.b.set_mutation_failure(l.mutations[i], action);
+        }
     }
     // Each module event the root hears, and the action it runs (LLP 1133.004 D6).
     for m in &file.modules {
@@ -754,7 +766,7 @@ fn lower_body<'a>(
         );
     }
     l.tools(file)?;
-    l.timers(&root.tasks, &scope)?;
+    l.timers(file, &scope)?;
     l.sequences(&root.sequences, &scope)?;
     // The view, inlined (by `expand`, above).
     let view = &root.view;
@@ -814,7 +826,8 @@ fn lower_body<'a>(
             &ex.body_instances,
         )?;
     }
-    l.nodes(view, None, None, &scope, 0, None)?;
+    let view = l.scene_view(view);
+    l.nodes(&view, None, None, &scope, 0, None)?;
     if !l.errors.is_empty() {
         // Row slots name regions a refused element may not have lowered.
         return Err(Vec::new());

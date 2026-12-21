@@ -11,7 +11,7 @@ use exact_apple_tool::{
     build::resident::{Publication, Resident},
     interactive::{self, HumanSimulator, Selection},
 };
-use exact_diag::{ids, Applicability, Diagnostic, Fix};
+use exact_diag::{ids, Diagnostic};
 use exact_op::{Outcome, Request, Verdict};
 use serde_json::{json, Value};
 use std::{
@@ -40,11 +40,7 @@ pub fn run(request: &Request) -> Outcome {
         )
         .lost("The development launcher did not start.")
         .expected("a directory containing `app.contract`")
-        .fix(Fix::command(
-            "See `exact dev` usage",
-            Applicability::None,
-            ["exact", "help", "dev"],
-        ))]);
+        .fix(super::help::step("dev", "See `exact dev` usage"))]);
     }
 
     let host = request.host;
@@ -52,20 +48,16 @@ pub fn run(request: &Request) -> Outcome {
         return super::linux::dev(request);
     }
     let pick = request.flag("pick");
-    let no_interactive = request.flag("no-interactive");
     let once = request.flag("once");
-    let json_flag = request.flag("json");
     let port = request.integer("port").map(|p| p as u16);
-    let sim_arg = request.string("sim").map(str::to_string);
-    let can_tty = !no_interactive && !once && !json_flag && terminal::interactive_tty();
+    let lan = request.flag("lan");
+    let sim_arg = request.string("sim");
+    let can_tty = !request.flag("no-interactive")
+        && !once
+        && !request.flag("json")
+        && terminal::interactive_tty();
 
-    if pick
-        && (once
-            || json_flag
-            || no_interactive
-            || matches!(host, Some("web") | Some("macos"))
-            || !can_tty)
-    {
+    if pick && (!can_tty || matches!(host, Some("web" | "macos"))) {
         let reason = match host {
             Some("web") => "`--pick` selects an iOS Simulator and cannot be combined with host `web`",
             Some("macos") => {
@@ -77,8 +69,19 @@ pub fn run(request: &Request) -> Outcome {
     }
 
     if once {
-        return run_once(&app, host, sim_arg.as_deref());
+        return run_once(&app, host, sim_arg);
     }
+
+    let start_web = |inputs: &mut InputWatch| -> Result<DevServer, String> {
+        let mut server = DevServer::bind(app.clone(), port, lan)?;
+        let first = server.rebuild();
+        eprintln!("exact dev: serving {}", server.url());
+        if lan {
+            eprintln!("exact dev: replace 127.0.0.1 with this computer's LAN IPv4 address");
+        }
+        report_build(inputs, first);
+        Ok(server)
+    };
 
     // A save during startup must still be visible to the first poll.
     let mut inputs = InputWatch::new(&app);
@@ -86,21 +89,17 @@ pub fn run(request: &Request) -> Outcome {
         inputs.watch_typescript();
     }
     let mut last_poll = Instant::now();
+    let mut interval = poll_interval(host == Some("macos"), Duration::ZERO);
 
     // `exact dev macos` runs strictly native without starting `DevServer` or invoking
     // `exact-static-web` unless the user explicitly presses `w` (`LLP 1258.002` D1).
     let mut server: Option<DevServer> = if host == Some("macos") {
         None
     } else {
-        let mut s = match DevServer::bind(app.clone(), port) {
-            Ok(s) => s,
+        match start_web(&mut inputs) {
+            Ok(server) => Some(server),
             Err(err) => return Outcome::refused(vec![refused(err, None)]),
-        };
-        let first = s.rebuild();
-        let url = s.url();
-        eprintln!("exact dev: serving {url}");
-        report_build(&mut inputs, first);
-        Some(s)
+        }
     };
 
     let mut term = if can_tty {
@@ -119,30 +118,16 @@ pub fn run(request: &Request) -> Outcome {
 
     let mut ios = IosRunner::new(app.clone());
     let mut macos = MacosRunner::new(app.clone());
-    if host == Some("web") {
-        if let Some(s) = server.as_ref() {
-            open_browser(&s.url());
-        }
-    } else if host == Some("ios") {
-        if let Err(err) = ios.launch(sim_arg.as_deref(), pick, &mut term) {
-            if let Some(mut guard) = term.take() {
-                guard.restore();
-            }
-            if let Some(mut s) = server.take() {
-                s.shutdown();
-            }
-            return Outcome::refused(vec![refused(err, None)]);
-        }
-    } else if host == Some("macos") {
-        if let Err(err) = macos.launch(&mut inputs) {
-            if let Some(mut guard) = term.take() {
-                guard.restore();
-            }
-            if let Some(mut s) = server.take() {
-                s.shutdown();
-            }
-            return Outcome::refused(vec![refused(err, None)]);
-        }
+    if let (Some("web"), Some(s)) = (host, server.as_ref()) {
+        open_browser(&s.url());
+    }
+    let launch = match host {
+        Some("ios") => ios.launch(sim_arg, pick, &mut term),
+        Some("macos") => macos.launch(&mut inputs).map_err(Into::into),
+        _ => Ok(()),
+    };
+    if let Err(err) = launch {
+        return Outcome::refused(vec![launch_refusal(&app, err)]);
     }
 
     if interactive {
@@ -163,14 +148,8 @@ pub fn run(request: &Request) -> Outcome {
                     b'q' | 0x03 => break,
                     b'w' => {
                         if server.is_none() {
-                            match DevServer::bind(app.clone(), port) {
-                                Ok(mut s) => {
-                                    let first = s.rebuild();
-                                    let url = s.url();
-                                    eprintln!("exact dev: serving {url}");
-                                    report_build(&mut inputs, first);
-                                    server = Some(s);
-                                }
+                            match start_web(&mut inputs) {
+                                Ok(s) => server = Some(s),
                                 Err(err) => eprintln!("exact dev (web): {err}"),
                             }
                         }
@@ -187,14 +166,9 @@ pub fn run(request: &Request) -> Outcome {
                             eprintln!("exact dev (macOS): {err}");
                         }
                     }
-                    b'i' => {
-                        if let Err(err) = ios.launch(sim_arg.as_deref(), false, &mut term) {
-                            eprintln!("exact dev (iOS): {err}");
-                        }
-                    }
-                    b'I' => {
-                        if let Err(err) = ios.launch(None, true, &mut term) {
-                            eprintln!("exact dev (iOS): {err}");
+                    key @ (b'i' | b'I') => {
+                        if let Err(err) = ios.launch(sim_arg, key == b'I', &mut term) {
+                            report_ios_error(&app, err);
                         }
                     }
                     b'l' => {
@@ -209,83 +183,111 @@ pub fn run(request: &Request) -> Outcome {
                 Err(_) => break,
             }
         } else {
-            thread::sleep(Duration::from_millis(200));
+            thread::sleep(interval.min(Duration::from_millis(200)));
         }
 
-        if manual || last_poll.elapsed() >= Duration::from_millis(300) {
+        if manual || last_poll.elapsed() >= interval {
             last_poll = Instant::now();
+            let mut scan = last_poll;
             inputs.rebuild(manual, |inputs| {
                 eprintln!("exact dev: rebuilding...");
                 if let Some(s) = server.as_mut() {
                     report_build(inputs, s.rebuild());
                 }
-                if ios.is_active() {
-                    if let Err(err) = ios.reload() {
-                        eprintln!("exact dev (iOS): {err}");
-                    }
+                if let Err(err) = ios.reload() {
+                    report_ios_error(&app, err);
                 }
-                if macos.is_active() {
-                    if let Err(err) = macos.reload(inputs) {
-                        eprintln!("exact dev (macOS): {err}");
-                    }
+                if let Err(err) = macos.reload(inputs) {
+                    eprintln!("exact dev (macOS): {err}");
                 }
+                scan = Instant::now();
             });
+            interval = poll_interval(macos.active, scan.elapsed());
         }
     }
 
     ios.stop_logs();
     macos.stop();
-    if let Some(mut guard) = term.take() {
-        guard.restore();
-    }
-    let sim_value = ios.active_sim.as_ref().map(simulator_json);
-    let (url_value, rebuilds, url_note) = match server.take() {
-        Some(mut s) => {
-            let u = s.url();
-            let r = s.rebuilds();
-            s.shutdown();
-            (json!(u.clone()), r, format!(" ({u})"))
-        }
-        None => (Value::Null, macos.rebuilds(), String::new()),
-    };
+    drop(term);
+    let url = server.as_ref().map(DevServer::url);
+    let rebuilds = server
+        .as_ref()
+        .map_or(macos.generation, DevServer::rebuilds);
+    drop(server);
+    let url_note = url.as_ref().map(|u| format!(" ({u})")).unwrap_or_default();
+    let text = format!("exact dev: stopped after {rebuilds} build(s){url_note}\n");
+    dev_result(
+        host,
+        url,
+        rebuilds,
+        ios.active_sim.as_ref(),
+        interactive,
+        text,
+    )
+}
 
+fn dev_result(
+    host: Option<&str>,
+    url: Option<String>,
+    rebuilds: u64,
+    simulator: Option<&HumanSimulator>,
+    interactive: bool,
+    text: String,
+) -> Outcome {
     let result = json!({
-        "url": url_value,
+        "url": url,
         "host": host,
         "rebuilds": rebuilds,
-        "simulator": sim_value,
+        "simulator": simulator.map(simulator_json),
         "interactive": interactive,
     });
-    let text = format!("exact dev: stopped after {rebuilds} build(s){url_note}\n");
     Outcome::new(result, text)
 }
 
-fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
-    // Pure native `exact dev macos --once`: never invokes `exact-static-web` (`LLP 1258.002` D1).
-    if host == Some("macos") {
-        let cache = app.join(".exact/dev-macos");
-        if let Err(err) = exact_macos::build::build_or_stamp_dev_host(app, &cache) {
-            return Outcome::refused(vec![refused(err, None)]);
-        }
-        return Outcome::new(
-            json!({
-                "url": Value::Null,
-                "host": host,
-                "rebuilds": 1,
-                "simulator": Value::Null,
-                "interactive": false,
-            }),
-            "exact dev --once: macOS dev host build passed\n".to_string(),
-        );
+// Keep the normal cadence on large trees. InputWatch finishes each
+// rebuild with a clean scan, so compiler time never sets the interval.
+fn poll_interval(mac: bool, scan: Duration) -> Duration {
+    if mac && scan <= Duration::from_millis(1) {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_millis(300)
     }
+}
 
+// The gate fingerprints even ignored files below declared app inputs.
+pub(crate) fn dev_cache(app: &Path, host: &str) -> PathBuf {
+    for apps in app.ancestors().filter(|path| path.ends_with("apps")) {
+        let root = apps.parent().unwrap();
+        if root.join("loop/tables/units.toml").is_file()
+            && root.join("cli/tables/operations.toml").is_file()
+        {
+            let relative = app.strip_prefix(root).unwrap();
+            return root.join("target").join(host).join(relative).join("host");
+        }
+    }
+    app.join(".exact").join(host)
+}
+
+fn run_id() -> String {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let out_dir = app
-        .join(".exact/dev-web")
-        .join(format!("once-{}-{now_ms}", std::process::id()));
+    format!("{}-{now_ms}", std::process::id())
+}
+
+fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
+    // `exact dev macos --once` skips the web build (LLP 1258.002 D1).
+    if host == Some("macos") {
+        let cache = dev_cache(app, "dev-macos");
+        if let Err(err) = exact_macos::build::build_or_stamp_dev_host(app, &cache) {
+            return Outcome::refused(vec![refused(err, None)]);
+        }
+        let text = "exact dev --once: macOS dev host build passed\n";
+        return dev_result(host, None, 1, None, false, text.into());
+    }
+
+    let out_dir = dev_cache(app, "dev-web").join(format!("once-{}", run_id()));
     let envelope = exact_static_web::build_unmeasured(&exact_static_web::Build {
         app: app.to_path_buf(),
         out: out_dir.clone(),
@@ -304,15 +306,14 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
     }
 
     let simulator = if host == Some("ios") {
-        match resolve_simulator_noninteractive(app, sim_arg) {
-            Ok(sim) => Some(sim),
+        match resolve_simulator(app, sim_arg, false, &mut None) {
+            Ok(sim) => sim,
             Err(err) => return Outcome::refused(vec![refused(err, Some("--sim <udid|name>"))]),
         }
     } else {
         None
     };
 
-    let sim_json = simulator.as_ref().map(simulator_json);
     let text = match &simulator {
         Some(sim) => format!(
             "exact dev --once: web build passed; target simulator {} ({}, {})\n",
@@ -322,45 +323,42 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
         ),
         None => "exact dev --once: web build passed\n".to_string(),
     };
-    Outcome::new(
-        json!({
-            "url": Value::Null,
-            "host": host,
-            "rebuilds": 1,
-            "simulator": sim_json,
-            "interactive": false,
-        }),
-        text,
-    )
+    dev_result(host, None, 1, simulator.as_ref(), false, text)
 }
 
-fn resolve_simulator_noninteractive(
+// Only a cancelled picker returns no simulator.
+fn resolve_simulator(
     app: &Path,
     sim_arg: Option<&str>,
-) -> Result<HumanSimulator, String> {
-    let query = sim_arg.map(str::to_string).or_else(|| {
-        std::env::var("EXACT_SIM")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-    });
+    force_pick: bool,
+    term: &mut Option<TerminalGuard>,
+) -> Result<Option<HumanSimulator>, String> {
     let candidates = interactive::list_available().map_err(|e| e.to_string())?;
     let installed = installed_for_app(app, &candidates);
     let remembered = interactive::read_remembered(app);
-    match interactive::select_simulator(
-        &candidates,
-        query.as_deref(),
-        &installed,
-        remembered.as_deref(),
-    ) {
-        Selection::Chosen { device, .. } => {
-            if query.is_some() {
-                let _ = interactive::write_remembered(app, &device.udid);
+    let remembered = remembered.as_deref();
+    let choices = if force_pick {
+        interactive::sort_candidates(&candidates, remembered)
+    } else {
+        let env = std::env::var("EXACT_SIM").ok();
+        let query = sim_arg.or_else(|| env.as_deref().filter(|s| !s.trim().is_empty()));
+        match interactive::select_simulator(&candidates, query, &installed, remembered) {
+            Selection::Chosen { device, .. } => {
+                if query.is_some() {
+                    let _ = interactive::write_remembered(app, &device.udid);
+                }
+                return Ok(Some(device));
             }
-            Ok(device)
+            Selection::Ambiguous(list) if term.is_some() => list,
+            Selection::Ambiguous(list) => return Err(format_ambiguous(&list)),
+            Selection::NotFound(msg) => return Err(msg),
         }
-        Selection::Ambiguous(list) => Err(format_ambiguous(&list)),
-        Selection::NotFound(msg) => Err(msg),
+    };
+    let chosen = pick_simulator_interactive(&choices, remembered, term)?;
+    if let Some(sim) = &chosen {
+        let _ = interactive::write_remembered(app, &sim.udid);
     }
+    Ok(chosen)
 }
 
 struct IosRunner {
@@ -377,12 +375,7 @@ struct IosRunner {
 
 impl IosRunner {
     fn new(app: PathBuf) -> Self {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let root = app.join(".exact/dev-ios");
-        let run_root = root.join(format!("run-{}-{now_ms}", std::process::id()));
+        let run_root = dev_cache(&app, "dev-ios").join(format!("run-{}", run_id()));
         Self {
             app,
             run_root,
@@ -396,92 +389,34 @@ impl IosRunner {
         }
     }
 
-    fn is_active(&self) -> bool {
-        self.active_sim.is_some()
-    }
-
     fn launch(
         &mut self,
         sim_arg: Option<&str>,
         force_pick: bool,
         term: &mut Option<TerminalGuard>,
-    ) -> Result<(), String> {
-        preflight_interactive_ios(&self.app)?;
-        let query = if force_pick {
-            None
-        } else {
-            sim_arg.map(str::to_string).or_else(|| {
-                std::env::var("EXACT_SIM")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-            })
+    ) -> exact_apple_tool::Result<()> {
+        Resident::preflight_interactive(DEV_SESSION, &self.app)?;
+        let Some(chosen) = resolve_simulator(&self.app, sim_arg, force_pick, term)? else {
+            eprintln!("exact dev: simulator selection cancelled");
+            return Ok(());
         };
-        let candidates = interactive::list_available().map_err(|e| e.to_string())?;
-        let installed = installed_for_app(&self.app, &candidates);
-        let remembered = interactive::read_remembered(&self.app);
-
-        let chosen = if force_pick {
-            let sorted = interactive::sort_candidates(&candidates, remembered.as_deref());
-            match pick_simulator_interactive(&sorted, remembered.as_deref(), term)? {
-                Some(sim) => {
-                    let _ = interactive::write_remembered(&self.app, &sim.udid);
-                    sim
-                }
-                None => {
-                    eprintln!("exact dev: simulator selection cancelled");
-                    return Ok(());
-                }
-            }
-        } else {
-            match interactive::select_simulator(
-                &candidates,
-                query.as_deref(),
-                &installed,
-                remembered.as_deref(),
-            ) {
-                Selection::Chosen { device, .. } => {
-                    if query.is_some() {
-                        let _ = interactive::write_remembered(&self.app, &device.udid);
-                    }
-                    device
-                }
-                Selection::Ambiguous(list) => {
-                    if term.is_some() {
-                        match pick_simulator_interactive(&list, remembered.as_deref(), term)? {
-                            Some(sim) => {
-                                let _ = interactive::write_remembered(&self.app, &sim.udid);
-                                sim
-                            }
-                            None => {
-                                eprintln!("exact dev: simulator selection cancelled");
-                                return Ok(());
-                            }
-                        }
-                    } else {
-                        return Err(format_ambiguous(&list));
-                    }
-                }
-                Selection::NotFound(msg) => return Err(msg),
-            }
-        };
-
         self.active_sim = Some(chosen);
         self.stamp_and_launch()
     }
 
-    fn reload(&mut self) -> Result<(), String> {
+    fn reload(&mut self) -> exact_apple_tool::Result<()> {
         if self.active_sim.is_none() {
             return Ok(());
         }
-        preflight_interactive_ios(&self.app)?;
+        Resident::preflight_interactive(DEV_SESSION, &self.app)?;
         self.stamp_and_launch()
     }
 
-    fn stamp_and_launch(&mut self) -> Result<(), String> {
+    fn stamp_and_launch(&mut self) -> exact_apple_tool::Result<()> {
         let Some(sim) = self.active_sim.clone() else {
             return Err("no iOS Simulator selected".into());
         };
-        prune_stale_ios_runs(&self.app.join(".exact/dev-ios"));
+        prune_stale_runs(self.run_root.parent().unwrap());
         fs::create_dir_all(&self.run_root)
             .map_err(|e| format!("create {}: {e}", self.run_root.display()))?;
         self.generation += 1;
@@ -491,11 +426,9 @@ impl IosRunner {
             sim.name,
             sim.os_label()
         );
-        let publication = Resident::launch_with(DEV_SESSION, &gen_dir, &self.app, |_| Ok(()))
-            .map_err(|e| e.to_string())?;
-        interactive::boot_and_raise(&sim).map_err(|e| e.to_string())?;
-        let pid = interactive::launch_interactive(&sim, &publication, DEFAULT_IOS_URL)
-            .map_err(|e| e.to_string())?;
+        let publication = Resident::launch_with(DEV_SESSION, &gen_dir, &self.app, |_| Ok(()))?;
+        interactive::boot_and_raise(&sim)?;
+        let pid = interactive::launch_interactive(&sim, &publication, DEFAULT_IOS_URL)?;
 
         // Swap the live publication only after stamp, install, and launch succeed so the
         // previous generation stays locked until replaced and no directory deadlock occurs.
@@ -563,7 +496,6 @@ struct MacosRunner {
     app: PathBuf,
     cache_dir: PathBuf,
     generation: u64,
-    rebuilds: u64,
     current_bundle: Option<PathBuf>,
     child: Option<Child>,
     active: bool,
@@ -571,24 +503,15 @@ struct MacosRunner {
 
 impl MacosRunner {
     fn new(app: PathBuf) -> Self {
-        let cache_dir = app.join(".exact/dev-macos");
+        let cache_dir = dev_cache(&app, "dev-macos");
         Self {
             app,
             cache_dir,
             generation: 0,
-            rebuilds: 0,
             current_bundle: None,
             child: None,
             active: false,
         }
-    }
-
-    fn is_active(&self) -> bool {
-        self.active
-    }
-
-    fn rebuilds(&self) -> u64 {
-        self.rebuilds
     }
 
     fn launch(&mut self, inputs: &mut InputWatch) -> Result<(), String> {
@@ -629,7 +552,6 @@ impl MacosRunner {
         let prev_child = self.child.replace(child);
         let prev_bundle = self.current_bundle.replace(product.bundle.clone());
         self.generation = next_gen;
-        self.rebuilds += 1;
         if let Some(mut old) = prev_child {
             let _ = old.kill();
             let _ = old.wait();
@@ -683,8 +605,95 @@ impl Drop for MacosRunner {
     }
 }
 
-fn preflight_interactive_ios(app: &Path) -> Result<(), String> {
-    Resident::preflight_interactive(DEV_SESSION, app).map_err(|err| err.to_string())
+fn report_ios_error(app: &Path, error: exact_apple_tool::Failure) {
+    if matches!(error, exact_apple_tool::Failure::ResidentSwift { .. }) {
+        eprint!("{}", exact_diag::render(&launch_refusal(app, error)));
+    } else {
+        eprintln!("exact dev (iOS): {error}");
+    }
+}
+
+fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
+    use exact_diag::{Applicability, Fix};
+    let exact_apple_tool::Failure::ResidentSwift {
+        provider,
+        bundle,
+        identifier,
+    } = error
+    else {
+        return refused(error.to_string(), None);
+    };
+    let build = crate::operation("build").expect("build operation");
+    let option = |name| {
+        let arg = build
+            .args
+            .iter()
+            .find(|arg| arg.name == name)
+            .expect("build argument");
+        format!("--{}", arg.name)
+    };
+    let simulator = exact_apple_stamp::SdkTarget::Simulator.as_str();
+    let profile = exact_toolchain_api::DistributionProfile::Direct.as_str();
+    let build_argv = [
+        "exact",
+        build.verb,
+        "ios",
+        &option("sdk"),
+        simulator,
+        &option("profile"),
+        profile,
+    ];
+    let inspect: Vec<_> = build_argv
+        .into_iter()
+        .chain(["--plan", "--json"])
+        .map(String::from)
+        .collect();
+    // An app can select the same provider and lose its link by adding an image.
+    let can_link =
+        crate::parse::parse(&crate::grammar(), &inspect[1..], app).is_ok_and(|(op, request)| {
+            if !request.flag("plan") {
+                return false;
+            }
+            let plan = (op.handler)(&request).result;
+            plan["module_link"] == true || plan["state"] == "prepared"
+        });
+    let mut guidance =
+        String::from("The prebuilt iOS development host cannot load app-owned Swift.");
+    let diagnostic = |message| {
+        Diagnostic::new(ids::DEV_REFUSED, message)
+            .actual(provider)
+            .lost("The development launcher did not complete.")
+    };
+    if !can_link {
+        guidance.push_str(" The standalone build cannot link this app for the simulator. Check the plan for native requirements.");
+        return diagnostic(guidance).fix(Fix::command(
+            "Check the standalone simulator build",
+            Applicability::None,
+            inspect,
+        ));
+    }
+    let output = format!(".exact/build/ios/{simulator}/{bundle}");
+    guidance.push_str(
+        " With Xcode and one booted simulator, run these commands in order from the app directory.",
+    );
+    if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none() {
+        guidance.push_str(&format!(
+            " For a source checkout, add `{} <simulator-pack-directory>` to the build command.",
+            option("host-pack")
+        ));
+    }
+    let command =
+        |title, argv: &[&str]| Fix::command(title, Applicability::None, argv.iter().copied());
+    diagnostic(guidance)
+        .fix(command("Build the standalone app", &build_argv))
+        .fix(command(
+            "Install the app",
+            &["xcrun", "simctl", "install", "booted", &output],
+        ))
+        .fix(command(
+            "Launch the app",
+            &["xcrun", "simctl", "launch", "booted", &identifier],
+        ))
 }
 
 fn installed_for_app(app: &Path, candidates: &[HumanSimulator]) -> BTreeSet<String> {
@@ -795,25 +804,20 @@ fn format_ambiguous(list: &[HumanSimulator]) -> String {
     )
 }
 
-fn prune_stale_ios_runs(root: &Path) {
+fn prune_stale_runs(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some(rest) = name.strip_prefix("run-") else {
-            continue;
-        };
-        let Some(pid_str) = rest.split('-').next() else {
-            continue;
-        };
-        if let Ok(pid) = pid_str.parse::<u32>() {
-            if pid != std::process::id() && !pid_alive(pid) {
-                let _ = fs::remove_dir_all(&path);
-            }
+        let pid = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("run-"))
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|pid| pid.parse().ok());
+        if pid.is_some_and(|pid| pid != std::process::id() && !pid_alive(pid)) {
+            let _ = fs::remove_dir_all(&path);
         }
     }
 }
@@ -883,350 +887,9 @@ fn refused(message: impl Into<String>, hint: Option<&str>) -> Diagnostic {
     if let Some(flag) = hint {
         diag = diag.expected(flag);
     }
-    diag.fix(Fix::command(
-        "See `exact dev` options",
-        Applicability::None,
-        ["exact", "help", "dev"],
-    ))
+    diag.fix(super::help::step("dev", "See `exact dev` options"))
 }
 
 #[cfg(test)]
-mod dev_tests {
-    use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("exact3-dev-{tag}-{}-{now}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    pub(super) fn replace_preserving_time(staged: &Path, path: &Path) {
-        let before = fs::metadata(path).unwrap();
-        let time = before.modified().unwrap();
-        assert_eq!(before.len(), fs::metadata(staged).unwrap().len());
-        fs::File::options()
-            .write(true)
-            .open(staged)
-            .unwrap()
-            .set_modified(time)
-            .unwrap();
-        fs::rename(staged, path).unwrap();
-        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), time);
-    }
-
-    pub(super) fn http_get(port: u16, path: &str) -> (u16, String, String) {
-        http_get_on(TcpStream::connect(("127.0.0.1", port)).unwrap(), path)
-    }
-
-    fn http_get_on(mut stream: TcpStream, path: &str) -> (u16, String, String) {
-        let port = stream.peer_addr().unwrap().port();
-        write!(
-            stream,
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        let mut raw = String::new();
-        stream.read_to_string(&mut raw).unwrap();
-        let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-        let status: u16 = head
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        (status, head.to_string(), body.to_string())
-    }
-
-    const SAMPLE_MANIFEST: &str =
-        r#"{"name":"Example","app":{"id":"com.exact.example","name":"Example"}}"#;
-
-    const SAMPLE_APP: &str = r#"component Example
-  view
-    text "Hello dev" testId="greeting"
-"#;
-
-    const ROUTED_APP: &str = r#"routes nav:
-  home "/" render=build:
-    about "/about" render=build
-    item "/items/:id"
-  notfound render=build
-  redirect "/old/:id" -> item
-  redirect "/info" -> about
-
-component Example:
-  view:
-    main:
-      if top(nav).name == "home":
-        text "Home screen"
-      elif top(nav).name == "about":
-        text "About screen"
-      elif top(nav).name == "item":
-        text "Item detail"
-      else:
-        text "Not found"
-"#;
-
-    #[test]
-    fn dev_refuses_missing_app_contract() {
-        let dir = temp_dir("no-app");
-        let env = crate::run(&["dev".into(), "--once".into()], &dir);
-        assert_eq!(env.verdict, Verdict::Usage);
-        assert_eq!(env.findings[0].id, "dev.no-app");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dev_refuses_pick_with_once_or_web() {
-        let dir = temp_dir("pick-refused");
-        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
-        fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
-
-        let env_once = crate::run(&["dev".into(), "--once".into(), "--pick".into()], &dir);
-        assert_eq!(env_once.verdict, Verdict::Environment);
-        assert_eq!(env_once.findings[0].id, "dev.refused");
-
-        let env_web = crate::run(
-            &["dev".into(), "web".into(), "--pick".into(), "--once".into()],
-            &dir,
-        );
-        assert_eq!(env_web.verdict, Verdict::Environment);
-        assert_eq!(env_web.findings[0].id, "dev.refused");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dev_once_builds_and_returns_valid_envelope() {
-        let dir = temp_dir("once");
-        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
-        fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
-        let env = crate::run(&["dev".into(), "--once".into()], &dir);
-        assert_eq!(env.verdict, Verdict::Pass, "{:#?}", env.findings);
-        assert_eq!(env.result["url"], Value::Null);
-        assert_eq!(env.result["rebuilds"], json!(1));
-        assert_eq!(env.result["interactive"], json!(false));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dev_server_serves_pages_routes_redirects_404_and_reload_script() {
-        let dir = temp_dir("routes");
-        fs::write(dir.join("app.contract"), ROUTED_APP).unwrap();
-        fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
-        let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
-        let built = server.rebuild();
-        assert!(built.passed, "{}", built.summary);
-
-        let port = server.port();
-        let (status, _, version1) = http_get(port, "/__exact_dev/version");
-        assert_eq!(status, 200);
-        assert_eq!(version1, built.revision);
-
-        let (status, _, root_html) = http_get(port, "/");
-        assert_eq!(status, 200);
-        assert!(root_html.contains(&format!("/__exact_dev/version?{version1}")));
-
-        let (status, _, item_html) = http_get(port, "/items/42");
-        assert_eq!(status, 200);
-        assert!(item_html.contains("/__exact_dev/version"));
-
-        for (from, status, to) in [
-            ("/%61%62%6F%75%74", 308, "/about"),
-            ("/info", 302, "/about"),
-            ("/old/red%20bag?q=2", 302, "/items/red%20bag?q=2"),
-        ] {
-            let (actual, headers, _) = http_get(port, from);
-            assert_eq!(actual, status);
-            assert!(headers
-                .lines()
-                .any(|line| line == format!("Location: {to}")));
-        }
-
-        let (status, _, not_found_html) = http_get(port, "/does/not/exist");
-        assert_eq!(status, 404);
-        assert!(not_found_html.contains("/__exact_dev/version"));
-
-        server.shutdown();
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dev_server_advances_version_on_error_and_recovers_on_fix() {
-        let dir = temp_dir("error-recover");
-        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
-        fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
-        let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
-        let ok1 = server.rebuild();
-        assert!(ok1.passed, "{}", ok1.summary);
-
-        // Introduce a compile error and verify revision advances and 500 error page serves with reload hook.
-        fs::write(
-            dir.join("app.contract"),
-            "component Broken\n  view\n    unknown_tag\n",
-        )
-        .unwrap();
-        let fail = server.rebuild();
-        assert!(!fail.passed);
-        assert_ne!(fail.revision, ok1.revision);
-
-        let (status, _, err_body) = http_get(server.port(), "/");
-        assert_eq!(status, 500);
-        assert!(err_body.contains("Exact dev: build failed"));
-        assert!(err_body.contains(&format!("/__exact_dev/version?{}", fail.revision)));
-
-        let previous = format!("/__exact_dev/version?{}", ok1.revision);
-        let (_, _, ver_fail) = http_get(server.port(), &previous);
-        assert_eq!(ver_fail, fail.revision);
-
-        // Repair the file and verify the server recovers with a third revision.
-        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
-        let ok2 = server.rebuild();
-        assert!(ok2.passed, "{}", ok2.summary);
-        assert_ne!(ok2.revision, fail.revision);
-
-        let (status, _, ok_body) = http_get(server.port(), "/");
-        assert_eq!(status, 200);
-        assert!(ok_body.contains(&format!("/__exact_dev/version?{}", ok2.revision)));
-
-        server.shutdown();
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dev_watch_detects_edits_and_new_optional_files() {
-        let dir = temp_dir("watch");
-        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
-        let mut inputs = InputWatch::new(&dir);
-        let mut builds = 0;
-        inputs.rebuild(true, |_| {
-            builds += 1;
-            if builds == 1 {
-                // Adding an optional input during a manual build needs one follow-up.
-                fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
-            }
-        });
-        assert_eq!(builds, 2);
-
-        let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
-        let mut publications = Vec::new();
-        fs::create_dir_all(dir.join("components/strings")).unwrap();
-        inputs.rebuild(false, |_| panic!("unrelated empty directory rebuilt"));
-
-        let locales = dir.join("strings");
-        fs::create_dir(&locales).unwrap();
-        inputs.rebuild(false, |_| publications.push(server.rebuild()));
-        fs::remove_dir(locales).unwrap();
-        inputs.rebuild(false, |_| publications.push(server.rebuild()));
-        assert_eq!(publications.len(), 2);
-        assert!(!publications[0].passed);
-        assert!(publications[0].summary.contains("strings/en.json"));
-        assert!(publications[1].passed, "{}", publications[1].summary);
-        drop(server);
-
-        fs::create_dir_all(dir.join(".exact/dev-web")).unwrap();
-        let staged = dir.join(".exact/dev-web/marker");
-        fs::write(&staged, SAMPLE_MANIFEST.replace("Example", "Updated")).unwrap();
-        inputs.rebuild(false, |_| panic!("build output triggered a reload"));
-
-        let path = dir.join("app.json");
-        replace_preserving_time(&staged, &path);
-        inputs.rebuild(false, |_| builds += 1);
-        assert_eq!(builds, 3);
-
-        fs::remove_file(dir.join("app.json")).unwrap();
-        let before = builds;
-        inputs.rebuild(false, |_| builds += 1);
-        assert_eq!(builds, before + 1);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn dev_server_enforces_host_origin_line_bounds_symlinks_and_concurrency() {
-        let dir = temp_dir("hardened");
-        fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();
-        fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
-        let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
-        let built = server.rebuild();
-        assert!(built.passed, "{}", built.summary);
-        let port = server.port();
-
-        let send_raw = |raw: &[u8]| -> u16 {
-            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let _ = stream.write_all(raw);
-            let mut resp = String::new();
-            let _ = stream.read_to_string(&mut resp);
-            resp.lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0)
-        };
-
-        // 1. DNS-rebinding Host and cross-origin Origin headers are refused with 403.
-        assert_eq!(
-            send_raw(format!("GET / HTTP/1.1\r\nHost: evil.example:{port}\r\n\r\n").as_bytes()),
-            403
-        );
-        assert_eq!(
-            send_raw(
-                format!(
-                    "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://evil.example\r\n\r\n"
-                )
-                .as_bytes()
-            ),
-            403
-        );
-        assert_eq!(send_raw(b"GET / HTTP/1.1\r\n\r\n"), 400);
-
-        // 2. Oversized header line without newline is bounded and refused with 431.
-        let mut huge = b"GET /".to_vec();
-        huge.resize(16 * 1024, b'a');
-        assert_eq!(send_raw(&huge), 431);
-
-        // 3. Symlink inside gen-N pointing outside is refused (404).
-        #[cfg(unix)]
-        {
-            let outside = dir.join("secret.txt");
-            fs::write(&outside, "secret-data").unwrap();
-            let gen1 = fs::read_dir(dir.join(".exact/dev-web"))
-                .unwrap()
-                .flatten()
-                .map(|e| e.path().join("gen-1"))
-                .find(|p| p.is_dir())
-                .unwrap();
-            std::os::unix::fs::symlink(&outside, gen1.join("leak.txt")).unwrap();
-            let (status, _, body) = http_get(port, "/leak.txt");
-            assert_eq!(status, 404);
-            assert!(!body.contains("secret-data"));
-        }
-
-        // 4. An idle open TCP connection must not block another client for 2 seconds.
-        let idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let t0 = std::time::Instant::now();
-        let (status, _, version) = http_get(port, "/__exact_dev/version");
-        assert_eq!(status, 200);
-        assert_eq!(version, built.revision);
-        assert!(
-            t0.elapsed() < Duration::from_secs(1),
-            "concurrent request stalled behind idle connection: {:?}",
-            t0.elapsed()
-        );
-        // A browser can open a connection before an edit and send the request afterwards.
-        let latest = server.rebuild();
-        assert_eq!(http_get_on(idle, "/__exact_dev/version").2, latest.revision);
-
-        server.shutdown();
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "dev_tests.rs"]
+mod dev_tests;

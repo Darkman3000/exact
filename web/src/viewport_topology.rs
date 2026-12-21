@@ -1,87 +1,93 @@
 //! Browser media preferences, posture and viewport segments rendered only for selected viewport reads.
 
-use super::{quote, value, viewport_size, Checked, Plan};
+use super::{quote, value, viewport_size, Checked};
+use crate::control_emission::optional;
+use crate::events::Template;
 use exact_plan_analysis::{
-    viewport::{Pointer, Viewport},
+    viewport::{Contrast, Pointer, Viewport},
     viewport_reads::{Constant, Reads},
 };
+
+// No match also covers browsers without the media feature.
+const CONTRAST_QUERIES: [Contrast; 3] = [Contrast::More, Contrast::Less, Contrast::Custom];
 
 #[derive(Clone, Copy)]
 pub(super) enum Field {
     PixelRatio,
     ColorScheme,
+    Contrast,
     ReducedMotion,
     ReducedTransparency,
     DisplayMode,
     KeyboardHeight,
-    SafeAreaBottom,
+    SafeArea(&'static str, &'static str),
     Posture,
     Horizontal,
     Vertical,
 }
 
 impl Field {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 14] = [
         Self::PixelRatio,
         Self::ColorScheme,
+        Self::Contrast,
         Self::ReducedMotion,
         Self::ReducedTransparency,
         Self::DisplayMode,
         Self::KeyboardHeight,
-        Self::SafeAreaBottom,
+        Self::SafeArea("safeAreaTop", "top"),
+        Self::SafeArea("safeAreaRight", "right"),
+        Self::SafeArea("safeAreaBottom", "bottom"),
+        Self::SafeArea("safeAreaLeft", "left"),
         Self::Posture,
         Self::Horizontal,
         Self::Vertical,
     ];
 
     pub(super) fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|field| field.name() == name)
+        Self::ALL.into_iter().find(|field| field.names().0 == name)
     }
 
-    fn name(self) -> &'static str {
+    fn names(self) -> (&'static str, &'static str) {
         match self {
-            Self::PixelRatio => "devicePixelRatio",
-            Self::ColorScheme => "prefersColorScheme",
-            Self::ReducedMotion => "prefersReducedMotion",
-            Self::ReducedTransparency => "prefersReducedTransparency",
-            Self::DisplayMode => "displayMode",
-            Self::KeyboardHeight => "keyboardHeight",
-            Self::SafeAreaBottom => "safeAreaBottom",
-            Self::Posture => "devicePosture",
-            Self::Horizontal => "horizontalViewportSegments",
-            Self::Vertical => "verticalViewportSegments",
-        }
-    }
-
-    fn watcher(self) -> &'static str {
-        match self {
-            Self::PixelRatio => "platformPixelRatio",
-            Self::ColorScheme => "platformColorScheme",
-            Self::ReducedMotion => "platformReducedMotion",
-            Self::ReducedTransparency => "platformReducedTransparency",
-            Self::DisplayMode => "platformDisplayMode",
-            Self::KeyboardHeight => "platformKeyboardHeight",
-            Self::SafeAreaBottom => "platformSafeAreaBottom",
-            Self::Posture => "platformDevicePosture",
-            Self::Horizontal => "platformHorizontalViewportSegments",
-            Self::Vertical => "platformVerticalViewportSegments",
+            Self::PixelRatio => ("devicePixelRatio", "platformPixelRatio"),
+            Self::ColorScheme => ("prefersColorScheme", "platformColorScheme"),
+            Self::Contrast => ("prefersContrast", "platformContrast"),
+            Self::ReducedMotion => ("prefersReducedMotion", "platformReducedMotion"),
+            Self::ReducedTransparency => {
+                ("prefersReducedTransparency", "platformReducedTransparency")
+            }
+            Self::DisplayMode => ("displayMode", "platformDisplayMode"),
+            Self::KeyboardHeight => ("keyboardHeight", "platformKeyboardHeight"),
+            Self::Posture => ("devicePosture", "platformDevicePosture"),
+            Self::Horizontal => (
+                "horizontalViewportSegments",
+                "platformHorizontalViewportSegments",
+            ),
+            Self::Vertical => (
+                "verticalViewportSegments",
+                "platformVerticalViewportSegments",
+            ),
+            Self::SafeArea(name, _) => (name, "platformSafeArea"),
         }
     }
 
     pub(super) fn read(self) -> String {
-        let watcher = self.watcher();
+        let watcher = self.names().1;
         match self {
             Self::ReducedTransparency | Self::ReducedMotion => format!("{watcher}.matches"),
             Self::ColorScheme => format!("({watcher}.matches?'dark':'light')"),
+            Self::Contrast => format!(
+                "({watcher}.find(([,q])=>q.matches)?.[0]??'{}')",
+                Contrast::default().keyword()
+            ),
+            Self::SafeArea(_, edge) => format!("{watcher}.{edge}()"),
             _ => format!("{watcher}.read()"),
         }
     }
 
     fn window(self) -> bool {
-        matches!(
-            self,
-            Self::DisplayMode | Self::KeyboardHeight | Self::SafeAreaBottom
-        )
+        matches!(self, Self::DisplayMode | Self::KeyboardHeight)
     }
 
     fn media_query(self) -> Option<&'static str> {
@@ -105,10 +111,18 @@ impl Field {
         match self {
             Self::PixelRatio => format!("(Number.isFinite({input})&&{input}>0)"),
             Self::ColorScheme => format!("({input}==='light'||{input}==='dark')"),
+            Self::Contrast => {
+                let choices = CONTRAST_QUERIES.map(Contrast::keyword).join("','");
+                format!(
+                    "['{}','{choices}'].includes({input})",
+                    Contrast::default().keyword()
+                )
+            }
             Self::ReducedTransparency | Self::ReducedMotion => {
                 format!("typeof {input}==='boolean'")
             }
-            Self::KeyboardHeight | Self::SafeAreaBottom => {
+            Self::SafeArea(..) => format!("(Number.isFinite({input})&&{input}>=0)"),
+            Self::KeyboardHeight => {
                 format!("(Number.isInteger({input})&&{input}>=0)")
             }
             Self::DisplayMode => format!("typeof {input}==='string'"),
@@ -120,38 +134,55 @@ impl Field {
     }
 }
 
-pub(super) struct Watches(Vec<Field>);
+pub(super) struct Watches<'a> {
+    fields: Vec<Field>,
+    reads: &'a Reads,
+}
 
-impl Watches {
-    pub(super) fn new(reads: &Reads) -> Self {
-        Self(
-            Field::ALL
+impl<'a> Watches<'a> {
+    pub(super) fn new(reads: &'a Reads) -> Self {
+        Self {
+            reads,
+            fields: Field::ALL
                 .into_iter()
-                .filter(|field| reads.reads(field.name()))
+                .filter(|field| reads.reads(field.names().0))
                 .collect(),
-        )
+        }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.fields.is_empty()
+    }
+
+    // All edges share a single observer and lifetime.
+    fn subscriptions(&self) -> impl Iterator<Item = Field> + '_ {
+        let mut seen = std::collections::BTreeSet::new();
+        self.fields
+            .iter()
+            .copied()
+            .filter(move |field| seen.insert(field.names().1))
     }
 
     pub(super) fn install(&self, script: &mut String, changed: &str) {
         use std::fmt::Write;
-        if self.0.iter().any(|f| f.window()) {
-            script.push_str(include_str!("viewport-window.js"));
-        }
-        if self.0.iter().any(|f| matches!(f, Field::PixelRatio)) {
-            script.push_str(include_str!("viewport-resolution.js"));
-        }
-        if self.0.iter().any(|f| matches!(f, Field::Posture)) {
-            script.push_str(include_str!("viewport-posture.js"));
-        }
-        if self.0.iter().any(|f| f.axis().is_some()) {
-            script.push_str(include_str!("viewport-segments.js"));
-        }
-        for &field in &self.0 {
-            let watcher = field.watcher();
+        script.push_if(
+            self.fields.iter().any(|f| f.window()),
+            include_str!("viewport-window.js"),
+        );
+        script.push_if(
+            self.reads.reads("devicePixelRatio"),
+            include_str!("viewport-resolution.js"),
+        );
+        script.push_if(
+            self.reads.reads("devicePosture"),
+            include_str!("viewport-posture.js"),
+        );
+        script.push_if(
+            self.fields.iter().any(|f| f.axis().is_some()),
+            include_str!("viewport-segments.js"),
+        );
+        for field in self.subscriptions() {
+            let watcher = field.names().1;
             if let Some(axis) = field.axis() {
                 write!(
                     script,
@@ -160,11 +191,37 @@ impl Watches {
                 .unwrap();
             } else if let Some(query) = field.media_query() {
                 write!(script, "const {watcher}=matchMedia('{query}');{watcher}.addEventListener('change',{changed});").unwrap();
+            } else if matches!(field, Field::Contrast) {
+                let baked = Viewport::default();
+                let differs = changes_answer(self.reads, field.names().0, baked);
+                let queries = crate::resource::comma(
+                    CONTRAST_QUERIES
+                        .into_iter()
+                        .filter(|&contrast| {
+                            let mut sample = baked;
+                            sample.preferences.contrast = contrast;
+                            differs(sample)
+                        })
+                        .map(|contrast| {
+                            let value = contrast.keyword();
+                            format!("['{value}',matchMedia('(prefers-contrast: {value})')]")
+                        }),
+                );
+                write!(script, "const {watcher}=[{queries}];for(const [,q]of {watcher})q.addEventListener('change',{changed});").unwrap();
+            } else if matches!(field, Field::SafeArea(..)) {
+                script.push_str(include_str!("viewport-safe-area.js"));
+                write!(script, "const {watcher}=watchSafeArea({changed},{{").unwrap();
+                for &field in &self.fields {
+                    if let Field::SafeArea(_, edge) = field {
+                        write!(script, "{edge}:'env(safe-area-inset-{edge},0px)',").unwrap();
+                    }
+                }
+                script.push_str("});");
             } else if field.window() {
                 write!(
                     script,
                     "const {watcher}=watchWindowFact('{}',{changed});",
-                    field.name()
+                    field.names().0
                 )
                 .unwrap();
             } else if matches!(field, Field::PixelRatio) {
@@ -181,10 +238,16 @@ impl Watches {
 
     pub(super) fn close(&self, script: &mut String, changed: &str) {
         use std::fmt::Write;
-        for &field in &self.0 {
-            let watcher = field.watcher();
+        for field in self.subscriptions() {
+            let watcher = field.names().1;
             if field.media_query().is_some() {
                 write!(script, "{watcher}.removeEventListener('change',{changed});").unwrap();
+            } else if matches!(field, Field::Contrast) {
+                write!(
+                    script,
+                    "for(const [,q]of {watcher})q.removeEventListener('change',{changed});"
+                )
+                .unwrap();
             } else {
                 write!(script, "{watcher}.close();").unwrap();
             }
@@ -193,11 +256,24 @@ impl Watches {
 
     pub(super) fn refresh(&self, script: &mut String) {
         use std::fmt::Write;
-        for &field in &self.0 {
-            if field.media_query().is_none() {
-                write!(script, "{}.refresh();", field.watcher()).unwrap();
+        for field in self.subscriptions() {
+            if field.media_query().is_none()
+                && !matches!(field, Field::Contrast | Field::SafeArea(..))
+            {
+                write!(script, "{}.refresh();", field.names().1).unwrap();
             }
         }
+    }
+}
+
+// A preference that leaves every comparison unchanged can use the baked answer.
+fn changes_answer(reads: &Reads, field: &str, baked: Viewport) -> impl Fn(Viewport) -> bool {
+    let comparisons = reads.comparisons_for(field);
+    move |sample| match &comparisons {
+        Some(tests) => tests
+            .iter()
+            .any(|test| test.holds(&sample) != test.holds(&baked)),
+        None => sample != baked,
     }
 }
 
@@ -205,19 +281,13 @@ fn pointer_difference(reads: &Reads, baked: Viewport) -> Option<String> {
     if !reads.reads("pointer") {
         return None;
     }
-    let comparisons = reads.comparisons_for("pointer");
+    let differs = changes_answer(reads, "pointer", baked);
     let queries = [Pointer::Fine, Pointer::Coarse, Pointer::None]
         .into_iter()
         .filter(|&pointer| {
-            comparisons
-                .as_ref()
-                .map_or(pointer != baked.preferences.pointer, |tests| {
-                    let mut sample = baked;
-                    sample.preferences.pointer = pointer;
-                    tests
-                        .iter()
-                        .any(|test| test.holds(&sample) != test.holds(&baked))
-                })
+            let mut sample = baked;
+            sample.preferences.pointer = pointer;
+            differs(sample)
         })
         .map(|pointer| format!("(pointer: {})", pointer.keyword()))
         .collect::<Vec<_>>();
@@ -225,18 +295,12 @@ fn pointer_difference(reads: &Reads, baked: Viewport) -> Option<String> {
 }
 
 /// Hide the mount only while the measured answers differ from the snapshot.
-pub(crate) fn paint_guard(
-    plan: &Plan,
-    document: bool,
-    painted: Option<&exact_plan_analysis::viewport_reads::Reads>,
-) -> Checked<String> {
+pub(crate) fn paint_guard(document: bool, reads: &Reads, autofocus: bool) -> Checked<String> {
     if !document {
         return Err(
             "an embedded mount does not measure itself yet; publish a standalone document".into(),
         );
     }
-    let all = plan.viewport_reads();
-    let reads = painted.unwrap_or(all);
     let topology = Watches::new(reads);
     let baked = Viewport::default();
     let pointer = pointer_difference(reads, baked);
@@ -271,14 +335,14 @@ pub(crate) fn paint_guard(
         let sizes = inputs.len();
         format!("v.slice(0,{sizes}).every(n=>Number.isInteger(n)&&n>=0)")
     };
-    for &field in &topology.0 {
+    for &field in &topology.fields {
         use std::fmt::Write;
         let input = format!("v[{}]", inputs.len());
         inputs.push(field.read());
         write!(valid, "&&{}", field.valid(&input)).unwrap();
-        if matches!(field, Field::SafeAreaBottom) {
+        if matches!(field, Field::SafeArea(..)) {
             differences.push(format!("{input}!==0"));
-        } else if let Some(comparisons) = reads.comparisons_for(field.name()) {
+        } else if let Some(comparisons) = reads.comparisons_for(field.names().0) {
             for comparison in comparisons {
                 differences.push(format!(
                     "({})!=={}",
@@ -287,7 +351,9 @@ pub(crate) fn paint_guard(
                 ));
             }
         } else {
-            let baked = baked.field(field.name()).expect("admitted viewport fact");
+            let baked = baked
+                .field(field.names().0)
+                .expect("admitted viewport fact");
             differences.push(format!("{input}!=={}", value(&baked)?));
         }
     }
@@ -313,14 +379,26 @@ pub(crate) fn paint_guard(
         install.push_str("addEventListener('resize',check);");
         close.push_str("removeEventListener('resize',check);");
     }
-    let sample = if inputs.is_empty() {
-        String::new()
-    } else {
+    let sample = optional(!inputs.is_empty(), || {
         format!("const v=[{}];if(!{valid})return;", inputs.join(","))
-    };
+    });
     let condition = differences.join("||");
+    // Subscription handoff removes the guard before the first turn commits.
+    // Let that turn settle which controls are focusable before retrying autofocus.
+    let (show, remove) = if autofocus {
+        (
+            "const show=()=>{if(!guard.isConnected)return;guard.remove();\
+             if(matchMedia('screen').matches)queueMicrotask(()=>{for(const el of root.querySelectorAll('[autofocus]')){\
+             if(document.activeElement!==root)return;\
+             if(!el.closest('[aria-hidden=true]')&&el.checkVisibility({visibilityProperty:true,opacityProperty:true}))\
+             el.focus({preventScroll:true})}})};",
+            "show()",
+        )
+    } else {
+        ("", "guard.remove()")
+    };
     let guard = format!(
-        "<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{{sample}if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{guard.remove();clearTimeout(timer);{close}removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);{install}check();document.currentScript.remove();}})();</script>"
+        "<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';{show}const check=()=>{{{sample}if({condition})document.head.append(guard);else {remove};}},reveal=()=>{{{remove};clearTimeout(timer);{close}removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);{install}check();document.currentScript.remove();}})();</script>"
     );
     Ok(guard)
 }

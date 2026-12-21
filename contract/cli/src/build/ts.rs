@@ -74,6 +74,7 @@ fn driver() -> Option<PathBuf> {
 pub(super) fn build(
     options: &Options<'_>,
     plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
     module: &Path,
     types: &str,
 ) -> Result<BuiltTs, CompileError> {
@@ -87,6 +88,8 @@ pub(super) fn build(
     let request = json!({
         "app_dir": parent(module),
         "contract_dts": types,
+        "settings": map.app_settings().map_err(|message| error("contract-ts-public-env", message, module.to_str()))?,
+        "contract_reads": map.api_bases().keys().collect::<Vec<_>>(),
         "sources": plan.sources.iter().map(|row| plan.str(row.name)).filter(|name|
             !exact_plan::host_owned_source(name)
             && plan.module_named(name).is_none() && plan.fetch_named(name).is_none()
@@ -94,7 +97,7 @@ pub(super) fn build(
         "dep_root": options.dep_root,
         "dev": options.dev,
         "skip_typecheck": options.skip_typecheck,
-        "source_map": options.map,
+        "source_map": options.map.is_some(),
     });
     let io_error = |message| error("contract-ts-driver", message, module.to_str());
     let request = serde_json::to_vec(&request).map_err(|e| io_error(e.to_string()))?;
@@ -150,7 +153,13 @@ pub(super) fn build(
             Some(bytes)
         }
     };
-    let source_map = if options.map { parts.next() } else { None };
+    let source_map = if options.map.is_some() {
+        Some(parts.next().filter(|map| !map.is_empty()).ok_or_else(|| {
+            io_error("missing TypeScript source map; rebuild ts-tools or set EXACT_TS_TOOLS_DIR to a directory with a matching bin/exact-ts-build".into())
+        })?)
+    } else {
+        None
+    };
     if parts.next().is_some() {
         return Err(io_error(
             "invalid TypeScript driver result: unexpected extra payload".into(),
@@ -173,7 +182,6 @@ pub(super) fn publish_ts(
 ) -> Result<(), CompileError> {
     let dir = parent(output);
     let bytecode = dir.join(BYTECODE);
-    let source_map = dir.join(SOURCE_MAP);
     contract::publish_plan(
         output,
         plan,
@@ -183,14 +191,12 @@ pub(super) fn publish_ts(
                 dir.join(MANIFEST).as_path(),
                 Some(built.manifest.as_bytes()),
             ),
+            (
+                dir.join(SOURCE_MAP).as_path(),
+                built.source_map.as_deref().map(str::as_bytes),
+            ),
         ]
         .into_iter()
-        .chain(
-            (built.source_map.is_some() || source_map.exists()).then_some((
-                source_map.as_path(),
-                built.source_map.as_deref().map(str::as_bytes),
-            )),
-        )
         .chain(
             built
                 .bytecode

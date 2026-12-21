@@ -7,7 +7,6 @@ use exact_apple_session::{CoreEngine, Measure, SessionLoader, StyledMeasure};
 use exact_apple_session::{ExactReorderRow, ExactReorderRowEmit};
 pub use exact_core_scene::Target;
 use exact_engine_api::*;
-use exact_image_api::*;
 use exact_scene as scene;
 use scene::{Array, Header, Revision};
 use std::{ffi::c_void, ptr, slice};
@@ -23,7 +22,7 @@ mod observation {
     include!(concat!(env!("OUT_DIR"), "/observation.rs"));
 }
 use captured::run_captured;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 #[repr(C)]
 struct ImageSession {
@@ -32,6 +31,8 @@ struct ImageSession {
     images: ImageScene,
     shown: Option<ShownIdentity>,
     pending: VecDeque<Pending>,
+    // Protect the live field until the host takes the revision containing its edit.
+    unpublished_edits: BTreeSet<(Node, u32)>,
 }
 
 enum Pending {
@@ -39,28 +40,8 @@ enum Pending {
     Shown(ShownIdentity, Target, Event, #[cfg(exact_native)] bool),
 }
 
-#[cfg(exact_native)]
-type Dispatch = fn(&ImageScene, &mut CoreEngine, ShownIdentity, Target, Event, bool) -> Verdict;
-#[cfg(not(exact_native))]
-type Dispatch = fn(&ImageScene, &mut CoreEngine, ShownIdentity, Target, Event) -> Verdict;
-
-fn dispatch_shown(
-    images: &ImageScene,
-    engine: &mut CoreEngine,
-    shown: ShownIdentity,
-    target: Target,
-    event: Event,
-    #[cfg(exact_native)] secure: bool,
-) -> Verdict {
-    images.dispatch_shown(
-        engine,
-        shown,
-        target,
-        event,
-        #[cfg(exact_native)]
-        secure,
-    )
-}
+#[path = "../../src/image_sizes.rs"]
+mod image_sizes;
 
 impl ImageSession {
     fn build<const OPEN: bool>(
@@ -84,6 +65,7 @@ impl ImageSession {
             images: ImageScene::new(id)?,
             shown: None,
             pending: VecDeque::new(),
+            unpublished_edits: BTreeSet::new(),
         })
     }
 
@@ -153,10 +135,7 @@ impl ImageSession {
         self.base.record(Ok(()))
     }
 
-    fn run_next<const SEED: u8>(
-        &mut self,
-        dispatch: Option<Dispatch>,
-    ) -> Result<(Verdict, bool), String> {
+    fn run_next<const SEED: u8>(&mut self) -> Result<(Verdict, bool), String> {
         let Some(pending) = self.pending.front() else {
             return run_captured(&mut self.base, Engine::run);
         };
@@ -198,8 +177,7 @@ impl ImageSession {
                 }
                 let images = &self.images;
                 run_captured(&mut self.base, |loaded| {
-                    dispatch.expect("the companion selected shown input")(
-                        images,
+                    images.dispatch_shown(
                         &mut loaded.engine,
                         shown,
                         target,
@@ -215,21 +193,22 @@ impl ImageSession {
             later.extend(extra);
             self.base.engine()?.engine.restore_posted_events(later);
         }
-        if result
-            .as_ref()
-            .is_ok_and(|(v, _)| *v != Verdict::OutOfOrder)
-        {
-            self.pending.pop_front();
+        if let Ok((verdict, _)) = result {
+            if let (Verdict::Accepted, Pending::Shown(_, target, Event::Text { .. }, ..)) =
+                (verdict, pending)
+            {
+                self.unpublished_edits
+                    .insert((target.node, target.generation));
+            }
+            if verdict != Verdict::OutOfOrder {
+                self.pending.pop_front();
+            }
         }
         result
     }
 
-    fn run<const SEED: u8>(
-        &mut self,
-        dispatch: Option<Dispatch>,
-        ran: &mut bool,
-    ) -> Result<Verdict, String> {
-        let (verdict, recorded) = self.run_next::<SEED>(dispatch)?;
+    fn run<const SEED: u8>(&mut self, ran: &mut bool) -> Result<Verdict, String> {
+        let (verdict, recorded) = self.run_next::<SEED>()?;
         *ran |= recorded;
         match verdict {
             Verdict::Accepted
@@ -242,15 +221,18 @@ impl ImageSession {
     }
 
     #[cfg(any(not(feature = "shown-archive"), feature = "reports", test))]
-    fn drain<const SEED: u8>(
-        &mut self,
-        dispatch: Option<Dispatch>,
-        ran: &mut bool,
-    ) -> Result<(), String> {
+    fn drain<const SEED: u8>(&mut self, ran: &mut bool) -> Result<(), String> {
         while !self.pending.is_empty() || self.base.engine()?.engine.posted_len() != 0 {
-            self.run::<SEED>(dispatch, ran)?;
+            self.run::<SEED>(ran)?;
         }
         Ok(())
+    }
+
+    fn run_shown(&mut self, ran: &mut bool) -> bool {
+        match self.run::<0>(ran) {
+            Ok(Verdict::WrongSession | Verdict::StaleGeneration | Verdict::Dropped) => true,
+            result => self.base.record(result.map(|_| ())),
+        }
     }
 
     fn take(&mut self, accessible: bool) -> *mut c_void {
@@ -272,7 +254,12 @@ impl ImageSession {
 
     fn finish_take(&mut self, result: Result<Option<scene::Revision>, String>) -> *mut c_void {
         match result {
-            Ok(r) => r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast()),
+            Ok(r) => {
+                if r.is_some() || !self.images.producer.taken {
+                    self.unpublished_edits.clear();
+                }
+                r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
+            }
             Err(error) => {
                 self.base.record(Err(error));
                 ptr::null_mut()
@@ -316,37 +303,10 @@ unsafe fn sizes(
         return true;
     }
     // A batch of cleared sources has an empty arena, which may be null.
-    if records.is_null() || (arena.is_null() && len != 0) {
-        return s.base.record(Err(
-            "image size records and source arena must be present; report the shown source".into(),
-        ));
-    }
-    let bytes: &[u8] = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(arena, len)
+    let sizes = match image_sizes::decode_image_sizes(records, n, arena, len) {
+        Ok(sizes) => sizes,
+        Err(message) => return s.base.record(Err(message.into())),
     };
-    let mut sizes = Vec::with_capacity(n);
-    for r in slice::from_raw_parts(records, n) {
-        let text = bytes
-            .get(r.source_offset as usize..)
-            .and_then(|b| b.get(..r.source_count as usize))
-            .and_then(|b| std::str::from_utf8(b).ok());
-        let Some(source) = text else {
-            return s.base.record(Err(
-                "image size source is outside its UTF-8 arena; report the shown source".into(),
-            ));
-        };
-        sizes.push(ImageSize {
-            session: r.session,
-            revision: r.revision,
-            node: r.node,
-            generation: r.generation,
-            source: source.into(),
-            width: r.width,
-            height: r.height,
-        });
-    }
     let v = s.base.engine().ok().map_or(Verdict::Ended, |e| {
         s.images.sizes::<0>(&mut e.engine, &sizes)
     });
@@ -357,6 +317,46 @@ unsafe fn sizes(
         )),
     })
 }
+/// # Safety
+/// A live exclusive image session and readable shown target on its owning thread.
+/// Copy the borrowed UTF-8 during each callback without re-entering the session.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_ahead(
+    raw: *mut c_void,
+    list: u32,
+    picture: *const Target,
+    forward: bool,
+    context: *mut c_void,
+    emit: extern "C" fn(*mut c_void, *const u8, usize),
+) {
+    let s = &mut *raw.cast::<ImageSession>();
+    let target = *picture;
+    let shown = s.images.producer.snapshot();
+    let Some(port) = shown.item(list) else { return };
+    if shown.header.revision != target.revision
+        || shown.inert(target.node)
+        || !shown
+            .item(target.node)
+            .is_some_and(|p| p.node.generation == target.generation)
+        || port.node.flags & scene::flag::SCROLLS == 0
+    {
+        return;
+    }
+    let Ok(owner) = s.base.engine() else { return };
+    if !owner
+        .engine
+        .image_scroll_visible(list, port.node.generation)
+        || owner.engine.node_generation(target.node) != Some(target.generation)
+    {
+        return;
+    }
+    if let Some(urls) = owner.engine.next_image_sources(list, target.node, forward) {
+        for url in urls {
+            emit(context, url.as_ptr(), url.len());
+        }
+    }
+}
+
 /// # Safety
 /// Image consumer and count are live; bytes last until its next apply.
 #[no_mangle]
@@ -388,7 +388,6 @@ const DUPLICATE_INPUT: u8 = 6;
 #[cfg(any(feature = "reports", test))]
 unsafe fn scroll_input<const SEED: u8>(
     s: &mut ImageSession,
-    dispatch: Option<Dispatch>,
     session: u64,
     target: *const Target,
     offset: f64,
@@ -404,7 +403,7 @@ unsafe fn scroll_input<const SEED: u8>(
         ));
     }
     if SEED != SKIP_EARLIER_INPUT {
-        if let Err(error) = s.drain::<SEED>(dispatch, &mut false) {
+        if let Err(error) = s.drain::<SEED>(&mut false) {
             return s.base.record(Err(error));
         }
     }
@@ -562,7 +561,10 @@ impl ImageSession {
                     )
             }
             _ => false,
-        }) || self.base.field_edit_queued(target)
+        }) || self
+            .unpublished_edits
+            .contains(&(target.node, target.generation))
+            || self.base.field_edit_queued(target)
     }
 }
 

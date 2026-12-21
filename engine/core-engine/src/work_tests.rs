@@ -19,7 +19,7 @@ fn observed_reads(engine: &CoreEngine) -> u64 {
 }
 
 /// A revision built in place equals a cold projection of the same state.
-fn in_place_equals_rebuild(engine: &mut CoreEngine) {
+pub(super) fn in_place_equals_rebuild(engine: &mut CoreEngine) {
     let session = engine.session.as_ref().unwrap();
     let mut numbers = engine.view.numbers.clone();
     let cold = engine
@@ -162,7 +162,7 @@ fn timed_list_reveal_publishes_its_row_before_the_host_command() {
     }
 }
 
-#[cfg(exact_host_appkit)]
+#[cfg(any(exact_host_appkit, target_os = "linux"))]
 #[test]
 fn repeated_controls_read_the_role_of_each_mounted_row() {
     use crate::failure_tests::{Host, Op};
@@ -215,6 +215,7 @@ fn frame_reveals_leave_ordered_commands_on_the_worker() {
         ack,
         vec![DialogCommand {
             target: 3,
+            popover: None,
             action: DialogAction::Close,
         }],
     ));
@@ -266,10 +267,13 @@ fn a_batch_of_sender_images_uses_one_layout_turn_and_retires_with_its_rows() {
     .unwrap();
     let mut host = grid_engine(&plan, 7, 640.);
     host.open("/").unwrap();
+    let initial = host.image_and_vector_rows().unwrap();
     let revision = present_revision(&mut host, 7);
-    let sizes: Vec<_> = host
-        .image_and_vector_rows()
-        .unwrap()
+    let before = observed_reads(&host);
+    let shown = host.image_and_vector_rows().unwrap();
+    assert_eq!(initial, shown);
+    assert_eq!(observed_reads(&host) - before, shown.0.len() as u64);
+    let sizes: Vec<_> = shown
         .0
         .into_iter()
         .map(|image| exact_image_api::ImageSize {
@@ -506,6 +510,7 @@ fn list_changes_do_not_compare_the_window_for_an_unrelated_dialog() {
             host.apply(&Op::Open("/"));
             assert!(host.apply(&Op::Present).starts_with("taken"));
             assert!(host.engine.view.sites.dialogs);
+            assert!(host.engine.view.scene.acknowledged_tables().is_none());
             if full {
                 host.engine.tests.seed = Seed::FullProjection;
             }
@@ -553,9 +558,8 @@ fn list_changes_do_not_compare_the_window_for_an_unrelated_dialog() {
                 println!("{op}, {retained} retained, full {full}: {compared} entries");
                 in_place_equals_rebuild(&mut host.engine);
                 if matches!(op, "advance" | "swap") {
-                    assert_eq!(
-                        host.engine.view.scene.acknowledged_tables().is_some(),
-                        full,
+                    assert!(
+                        host.engine.view.scene.acknowledged_tables().is_none(),
                         "{op} retained a second copy of the projection"
                     );
                     assert!(host.engine.view.scene.based());

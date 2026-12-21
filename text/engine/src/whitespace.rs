@@ -12,6 +12,13 @@ pub fn collapses(mode: WhiteSpace) -> bool {
 pub fn wraps(mode: WhiteSpace) -> bool {
     !matches!(mode, WhiteSpace::Pre | WhiteSpace::Nowrap)
 }
+pub(crate) fn wrapping_mode(style: &TextStyle) -> WhiteSpace {
+    if style.text_wrap == exact_layout::TextWrap::Nowrap {
+        WhiteSpace::Nowrap
+    } else {
+        style.white_space
+    }
+}
 pub fn phase_one(items: &Items, styles: &[TextStyle]) -> Flow {
     crate::work::finish(collapsed(
         items,
@@ -39,30 +46,33 @@ pub(crate) async fn collapsed(
     work: &mut crate::work::Work,
 ) -> Flow {
     // Plain text without collapsible runs or line endings needs no scratch cells.
-    if !work.can_wait_for_shaping {
-        let mut iter = items.iter();
-        if let (Some(first), None) = (iter.next(), iter.next()) {
-            if first.kind == ItemKind::Text
-                && first.style == 0
-                && first.source == first.bytes
-                && first.bytes.start == 0
-            {
-                let s = &items.text()[first.bytes.clone()];
-                let bytes = s.as_bytes();
-                let mut prev_space = false;
-                let mut clean = true;
-                for &b in bytes {
-                    if b <= b' '
-                        && (matches!(b, b'\r' | b'\n' | b'\t') || (b == b' ' && prev_space))
-                    {
-                        clean = false;
-                        break;
+    let mut iter = items.iter();
+    if let (Some(first), None) = (iter.next(), iter.next()) {
+        if first.kind == ItemKind::Text
+            && first.style == 0
+            && first.source == first.bytes
+            && first.bytes.start == 0
+        {
+            let s = &items.text()[first.bytes.clone()];
+            let collapse = collapses(styles[0].white_space);
+            let (mut prev_space, mut has_control, mut dropped) = (false, false, 0usize);
+            'scan: for chunk in s.as_bytes().chunks(256) {
+                charge_chunk!(work, chunk.len());
+                for &b in chunk {
+                    if matches!(b, b'\r' | b'\n' | b'\t') {
+                        has_control = true;
+                        break 'scan;
                     }
+                    dropped += usize::from(collapse && prev_space && b == b' ');
                     prev_space = b == b' ';
                 }
-                if clean {
-                    return Flow::from_plain_text(s);
-                }
+            }
+            if !has_control {
+                return if dropped == 0 {
+                    Flow::from_plain_text_steps(s, work).await
+                } else {
+                    Flow::from_collapsed_spaces_steps(s, s.len() - dropped, work).await
+                };
             }
         }
     }
@@ -75,6 +85,9 @@ pub(crate) async fn collapsed(
     let mut open = None;
     let mut decorated_root = None;
     let empty = [false, true].map(|decorated| ItemKind::EmptyInline { decorated });
+    let skipped = |k: &ItemKind| {
+        places && k.place() || matches!(k, ItemKind::EmptyInline { .. } | ItemKind::BidiControl(_))
+    };
     for item in items.iter() {
         charge!(work);
         if item.bytes.is_empty() {
@@ -121,12 +134,7 @@ pub(crate) async fn collapsed(
             } else {
                 item.source.clone()
             };
-            if !(places && item.kind.place()
-                || matches!(
-                    item.kind,
-                    ItemKind::EmptyInline { .. } | ItemKind::BidiControl(_)
-                ))
-            {
+            if !skipped(&item.kind) {
                 last_text = Some(raw.len());
             }
             raw.push(RawCell {
@@ -139,12 +147,35 @@ pub(crate) async fn collapsed(
     }
     let mut flow = Flow::with_capacity(items.text().len(), raw.len());
     let mut edges = edges.into_iter().peekable();
-    let mut adjacent_space = false;
+    let mut adjacent_space: Option<usize> = None;
+    let mut last_prev: Option<char> = None;
+    let wraps_at = |i: usize| wraps(wrapping_mode(&styles[i]));
+    let mut leading = true;
     let mut i = 0;
     loop {
         // Edges inside a collapsed run follow the first space kept from it.
         while let Some((_, mut edge)) = edges.next_if(|(at, _)| *at <= i) {
             charge!(work);
+            // Closing padding can wrap separately from a leading kept space.
+            // Give the edge a paint position inside its own box.
+            let closing = matches!(
+                edge.kind,
+                ItemKind::InlineBoxEnd { padding_end, border_end, margin_end, .. }
+                    if padding_end + border_end + margin_end != exact_layout::LayoutUnit::ZERO
+            );
+            if leading
+                && closing
+                && flow.cells.last().is_some_and(|c| c.ch() == ' ')
+                && styles[flow.style(flow.cells.len() - 1)].white_space == WhiteSpace::BreakSpaces
+            {
+                flow.push_raw(
+                    '\u{2060}',
+                    edge.source.clone(),
+                    edge.style,
+                    edge.kind.clone(),
+                    leading,
+                );
+            }
             edge.bytes = flow.text.len()..flow.text.len();
             flow.edges.push(edge);
         }
@@ -154,12 +185,12 @@ pub(crate) async fn collapsed(
         charge!(work);
         let mode = styles[c.style].white_space;
         i += 1;
-        if c.ch == '\r' && raw.get(i).is_some_and(|v| v.ch == '\n') {
-            c.source.end = raw[i].source.end;
-            i += 1
-        }
         if c.ch == '\r' {
-            c.ch = '\n'
+            if raw.get(i).is_some_and(|v| v.ch == '\n') {
+                c.source.end = raw[i].source.end;
+                i += 1;
+            }
+            c.ch = '\n';
         }
         let mut emit = true;
         if collapses(mode) && matches!(c.ch, ' ' | '\n' | '\t') {
@@ -168,6 +199,7 @@ pub(crate) async fn collapsed(
                 while let Some(v) = raw.get(i) {
                     charge!(work);
                     if styles[v.style].white_space != mode
+                        || styles[v.style].text_wrap != styles[c.style].text_wrap
                         || !matches!(v.ch, ' ' | '\t' | '\n' | '\r')
                         || mode == WhiteSpace::PreLine && matches!(v.ch, '\n' | '\r')
                     {
@@ -181,27 +213,16 @@ pub(crate) async fn collapsed(
                 // character in the segment-break transformation. The captured
                 // wide-letter pairs, like Latin letters, retain one space.
                 if segment || mode == WhiteSpace::PreLine {
-                    let prev = flow
-                        .cells
-                        .iter()
-                        .rev()
-                        .find(|v| {
-                            !(places && v.is_place() || v.is_empty_inline() || v.is_bidi_control())
-                        })
-                        .map(|v| v.ch());
-                    let next = raw[i..]
-                        .iter()
-                        .find(|v| {
-                            !(places && v.kind.place()
-                                || matches!(
-                                    v.kind,
-                                    ItemKind::EmptyInline { .. } | ItemKind::BidiControl(_)
-                                ))
-                        })
-                        .map(|v| v.ch);
-                    emit = !(segment && (prev == Some('\u{200b}') || next == Some('\u{200b}'))
+                    let next = raw[i..].iter().find(|v| !skipped(v.kind));
+                    let before_break = next.is_some_and(|v| {
+                        matches!(v.ch, '\n' | '\r')
+                            && styles[v.style].white_space == WhiteSpace::PreLine
+                    });
+                    emit = !(segment
+                        && (last_prev == Some('\u{200b}')
+                            || next.is_some_and(|v| v.ch == '\u{200b}'))
                         || mode == WhiteSpace::PreLine
-                            && (prev == Some('\n') || matches!(next, Some('\n' | '\r'))));
+                            && (last_prev == Some('\n') || before_break));
                 }
                 c.ch = ' ';
                 c.kind = &ItemKind::Text;
@@ -209,25 +230,34 @@ pub(crate) async fn collapsed(
                 // even across an empty inline's paint position, a bidi
                 // control or an out-of-flow box's place, which are not
                 // characters of the text (CSS Text 3 §4.1.1).
-                if adjacent_space && flow.cells.last().is_some_and(|v| v.ch() != ' ') {
-                    emit = false;
+                if let Some(at) = adjacent_space {
+                    // The first space supplies the advance. A later space that
+                    // permits wrapping also supplies its line metrics.
+                    emit &= flow.cells[at].ch() == ' '
+                        && !wraps_at(flow.style(at))
+                        && wraps_at(c.style);
+                    if emit {
+                        flow.cells[at].allow_collapsed_wrap();
+                        c.ch = '\u{2060}';
+                        c.kind = &empty[0];
+                    }
                 }
             }
         }
         if emit {
             if matches!(c.kind, ItemKind::EmptyInline { .. }) && !c.source.is_empty() {
-                adjacent_space = true;
-            } else if !matches!(
-                c.kind,
-                ItemKind::EmptyInline { .. } | ItemKind::BidiControl(_)
-            ) && !(places && c.kind.place())
-            {
-                adjacent_space = c.ch == ' ' && collapses(mode);
+                adjacent_space = Some(flow.cells.len());
+            } else if !skipped(c.kind) {
+                last_prev = Some(c.ch);
+                if c.ch != ' ' {
+                    leading = matches!(c.kind, ItemKind::ForcedBreak);
+                }
+                adjacent_space = (c.ch == ' ' && collapses(mode)).then_some(flow.cells.len());
             }
-            flow.push_raw(c.ch, c.source, c.style, c.kind.clone());
+            flow.push_raw(c.ch, c.source, c.style, c.kind.clone(), leading);
         }
     }
-    flow.finish_indices();
+    flow.finish_indices(work).await;
     flow
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,26 +288,21 @@ fn is_bidi_control(ch: char) -> bool {
 }
 
 fn needs_normal_collapse(text: &str) -> bool {
-    let mut seen_non_bidi = false;
-    let mut prev_was_space = false;
-    for ch in text.chars() {
-        if is_bidi_control(ch) {
-            continue;
-        }
-        if matches!(ch, '\t' | '\n' | '\r') {
+    if text.is_ascii() {
+        let b = text.as_bytes();
+        return b.first() == Some(&b' ')
+            || b.last() == Some(&b' ')
+            || b.iter().any(|&c| matches!(c, b'\t' | b'\n' | b'\r'))
+            || b.windows(2).any(|w| w == b"  ");
+    }
+    let mut previous_space = false;
+    for (i, ch) in text.chars().filter(|&ch| !is_bidi_control(ch)).enumerate() {
+        if matches!(ch, '\t' | '\n' | '\r') || ch == ' ' && (i == 0 || previous_space) {
             return true;
         }
-        if ch == ' ' {
-            if !seen_non_bidi || prev_was_space {
-                return true;
-            }
-            prev_was_space = true;
-        } else {
-            seen_non_bidi = true;
-            prev_was_space = false;
-        }
+        previous_space = ch == ' ';
     }
-    prev_was_space
+    previous_space
 }
 
 /// Collapses ASCII collapsible whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`) under
@@ -293,6 +318,15 @@ pub fn collapse_normal(text: &str) -> alloc::borrow::Cow<'_, str> {
         return alloc::borrow::Cow::Borrowed(text);
     }
     let mut out = alloc::string::String::with_capacity(text.len());
+    if text.is_ascii() {
+        for word in text.split(is_collapsible_ws).filter(|s| !s.is_empty()) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        return alloc::borrow::Cow::Owned(out);
+    }
     let mut prev_non_bidi: Option<char> = None;
     let mut iter = text.char_indices().peekable();
     while let Some(&(idx, ch)) = iter.peek() {
@@ -308,18 +342,12 @@ pub fn collapse_normal(text: &str) -> alloc::borrow::Cow<'_, str> {
         let mut run_end = idx;
         let mut has_break = false;
         while let Some(&(j, c)) = iter.peek() {
-            if is_collapsible_ws(c) {
-                if matches!(c, '\n' | '\r') {
-                    has_break = true;
-                }
-                run_end = j + c.len_utf8();
-                iter.next();
-            } else if is_bidi_control(c) {
-                run_end = j + c.len_utf8();
-                iter.next();
-            } else {
+            if !is_collapsible_ws(c) && !is_bidi_control(c) {
                 break;
             }
+            has_break |= matches!(c, '\n' | '\r');
+            run_end = j + c.len_utf8();
+            iter.next();
         }
         let next_non_bidi = iter.peek().map(|&(_, c)| c);
         let at_edge = prev_non_bidi.is_none() || next_non_bidi.is_none();

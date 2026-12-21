@@ -7,7 +7,11 @@ use exact_image_api::ImageSize;
 pub(super) struct Surface<'a> {
     pub view: View<'a>,
     pub media: Option<&'a crate::host::Media>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub collection_modal: Option<u64>,
     pub nav: &'a Navigation,
+    // A local host can refill a window and dispatch its press in one turn.
+    pub joins_press: bool,
     pub engine: &'a CoreEngine,
     pub presented: Option<&'a Painted>,
 }
@@ -44,6 +48,10 @@ pub(super) trait Backend {
         Err("Guarded windows require a desktop session".into())
     }
     #[cfg(feature = "account")]
+    fn recovery(&mut self) -> Option<origin::startup::Prompt> {
+        None
+    }
+    #[cfg(feature = "account")]
     fn screen(&self) -> account::Screen {
         account::Screen::Fixed
     }
@@ -75,8 +83,14 @@ pub(super) trait Backend {
         Err("Collection plans cannot declare image handlers".into())
     }
     fn settle(&mut self) -> Result<(), String>;
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String>;
+    #[cfg(feature = "origin")]
+    fn take_change(&mut self, _: Target, _: u64) -> Option<String> {
+        None
+    }
     fn input(&mut self, action: Action) -> Result<(), String>;
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, _: &mut drag::Session, _: drag::Event) -> Result<(), String> {
         Ok(())
     }
@@ -87,7 +101,7 @@ pub(super) trait Backend {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         Vec::new()
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         Vec::new()
     }
     fn deadline(&mut self) -> Option<f64> {
@@ -147,9 +161,12 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: self.view(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            collection_modal: None,
             media: self.media.as_deref(),
             nav: &self.navigation,
             engine: self.engine(),
+            joins_press: true,
             presented: self.presented(),
         }
     }
@@ -176,13 +193,24 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn settle(&mut self) -> Result<(), String> {
         self.settle()
     }
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, session: &mut drag::Session, event: drag::Event) -> Result<(), String> {
-        session.apply(&mut self.engine, event)?;
-        self.settle()
+        if let Some(link) = session.apply(&mut self.engine, event)? {
+            self.finish_link(link.path().split_once('#').map(|(_, part)| part.to_owned()))
+        } else {
+            self.settle()
+        }
     }
     fn advance_height(&mut self, ms: f64) -> Result<(), String> {
         self.advance_height(ms)
+    }
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let delivered = self.engine.pick_files(target.node, wire)?;
+        if delivered {
+            self.settle()?;
+        }
+        Ok(delivered)
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
@@ -228,6 +256,22 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             }
             Action::Size(w, h) => self.resize(worker::dimensions(w, h)?),
             Action::Scroll(t, position) => self.report_scroll(t.node, position),
+            Action::Jump(j) => {
+                let Some(key) = j.key else { return Ok(()) };
+                let target = self.press_after_scroll(
+                    j.owner.node,
+                    j.owner.generation,
+                    j.positions,
+                    j.index,
+                    &key,
+                )?;
+                let _ = j.completion.set(target.map(|(node, generation)| Target {
+                    visit: j.owner.visit,
+                    node,
+                    generation,
+                }));
+                Ok(())
+            }
             Action::Height(_, e) => {
                 let input = if e.deliveries == self.deliveries {
                     e.input
@@ -250,11 +294,18 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             #[cfg(feature = "commands")]
+            Action::Pick(t, _, text) => {
+                use exact_engine_api::Engine;
+                self.engine
+                    .post(exact_engine_api::Event::Text { node: t.node, text });
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
             Action::Choose(t, _, choice) => {
                 self.engine.choose(t.node, &choice)?;
                 self.settle()
             }
-            Action::Submit(t) => self.submit(t.node),
+            Action::Submit(t, _) => self.submit(t.node),
             Action::Editor(t, serial, entered) => self.editor_focus(
                 crate::host::Editor {
                     node: t.node,
@@ -274,7 +325,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn view_commands(&mut self) -> Vec<crate::providers::ViewCommand> {
         std::mem::take(&mut self.view_commands)
     }
-    fn aim(&mut self) -> Vec<(u32, bool)> {
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
         self.take_native_aim()
     }
     fn deadline(&mut self) -> Option<f64> {
@@ -283,7 +334,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         let due = activity::next_deadline(self.activities.as_deref_mut(), due);
         #[cfg(feature = "wall-clock")]
         if let Some(clock) = &self.wall {
-            return Some(due.map_or(clock.next, |at| at.min(clock.next)));
+            return clock.poll.deadline(due);
         }
         due
     }

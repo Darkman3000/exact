@@ -6,8 +6,16 @@ private final class MeasuredContent: NSView {
   }
 }
 
+private final class MeasuredWindow: NSWindow {
+  var nextScreen: NSScreen?
+  override var screen: NSScreen? {
+    defer { nextScreen = nil }
+    return nextScreen
+  }
+}
+
 @MainActor private func checkWindowSample() {
-  let window = NSWindow(
+  let window = MeasuredWindow(
     contentRect: NSRect(x: 0, y: 0, width: 360, height: 280),
     styleMask: [.borderless], backing: .buffered, defer: false)
   let content = MeasuredContent(frame: window.contentView!.bounds)
@@ -15,13 +23,22 @@ private final class MeasuredContent: NSView {
   let source = WindowSource()
   let safe = content.safeAreaInsets
   let before = content.reads
+  guard let display = NSScreen.screens.first else { fatalError("missing display") }
+  window.nextScreen = display
   let shared = source.sample(content, safe: safe)
+  let edges = display.safeAreaInsets
+  precondition(shared.frames?.display.size == display.frame.size)
+  precondition(
+    shared.screen
+      == SIMD4(Float(edges.top), Float(edges.right), Float(edges.bottom), Float(edges.left)),
+    "display changed between frame and inset reads")
   precondition(shared.frames?.safe == SIMD4<Float>(21, 13, 5, 8))
   precondition(content.reads == before, "read the content view again for the same sample")
 
   let child = NSView(frame: content.bounds.insetBy(dx: 40, dy: 60))
   content.addSubview(child)
   let separate = source.sample(child, safe: NSEdgeInsets())
+  precondition(separate.frames?.display == .zero && separate.screen == nil)
   precondition(separate.frames?.safe == SIMD4<Float>(21, 13, 5, 8))
   precondition(separate.frames?.content != separate.frames?.session)
 }
@@ -39,6 +56,7 @@ extension ExactMacAppDelegate {
       find(name).flatMap { host.snapshot?.node($0)?.height } ?? -1
     }
     func verify(_ cover: Bool) {
+      let content = window.contentView!
       let deadline = Date().addingTimeInterval(5)
       while true {
         let top = max(
@@ -49,7 +67,9 @@ extension ExactMacAppDelegate {
         let readout = find("readout").flatMap { host.snapshot?.text($0) } ?? ""
         let native = find("native").flatMap { host.snapshot?.text($0) } ?? ""
         let expectedReadout = "\(Int(top.rounded())),\(Int(screen.rounded()))"
-        let nativeExpected = [top, displayTop ?? -1, safe].map { String(Int($0.rounded())) }.joined(
+        let nativeExpected = [top, displayTop ?? -1, safe, content.safeAreaInsets.top].map {
+          String(Int($0.rounded()))
+        }.joined(
           separator: ",")
         if window.styleMask.contains(.fullSizeContentView) == cover,
           cover ? top > 0 : top == 0,
@@ -72,7 +92,7 @@ extension ExactMacAppDelegate {
         }
         if Date() > deadline {
           fatalError(
-            "cover \(cover), native \(native), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
+            "cover \(cover), native \(native) expected \(nativeExpected), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
           )
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -85,7 +105,13 @@ extension ExactMacAppDelegate {
     guard let port = find("port").flatMap({ host.views[$0] as? SceneScrollView }),
       let adjust = find("adjust")
     else { fatalError("missing scroll settings") }
-    func measured() -> String { find("adjusted").flatMap { host.snapshot?.text($0) } ?? "" }
+    func measured(_ id: String = "adjusted") -> String {
+      find(id).flatMap { host.snapshot?.text($0) } ?? ""
+    }
+    func rect(_ r: CGRect) -> String {
+      [r.origin.x, r.origin.y, r.width, r.height].map { String(Int($0.rounded())) }.joined(
+        separator: ",")
+    }
     func native() -> String {
       let edges = port.contentView.contentInsets
       return [edges.top, edges.right, edges.bottom, edges.left].map { String(Int($0)) }.joined(
@@ -98,10 +124,32 @@ extension ExactMacAppDelegate {
       let deadline = Date().addingTimeInterval(5)
       while !NSEdgeInsetsEqual(port.contentView.contentInsets, inset)
         || !NSEdgeInsetsEqual(port.scrollerInsets, track) || measured() != native()
+        || measured("frame-guide") != rect(port.bounds)
+        || measured("content-guide") != rect(port.documentView?.frame ?? .zero)
       {
         if Date() > deadline {
           fatalError(
             "scroll settings \(active), clip \(port.contentView.contentInsets), scrollers \(port.scrollerInsets), measured \(measured())"
+          )
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+      }
+    }
+    // No action or resize publishes a scene for these native adjustments.
+    let originalFrame = port.flippedDoc.frame
+    let changes: [(CGFloat, CGFloat)] = [(0, 23), (17, 23), (0, 23), (17, 0), (0, 0)]
+    for (top, growth) in changes {
+      var frame = originalFrame
+      frame.size.height += growth
+      if port.flippedDoc.frame != frame { port.flippedDoc.frame = frame }
+      if port.contentInsets.top != top { port.contentInsets.top = top }
+      let deadline = Date().addingTimeInterval(5)
+      while port.contentView.contentInsets.top != top || measured() != native()
+        || port.flippedDoc.frame != frame || measured("content-guide") != rect(frame)
+      {
+        if Date() > deadline {
+          fatalError(
+            "top \(top), clip \(native()), reported \(measured()), expected \(frame), document \(port.flippedDoc.frame), guide \(measured("content-guide"))"
           )
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -122,5 +170,18 @@ extension ExactMacAppDelegate {
     verify(true)
     toggle()
     verify(false)
+
+    let root = NSView(frame: content.bounds)
+    window.contentView = root
+    host.frame = root.bounds.insetBy(dx: 40, dy: 100)
+    root.addSubview(host)
+    let frame = host.frame
+    let layout = window.contentLayoutRect
+    for top: CGFloat in [0, 28, 70, 130, 37, 0] {
+      root.additionalSafeAreaInsets.top = top
+      verify(false)
+      precondition(window.contentLayoutRect == layout && host.frame == frame)
+      precondition(root.safeAreaInsets.top == top && host.safeAreaInsets.top == max(0, top - 100))
+    }
   }
 }

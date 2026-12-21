@@ -3,9 +3,10 @@
 // records, with the seed its description states.
 import { afterAll, setDefaultTimeout, test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cargoEnv } from '../line.mjs';
+import { cargoEnv, Refusal } from '../line.mjs';
+import { prove } from '../tool.mjs';
 import { appended, placeOf, seedHeld, withPageContent } from '../place.mjs';
 import { scaffold } from '../new.mjs';
 import { copiedLock, ENGINE, scratch, scratched, scratchEngine } from './games.mjs';
@@ -16,10 +17,24 @@ const root = scratch('place'), ENGINE_RECORD = join(root.dir, 'engine-records.js
 afterAll(root.remove);
 writeFileSync(ENGINE_RECORD, '{"drift-nightly":{"total":1,"grow":[]}}');
 
+test('prove launches the linked Bun driver without a shell and reports its failure', async () => {
+  const dir = join(root.dir, 'external games', 'skiff'), engine = join(dir, 'engine');
+  mkdirSync(join(dir, 'examples'), { recursive: true });
+  mkdirSync(join(engine, 'game/scripts'), { recursive: true });
+  writeFileSync(join(dir, 'examples/drive.rs'), '');
+  writeFileSync(join(engine, 'game/scripts/architectures'), `#!/usr/bin/env bun
+    await Bun.write('started.json', JSON.stringify(process.argv.slice(2)));
+    process.exit(17);
+  `);
+  await assert.rejects(prove({ dir, engine, own: true, name: 'skiff' }), Refusal);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'started.json'), 'utf8')), ['--game', dir, '--histories', 'skiff', 'drive']);
+});
+
 test('a member builds in the engine\'s place, against the engine\'s records', () => {
   const place = placeOf({ own: false, dir: 'game/fixtures/bridge', looks: 'content' }, ENGINE_RECORD);
   assert.deepEqual([place.manifest, place.scratch, place.target('game/web/target'), place.target('game/target/web-nightly-x', 'nightly-x'), place.record, place.remap, place.command], ['game/Cargo.toml', 'game/target', 'game/web/target', 'game/target/web-nightly-x', ENGINE_RECORD, [], null]);
   assert.equal(place.checker, place.manifest);
+  assert.deepEqual(place.mixer, { manifest: 'game/Cargo.toml', pkg: 'exact-game-audio-web' });
   assert.deepEqual(place.records(), { 'drift-nightly': { total: 1, grow: [] } });
 });
 
@@ -30,6 +45,7 @@ test('a standalone page keys native examples and both Wasm builds by pin, keepin
   const place = placeOf({ own: true, dir }, ENGINE_RECORD, pinned(line));
   assert.deepEqual([place.manifest, place.scratch, place.target('game/web/target'), place.target('game/target/web-nightly-x', 'nightly-x'), place.record, place.remap, place.command], [join(dir, 'Cargo.toml'), target, join(target, 'web'), join(target, 'web-nightly-x'), join(dir, 'page-records.json'), [`--remap-path-prefix=${dir}=/game`], './game ship']);
   assert.equal(place.env.CARGO_TARGET_DIR, target);
+  assert.deepEqual(place.mixer, { manifest: join(dir, 'engine/game/Cargo.toml'), pkg: 'exact-game-audio-web' });
   const moved = placeOf({ own: true, dir }, ENGINE_RECORD, pinned('b'.repeat(40)));
   assert.equal(moved.record, place.record);
   assert.notEqual(moved.env.CARGO_TARGET_DIR, target);

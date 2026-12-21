@@ -7,12 +7,8 @@ impl exact_engine_api::StyledPlatform for Mono {
         exact_engine_api::Metrics::new(len as f32 * size / 2., size, size * 0.8)
     }
 }
-fn run(source: &str, seed: bool) -> bool {
-    let compiled = contract::compile(source).unwrap();
-    let mut plan = Plan::new(&compiled);
-    plan.facts.development = true;
-    plan.facts.derive_cache.set(true);
-    let call = call(&plan, 1, &Scope::default()).unwrap();
+
+fn prelude(plan: &Plan) -> String {
     let definitions = plan
         .facts
         .derive_functions
@@ -20,20 +16,37 @@ fn run(source: &str, seed: bool) -> bool {
         .values()
         .cloned()
         .collect::<String>();
-    let equal = equality();
+    format!(
+        "{}{}{}{definitions}",
+        crate::bindings::EQUALITY,
+        equality(),
+        include_str!("finite.js")
+    )
+}
+
+fn execute(script: &str) -> bool {
+    std::process::Command::new("bun")
+        .args(["-e", script])
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn run(source: &str, seed: bool) -> bool {
+    let compiled = contract::compile(source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    let call = call(&plan, 1, &Scope::default()).unwrap();
+    let prelude = prelude(&plan);
     let runtime = if seed {
         assert_eq!(RUNTIME.matches("if(old&&").count(), 1);
         RUNTIME.replace("if(old&&", "if(false&&old&&")
     } else {
         RUNTIME.into()
     };
-    let finite = include_str!("finite.js");
-    let script=format!("{}{equal}{finite}const $work={{derives:{{}}}};let s0=0;{runtime}{definitions}{call};{call};s0=2;{call};if($work.derives[0]!==2||$work.derives[1]!==1)process.exit(1);",crate::bindings::EQUALITY);
-    std::process::Command::new("bun")
-        .args(["-e", &script])
-        .status()
-        .unwrap()
-        .success()
+    let script=format!("{prelude}const $work={{derives:{{}}}};let s0=0;{runtime}{call};{call};s0=2;{call};if($work.derives[0]!==2||$work.derives[1]!==1)process.exit(1);");
+    execute(&script)
 }
 #[test]
 #[ignore = "hourly: derives pull once and equal values cut off their readers"]
@@ -67,21 +80,9 @@ fn conditional_dependencies_do_not_pull_an_unread_trap() {
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     let expr = call(&plan, 1, &Scope::default()).unwrap();
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
-    let equal = equality();
-    let finite = include_str!("finite.js");
-    let script=format!("{}{equal}{finite}let s0=false,s1=0;{RUNTIME}{definitions}if({expr}!==1)process.exit(1);s0=true;let trapped=false;try{{{expr}}}catch{{trapped=true}}if(!trapped)process.exit(1);",crate::bindings::EQUALITY);
-    assert!(std::process::Command::new("bun")
-        .args(["-e", &script])
-        .status()
-        .unwrap()
-        .success());
+    let prelude = prelude(&plan);
+    let script=format!("{prelude}let s0=false,s1=0;{RUNTIME}if({expr}!==1)process.exit(1);s0=true;let trapped=false;try{{{expr}}}catch{{trapped=true}}if(!trapped)process.exit(1);");
+    assert!(execute(&script));
 }
 #[test]
 fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
@@ -103,25 +104,10 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     let (_, checks, _) = validation(&plan).unwrap();
-    let definitions = plan
-        .facts
-        .derive_functions
-        .borrow()
-        .values()
-        .cloned()
-        .collect::<String>();
-    let equal = equality();
-    let finite = include_str!("finite.js");
+    let prelude = prelude(&plan);
     for (seed, check) in [(false, checks.as_str()), (true, "")] {
-        let script=format!("{}{equal}{finite}let s0=1;{RUNTIME}{definitions}{checks}s0=0;let trapped=false;try{{{check}}}catch{{trapped=true;s0=1}}if(!trapped||s0!==1)process.exit(1);",crate::bindings::EQUALITY);
-        assert_eq!(
-            std::process::Command::new("bun")
-                .args(["-e", &script])
-                .status()
-                .unwrap()
-                .success(),
-            !seed
-        );
+        let script=format!("{prelude}let s0=1;{RUNTIME}{checks}s0=0;let trapped=false;try{{{check}}}catch{{trapped=true;s0=1}}if(!trapped||s0!==1)process.exit(1);");
+        assert_eq!(execute(&script), !seed);
     }
 }
 
@@ -130,16 +116,57 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
 fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
     let accepts = |comparison: &str| {
         let script = format!("{comparison}{RUNTIME}if(cacheEqual(-0,0)||cacheEqual([-0],[0])||cacheEqual([[-0]],[[0]])||!cacheEqual(NaN,NaN))process.exit(1);let calls=0;derived(0,'',[NaN],()=>{{calls++;return NaN}});derived(0,'',[NaN],()=>{{calls++;return NaN}});if(calls!==1)process.exit(2);");
-        std::process::Command::new("bun")
-            .args(["-e", &script])
-            .status()
-            .unwrap()
-            .success()
+        execute(&script)
     };
     assert!(accepts(crate::bindings::EQUALITY));
     assert!(!accepts(
         &crate::bindings::EQUALITY.replace("Object.is(a,b)", "(a===b)")
     ));
+}
+
+#[test]
+fn a_refused_dependency_leaves_its_caller_uncached() {
+    let compiled = contract::compile(
+        r#"component App:
+  derive clock = performanceNow()
+  derive seconds = clock / 1000
+  view:
+    text seconds.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    for _ in 0..2 {
+        assert_eq!(
+            call(&plan, 1, &Scope::default()).unwrap_err(),
+            "resource standard function:PerformanceNow"
+        );
+    }
+}
+
+#[test]
+fn moving_a_row_preserves_its_field_and_forwarded_argument() {
+    let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";
+    let compiled = contract::compile(source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.development = true;
+    plan.facts.derive_cache.set(true);
+    plan.facts.joined.set(true).unwrap();
+    plan.facts.indexed.set(true).unwrap();
+    let mut scope = Scope::at_arm(&plan, plan.derives[1].owner.unwrap());
+    scope.turns = true;
+    let expr = call(&plan, 1, &scope).unwrap();
+    let script = format!(
+        r#"{}{RUNTIME}
+const $work={{derives:{{}}}};
+function read(k,label,index){{const items=[[1,label]],indices=[index];return {expr};}}
+if([read('x','A',0),read('x','A',1),read('x','B',1),read('y','B',1)].join('')!=='AABB')process.exit(1);
+if($work.derives[0]!==3||$work.derives[1]!==3)process.exit(1);
+"#,
+        prelude(&plan)
+    );
+    assert!(execute(&script));
 }
 
 #[test]
@@ -168,13 +195,7 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
         plan.facts.development = true;
         plan.facts.derive_cache.set(true);
         let expr = call(&plan, 0, &Scope::default()).unwrap();
-        let defs = plan
-            .facts
-            .derive_functions
-            .borrow()
-            .values()
-            .cloned()
-            .collect::<String>();
+        let prelude = prelude(&plan);
         let initial = slots(&plan)
             .iter()
             .enumerate()
@@ -185,23 +206,12 @@ fn field_paths_and_conservative_reads_keep_their_outcomes() {
                 )
             })
             .collect::<String>();
-        let script = format!("{}{}{}{initial}const $work={{derives:{{}}}};{RUNTIME}{defs}const values=[{expr}];s0=[[1],10,[3,4]];values.push({expr});s0=[[2],10,[7,4]];values.push({expr});if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);", crate::bindings::EQUALITY, equality(), include_str!("finite.js"), serde_json::to_string(&expected).unwrap());
-        assert!(
-            std::process::Command::new("bun")
-                .args(["-e", &script])
-                .status()
-                .unwrap()
-                .success(),
-            "{body}: {script}"
-        );
+        let script = format!("{prelude}{initial}const $work={{derives:{{}}}};{RUNTIME}const values=[{expr}];s0=[[1],10,[3,4]];values.push({expr});s0=[[2],10,[7,4]];values.push({expr});if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);", serde_json::to_string(&expected).unwrap());
+        assert!(execute(&script), "{body}: {script}");
         if body == "box.inner.value" {
             let seed = script.replace("[s0?.[0]?.[0]]", "[]");
             assert_ne!(script, seed);
-            assert!(!std::process::Command::new("bun")
-                .args(["-e", &seed])
-                .status()
-                .unwrap()
-                .success());
+            assert!(!execute(&seed));
         }
     }
 }
@@ -293,4 +303,93 @@ verify([0,1,2,3],1,'1',0);
         assert_eq!(output.status.success(), fault.is_empty(), "{body}\n{error}");
         assert!(error.contains(fault), "{fault}: {error}");
     }
+}
+
+#[test]
+fn only_direct_root_traps_validate_before_the_view() {
+    let source = r#"component App:
+  state denom = 1
+  derive ratio = 10 / denom
+  derive label = ratio == 5 ? "five" : "other"
+  derive caption = label == "five" ? "small" : "large"
+  derive inverse = 1 / (ratio - 5)
+  action halve:
+    denom = 2
+  view:
+    column:
+      button "Halve" press=halve
+      text caption
+"#;
+    let mut compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let (_, checks, _) = validation(&plan).unwrap();
+    assert_eq!(checks, "d0('');d3('');");
+    assert_eq!(route_validators(&plan), [0, 3]);
+    let script = format!(
+        r#"{}{RUNTIME}
+let s0=1;
+{checks}
+s0=2;
+try {{
+    {checks}
+    throw Error("accepted division by zero");
+}} catch (error) {{
+    if (!error.message.includes("inverse")) throw error;
+}}"#,
+        prelude(&plan)
+    );
+    assert!(execute(&script));
+
+    // If ratio runs at its use, label becomes the first settled reader.
+    compiled.derives[0].unsettled = true;
+    assert_eq!(route_validators(&Plan::new(&compiled)), [1, 3]);
+}
+
+#[test]
+fn range_validation_indexes_only_the_root_that_builds_the_range() {
+    let compiled = contract::compile(
+        r#"component App:
+  state count = 1
+  derive rows = range(count)
+  derive empty = rows.length == 0
+  action edit:
+    count = -1
+  view:
+    button (empty ? "Empty" : "Edit") press=edit
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let (lookup, checks, _) = validation(&plan).unwrap();
+    assert_eq!(checks, "validateRanges();");
+    assert!(lookup.contains(":d0"), "{lookup}");
+    assert!(!lookup.contains(":d1"), "{lookup}");
+}
+
+#[test]
+fn numeric_fields_and_list_items_still_check_their_own_finiteness() {
+    let compiled = contract::compile(
+        r#"type Quote = { price: number }
+component App:
+  state denom = 1
+  derive quote = Quote(price=10 / denom)
+  derive price = quote.price
+  derive prices = [10 / denom]
+  derive firstPrice = first(prices)
+  derive lastPrice = prices.at(-1)
+  derive count = prices.length
+  action zero:
+    denom = 0
+  view:
+    button "Zero" press=zero
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    assert!(validates(&plan, 1));
+    assert!(validates(&plan, 3));
+    assert!(validates(&plan, 4));
+    assert!(!validates(&plan, 5));
 }

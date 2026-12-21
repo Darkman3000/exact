@@ -1,5 +1,9 @@
 //! Embedded game world surfaces (`"worlds"`, `exactSurface`, `postMessage`) on `web/` (LLP 1241 D2).
 //! Emits zero bytes on pages whose manifest declares no `"worlds"` surfaces.
+use crate::control_emission::{optional, pick};
+use crate::diagnostic::input_error;
+use crate::diagnostic::reject_if;
+use crate::events::Template;
 use crate::{plan::Plan, resource::quote};
 use exact_kernel_style::NodeType;
 use exact_plan::{NodesRow, ResourcesRow, TypeKind, TypesId};
@@ -64,13 +68,9 @@ impl Worlds {
         assets: &mut BTreeMap<String, Vec<u8>>,
         static_only: bool,
     ) -> Result<(), Box<exact_diag::Diagnostic>> {
-        plan.facts.worlds = Self::read(manifest.get("worlds"), plan).map_err(|why| {
-            crate::diagnostic::refusal(
-                crate::diagnostic::INPUT,
-                why,
-                "Declare app.json \"worlds\" as an object mapping surface names to world crate names",
-            )
-        })?;
+        plan.facts.worlds = Self::read(manifest.get("worlds"), plan).map_err(input_error(
+            "Declare app.json \"worlds\" as an object mapping surface names to world crate names",
+        ))?;
         if let Some(rows) = manifest.get("web_worlds").and_then(Value::as_object) {
             for (name, row) in rows {
                 let selection = bundle::select(plan, name, row, app, inputs, assets, static_only)
@@ -149,21 +149,6 @@ impl Worlds {
         let surface = &plan.surfaces[node.surface?.0 as usize];
         Some(plan.str(surface.name))
     }
-
-    pub(crate) fn on_route(
-        &self,
-        plan: &Plan,
-        runner: &exact_core_engine::DevStyleSnapshot,
-    ) -> bool {
-        if !self.enabled() {
-            return false;
-        }
-        let mut route = Plan::new(plan);
-        route.facts.route_arms = Some(crate::regions::selection(plan, runner));
-        route.nodes.iter().any(|node| {
-            self.admits(plan, &node) && crate::regions::included(&route, node.parent, node.arm)
-        })
-    }
 }
 
 /// Emit a combined runtime check for skipping quiet cold-action opening when worlds, modules, motion, or app.ts ESM are active.
@@ -199,11 +184,7 @@ pub(crate) fn cold_canvas_html(plan: &Plan, node: &NodesRow, site: usize, live: 
     let Some(name) = plan.facts.worlds.surface_name(plan, node) else {
         return String::new();
     };
-    let key = if live {
-        format!(" data-k=\"w{site}\"")
-    } else {
-        String::new()
-    };
+    let key = optional(live, || format!(" data-k=\"w{site}\""));
     let attrs = plan
         .facts
         .worlds
@@ -220,11 +201,7 @@ pub(crate) fn cold_canvas_html(plan: &Plan, node: &NodesRow, site: usize, live: 
             format!(" tabindex=\"0\"{options}")
         })
         .unwrap_or_default();
-    let cursor = if press_cursor(plan, node) {
-        " data-world-cursor"
-    } else {
-        ""
-    };
+    let cursor = pick(press_cursor(plan, node), " data-world-cursor");
     format!(
         "<canvas{key}{attrs}{cursor} data-exact-world=\"{}\" style=\"{CANVAS_STYLE}\"></canvas>",
         crate::projection::escape(name)
@@ -243,7 +220,7 @@ pub(crate) fn children(
     let Some(name) = plan.facts.worlds.surface_name(plan, node) else {
         return children;
     };
-    let attrs = if plan.facts.worlds.bundles.contains_key(name) {
+    let attrs = optional(plan.facts.worlds.bundles.contains_key(name), || {
         let options = plan
             .facts
             .worlds
@@ -252,14 +229,8 @@ pub(crate) fn children(
             .map(|s| format!(",'data-world-options':{}", quote(s)))
             .unwrap_or_default();
         format!(",tabindex:'0'{options}")
-    } else {
-        String::new()
-    };
-    let cursor = if press_cursor(plan, node) {
-        ",'data-world-cursor':''"
-    } else {
-        ""
-    };
+    });
+    let cursor = pick(press_cursor(plan, node), ",'data-world-cursor':''");
     let scale = plan
         .facts
         .worlds
@@ -279,9 +250,7 @@ pub(crate) fn children(
 
 /// Default positional value for a surface-record type (matches `exact_plan_analysis::surface_record`).
 fn zero_value(plan: &Plan, ty: TypesId, depth: usize) -> Result<String, String> {
-    if depth > 32 {
-        return Err("exactSurface shape exceeds depth 32".into());
-    }
+    reject_if(depth > 32, "exactSurface shape exceeds depth 32")?;
     let row = plan.type_(ty);
     Ok(match row.kind {
         TypeKind::Number => "0".into(),
@@ -316,9 +285,7 @@ fn surface_decode(
     path: &str,
     depth: usize,
 ) -> Result<String, String> {
-    if depth > 32 {
-        return Err("exactSurface shape exceeds depth 32".into());
-    }
+    reject_if(depth > 32, "exactSurface shape exceeds depth 32")?;
     let row = plan.type_(ty);
     Ok(match row.kind {
         TypeKind::Number => format!(
@@ -435,9 +402,7 @@ pub(crate) fn runtime(plan: &Plan, development: bool) -> String {
         let mount = crate::routes::select_template(&mount, "frames", development);
         let sending = crate::commands::selected(plan).game_message;
         js.push_str(&crate::routes::select_template(&mount, "send", sending));
-        if sending {
-            js.push_str(include_str!("world-send.js"));
-        }
+        js.push_if(sending, include_str!("world-send.js"));
     }
     let world =
         crate::routes::select_template(include_str!("world.js"), "bundle", !bundles.is_empty());
@@ -489,22 +454,7 @@ mod tests {
 
     #[test]
     fn plant_life_builds_on_static_web_with_world_surface() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/plant-life");
-        let out = temp.path().join("dist");
-        let result = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(
-            result.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            result.findings
-        );
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::tests::app_index("plant-life");
         assert!(html.contains("data-exact-world=\"world\""), "{html}");
         assert!(
             html.contains("worldExact.surfaceRecord=worldApplyRecord"),
@@ -521,22 +471,7 @@ mod tests {
 
     #[test]
     fn hello_pays_zero_world_bytes() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
-        let out = temp.path().join("hello");
-        let result = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(
-            result.verdict,
-            exact_op::Verdict::Pass,
-            "{:?}",
-            result.findings
-        );
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::tests::app_index("hello");
         assert!(!html.contains("worldExact"));
         assert!(!html.contains("data-exact-world"));
         assert!(!html.contains("<script"));

@@ -10,6 +10,7 @@ exact-toolchain-api = { path = "../../toolchain/api" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-core-route = { path = "../../engine/core-route" }
 exact-core-plan = { path = "../../engine/core-plan" }
+exact-origin-state = { path = "../../engine/origin-state" }
 exact-delivery = { path = "../../delivery" }
 exact-js-ibex = { path = "../../js/ibex" }
 exact-loader = { path = "../../loader" }
@@ -23,8 +24,13 @@ sha2 = "0.10"
 tempfile = "3"
 toml = "1"
 
+contract = { path = "../../contract/cli", default-features = false }
+
 [dev-dependencies]
-contract = { path = "../../contract/cli" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 ring = "0.17"
 exact-pkg-notifications = { path = "../../modules/packages/notifications" }
+
+[target.'cfg(windows)'.dependencies]
+dunce = "1"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

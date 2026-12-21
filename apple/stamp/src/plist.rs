@@ -2,8 +2,10 @@
 //! generator shared by prebuilt development stamping and Apple release builds (`P11`, `LLP 1242` D3).
 
 use crate::host_manifest::{RequiredPrivacyApi, SdkMetadata};
-use crate::StampError;
+use crate::{SdkTarget, StampError};
 use exact_plan::Plan;
+use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -26,15 +28,21 @@ pub fn xml_escape(input: &str) -> String {
     out
 }
 
+fn valid_labels(id: &str) -> bool {
+    id.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
+pub fn bundle_id_override(manifest: &contract::Manifest) -> Option<&str> {
+    manifest.json["host"]["ios"]["bundleId"].as_str()
+}
+
 pub fn validate_bundle_id(id: &str) -> Result<(), StampError> {
-    let labels: Vec<&str> = id.split('.').collect();
-    let ok = labels.len() >= 2
-        && labels.iter().all(|l| {
-            !l.is_empty()
-                && l.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        });
-    if ok {
+    if id.contains('.') && valid_labels(id) {
         Ok(())
     } else {
         Err(StampError::new(
@@ -98,19 +106,266 @@ pub fn sanitize_bundle_stem(name: &str) -> String {
     }
 }
 
+const RESERVED_BUNDLE_ENTRIES: &[&str] = &[
+    "Info.plist",
+    "PrivacyInfo.xcprivacy",
+    "PkgInfo",
+    "_CodeSignature",
+    "Assets.car",
+    "Frameworks",
+    "assets",
+    "haptics",
+    "hello.plan",
+    "hello.sites",
+    "hello.selections",
+    "origin.plan",
+    "vectors.bin",
+    "font-stacks.json",
+    "launch.exls",
+    "fixtures.json",
+    "canvas-drawers.json",
+    "ExactModules.json",
+    "app.ibc",
+    "delivery.json",
+    "delivery-assets.json",
+    "embedded.mobileprovision",
+    "PlugIns",
+    "Watch",
+    "AppClips",
+    "SC_Info",
+];
+
+const RESERVED_SWIFT_MODULES: &[&str] = &[
+    // Swift keywords rejected by `swiftc -module-name` or ambiguous in module qualification.
+    "Any",
+    "Self",
+    "as",
+    "associatedtype",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "continue",
+    "default",
+    "defer",
+    "deinit",
+    "do",
+    "else",
+    "enum",
+    "extension",
+    "fallthrough",
+    "false",
+    "fileprivate",
+    "for",
+    "func",
+    "guard",
+    "if",
+    "import",
+    "in",
+    "init",
+    "inout",
+    "internal",
+    "is",
+    "let",
+    "nil",
+    "open",
+    "operator",
+    "precedencegroup",
+    "private",
+    "protocol",
+    "public",
+    "repeat",
+    "rethrows",
+    "return",
+    "self",
+    "static",
+    "struct",
+    "subscript",
+    "super",
+    "switch",
+    "throw",
+    "throws",
+    "true",
+    "try",
+    "typealias",
+    "var",
+    "where",
+    "while",
+    // Apple, Swift, and Exact modules imported by the Apple host sources.
+    "AVFoundation",
+    "AVKit",
+    "Accessibility",
+    "AppKit",
+    "AuthenticationServices",
+    "Builtin",
+    "CoreFoundation",
+    "CoreGraphics",
+    "CoreHaptics",
+    "CoreImage",
+    "CoreMedia",
+    "CoreText",
+    "CryptoKit",
+    "Darwin",
+    "Dispatch",
+    "ExactAppModules",
+    "ExactClipboardAdapter",
+    "ExactClipboardFFI",
+    "ExactModules",
+    "ExactRegistration",
+    "ExactTransport",
+    "ExactVectors",
+    "Foundation",
+    "GameController",
+    "ImageIO",
+    "LinkPresentation",
+    "MapKit",
+    "Metal",
+    "MetalKit",
+    "ObjectiveC",
+    "QuartzCore",
+    "SQLite3",
+    "SafariServices",
+    "Security",
+    "Swift",
+    "UIKit",
+    "UniformTypeIdentifiers",
+    "XCTest",
+    "_Concurrency",
+    "_StringProcessing",
+    "_SwiftConcurrencyShims",
+    "os",
+];
+
+fn apfs_fold(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+    let fold = icu_casemap::CaseMapper::new();
+    nfd.normalize(&fold.fold_string(&nfd.normalize(s)))
+        .into_owned()
+}
+
+/// Reject characters forbidden in XML 1.0 property lists (P13).
+pub fn validate_plist_xml_string(key: &str, value: &str) -> Result<(), String> {
+    for c in value.chars() {
+        let code = c as u32;
+        let allowed = matches!(
+            code,
+            0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+        );
+        if !allowed {
+            return Err(format!(
+                "manifest field `{key}` contains U+{code:04X}, which XML 1.0 forbids in Info.plist; remove non-XML control or noncharacter scalars from `{key}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Derive Xcode's `PRODUCT_NAME` for `.app`, `CFBundleName`, and `CFBundleExecutable`.
+/// Strips control characters and Apple path/colon separators, bounds filename length for
+/// `.app.dSYM` on APFS, disambiguates reserved bundle-root entries using APFS-compatible
+/// canonical case folding, and falls back to `"Hello"` when not a single normal component.
+pub fn product_name(name: &str) -> String {
+    use std::path::{Component, Path};
+    let filtered: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '$'))
+        .collect();
+    let trimmed = filtered
+        .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
+        .trim_end();
+    // Leave room for `" App"` (4 bytes) + `.app.dSYM` (9 bytes) within APFS's 255-byte limit.
+    let cleaned = trimmed[..trimmed.floor_char_boundary(240)].trim_end();
+    let mut components = Path::new(cleaned).components();
+    let single_normal =
+        matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+    if !single_normal {
+        return "Hello".into();
+    }
+    let folded_ext = Path::new(cleaned)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(apfs_fold);
+    let has_reserved_suffix = folded_ext
+        .as_deref()
+        .is_some_and(|ext| ["app", "framework", "appex", "dylib", "bundle"].contains(&ext));
+    let folded_name = apfs_fold(cleaned);
+    if has_reserved_suffix
+        || RESERVED_BUNDLE_ENTRIES
+            .iter()
+            .any(|reserved| folded_name == apfs_fold(reserved))
+    {
+        return format!("{cleaned} App");
+    }
+    cleaned.to_owned()
+}
+
+/// Derive an NFC-normalized Unicode XID Swift module identifier from `PRODUCT_NAME` for
+/// `swiftc -module-name` and `UISceneDelegateClassName`, replacing other scalars and invalid
+/// leading characters in place with `_`, and disambiguating all-underscore names, Swift
+/// keywords, and host-imported Swift modules.
+pub fn product_module_name(product_name: &str) -> String {
+    let normalized = icu_normalizer::ComposingNormalizer::new_nfc().normalize(product_name);
+    let mut out = String::with_capacity(normalized.len());
+    for (idx, c) in normalized.chars().enumerate() {
+        let ok = if idx == 0 {
+            c == '_' || unicode_ident::is_xid_start(c)
+        } else {
+            c == '_' || unicode_ident::is_xid_continue(c)
+        };
+        out.push(if ok { c } else { '_' });
+    }
+    if out.is_empty() || out.bytes().all(|b| b == b'_') {
+        return "ExactApp".into();
+    }
+    if RESERVED_SWIFT_MODULES.contains(&out.as_str()) {
+        out.push_str("App");
+    }
+    out
+}
+
+/// Return the manifest field path (`app.name` or top-level `name`) that supplied `manifest.name`.
+pub fn manifest_name_key(manifest: &contract::Manifest) -> &'static str {
+    if manifest.json["app"]["name"].is_string() {
+        "app.name"
+    } else {
+        "name"
+    }
+}
+
+/// Resolve the user-visible display name and its source manifest key (`short_name`,
+/// then top-level `name`, then `app.name` / `manifest.name`), skipping blank strings.
+pub fn manifest_display_entry(manifest: &contract::Manifest) -> (&'static str, &str) {
+    for key in ["short_name", "name"] {
+        if let Some(value) = manifest.json[key].as_str().filter(|s| !s.trim().is_empty()) {
+            return (key, value);
+        }
+    }
+    (manifest_name_key(manifest), &manifest.name)
+}
+
+/// Resolve the user-visible display name from a manifest (`short_name`, then `name`,
+/// then `manifest.name`), skipping blank strings.
+pub fn manifest_display_name(manifest: &contract::Manifest) -> &str {
+    manifest_display_entry(manifest).1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlternativeName {
     pub name: String,
     pub pronunciation: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlistOptions {
     pub bundle_id: String,
     pub display_name: Option<String>,
     pub alternative_names: Vec<AlternativeName>,
     pub bundle_name: String,
     pub executable_name: String,
+    pub module_name: String,
     pub short_version: String,
     pub build_version: String,
     pub minimum_os: String,
@@ -118,6 +373,7 @@ pub struct PlistOptions {
     pub status_bar_hidden: bool,
     pub orientations: Vec<String>,
     pub user_interface_style: Option<String>,
+    pub app_accent: Option<[u32; 2]>,
     pub category: Option<String>,
     pub query_schemes: Vec<String>,
     pub url_schemes: Vec<String>,
@@ -132,6 +388,8 @@ pub struct PlistOptions {
     pub icon_files: Vec<String>,
     pub asset_icon: Option<String>,
     pub app_fonts: Vec<String>,
+    pub background_modes: Vec<String>,
+    pub background_task_identifiers: Vec<String>,
     pub sdk: Option<SdkMetadata>,
     pub usage_descriptions: BTreeMap<String, String>,
 }
@@ -155,13 +413,19 @@ fn phone_orientations(word: Option<&str>) -> &'static [&'static str] {
     }
 }
 
+fn entries(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+pub(crate) fn strings(value: &Value) -> impl Iterator<Item = &str> {
+    entries(value).iter().filter_map(Value::as_str)
+}
+
 impl PlistOptions {
     /// Apply the app's iOS preferences in both linked and stamped bundles.
     pub fn with_app_preferences(mut self, manifest: &contract::Manifest) -> Self {
-        self.status_bar_hidden = manifest
-            .json
-            .pointer("/host/ios/statusBarHidden")
-            .and_then(serde_json::Value::as_bool)
+        self.status_bar_hidden = manifest.json["host"]["ios"]["statusBarHidden"]
+            .as_bool()
             .unwrap_or(false);
         self.orientations = phone_orientations(manifest.json["orientation"].as_str())
             .iter()
@@ -172,19 +436,12 @@ impl PlistOptions {
 
     /// Include the spoken names from a schema-checked app manifest.
     pub fn with_app_names(mut self, manifest: &contract::Manifest) -> Self {
-        self.alternative_names = manifest
-            .json
-            .pointer("/host/ios/alternativeNames")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
+        self.alternative_names = entries(&manifest.json["host"]["ios"]["alternativeNames"])
+            .iter()
             .filter_map(|row| {
                 Some(AlternativeName {
-                    name: row.get("name")?.as_str()?.to_owned(),
-                    pronunciation: row
-                        .get("pronunciationHint")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned),
+                    name: row["name"].as_str()?.to_owned(),
+                    pronunciation: row["pronunciationHint"].as_str().map(str::to_owned),
                 })
             })
             .collect();
@@ -194,14 +451,7 @@ impl PlistOptions {
     /// Register the schemes a schema-checked app manifest declares in `host.ios.urlSchemes`
     /// after the ones already set, once each (schemes are case-insensitive, RFC 3986 §3.1).
     pub fn with_url_schemes(mut self, manifest: &contract::Manifest) -> Self {
-        let declared = manifest
-            .json
-            .pointer("/host/ios/urlSchemes")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str);
-        for scheme in declared {
+        for scheme in strings(&manifest.json["host"]["ios"]["urlSchemes"]) {
             self.add_url_scheme(scheme);
         }
         self
@@ -231,47 +481,48 @@ impl PlistOptions {
     /// Declare the schemes `open_url.schemes` lets `openURL` open. The UIKit opener reads
     /// them back from the bundle, so a stamped host needs no build of its own.
     pub fn with_open_url_schemes(mut self, manifest: &contract::Manifest) -> Self {
-        self.query_schemes = manifest
-            .json
-            .pointer("/open_url/schemes")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_owned))
+        self.query_schemes = strings(&manifest.json["open_url"]["schemes"])
+            .map(str::to_owned)
             .collect();
         self
+    }
+
+    pub fn add_background_modes(&mut self, modes: impl IntoIterator<Item = String>) {
+        self.background_modes.extend(modes);
+        self.background_modes.sort_unstable();
+        self.background_modes.dedup();
+    }
+
+    pub fn with_background_tasks(
+        mut self,
+        manifest: &contract::Manifest,
+    ) -> Result<Self, StampError> {
+        let tasks = background_tasks_from_manifest(&self.bundle_id, manifest)?;
+        let slots = ios_background_slots(&tasks);
+        self.add_background_modes(slots.iter().map(|slot| {
+            if slot.processing {
+                "processing"
+            } else {
+                "fetch"
+            }
+            .to_owned()
+        }));
+        self.background_task_identifiers = slots.into_iter().map(|s| s.identifier).collect();
+        Ok(self)
     }
 
     pub fn minimal(bundle_id: impl Into<String>, bundle_name: impl Into<String>) -> Self {
         Self {
             bundle_id: bundle_id.into(),
-            display_name: None,
-            alternative_names: Vec::new(),
             bundle_name: bundle_name.into(),
             executable_name: "Hello".into(),
+            module_name: "ExactHello".into(),
             short_version: "1.0".into(),
             build_version: "1".into(),
             minimum_os: "16.0".into(),
             device_family: vec![1, 2],
-            status_bar_hidden: false,
-            orientations: Vec::new(),
-            user_interface_style: None,
-            category: None,
-            query_schemes: Vec::new(),
             url_schemes: vec!["exact3".into()],
-            protocol_routes: BTreeMap::new(),
-            authentication_schemes: Vec::new(),
-            allows_local_networking: false,
-            allows_arbitrary_loads: false,
-            local_network_usage: None,
-            high_refresh: false,
-            game_mode: false,
-            multiple_scenes: false,
-            icon_files: Vec::new(),
-            asset_icon: None,
-            app_fonts: Vec::new(),
-            sdk: None,
-            usage_descriptions: BTreeMap::new(),
+            ..Self::default()
         }
     }
 }
@@ -287,19 +538,25 @@ impl XmlPlist {
             xml_escape(val)
         );
     }
+    fn str_line(&mut self, key: &str, val: &str) {
+        self.str_entry(key, val);
+        self.nl();
+    }
     fn bool_entry(&mut self, key: &str, val: bool) {
-        let tag = if val { "true" } else { "false" };
-        let _ = write!(self.0, "<key>{}</key><{tag}/>", xml_escape(key));
+        let _ = write!(self.0, "<key>{}</key><{val}/>", xml_escape(key));
     }
     fn str_array(&mut self, key: &str, vals: &[impl AsRef<str>]) {
         if vals.is_empty() {
             return;
         }
         let _ = write!(self.0, "<key>{}</key><array>", xml_escape(key));
+        self.strings(vals);
+        self.0.push_str("</array>\n");
+    }
+    fn strings(&mut self, vals: &[impl AsRef<str>]) {
         for v in vals {
             let _ = write!(self.0, "<string>{}</string>", xml_escape(v.as_ref()));
         }
-        self.0.push_str("</array>\n");
     }
     fn nl(&mut self) {
         self.0.push('\n');
@@ -308,19 +565,15 @@ impl XmlPlist {
 
 pub fn render_info_plist(opts: &PlistOptions) -> String {
     let mut w = XmlPlist(String::new());
-    w.str_entry("CFBundleIdentifier", &opts.bundle_id);
-    w.nl();
-    w.str_entry("CFBundleExecutable", &opts.executable_name);
-    w.nl();
+    w.str_line("CFBundleIdentifier", &opts.bundle_id);
+    w.str_line("CFBundleExecutable", &opts.executable_name);
     w.str_entry("CFBundleName", &opts.bundle_name);
     if let Some(d) = &opts.display_name {
         w.str_entry("CFBundleDisplayName", d);
     }
-    w.str_entry("CFBundlePackageType", "APPL");
-    w.nl();
+    w.str_line("CFBundlePackageType", "APPL");
     w.str_entry("CFBundleVersion", &opts.build_version);
-    w.str_entry("CFBundleShortVersionString", &opts.short_version);
-    w.nl();
+    w.str_line("CFBundleShortVersionString", &opts.short_version);
     if !opts.alternative_names.is_empty() {
         w.0.push_str("<key>INAlternativeAppNames</key><array>");
         for entry in &opts.alternative_names {
@@ -345,13 +598,14 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     }
     w.nl();
     w.str_array("ExactAuthenticationSchemes", &opts.authentication_schemes);
+    if let Some([light, dark]) = opts.app_accent {
+        let _ = writeln!(w.0, "<key>ExactAccentColor</key><array><integer>{light}</integer><integer>{dark}</integer></array>");
+    }
     if !opts.url_schemes.is_empty() {
         w.0.push_str(
             "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array>",
         );
-        for s in &opts.url_schemes {
-            let _ = write!(w.0, "<string>{}</string>", xml_escape(s));
-        }
+        w.strings(&opts.url_schemes);
         w.0.push_str("</array></dict></array>\n");
     }
     if !opts.protocol_routes.is_empty() {
@@ -361,17 +615,15 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
         }
         w.0.push_str("</dict>\n");
     }
-    let multiple_scenes = if opts.multiple_scenes {
-        "<true/>"
-    } else {
-        "<false/>"
-    };
+    let multiple_scenes = opts.multiple_scenes;
+    let scene_delegate = format!("{}.SceneDelegate", opts.module_name);
     let _ = write!(
         w.0,
-        "<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key>{multiple_scenes}\n\
+        "<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><{multiple_scenes}/>\n\
          <key>UISceneConfigurations</key><dict><key>UIWindowSceneSessionRoleApplication</key><array><dict>\n\
          <key>UISceneConfigurationName</key><string>Exact</string><key>UISceneClassName</key><string>UIWindowScene</string>\n\
-         <key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string></dict></array></dict></dict>\n"
+         <key>UISceneDelegateClassName</key><string>{}</string></dict></array></dict></dict>\n",
+        xml_escape(&scene_delegate)
     );
     if let Some(sdk) = &opts.sdk {
         w.bool_entry("LSRequiresIPhoneOS", true);
@@ -399,23 +651,28 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     {
         w.str_array("UISupportedInterfaceOrientations~ipad", &ALL_ORIENTATIONS);
     }
-    if let Some(s) = &opts.user_interface_style {
-        w.str_entry("UIUserInterfaceStyle", s);
-        w.nl();
+    if let Some(style) = &opts.user_interface_style {
+        w.str_line("UIUserInterfaceStyle", style);
     }
-    if let Some(c) = &opts.category {
-        w.str_entry("LSApplicationCategoryType", c);
-        w.nl();
+    if let Some(category) = &opts.category {
+        w.str_line("LSApplicationCategoryType", category);
     }
     w.str_array("LSApplicationQueriesSchemes", &opts.query_schemes);
     w.str_array("UIAppFonts", &opts.app_fonts);
+    w.str_array("UIBackgroundModes", &opts.background_modes);
+    w.str_array(
+        "BGTaskSchedulerPermittedIdentifiers",
+        &opts.background_task_identifiers,
+    );
     if let Some(name) = &opts.asset_icon {
-        let _=writeln!(w.0,"<key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconName</key><string>{}</string></dict></dict>",xml_escape(name));
+        let _ = writeln!(
+            w.0,
+            "<key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconName</key><string>{}</string></dict></dict>",
+            xml_escape(name)
+        );
     } else if !opts.icon_files.is_empty() {
         w.0.push_str("<key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array>");
-        for f in &opts.icon_files {
-            let _ = write!(w.0, "<string>{}</string>", xml_escape(f));
-        }
+        w.strings(&opts.icon_files);
         w.0.push_str("</array></dict></dict>\n");
     }
     if opts.allows_local_networking || opts.allows_arbitrary_loads {
@@ -443,104 +700,133 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     format!("{PLIST_HEADER}<dict>\n{}</dict></plist>\n", w.0)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EntitlementsOptions {
+pub const APPLE_SIGN_IN: &str = "signin.apple";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Entitlements {
+    pub application_identifier: String,
+    #[serde(rename = "com.apple.developer.team-identifier")]
+    team: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    get_task_allow: bool,
+    #[serde(rename = "com.apple.developer.associated-domains")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub associated_domains: Vec<String>,
+    #[serde(rename = "com.apple.developer.applesignin")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    apple_sign_in: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aps_environment: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain_access_groups: Vec<String>,
-    pub get_task_allow: bool,
 }
 
-pub fn render_entitlements_plist(opts: &EntitlementsOptions) -> String {
-    let mut entries = String::new();
-    if opts.get_task_allow {
-        entries.push_str("  <key>get-task-allow</key>\n  <true/>\n");
-    }
-    for (key, list) in [
-        (
-            "com.apple.developer.associated-domains",
-            &opts.associated_domains,
-        ),
-        ("keychain-access-groups", &opts.keychain_access_groups),
-    ] {
-        if !list.is_empty() {
-            let _ = writeln!(entries, "  <key>{key}</key>\n  <array>");
-            for item in list {
-                let _ = writeln!(entries, "    <string>{}</string>", xml_escape(item));
-            }
-            entries.push_str("  </array>\n");
+pub fn associated_domains(manifest: &contract::Manifest) -> impl Iterator<Item = &str> {
+    strings(&manifest.json["host"]["ios"]["associatedDomains"])
+}
+
+impl Entitlements {
+    pub fn new(
+        manifest: &contract::Manifest,
+        identifier: &str,
+        sdk: SdkTarget,
+        development: bool,
+        local_modules: bool,
+        account_origin: bool,
+    ) -> Self {
+        let device = sdk == SdkTarget::Device;
+        let application_identifier = if device {
+            format!("$(AppIdentifierPrefix){identifier}")
+        } else {
+            identifier.to_owned()
+        };
+        let group = (local_modules || account_origin).then(|| application_identifier.clone());
+        Self {
+            keychain_access_groups: group.into_iter().collect(),
+            application_identifier,
+            team: "$(TeamIdentifier)".into(),
+            get_task_allow: device && development,
+            apple_sign_in: Vec::new(),
+            aps_environment: None,
+            associated_domains: associated_domains(manifest).map(str::to_owned).collect(),
         }
     }
-    format!("{PLIST_HEADER}\n<dict>\n{entries}</dict>\n</plist>\n")
+
+    pub fn enable_push(&mut self, development: bool) {
+        let environment = if development {
+            "development"
+        } else {
+            "production"
+        };
+        self.aps_environment = Some(environment.into());
+    }
+
+    pub fn enable_apple_sign_in(&mut self) {
+        self.apple_sign_in = vec!["Default".into()];
+    }
+
+    // The device profile supplies the two identity entitlements. Simulator
+    // Keychain clients need their unprefixed identifier in the linker sections.
+    pub fn plist(&self, simulator_link: bool) -> String {
+        let mut w = XmlPlist(String::new());
+        if simulator_link && !self.keychain_access_groups.is_empty() {
+            w.str_entry("application-identifier", &self.application_identifier);
+        } else if self.get_task_allow {
+            w.0.push_str("  <key>get-task-allow</key>\n  <true/>\n");
+        }
+        w.str_array(
+            "com.apple.developer.associated-domains",
+            &self.associated_domains,
+        );
+        if let Some(environment) = &self.aps_environment {
+            w.str_entry("aps-environment", environment);
+        }
+        w.str_array("com.apple.developer.applesignin", &self.apple_sign_in);
+        w.str_array("keychain-access-groups", &self.keychain_access_groups);
+        format!("{PLIST_HEADER}\n<dict>\n{}</dict>\n</plist>\n", w.0)
+    }
 }
 
 /// Discover bundled `.ttf`/`.otf` fonts under `<app_dir>/assets/fonts/` and declared
 /// `plan.faces`, returning deterministic sorted relative bundle paths (`assets/...`) for `UIAppFonts`.
 pub fn collect_bundled_fonts(app_dir: &std::path::Path, plan: &Plan) -> Vec<String> {
+    use crate::fs_confined::join_confined;
     let mut found = BTreeSet::new();
-    for face in &plan.faces {
-        let raw = plan.str(face.source).trim();
-        let lower = raw.to_ascii_lowercase();
-        if !(lower.ends_with(".ttf") || lower.ends_with(".otf"))
-            || !exact_plan::is_portable_asset_path(raw)
+    let mut add = |source: &str| {
+        let lower = source.to_ascii_lowercase();
+        if (lower.ends_with(".ttf") || lower.ends_with(".otf"))
+            && exact_plan::is_portable_asset_path(source)
+            && join_confined(app_dir, source)
+                .is_ok_and(|path| path.symlink_metadata().is_ok_and(|m| m.is_file()))
         {
-            continue;
+            found.insert(source.to_owned());
         }
-        let Ok(clean) = crate::fs_confined::clean_relative(raw) else {
-            continue;
-        };
-        let Ok(confined) = crate::fs_confined::join_confined(app_dir, &clean) else {
-            continue;
-        };
-        let regular_non_symlink = std::fs::symlink_metadata(&confined)
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false);
-        if regular_non_symlink {
-            found.insert(raw.to_owned());
-        }
+    };
+    for face in &plan.faces {
+        add(plan.str(face.source).trim());
     }
-    fn walk_fonts(root: &std::path::Path, dir: &std::path::Path, out: &mut BTreeSet<String>) {
+    let mut pending = vec![std::path::PathBuf::from("assets/fonts")];
+    while let Some(relative) = pending.pop() {
+        let Ok(dir) = join_confined(app_dir, &relative) else {
+            continue;
+        };
         let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
+            continue;
         };
         for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
+            let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if ft.is_symlink() {
-                continue;
-            }
-            let path = entry.path();
-            if ft.is_dir() {
-                walk_fonts(root, &path, out);
-            } else if ft.is_file() {
-                let name = entry.file_name();
-                let Some(s) = name.to_str() else {
-                    continue;
-                };
-                if s.starts_with('.') {
-                    continue;
-                }
-                let lower = s.to_ascii_lowercase();
-                if lower.ends_with(".ttf") || lower.ends_with(".otf") {
-                    if let Ok(rel) = path.strip_prefix(root) {
-                        if let Some(rel_str) = rel.to_str() {
-                            let portable = rel_str.replace('\\', "/");
-                            if exact_plan::is_portable_asset_path(&portable)
-                                && crate::fs_confined::join_confined(root, rel).is_ok()
-                            {
-                                out.insert(portable);
-                            }
-                        }
-                    }
+            let name = entry.file_name();
+            let path = relative.join(&name);
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && !name.as_encoded_bytes().starts_with(b".") {
+                if let Some(source) = path.to_str() {
+                    add(&source.replace('\\', "/"));
                 }
             }
-        }
-    }
-    if let Ok(fonts_dir) =
-        crate::fs_confined::join_confined(app_dir, std::path::Path::new("assets/fonts"))
-    {
-        if std::fs::symlink_metadata(&fonts_dir).is_ok_and(|m| m.file_type().is_dir()) {
-            walk_fonts(app_dir, &fonts_dir, &mut found);
         }
     }
     found.into_iter().collect()
@@ -548,9 +834,7 @@ pub fn collect_bundled_fonts(app_dir: &std::path::Path, plan: &Plan) -> Vec<Stri
 
 /// Serialize custom font stacks (`index >= 8`) and declared family face records from `plan`
 /// into the shared `font-stacks.json` document (`exact_core_link::serialize_custom_font_stacks`, `P11`).
-pub fn serialize_custom_font_stacks(plan: &Plan) -> Option<Vec<u8>> {
-    exact_core_link::serialize_custom_font_stacks(plan)
-}
+pub use exact_core_link::serialize_custom_font_stacks;
 
 pub fn derive_plan_grants(plan: &Plan) -> BTreeSet<String> {
     let mut grants = BTreeSet::new();
@@ -634,43 +918,49 @@ pub struct BundleOverrides<'a> {
     pub build_number: Option<&'a str>,
 }
 
+impl BundleOverrides<'_> {
+    pub fn versions(self, manifest: &contract::Manifest) -> Result<(String, String), StampError> {
+        let version = self.version.or(manifest.version()).unwrap_or("1.0.0");
+        let build = self
+            .build_number
+            .or(manifest.build_number("ios"))
+            .unwrap_or("1");
+        validate_apple_version("CFBundleShortVersionString", version)?;
+        validate_apple_version("CFBundleVersion", build)?;
+        Ok((version.into(), build.into()))
+    }
+}
+
 pub(crate) fn options_from_manifest(
     manifest: &contract::Manifest,
-    flavor: crate::Flavor,
     overrides: BundleOverrides<'_>,
     executable_name: &str,
     sdk: Option<SdkMetadata>,
-) -> Result<(PlistOptions, EntitlementsOptions), StampError> {
-    let bundle_id = overrides.bundle_id.unwrap_or(&manifest.id).to_string();
+) -> Result<PlistOptions, StampError> {
+    let bundle_id = overrides
+        .bundle_id
+        .or_else(|| bundle_id_override(manifest))
+        .unwrap_or(&manifest.id)
+        .to_owned();
     validate_bundle_id(&bundle_id)?;
-    let short_version = overrides
-        .version
-        .or_else(|| manifest.version())
-        .unwrap_or("1.0.0")
-        .to_string();
-    validate_apple_version("CFBundleShortVersionString", &short_version)?;
-    let build_version = overrides
-        .build_number
-        .or_else(|| manifest.build_number("ios"))
-        .unwrap_or("1")
-        .to_string();
-    validate_apple_version("CFBundleVersion", &build_version)?;
+    let (short_version, build_version) = overrides.versions(manifest)?;
 
-    let ios = manifest.host("ios");
-    let display_name = manifest
-        .json
-        .get("short_name")
-        .or_else(|| manifest.json.get("name"))
-        .and_then(|v| v.as_str())
-        .unwrap_or(&manifest.name)
-        .to_string();
+    let ios = &manifest.json["host"]["ios"];
+    let (display_key, display_raw) = manifest_display_entry(manifest);
+    validate_plist_xml_string(display_key, display_raw)
+        .map_err(|msg| StampError::new("stamp.invalid-manifest", msg))?;
+    validate_plist_xml_string(manifest_name_key(manifest), &manifest.name)
+        .map_err(|msg| StampError::new("stamp.invalid-manifest", msg))?;
+    validate_plist_xml_string("CFBundleExecutable", executable_name)
+        .map_err(|msg| StampError::new("stamp.invalid-manifest", msg))?;
     let minimum_os = minimum_os(
         manifest,
         sdk.as_ref().map(|s| s.minimum_os_version.as_str()),
     )?;
 
-    let device_family = match ios.get("deviceFamily").and_then(|v| v.as_array()) {
-        Some(arr) if !arr.is_empty() => arr
+    let device_family = match entries(&ios["deviceFamily"]) {
+        [] => vec![1, 2],
+        arr => arr
             .iter()
             .map(|item| match item.as_str() {
                 Some("iphone") => Ok(1u8),
@@ -681,93 +971,44 @@ pub(crate) fn options_from_manifest(
                 )),
             })
             .collect::<Result<Vec<_>, _>>()?,
-        _ => vec![1, 2],
     };
 
-    let user_interface_style = match manifest
-        .json
-        .get("userInterfaceStyle")
-        .and_then(|v| v.as_str())
-    {
+    let user_interface_style = match manifest.json["userInterfaceStyle"].as_str() {
         Some("light") => Some("Light".into()),
         Some("dark") => Some("Dark".into()),
         _ => None,
     };
-    let category = manifest
-        .json
-        .get("categories")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str())
-                .find_map(apple_category)
-        });
-    let game_mode = ios
-        .get("gameMode")
-        .and_then(|v| v.as_bool())
+    let category = strings(&manifest.json["categories"]).find_map(apple_category);
+    let game_mode = ios["gameMode"]
+        .as_bool()
         .unwrap_or_else(|| category.as_deref().is_some_and(|c| c.contains("games")));
-    let ats = ios.get("appTransportSecurity").and_then(|v| v.as_object());
-    let local_network_usage = ios
-        .get("localNetworking")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let allows_local_networking = ats
-        .and_then(|a| a.get("allowsLocalNetworking"))
-        .and_then(|v| v.as_bool())
+    let ats = &ios["appTransportSecurity"];
+    let local_network_usage = ios["localNetworking"].as_str().map(str::to_owned);
+    let allows_local_networking = ats["allowsLocalNetworking"]
+        .as_bool()
         .unwrap_or(local_network_usage.is_some());
-    let allows_arbitrary_loads = ats
-        .and_then(|a| a.get("allowsArbitraryLoads"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let associated_domains = ios
-        .get("associatedDomains")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let plist = PlistOptions {
-        bundle_id,
-        display_name: Some(display_name),
-        alternative_names: Vec::new(),
-        bundle_name: manifest.name.clone(),
+    let allows_arbitrary_loads = ats["allowsArbitraryLoads"].as_bool().unwrap_or(false);
+    PlistOptions {
+        display_name: Some(display_raw.to_owned()),
         executable_name: executable_name.into(),
         short_version,
         build_version,
         minimum_os,
         device_family,
-        status_bar_hidden: false,
-        orientations: Vec::new(),
         user_interface_style,
         category,
-        query_schemes: Vec::new(),
-        url_schemes: vec!["exact3".into()],
-        protocol_routes: BTreeMap::new(),
-        authentication_schemes: Vec::new(),
         allows_local_networking,
         allows_arbitrary_loads,
         local_network_usage,
         high_refresh: game_mode,
         game_mode,
-        multiple_scenes: false,
-        icon_files: Vec::new(),
-        asset_icon: None,
-        app_fonts: Vec::new(),
         sdk,
-        usage_descriptions: BTreeMap::new(),
+        ..PlistOptions::minimal(bundle_id, &manifest.name)
     }
     .with_app_preferences(manifest)
     .with_url_schemes(manifest)
-    .with_open_url_schemes(manifest);
-    let entitlements = EntitlementsOptions {
-        associated_domains,
-        keychain_access_groups: Vec::new(),
-        get_task_allow: flavor == crate::Flavor::Development,
-    };
-    Ok((plist, entitlements))
+    .with_open_url_schemes(manifest)
+    .with_background_tasks(manifest)
 }
 
 fn parse_ver(s: &str) -> [u32; 3] {
@@ -827,3 +1068,187 @@ fn apple_category(raw: &str) -> Option<String> {
     };
     Some(format!("public.app-category.{suffix}"))
 }
+
+/// One validated logical background task declaration derived from `app.json` (`LLP 1266.003`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundTaskSpec {
+    pub id: String,
+    pub handler: String,
+    pub slot_identifier: String,
+    pub processing: bool,
+    pub requires_network: bool,
+    pub requires_external_power: bool,
+}
+
+/// One deduplicated physical iOS `BGTaskScheduler` slot derived from `background_tasks`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IosBackgroundSlot {
+    pub identifier: String,
+    pub processing: bool,
+    pub requires_network: bool,
+    pub requires_external_power: bool,
+}
+
+/// Deduplicate physical iOS `BGTaskScheduler` slots in deterministic sorted identifier order.
+pub fn ios_background_slots(tasks: &[BackgroundTaskSpec]) -> Vec<IosBackgroundSlot> {
+    let mut slots = BTreeMap::new();
+    for task in tasks {
+        slots
+            .entry(task.slot_identifier.clone())
+            .or_insert_with(|| IosBackgroundSlot {
+                identifier: task.slot_identifier.clone(),
+                processing: task.processing,
+                requires_network: task.requires_network,
+                requires_external_power: task.requires_external_power,
+            });
+    }
+    slots.into_values().collect()
+}
+
+fn valid_task_id(raw: &str) -> bool {
+    raw.len() <= 128 && valid_labels(raw)
+}
+
+fn valid_handler_name(raw: &str) -> bool {
+    let mut bytes = raw.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || matches!(first, b'_' | b'$'))
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+}
+
+pub fn physical_slot_suffix(
+    processing: bool,
+    requires_network: bool,
+    requires_external_power: bool,
+) -> &'static str {
+    if !processing {
+        "refresh"
+    } else {
+        match (requires_network, requires_external_power) {
+            (false, false) => "processing",
+            (true, false) => "processing.network",
+            (false, true) => "processing.power",
+            (true, true) => "processing.network-power",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum RawBackgroundKind {
+    Refresh,
+    Processing,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum RawNetworkConstraint {
+    Any,
+    #[default]
+    Connected,
+    Unmetered,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIosConstraints {
+    #[serde(default, rename = "requiresExternalPower")]
+    requires_external_power: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RawAndroidConstraints {
+    #[serde(default)]
+    charging: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBackgroundConstraints {
+    #[serde(default)]
+    network: RawNetworkConstraint,
+    #[serde(default)]
+    ios: RawIosConstraints,
+    #[serde(default)]
+    #[allow(dead_code)]
+    android: RawAndroidConstraints,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBackgroundTask {
+    id: String,
+    kind: RawBackgroundKind,
+    handler: String,
+    #[serde(default)]
+    constraints: RawBackgroundConstraints,
+}
+
+/// Validate `background_tasks` in `manifest` and return sorted logical task specifications
+/// mapped to deduplicated physical iOS `BGTaskScheduler` slots (`LLP 1266.003`).
+pub fn background_tasks_from_manifest(
+    bundle_id: &str,
+    manifest: &contract::Manifest,
+) -> Result<Vec<BackgroundTaskSpec>, StampError> {
+    let invalid = |msg: String| StampError::new("stamp.invalid-background-tasks", msg);
+    let Some(raw) = manifest.json.get("background_tasks") else {
+        return Ok(Vec::new());
+    };
+    let entries = raw
+        .as_array()
+        .ok_or_else(|| invalid("background_tasks must be an array of task declarations".into()))?;
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    validate_bundle_id(bundle_id)?;
+    let mut specs = BTreeMap::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let task = RawBackgroundTask::deserialize(entry)
+            .map_err(|err| invalid(format!("background_tasks[{idx}]: {err}")))?;
+        if !valid_task_id(&task.id) {
+            return Err(invalid(format!(
+                "background_tasks[{idx}].id must be dot-separated ASCII labels"
+            )));
+        }
+        if !valid_handler_name(&task.handler) {
+            return Err(invalid(format!(
+                "background_tasks[{idx}].handler must be a valid exported identifier"
+            )));
+        }
+        let processing = task.kind == RawBackgroundKind::Processing;
+        let requires_network = task.constraints.network != RawNetworkConstraint::Any;
+        let requires_external_power = task.constraints.ios.requires_external_power;
+        if requires_external_power && !processing {
+            return Err(invalid(format!(
+                "background_tasks[{idx}] sets requiresExternalPower on a refresh task; use kind \"processing\""
+            )));
+        }
+        let slot_identifier = format!(
+            "{bundle_id}.{}",
+            physical_slot_suffix(processing, requires_network, requires_external_power)
+        );
+        let spec = BackgroundTaskSpec {
+            id: task.id,
+            handler: task.handler,
+            slot_identifier,
+            processing,
+            requires_network,
+            requires_external_power,
+        };
+        if let Some(prev) = specs.insert(spec.id.clone(), spec) {
+            return Err(StampError::new(
+                "stamp.duplicate-background-task",
+                format!("duplicate background task id {:?}", prev.id),
+            ));
+        }
+    }
+    Ok(specs.into_values().collect())
+}
+
+#[cfg(test)]
+#[path = "plist_product_tests.rs"]
+mod product_name_tests;

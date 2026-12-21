@@ -10,6 +10,15 @@ private final class RangeProbeClip: NSClipView {
 private final class RecycledBox: SceneBoxView {
   var appearanceWrites = 0
   var visibilityWrites = 0
+  var subroleReads = 0
+  override func accessibilitySubrole() -> NSAccessibility.Subrole? {
+    subroleReads += 1
+    return super.accessibilitySubrole()
+  }
+  override func setAccessibilitySubrole(_ value: NSAccessibility.Subrole?) {
+    accessibilityWrites.append("subrole")
+    super.setAccessibilitySubrole(value)
+  }
   var identifierReads = 0
   override func accessibilityIdentifier() -> String {
     identifierReads += 1
@@ -94,7 +103,9 @@ private final class RecycledBox: SceneBoxView {
               reads += 1
               return held[$0]
             },
-            oldChildren: { $0 == 1 ? old.map(\.node) : [] })
+            withOldChildren: { id, visit in
+              (id == 1 ? old.map(\.node) : []).withUnsafeBufferPointer(visit)
+            })
         }
       }
     }
@@ -102,6 +113,11 @@ private final class RecycledBox: SceneBoxView {
     let limit = old.count + next.count + 3
     if reads > limit { fatalError("row matching read \(reads) nodes for a limit of \(limit)") }
   }
+
+  var invalid = row(20, .box)
+  invalid.children_offset = .max
+  invalid.children_count = 1
+  check([row(10, .box)], [invalid], [])
 
   let labels = (10..<138).map { row(UInt32($0), .text) }
   let boxes = (200..<328).map { row(UInt32($0), .box) }
@@ -119,6 +135,11 @@ private final class RecycledBox: SceneBoxView {
       row(24, .text),
     ],
     [(12, 21), (13, 23), (14, 24)])
+
+  // The container and sibling text move together. The module must unmount.
+  check(
+    [row(10, .nativeview), row(11, .text)],
+    [row(20, .nativeview), row(21, .text)], [(10, 20), (11, 21)])
 
   var replacement = row(10, .text)
   replacement.generation = 2
@@ -150,7 +171,6 @@ private final class LabelLayer: CALayer {
   var paint = ExactScenePaint()
   paint.background_light = 0xff00_00ff
   paint.background_dark = paint.background_light
-  box.hasAuthoredPaint = true
   box.paint = paint
   // Configuration precedes placement, including on a recycled row.
   box.applyClip(ExactSceneClipRect(node: 1, x: 4, y: 0, width: 68, height: 24))
@@ -242,17 +262,17 @@ private final class LabelLayer: CALayer {
   mark.bottom_dark = mark.bottom_light
   bind(mark)
   label.updateLayer()
-  precondition(underline.superlayer == nil)
-  guard layer.sublayers?.last?.backgroundColor == packedNSColor(mark.bottom_light).cgColor,
+  guard layer.sublayers?.last === underline,
+    underline.backgroundColor == packedCGColor(mark.bottom_light),
     glyphs != nil, layer.contents as AnyObject? === glyphs
-  else { fatalError("changing the underline replaced the glyphs or kept the old color") }
+  else { fatalError("recoloring the label lost the underline, glyphs or new color") }
   label.frame.size.width = 96
   label.layout()
   label.updateLayer()
-  precondition(layer.sublayers?.last?.frame.width == 96)
+  precondition(underline.superlayer === layer && underline.frame.width == 96)
   label.resetForRecycle()
   checkClear()
-  precondition(layer.sublayers?.isEmpty != false)
+  precondition(underline.superlayer == nil && layer.sublayers?.isEmpty != false)
   layer.writes = 0
   bind(nil)
   label.updateLayer()
@@ -286,7 +306,9 @@ private final class LabelLayer: CALayer {
     }
     let image: CGImage?
     if view.superview == nil {
-      image = cache.image(view.label!, ink, size, scale, space, draw)
+      let key = MacTextImageKey(
+        label: view.label!, ink: ink, size: size, scale: scale, space: space)
+      image = cache.image(for: key, allowPreview: scale >= 2, draw)
     } else {
       view.setFrameSize(size)
       image = appRowImage(view, view.label!, ink, scale, space, draw)
@@ -376,6 +398,13 @@ private final class LabelLayer: CALayer {
   let old = UInt32.max
   let box = RecycledBox(nodeId: old)
   precondition(host.views[old] == nil)
+  box.syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
+  guard box.accessibilityWrites.isEmpty else {
+    fatalError("wrote defaults \(box.accessibilityWrites)")
+  }
+  precondition(box.accessibilityRole() == .group && box.accessibilitySubrole() == nil)
+  precondition(box.isAccessibilityEnabled() && !box.isAccessibilityElement())
+  precondition(box.accessibilityLabel() == nil && box.accessibilityIdentifier() == "")
   func recycle(_ view: NSView) {
     host.views[old] = view
     let removed = host.detachMacRecycledViews([(old, old - 1)])
@@ -393,15 +422,25 @@ private final class LabelLayer: CALayer {
       "recycled row wrote appearance \(box.appearanceWrites) times and default visibility \(box.visibilityWrites) times"
     )
   }
+  box.accessibilityWrites = []
   box.syncAccessibility(role: .button, label: "Prior", identifier: "before", enabled: false)
+  precondition(box.accessibilityRole() == .button && !box.isAccessibilityEnabled())
+  precondition(box.accessibilityLabel() == "Prior" && box.accessibilityIdentifier() == "before")
   recycle(box)
-  guard box.accessibilityRole() == .group, box.accessibilityLabel()?.isEmpty != false,
+  guard box.accessibilityWrites == ["identifier", "identifier"] else {
+    fatalError("expected only identifier assignment and reset, got \(box.accessibilityWrites)")
+  }
+  guard box.accessibilityRole() == .group, box.accessibilityLabel() == nil,
     box.isAccessibilityEnabled(), !box.isAccessibilityElement()
   else { fatalError("recycled box still exposes the old native role, label or enabled state") }
   box.accessibilityWrites = []
+  box.subroleReads = 0
   box.identifierReads = 0
   box.syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
   recycle(box)
+  guard box.subroleReads == 0 else {
+    fatalError("unchanged row queried the native subrole \(box.subroleReads) times")
+  }
   // Only the assertion in recycle reads the native identifier.
   guard box.identifierReads == 1 else {
     fatalError("native identifier reads \(box.identifierReads)")
@@ -409,12 +448,38 @@ private final class LabelLayer: CALayer {
   guard box.accessibilityWrites.isEmpty else {
     fatalError("unchanged accessibility writes on reuse \(box.accessibilityWrites)")
   }
+  for landmark in ["AXLandmarkRegion", "AXLandmarkNavigation"] {
+    let subrole = NSAccessibility.Subrole(rawValue: landmark)
+    for _ in 0..<2 {
+      box.syncAccessibility(
+        role: .group, subrole: subrole, label: "", identifier: "", enabled: true)
+      guard box.accessibilitySubrole() == subrole else { fatalError("expected \(landmark)") }
+    }
+  }
+  recycle(box)
+  precondition(box.accessibilitySubrole() == nil)
+  guard box.accessibilityWrites.isEmpty else {
+    fatalError("landmark updates called setters \(box.accessibilityWrites)")
+  }
+  let main = NSAccessibility.Subrole(rawValue: "AXLandmarkMain")
+  box.setAccessibilitySubrole(main)
+  box.setAccessibilityLabel("Main")
+  guard box.accessibilitySubrole() == main, box.accessibilityLabel() == "Main" else {
+    fatalError("box ignored an explicit subrole or label")
+  }
+  box.accessibilityWrites = []
+  recycle(box)
+  guard box.accessibilitySubrole() == nil, box.accessibilityLabel() == nil,
+    box.accessibilityWrites.isEmpty
+  else { fatalError("expected a cleared subrole and label without setter calls") }
   for name in ["é", "e\u{301}"] {
-    box.accessibilityWrites = []
     box.syncAccessibility(role: .group, label: name, identifier: "", enabled: true)
-    guard box.accessibilityWrites == ["label"],
-      box.accessibilityLabel()?.utf8.elementsEqual(name.utf8) == true
-    else { fatalError("wrong writes for changed label \(box.accessibilityWrites)") }
+    guard box.accessibilityLabel()?.utf8.elementsEqual(name.utf8) == true else {
+      fatalError("expected label bytes \(Array(name.utf8))")
+    }
+  }
+  guard box.accessibilityWrites.isEmpty else {
+    fatalError("label updates called setters \(box.accessibilityWrites)")
   }
   for identifier in ["é", "e\u{301}"] {
     box.accessibilityWrites = []
@@ -426,7 +491,11 @@ private final class LabelLayer: CALayer {
   }
   recycle(box)
   box.setAccessibilityIdentifier("external")
+  box.setAccessibilityRole(.link)
+  box.setAccessibilityEnabled(false)
+  precondition(box.accessibilityRole() == .link && !box.isAccessibilityEnabled())
   recycle(box)
+  precondition(box.accessibilityRole() == .group && box.isAccessibilityEnabled())
   for view in [SceneTextView(frame: .zero), NSView(frame: .zero)] {
     view.appearance = NSAppearance(named: .aqua)
     view.setAccessibilityIdentifier("prior")
@@ -465,6 +534,29 @@ extension ExactMacAppDelegate {
       let path = mask.path, path.contains(CGPoint(x: 120, y: 30)),
       !path.contains(CGPoint(x: 1, y: 1))
     else { fatalError("rounded strip clipped at the wrong size") }
+    func stripPixel(_ view: SceneScrollView) -> NSColor {
+      let sample = CGRect(x: 188, y: view.bounds.height - 18, width: 2, height: 2)
+      let rect = view.convert(sample, to: host)
+      let pixels = host.bitmapImageRepForCachingDisplay(in: rect)!
+      host.cacheDisplay(in: rect, to: pixels)
+      return pixels.colorAt(x: 0, y: 0)!.usingColorSpace(.sRGB)!
+    }
+    host.applyWindowScheme(1)
+    let filled = stripPixel(strip)
+    guard filled.redComponent > max(filled.greenComponent, filled.blueComponent) + 0.25 else {
+      fatalError("expected red strip, got \(filled)")
+    }
+    host.applyWindowScheme(2)
+    let dark = stripPixel(strip)
+    guard dark.greenComponent > max(dark.redComponent, dark.blueComponent) + 0.25 else {
+      fatalError("expected green strip in dark mode, got \(dark)")
+    }
+    host.applyWindowScheme(0)
+    let layer = strip.layer!
+    layer.displayIfNeeded()
+    guard configureMacScrollView(strip, strip.nodeId, host.snapshot!, host, "strip", false),
+      !layer.needsDisplay()
+    else { fatalError("unchanged scroll fill scheduled a repaint") }
     move("rows", 83)
     expect("status", "1:80:1:row:0:83:r2:3")
     move("rows", 83)
@@ -483,6 +575,10 @@ extension ExactMacAppDelegate {
     expect("status", "2:100:5:row:0:0:r0:0")
     move("strip", 240)
     expect("page", "240:0:240:720:240")
+    let cleared = stripPixel(strip)
+    guard cleared.blueComponent > max(cleared.redComponent, cleared.greenComponent) + 0.25 else {
+      fatalError("expected blue parent, got \(cleared)")
+    }
     func press(_ name: String) {
       guard let id = find(name), host.performAccessiblePress(id) else {
         fatalError("missing \(name)")
@@ -600,7 +696,9 @@ extension ExactMacAppDelegate {
     snap("pages", 250, 240)
     pages.scrollerInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 6)
     pages.layoutSubtreeIfNeeded()
+    let pixel = 1 / window.backingScaleFactor
     snap("pages", 180, 192)
+    snap("pages", 192 - pixel, 192)
     snap("pages", 270, 246)
     pages.scrollerInsets = NSEdgeInsets()
     pages.contentInsets = NSEdgeInsets()
@@ -608,18 +706,47 @@ extension ExactMacAppDelegate {
     // The chapter spans 137...159 with margins. Within the visible 6...38
     // band, scroll padding (10% of 60 and 2) leaves 12...36.
     let chapters = host.views[find("chapters")!] as! SceneScrollView
-    chapters.contentInsets = NSEdgeInsets(top: 8, left: 0, bottom: 12, right: 0)
-    chapters.scrollerInsets = NSEdgeInsets(top: 6, left: 0, bottom: 2, right: 0)
+    // The authored margins reduce travel insets, but the chapter must
+    // still clear both bands even with the track at the clip edges.
+    chapters.additionalSafeAreaInsets = NSEdgeInsets(top: 14, left: 0, bottom: 14, right: 0)
+    chapters.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets())
     chapters.layoutSubtreeIfNeeded()
+    let travel = chapters.contentView.contentInsets
+    precondition(travel.top == 8 && travel.bottom == 12, "chapter travel \(travel)")
+    precondition(chapters.scrollerInsets.top == -8 && chapters.scrollerInsets.bottom == -12)
+    // Both axes have travel from margins alone. A change of reporting
+    // axis must take effect even if neither document dimension changes.
+    let rail = host.views[find("inset-strip")!] as! SceneScrollView
+    func checkAxis(_ across: Bool) {
+      let axis = rail.mainAxis()
+      let range = rail.contentView.scrollRange
+      precondition(range.width == 80 && range.height == 20, "inset range \(range)")
+      precondition(axis.across == across && axis.maximum == (across ? 80 : 20), "axis \(axis)")
+      move("inset-strip", axis.maximum)
+      expect("page", across ? "80:0:80:320:240" : "0:20:0:240:240")
+    }
+    let blend = stripPixel(rail)
+    guard min(blend.redComponent, blend.blueComponent) > blend.greenComponent + 0.25,
+      abs(blend.redComponent - blend.blueComponent) < 0.15, rail.layer?.mask != nil
+    else { fatalError("expected one translucent red fill over blue, got \(blend)") }
+    checkAxis(true)
     snap("chapters", 150, 125)
+    snap("chapters", 125 + pixel, 125)
     press("advance")
     expect("stage", "1")
+    let paint: ExactScenePaint? = host.snapshot?.row(rail.nodeId, .paint)
+    let bare = stripPixel(rail)
+    guard paint == nil, rail.layer?.mask == nil,
+      bare.blueComponent > max(bare.redComponent, bare.greenComponent) + 0.25
+    else { fatalError("removing scroll paint left a fill or clip, got \(bare)") }
+    checkAxis(false)
     snap("chapters", 150, 124)
     snap("pages", 230, 400)
     snap("other-pages", 170, 182)
     snap("other-pages", 220, 200)
     press("advance")
     expect("stage", "2")
+    checkAxis(true)
     snap("chapters", 150, 123)
     snap("pages", 420, 600)
     snap("other-pages", 220, 205)

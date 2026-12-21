@@ -351,7 +351,15 @@ fn variant_from(
 ) -> Product {
     let dir = root().join("target/carrier").join(label);
     fs::create_dir_all(&dir).unwrap();
-    let input = root().join(file);
+    let mut input = root().join(file);
+    // Apply the launch mutation to the same source the development compiler sees.
+    let out = build::product_directory(&format!("simulator-{label}-development"));
+    build::seed_patches::stage_development_sources(
+        development,
+        std::slice::from_mut(&mut input),
+        &out,
+    )
+    .unwrap();
     let mut swift = fs::read_to_string(&input).unwrap();
     for (from, to) in changes {
         swift = replace_once(&swift, from, to);
@@ -685,13 +693,24 @@ fn read_paired_launches(
     routed: &Product,
     source: &Path,
 ) -> Result<()> {
-    let control = |bundle: std::path::PathBuf, app: &Product| Product {
-        executable: bundle.join("Hello"),
-        bundle,
-        identifier: app.identifier.clone(),
-        executable_bytes: 0,
-        bundle_bytes: 0,
-        ledger: Default::default(),
+    let plist_str = |plist: &str, key: &str| -> Option<String> {
+        let needle = format!("<key>{key}</key><string>");
+        let tail = plist.split_once(&needle)?.1;
+        Some(tail.split_once("</string>")?.0.to_owned())
+    };
+    let control = |bundle: std::path::PathBuf, app: &Product| {
+        let exec_name = fs::read_to_string(bundle.join("Info.plist"))
+            .ok()
+            .and_then(|plist| plist_str(&plist, "CFBundleExecutable"))
+            .unwrap_or_else(|| "Hello".into());
+        Product {
+            executable: bundle.join(exec_name),
+            bundle,
+            identifier: app.identifier.clone(),
+            executable_bytes: 0,
+            bundle_bytes: 0,
+            ledger: Default::default(),
+        }
     };
     let before = control(bundle.clone(), routed);
     let fixture = source_with(&source, "root-reading", |code| {
@@ -706,7 +725,11 @@ fn read_paired_launches(
         )
     });
     let at_root = audited_product("launch-notes-root", &fixture)?;
-    let copied = root().join("target/carrier/root-reading/Hello.app");
+    let bundle_name = bundle
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "Hello.app".into());
+    let copied = root().join("target/carrier/root-reading").join(bundle_name);
     fs::create_dir_all(&copied).unwrap();
     run(
         "/bin/cp",
@@ -716,9 +739,21 @@ fn read_paired_launches(
             copied.to_str().unwrap(),
         ]),
     )?;
-    for name in ["hello.plan", "hello.sites", "Info.plist"] {
+    for name in ["hello.plan", "hello.sites"] {
         fs::copy(at_root.bundle.join(name), copied.join(name)).unwrap();
     }
+    // Keep the control binary's own executable and Swift scene delegate class when adopting
+    // `at_root`'s bundle identifier and URL schemes.
+    let old_plist = fs::read_to_string(copied.join("Info.plist")).unwrap();
+    let mut new_plist = fs::read_to_string(at_root.bundle.join("Info.plist")).unwrap();
+    for key in ["CFBundleExecutable", "UISceneDelegateClassName"] {
+        if let (Some(old), Some(new)) = (plist_str(&old_plist, key), plist_str(&new_plist, key)) {
+            let from = format!("<key>{key}</key><string>{new}</string>");
+            let to = format!("<key>{key}</key><string>{old}</string>");
+            new_plist = new_plist.replacen(&from, &to, 1);
+        }
+    }
+    fs::write(copied.join("Info.plist"), new_plist).unwrap();
     run(
         "/usr/bin/codesign",
         &strings(&["--force", "--sign", "-", copied.to_str().unwrap()]),
@@ -776,10 +811,10 @@ fn launch_races(
     }"#,
             ),
             (
-                "    acknowledgement = CFRunLoopObserverCreateWithHandler(",
+                "    let acknowledge = { [weak self]",
                 r#"    let held = revision.header.revision == 1 ? CACurrentMediaTime() + 0.45 : 0
     if held > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {} }
-    acknowledgement = CFRunLoopObserverCreateWithHandler("#,
+    let acknowledge = { [weak self]"#,
             ),
             (
                 "      self.layoutIfNeeded()",
@@ -1131,13 +1166,19 @@ fn launch_at_detail_pumps_in_the_open_turn() -> Result<()> {
         eprintln!("two launch URLs, swapped={swap}: {row}");
     }
 
-    let wide_source = source_with(&source, "wide-source", |code| {
-        replace_once(
-            code,
-            "    column\n",
-            "    column\n      for row in range(7) key=row\n        text `pumpAppTransport ${row}`\n",
-        )
-    });
+    let with_content = |name: &str, nodes: &str| {
+        source_with(&source, name, |code| {
+            replace_once(
+                code,
+                "    column:\n",
+                &format!("    column:\n      {nodes}\n"),
+            )
+        })
+    };
+    let wide_source = with_content(
+        "wide-source",
+        "for row in range(7) key=row:\n        text `pumpAppTransport ${row}`",
+    );
     let wide = audited_product("launch-notes-wide", &wide_source)?;
     device.install(&wide)?;
     let before = server.received.len();
@@ -1152,18 +1193,13 @@ fn launch_at_detail_pumps_in_the_open_turn() -> Result<()> {
     eprintln!("eight-label launch: {row}");
 
     for (kind, node) in [
-        (
-            "image",
-            "      image \"symbol:sf/star.fill\" width=24 height=24\n",
-        ),
+        ("image", "image \"symbol:sf/star.fill\" width=24 height=24"),
         (
             "vector",
-            "      svg width=24 height=24 viewBox=\"0 0 24 24\"\n        circle cx=12 cy=12 r=6\n",
+            "svg width=24 height=24 viewBox=\"0 0 24 24\":\n        circle cx=12 cy=12 r=6",
         ),
     ] {
-        let fixture = source_with(&source, kind, |code| {
-            replace_once(code, "    column\n", &format!("    column\n{node}"))
-        });
+        let fixture = with_content(kind, node);
         let routed = audited_product(&format!("launch-notes-{kind}"), &fixture)?;
         device.install(&routed)?;
         let row = launch(&mut device, &events, &routed, &mut server, 1, URL)?;

@@ -4,6 +4,60 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) fn template_workspace(
+    workspace: &Path,
+    output: &Path,
+) -> Result<(PathBuf, PathBuf, fs::File), String> {
+    if let Some(root) = shared_root(workspace, output) {
+        if let Ok(shared) = locked_work(root.join("dynamic")) {
+            return Ok(shared);
+        }
+    }
+    locked_work(output.to_owned())
+}
+
+fn locked_work(root: PathBuf) -> Result<(PathBuf, PathBuf, fs::File), String> {
+    let work = super::compiler_work_dir(&root)?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(work.join(".mac-build.lock"))
+        .map_err(|e| format!("open build lock in {}: {e}", work.display()))?;
+    lock.lock().map_err(|e| e.to_string())?;
+    Ok((root, work, lock))
+}
+
+fn shared_root(workspace: &Path, output: &Path) -> Option<PathBuf> {
+    let dev = workspace.join("target/dev-macos");
+    // The CLI can serve an app in a different checkout. Keep its bundle
+    // there, but validate and lock the template beside the CLI's sources.
+    let checkout_app = output.ends_with("host")
+        && output.ancestors().any(|dir| {
+            dir.ends_with("target/dev-macos/apps")
+                && dir.ancestors().nth(3).is_some_and(|root| {
+                    root.join("loop/tables/units.toml").is_file()
+                        && root.join("cli/tables/operations.toml").is_file()
+                })
+        });
+    let source_app = (output.ends_with(".exact/dev-macos") || checkout_app)
+        && workspace.join("loop/tables/units.toml").is_file();
+    (output.starts_with(dev.join("apps")) || source_app).then_some(dev)
+}
+
+pub(super) fn native_workspace(
+    workspace: &Path,
+    output: &Path,
+    links: &str,
+) -> Option<(PathBuf, PathBuf, fs::File)> {
+    let work = super::compiler_work_dir(&shared_root(workspace, output)?.join("native")).ok()?;
+    let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or(4);
+    super::reuse::core_slot(&work, links, slots).ok()
+}
+
 pub(super) fn directory_bytes(path: &Path) -> std::io::Result<u64> {
     let mut total = 0;
     for entry in fs::read_dir(path)? {
@@ -41,65 +95,64 @@ pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let a = CString::new(a.as_os_str().as_bytes())?;
-    let b = CString::new(b.as_os_str().as_bytes())?;
-    // SAFETY: Both paths are owned, NUL-terminated strings valid through this call.
-    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
+pub(super) fn signing_input(app: &Path) -> PathBuf {
+    use super::{Digest, Sha256};
+    let path = app.with_extension("entitlements.plist");
+    let name = path.file_name().unwrap();
+    if name.len() <= 255 {
+        return path;
     }
+    // Executable names cannot contain a dot, keeping the fallback distinct.
+    let hash = Sha256::digest(name.as_encoded_bytes());
+    app.with_file_name(format!("Exact.{hash:x}.entitlements.plist"))
 }
 
-#[cfg(not(target_os = "macos"))]
-fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::other("bundle exchange requires macOS"))
-}
-
-fn install(from: &Path, to: &Path, existed: bool) -> std::io::Result<()> {
-    if existed {
-        exchange(from, to)
-    } else {
-        fs::rename(from, to)
-    }
-}
-
-/// All artifacts are siblings. On an error, reverse each completed rename
-/// while the previous generation is still available in the staging directory.
 pub(super) fn publish(
     stage: tempfile::TempDir,
-    dest: &Path,
-    artifacts: &[&Path],
+    artifacts: &[(&Path, &Path)],
 ) -> Result<(), String> {
-    let mut paths: Vec<(PathBuf, PathBuf, bool)> = vec![];
-    for from in artifacts {
-        if from.parent() != Some(stage.path()) {
-            return Err("release artifact is outside its staging directory".into());
-        }
-        let to = dest.join(from.file_name().ok_or("missing artifact name")?);
-        let kind = from
-            .symlink_metadata()
-            .map_err(|e| e.to_string())?
-            .file_type();
-        let existed = match to.symlink_metadata() {
-            Ok(m) if m.file_type() == kind && !kind.is_symlink() => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            _ => {
-                return Err(format!(
-                    "cannot replace {} with this artifact",
-                    to.display()
-                ))
+    let mut artifacts = artifacts.to_vec();
+    let mut obsolete = None;
+    let (work, receipt);
+    if let Some(&(app, out)) = artifacts
+        .iter()
+        .find(|(p, _)| p.extension().is_some_and(|ext| ext == "app"))
+    {
+        let file = signing_input(app);
+        let external = artifacts.iter().any(|(path, _)| *path == file);
+        let prior = out.join(file.file_name().unwrap());
+        work = out.join("work");
+        // Publish the digest with the plist. An empty receipt retires ownership.
+        receipt = file.with_extension("sha");
+        if prior.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            let saved = work.join(receipt.file_name().unwrap());
+            let owned = saved
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == 64)
+                && fs::read_to_string(saved)
+                    .is_ok_and(|hash| super::prebuilt::digest(&prior) == Ok(hash));
+            super::reject_if!(external && !owned =>
+                "Preserving {}. Choose another --out directory.", prior.display());
+            if owned && !external {
+                obsolete = Some(prior);
             }
-        };
-        if existed
-            && to
-                .file_name()
-                .is_some_and(|n| n == super::prebuilt::DIRECTORY)
+        }
+        if external || obsolete.is_some() {
+            let hash = if external {
+                super::prebuilt::digest(&file)?
+            } else {
+                String::new()
+            };
+            fs::write(&receipt, hash).map_err(|e| e.to_string())?;
+            artifacts.push((&receipt, &work));
+        }
+    }
+    exact_native_cache::publish(stage, &artifacts, obsolete.as_deref(), |to| {
+        if to
+            .file_name()
+            .is_some_and(|n| n == super::prebuilt::DIRECTORY)
         {
-            for entry in fs::read_dir(&to).map_err(|e| e.to_string())? {
+            for entry in fs::read_dir(to).map_err(|e| e.to_string())? {
                 let entry = entry.map_err(|e| e.to_string())?;
                 if !entry.file_type().map_err(|e| e.to_string())?.is_file()
                     || !matches!(entry.file_name().to_str(), Some("host.json" | "host.a"))
@@ -108,74 +161,10 @@ pub(super) fn publish(
                 }
             }
         }
-        paths.push((from.to_path_buf(), to, existed));
-    }
-    for (index, (from, to, existed)) in paths.iter().enumerate() {
-        if let Err(e) = install(from, to, *existed) {
-            let mut message = format!("publish {}: {e}", to.display());
-            let mut failed = false;
-            for (old, new, swapped) in paths[..index].iter().rev() {
-                if let Err(err) = install(new, old, *swapped) {
-                    message.push_str(&format!(". Restore {}: {err}", new.display()));
-                    failed = true;
-                }
-            }
-            if failed {
-                message.push_str(&format!(". Recover backups in {}", stage.keep().display()));
-            }
-            return Err(message);
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seeded_directory_in_place_of_image_preserves_previous_app() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = tempfile::tempdir_in(dir.path()).unwrap();
-        let app = stage.path().join("Sample.app");
-        let image = stage.path().join("Sample.dmg");
-        fs::create_dir(&app).unwrap();
-        fs::write(app.join("version"), b"new").unwrap();
-        fs::write(&image, b"image").unwrap();
-        let old = dir.path().join("Sample.app");
-        fs::create_dir(&old).unwrap();
-        fs::write(old.join("version"), b"previous").unwrap();
-        fs::create_dir(dir.path().join("Sample.dmg")).unwrap();
-        assert!(publish(stage, dir.path(), &[&app, &image]).is_err());
-        assert_eq!(fs::read(old.join("version")).unwrap(), b"previous");
-    }
-
-    #[test]
-    fn seeded_unrelated_files_in_pack_directory_are_preserved() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = tempfile::tempdir_in(dir.path()).unwrap();
-        let old = dir.path().join(super::super::prebuilt::DIRECTORY);
-        let new = stage.path().join(super::super::prebuilt::DIRECTORY);
-        fs::create_dir(&old).unwrap();
-        fs::create_dir(&new).unwrap();
-        fs::write(old.join("notes"), b"original").unwrap();
-        assert!(publish(stage, dir.path(), &[&new]).is_err());
-        assert_eq!(fs::read(old.join("notes")).unwrap(), b"original");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn exchange_replaces_nonempty_previous_app() {
-        let dir = tempfile::tempdir().unwrap();
-        let stage = tempfile::tempdir_in(dir.path()).unwrap();
-        let old = dir.path().join("Sample.app");
-        let new = stage.path().join("Sample.app");
-        for (path, version) in [(&old, "previous"), (&new, "new")] {
-            fs::create_dir(path).unwrap();
-            fs::write(path.join("version"), version).unwrap();
-        }
-        publish(stage, dir.path(), &[&new]).unwrap();
-        assert_eq!(fs::read(old.join("version")).unwrap(), b"new");
-        assert!(!new.exists());
-    }
-}
+#[path = "publish_tests.rs"]
+mod tests;

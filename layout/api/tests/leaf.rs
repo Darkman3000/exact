@@ -605,3 +605,152 @@ fn a_vertical_measured_leaf_refuses_before_reading_its_measurement() {
     assert_eq!(calls.get(), before);
     assert_eq!(job.accepted_root(), Some(accepted));
 }
+
+#[test]
+fn intrinsic_inline_sizes_remeasure_wrapped_height_and_baseline() {
+    struct Label;
+    impl MeasureLeaf for Label {
+        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            let width = known[0].unwrap_or(px(128));
+            let (height, baseline) = if width < px(80) {
+                (48, 10)
+            } else if width < px(128) {
+                (32, 11)
+            } else {
+                (16, 12)
+            };
+            let mut answer = LeafMetrics::fixed([width, known[1].unwrap_or(px(height))]);
+            answer.baseline = Some(px(baseline));
+            answer.contributions[0].min_content = px(40);
+            Ok(answer)
+        }
+    }
+    use LengthValue::{Auto, Keyword, Px};
+    use SizeKeyword::{FitContent, MinContent};
+    for sizing in [
+        LeafSizing::BlockText,
+        LeafSizing::Button,
+        LeafSizing::Intrinsic,
+    ] {
+        for (size, min, max, expected) in [
+            (Keyword(MinContent), Auto, Auto, [40, 48, 10]),
+            (Keyword(FitContent), Auto, Auto, [80, 32, 11]),
+            (Px(20.), Keyword(MinContent), Auto, [40, 48, 10]),
+            (Px(150.), Auto, Keyword(FitContent), [80, 32, 11]),
+        ] {
+            let mut tree = SimpleTree::default();
+            let node = tree.insert(
+                None,
+                BoxStyle {
+                    leaf_sizing: sizing,
+                    size: [size, Auto],
+                    min_size: [min, Auto],
+                    max_size: [max, Auto],
+                    ..Default::default()
+                },
+            );
+            post(&mut tree, node, Rc::new(Label));
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, registry());
+            let mut space = ConstraintSpace::default();
+            space.available[0] = Available::Definite(px(80));
+            job.start(node, space, Solver::Block).unwrap();
+            let Poll::Done(a) = job.step(&mut Budget::new(u32::MAX)) else {
+                panic!("expected a measured leaf")
+            };
+            let f = job.arena().get(a.root);
+            assert_eq!(
+                [f.size.width, f.size.height, f.baselines.first.unwrap()],
+                expected.map(px),
+                "{sizing:?} {size:?} {min:?} {max:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unwrapped_text_is_checked_even_on_a_one_unit_poll() {
+    struct Label([i32; 3]);
+    impl MeasureLeaf for Label {
+        fn natural_block_is_final(&self) -> bool {
+            true
+        }
+        fn unwrapped_text(&self) -> Result<Option<[LayoutUnit; 3]>, LeafFailure> {
+            Ok(Some(self.0.map(px)))
+        }
+        fn measure(&self, _: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            panic!("a maximum alone is sufficient")
+        }
+    }
+    let mut tree = SimpleTree::default();
+    let node = tree.insert(None, BoxStyle::default());
+    post(&mut tree, node, Rc::new(Label([32, 18, 13])));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
+    let accepted = layout(&mut job, node).unwrap();
+    assert_eq!(job.arena().get(accepted).baselines.first, Some(px(13)));
+    for invalid in [[-1, 18, 13], [32, 18, -1], [32, 18, 19]] {
+        assert_eq!(
+            job.write(move |tree| post(tree, node, Rc::new(Label(invalid)))),
+            WriteDisposition::Applied
+        );
+        assert_eq!(
+            layout(&mut job, node),
+            Err(LayoutRefusal::Leaf(LeafFailure::InvalidReply))
+        );
+        assert_eq!(job.accepted_root(), Some(accepted));
+    }
+}
+
+#[test]
+fn width_reuse_preserves_the_uncapped_baseline_and_intrinsic_width() {
+    struct Label(Cell<usize>);
+    impl MeasureLeaf for Label {
+        fn natural_block_is_final(&self) -> bool {
+            true
+        }
+        fn width_invariant_from(&self) -> Option<LayoutUnit> {
+            Some(px(80))
+        }
+        fn measure(
+            &self,
+            [width, cap]: [Option<LayoutUnit>; 2],
+        ) -> Result<LeafMetrics, LeafFailure> {
+            self.0.set(self.0.get() + 1);
+            let width = width.unwrap_or(px(80));
+            let mut m = LeafMetrics::fixed([width, if width < px(80) { px(32) } else { px(16) }]);
+            m.size[1] = cap.unwrap_or(m.size[1]);
+            m.baseline = Some(px(12).min(m.size[1]));
+            Ok(m)
+        }
+    }
+
+    let mut tree = SimpleTree::default();
+    let node = tree.insert(None, BoxStyle::default());
+    let label = Label(Cell::new(0));
+    let mut memos = Pages::default();
+    let mut measure = |w: Option<i32>, h: Option<i32>, rev| {
+        measure_leaf_cached(
+            &tree,
+            node,
+            &label,
+            EnvRevision(rev),
+            [w.map(px), h.map(px)],
+            &mut memos,
+        )
+        .unwrap()
+    };
+    assert_eq!(measure(Some(100), Some(4), 1).3, Some(px(4)));
+    assert_eq!(measure(Some(96), None, 1).3, Some(px(12)));
+    assert_eq!(
+        measure(Some(80), Some(8), 1),
+        (px(80), px(80), px(16), Some(px(8)))
+    );
+    assert_eq!(label.0.get(), 2);
+    assert_eq!(measure(Some(79), None, 1).2, px(32));
+    assert_eq!(measure(None, Some(4), 1).1, px(80));
+    assert_eq!(measure(Some(88), None, 1).3, Some(px(12)));
+    assert_eq!(label.0.get(), 4);
+    assert_eq!(measure(Some(88), None, 2).3, Some(px(12)));
+    assert_eq!(label.0.get(), 5);
+}

@@ -51,14 +51,19 @@ pub fn size(id: u16, body: BodyFont) -> Option<f32> {
 
 fn id(text: &str) -> Option<u16> {
     let name = text.trim();
+    if name
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"-exact-"))
+    {
+        return NAMES
+            .iter()
+            .position(|&(s, _)| name[7..].eq_ignore_ascii_case(s))
+            .map(|i| i as u16);
+    }
     NAMES
         .iter()
-        .position(|&(style, alias)| {
-            name.get(..7)
-                .is_some_and(|p| p.eq_ignore_ascii_case("-exact-"))
-                && name[7..].eq_ignore_ascii_case(style)
-                || !alias.is_empty() && name.eq_ignore_ascii_case(alias)
-        })
+        .position(|&(_, a)| !a.is_empty() && name.eq_ignore_ascii_case(a))
         .map(|i| i as u16)
 }
 impl StyleValue {
@@ -83,9 +88,10 @@ pub(super) fn valid(id: u16) -> bool {
 /// mark and a body change's visit of the marked boxes. A session without the link runs
 /// none of them.
 pub struct Named {
-    lengths: &'static [[f32; BODY_COUNT]],
+    length: Option<fn(u8, f32) -> Option<f32>>,
     start: fn(&mut ComputedStyle, Start) -> Result<(), CoreFault>,
     id: fn(&str) -> Option<u16>,
+    pub(super) rem_line_height: fn(&str) -> Option<StyleValue>,
     hold: fn(NamedStyles) -> Box<Held>,
     mark: fn(&mut Held, u32, bool, &mut TxnJournal) -> Result<(), CoreFault>,
     toggle: fn(&mut Held, u32),
@@ -102,9 +108,10 @@ pub(crate) type Restyle = fn(
 ) -> Result<(), CoreFault>;
 /// The link every session whose links are not selected holds.
 pub const NAMED_STYLES: NamedStyles = &Named {
-    lengths: &[],
+    length: None,
     start,
     id,
+    rem_line_height: literal::rem_line_height,
     hold,
     mark,
     toggle,
@@ -120,11 +127,11 @@ pub const BODY_READERS: NamedStyles = &Named {
 
 /// Products that use a body-dependent box metric share the body invalidation set.
 pub const WITH_LENGTHS: NamedStyles = &Named {
-    lengths: LENGTHS,
+    length: Some(|id, body| LENGTHS.get(usize::from(id)).map(|row| ramp(row, body))),
     ..*NAMED_STYLES
 };
 pub const LENGTHS_ONLY: NamedStyles = &Named {
-    lengths: LENGTHS,
+    length: WITH_LENGTHS.length,
     ..*BODY_READERS
 };
 
@@ -134,7 +141,7 @@ pub(super) fn valid_length(id: u8) -> bool {
 
 impl Named {
     pub fn has_length(&self, id: u8) -> bool {
-        usize::from(id) < self.lengths.len()
+        self.length.is_some() && valid_length(id)
     }
 }
 
@@ -244,21 +251,24 @@ fn restyle(
     j: &mut TxnJournal,
     driver: &mut Option<Box<dyn LayoutDriver>>,
 ) -> Result<(), CoreFault> {
-    let root_masks = if roots.len() > 1 {
+    if seam.named.as_deref().is_none_or(|h| h.pages.is_empty()) {
+        return Ok(());
+    }
+    let root_masks = (roots.len() > 1).then(|| {
         let mut masks = crate::directory::Directory::<u64>::default();
         for &root in roots {
-            let page = u64::from(root.slot / u64::BITS);
-            let bit = 1u64 << (root.slot % u64::BITS);
+            let (page, bit) = (
+                u64::from(root.slot / u64::BITS),
+                1u64 << (root.slot % u64::BITS),
+            );
             if let Some(word) = masks.get_mut(page) {
                 *word |= bit;
             } else {
                 masks.put(page, bit);
             }
         }
-        Some(masks)
-    } else {
-        None
-    };
+        masks
+    });
     let single_root = (roots.len() == 1).then(|| {
         (
             roots[0].slot / u64::BITS,
@@ -266,12 +276,11 @@ fn restyle(
         )
     });
     let mut at = 0;
-    let page = |seam: &LayoutSeam, at: usize| {
-        let held = seam.named.as_deref()?;
-        let page = *held.pages.get(at)?;
-        Some((page, held.marks[page as usize]))
-    };
-    while let Some((page, mut marked)) = page(seam, at) {
+    while let Some((page, mut marked)) = seam
+        .named
+        .as_deref()
+        .and_then(|h| h.pages.get(at).map(|&p| (p, h.marks[p as usize])))
+    {
         seam.count_named_read();
         if let Some((root_page, bit)) = single_root {
             seam.count_named_root_check();
@@ -314,11 +323,10 @@ pub struct Start {
 pub struct FontColumn(u8, Option<NamedStyles>);
 impl FontColumn {
     pub(super) fn length(self, id: u8, body: BodyFont) -> Result<f32, CoreFault> {
-        let row = self
-            .1
-            .and_then(|styles| styles.lengths.get(usize::from(id)))
-            .ok_or(CoreFault::InvalidPlan)?;
-        Ok(ramp(row, body.points()))
+        self.1
+            .and_then(|styles| styles.length)
+            .and_then(|read| read(id, body.points()))
+            .ok_or(CoreFault::InvalidPlan)
     }
 
     pub(super) fn tracks_body(self) -> bool {
@@ -362,9 +370,6 @@ impl FontColumn {
             },
         )
     }
-}
-
-impl FontColumn {
     /// The column of this index with the link a session holds, or with none.
     pub(crate) fn held(index: u8, held: Option<&Held>) -> Self {
         Self(index, held.map(Held::link))
@@ -420,21 +425,42 @@ impl FontStart {
         Ok(())
     }
 }
+#[cfg(any(test, exact_material_type))]
+impl BodyFont {
+    /// Android reports each distinct Material size and line height in dp with the window.
+    pub fn material(dp: [f32; MATERIAL_SP.len()]) -> Option<Self> {
+        if dp.iter().any(|&x| Self::from_points(x).is_none()) || dp.windows(2).any(|p| p[0] > p[1])
+        {
+            return None;
+        }
+        let mut body = Self::from_points(dp[BODY_SP])?;
+        body.material = Some(dp.map(f32::to_bits));
+        Some(body)
+    }
+}
+
 /// Start a style from a named style: its size is the style's row read at the body, kept
 /// in binary32; its weight and leading are the column's, where the box declares none.
 fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
-    let Start {
-        column,
-        font: (id, cap),
-        shorthand,
-        own_leading,
-        body,
-    } = named;
+    let (column, (id, cap), shorthand, own_leading, body) = (
+        named.column,
+        named.font,
+        named.shorthand,
+        named.own_leading,
+        named.body,
+    );
     let row = ROWS.get(usize::from(id)).ok_or(MalformedStyle)?;
-    let size = ramp(&row.sizes, body.points());
+    let index = usize::from(column);
+    #[cfg(any(test, exact_material_type))]
+    let measured = body.material.as_ref().map(|dp| {
+        let (face, pitch) = MATERIAL[usize::from(id)];
+        (f32::from_bits(dp[face]), f32::from_bits(dp[pitch]))
+    });
+    #[cfg(not(any(test, exact_material_type)))]
+    let measured: Option<(f32, f32)> = None;
+    let size = measured.map_or_else(|| ramp(&row.sizes, body.points()), |(size, _)| size);
     style.set_font_points(size.min(cap))?;
     style.inherits &= !2;
-    let index = usize::from(column);
     if shorthand {
         style.inherits &= !(32 | 64);
     }
@@ -448,7 +474,9 @@ fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
     if !own_leading && (shorthand || style.text.start.leading_kind == LeadingKind::Fallback) {
         // The preferred font's pitch supplies a ratio, so a capped or
         // inherited size scales its line box along with the face.
-        style.text.start.leading = if index == IOS_COLUMN {
+        style.text.start.leading = if let Some((_, pitch)) = measured {
+            (pitch / size).to_bits()
+        } else if index == IOS_COLUMN {
             (ramp(&row.ios_pitches, body.points()) / size).to_bits()
         } else {
             row.leading[index]
@@ -467,14 +495,52 @@ mod schema_parity_tests {
     use super::*;
 
     #[test]
+    fn material_uses_the_device_size_and_pitch_for_each_role() {
+        // Android at 420 dpi, font scale 2. The 16 sp body alone loses both ends of the curve.
+        let dp = [
+            22., 24., 26., 28., 34., 35., 36., 37.333332, 39.771427, 43.314285, 50.4,
+        ];
+        let body = BodyFont::material(dp).unwrap();
+        assert_eq!(body.points(), 28.);
+        for (name, face, pitch) in [
+            ("large-title", 43.314285, 50.4),
+            ("title1", 37.333332, 43.314285),
+            ("title2", 36., 39.771427),
+            ("title3", 35., 37.333332),
+            ("headline", 28., 36.),
+            ("body", 28., 36.),
+            ("callout", 28., 36.),
+            ("subheadline", 26., 34.),
+            ("footnote", 24., 28.),
+            ("caption1", 24., 28.),
+            ("caption2", 22., 28.),
+        ] {
+            let id = id(&alloc::format!("-exact-{name}")).unwrap();
+            let mut style = ComputedStyle::default();
+            FontColumn::default()
+                .with_named(Some(NAMED_STYLES))
+                .start(&mut style, (id, f32::MAX), false, false, body)
+                .unwrap();
+            let size = style.text.size(style.font_size);
+            assert_eq!(size, face, "{name}");
+            let line = style.text.start.line_height(size).unwrap();
+            assert!((line - pitch).abs() < 0.00001, "{name}: {line}");
+        }
+        let mut invalid = dp;
+        invalid[7] = f32::NAN;
+        assert!(BodyFont::material(invalid).is_none());
+        invalid[7] = 25.;
+        assert!(BodyFont::material(invalid).is_none());
+    }
+
+    #[test]
     fn generated_button_and_inset_constants_match_kernel() {
         let (w, h) = exact_schema::metrics::BUTTON_DEFAULT_SIZE;
         assert_eq!(BUTTON_SIZE, [(w * 64.) as i32, (h * 64.) as i32]);
         let mut inset = exact_kernel_style::StyleProps::default();
-        inset.border_style_top = exact_kernel_style::BorderStyle::Inset;
-        inset.border_style_right = exact_kernel_style::BorderStyle::Inset;
-        inset.border_style_bottom = exact_kernel_style::BorderStyle::Inset;
-        inset.border_style_left = exact_kernel_style::BorderStyle::Inset;
+        let style = exact_kernel_style::BorderStyle::Inset;
+        (inset.border_style_top, inset.border_style_right) = (style, style);
+        (inset.border_style_bottom, inset.border_style_left) = (style, style);
         let shades = inset
             .border_colors(exact_kernel_style::ColorValue::Role(1))
             .map(|c| match c {

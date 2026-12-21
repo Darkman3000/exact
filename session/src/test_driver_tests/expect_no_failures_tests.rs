@@ -170,7 +170,7 @@ component App:
   expect no failures
 "#,
     );
-    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), items);
+    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), ITEMS);
     let rows = failures(&outcome);
     assert_eq!(rows.len(), 1, "{:?}", outcome.findings);
     let read = each(&rows[0]);
@@ -180,8 +180,14 @@ component App:
 }
 
 /// Builds the app module of a test here from its `items.ts`.
-fn items(app: &Path, _: &str, _: &[String]) -> Result<Vec<u8>, String> {
-    let source = std::fs::read_to_string(app.join("items.ts")).map_err(|_| "missing items.ts")?;
+const ITEMS: crate::cli::AppBuilder = crate::cli::AppBuilder {
+    typescript: items,
+    rust: |_, _| Ok(None),
+};
+
+fn items(input: crate::cli::TypeScriptInput) -> Result<Vec<u8>, String> {
+    let source =
+        std::fs::read_to_string(input.app.join("items.ts")).map_err(|_| "missing items.ts")?;
     Ok(exact_js_ibex_compile::compile_module("items.ts", &source)
         .unwrap()
         .bytes)
@@ -309,7 +315,7 @@ test "the module's failure"
   expect no failures
 "#,
     );
-    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), items);
+    let outcome = crate::cli::test_with_builder(&request(&dir.0, "app.test.contract"), ITEMS);
     let rows = failures(&outcome);
     assert_eq!(rows.len(), 2, "{:?}", outcome.findings);
     assert!(rows[0].1.is_empty(), "{rows:?}");
@@ -317,4 +323,141 @@ test "the module's failure"
         one(&rows[1]).starts_with("resource item failed: "),
         "{rows:?}"
     );
+}
+
+#[test]
+fn a_named_refusal_requires_a_new_failed_send() {
+    let rows = reported(
+        CARD,
+        r#"answer fetch "https://cards.example/items/a" method GET with 200 {"id":"a","title":"Card"}
+
+test "retry succeeds before the failure is read":
+  answer fetch "https://cards.example/items/a" method PATCH with 409
+  tap "save"
+  answer fetch "https://cards.example/items/a" method PATCH with 200 {"id":"a","title":"Renamed"}
+  tap "save"
+  expect text "save-failed" == "false"
+  expect refusal "saved"
+  expect no failures
+test "a previous assertion spent the failure":
+  answer fetch "https://cards.example/items/a" method PATCH with 409
+  tap "save"
+  expect refusal "saved"
+  expect refusal "saved"
+  tap "save"
+  expect refusal "saved"
+test "a failed resource is not a refused send":
+  answer fetch "https://cards.example/items/a" method GET with 503
+  expect text "load-failed" == "true"
+  expect refusal "shown"
+test "a wrong target leaves the real refusal available":
+  answer fetch "https://cards.example/items/a" method PATCH with 409
+  tap "save"
+  expect refusal "other"
+  expect refusal "saved"
+test "checking a failure does not mask an unexpected decode error":
+  answer fetch "https://cards.example/items/a" method PATCH with 200 "unreadable"
+  tap "save"
+  expect refusal "saved"
+  expect no failures
+"#,
+    );
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert!(one(&rows[4]).starts_with("send saved failed: "), "{rows:?}");
+    assert!(rows[0].1.is_empty(), "{rows:?}");
+    for (row, name) in rows[1..4].iter().zip(["saved", "shown", "other"]) {
+        assert_eq!(row.1, [format!("expected a new refused send for {name:?}")]);
+    }
+}
+
+#[test]
+fn authored_answers_reach_local_modules_and_named_sources_without_a_device() {
+    let dir = Dir::fresh().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.0.join(name), text).unwrap();
+    std::fs::create_dir_all(dir.0.join("modules/item-code")).unwrap();
+    write(
+        "modules/item-code/module.contract",
+        "module:\n  async normalize(value: string) -> string\n",
+    );
+    write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.read","name":"Read"},"packages":["local/item-code"]}"#,
+    );
+    write(
+        "app.contract",
+        r#"use normalize as convert from "local/item-code"
+component App:
+  resource label = load() as shape string else empty()
+  mutation itemCode as shape string then display
+  state result = "none"
+  action run:
+    send itemCode = convert(value="bar")
+  action display:
+    match itemCode:
+      some(code):
+        result = code
+      none:
+        result = "absent"
+  view:
+    column:
+      button "Run" press=run testId="run"
+      text label testId="label"
+      text result testId="result"
+"#,
+    );
+    let steps = r#"test "read":
+  answer source "load" with "Ready"
+  answer call "normalize" with "BAR"
+  expect text "label" == "Ready"
+  tap "run"
+  expect text "result" == "BAR"
+  answer call "normalize" with "BAZ"
+  tap "run"
+  expect text "result" == "BAZ"
+  expect no failures
+"#;
+    write("app.test.contract", steps);
+    let outcome = exact_test(&dir.0, "app.test.contract");
+    assert_eq!(
+        failures(&outcome),
+        [("read".into(), vec![])],
+        "{:?}",
+        outcome.findings
+    );
+    write("app.test.contract", &steps.replacen("\"BAR\"", "123", 1));
+    assert!(exact_test(&dir.0, "app.test.contract")
+        .findings
+        .iter()
+        .any(|d| d.message.contains("answer call")));
+    write("app.test.contract", &steps.replace("normalize", "unknown"));
+    assert!(exact_test(&dir.0, "app.test.contract")
+        .findings
+        .iter()
+        .any(|d| d.message.contains("unknown")));
+}
+
+#[test]
+fn account_collection_tests_answer_the_account_in_an_isolated_partition() {
+    let dir = Dir::fresh().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/release");
+    for name in ["app.contract", "app.json"] {
+        std::fs::copy(fixture.join(name), dir.0.join(name)).unwrap();
+    }
+    let test = r#"test "account":
+  at "/"
+  answer call "exactAccount" with { "state": "signed-in", "subject": "fixture", "error": "" }
+  expect tree has "sign-out"
+  expect tree missing "sign-in"
+"#;
+    for (source, pass) in [
+        (test.to_string(), true),
+        (test.replace("signed-in", "signed-out"), false),
+    ] {
+        std::fs::write(dir.0.join("app.test.contract"), source).unwrap();
+        let result = exact_test(&dir.0, "app.test.contract");
+        let rows = failures(&result);
+        assert_eq!(rows.len(), 1, "{:?}", result.findings);
+        assert_eq!(rows[0].1.is_empty(), pass, "{rows:?}");
+        assert!(!dir.0.join(".exact/data").exists());
+    }
 }

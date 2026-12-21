@@ -6,9 +6,10 @@ use std::{collections::BTreeSet, process::Command};
 #[path = "catalogue_audit.rs"]
 mod audit;
 use audit::check_compiler_inputs;
+pub(super) use audit::dependencies;
 
 #[path = "catalogue_inputs.rs"]
-mod inputs;
+pub(super) mod inputs;
 
 #[path = "catalogue_recipe_runner.rs"]
 mod recipe_runner;
@@ -46,14 +47,6 @@ fn fixture_directory(name: &str) -> PathBuf {
     root()
         .join(target)
         .join(format!("{name}-{}", std::process::id()))
-}
-
-fn names(simulator: bool) -> (&'static str, &'static str, &'static str) {
-    if simulator {
-        ("simulator", "iphonesimulator", "cache:apple-simulator")
-    } else {
-        ("device", "iphoneos", "cache:apple-device")
-    }
 }
 
 pub(super) fn declared(name: &str) -> bool {
@@ -122,6 +115,14 @@ impl Catalogue {
         recipes: Vec<Vec<String>>,
         read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
     ) -> Result<Self> {
+        // Cargo replaces build.rustflags even for empty global overrides.
+        // Check before lookup so a cached archive cannot change the session ABI.
+        let triple = target(simulator).replace('-', "_").to_ascii_uppercase();
+        let target_flags = format!("CARGO_TARGET_{triple}_RUSTFLAGS");
+        for name in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", &target_flags] {
+            reject_if!(std::env::var_os(name).is_some_and(|value| name != target_flags || !value.is_empty()) =>
+                Failure::environment(format!("unset {name} before building the Apple catalogue. It overrides the flags that select the session calling convention.")));
+        }
         let packages = recipes
             .iter()
             .map(|args| package(args))
@@ -132,13 +133,13 @@ impl Catalogue {
             .collect::<Result<BTreeSet<_>>>()?;
         let inputs = inputs::Inputs::load(names(simulator).1, &packages, &targets, &recipes, read)?;
         let mut hash = Sha256::new();
-        inputs::frame(&mut hash, b"apple-catalogue-v1");
+        frame(&mut hash, b"apple-catalogue-v1");
         let entries = recipes
             .into_iter()
             .map(|args| {
                 let archive = archive_path(&root(), &args)?;
                 let key = inputs.key(package(&args)?, recipe_target(&args)?, &args);
-                inputs::frame(&mut hash, key.as_bytes());
+                frame(&mut hash, key.as_bytes());
                 Ok(Entry { args, archive, key })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -204,11 +205,8 @@ pub(super) fn read(simulator: bool) -> Result<PathBuf> {
     let (platform, _, resource) = names(simulator);
     let publishes = std::env::var("EXACT_HOURLY_PUBLISHES").ok();
     let declared = declared(resource);
-    if !reads(publishes.as_deref(), declared, resource) {
-        return Err(Failure::environment(format!(
-            "{platform} catalogue reader has no {resource} prerequisite; declare it in prebuilt"
-        )));
-    }
+    reject_if!(!reads(publishes.as_deref(), declared, resource) =>
+        Failure::environment(format!("{platform} catalogue reader has no {resource} prerequisite; declare it in prebuilt")));
     if declared || publishes.as_deref() == Some(resource) {
         if let Some(directory) = tier_prebuilt(simulator) {
             if let Some(publication) = private_prebuilt(&directory)? {
@@ -477,9 +475,8 @@ pub(super) fn compile_archive(
     store::remove_if_present(&target)
         .map_err(|error| format!("reset fresh Apple archive after a key miss: {error}"))?;
     let output = run()?;
-    if archive_fresh(&archive, &output) != Some(false) {
-        return Err("Cargo did not compile the selected Apple archive in a clean directory".into());
-    }
+    reject_if!(archive_fresh(&archive, &output) != Some(false) =>
+        "Cargo did not compile the selected Apple archive in a clean directory");
     Ok(output)
 }
 
@@ -524,11 +521,8 @@ pub(super) fn cargo_configuration(log: &str) -> Result<Vec<PathBuf>> {
             discovered.push(PathBuf::from(path));
         }
     }
-    if !command_line {
-        return Err(
-            "Cargo did not report the configuration it loaded; check the pinned toolchain".into(),
-        );
-    }
+    reject_if!(!command_line =>
+        "Cargo did not report the configuration it loaded; check the pinned toolchain");
     Ok(discovered)
 }
 
@@ -751,29 +745,29 @@ impl DirWatch {
             return Ok(());
         }
         let meta = fs::metadata(path)?;
-        #[cfg(target_os = "macos")]
-        {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let directory = || {
             use std::{ffi::CString, os::unix::ffi::OsStrExt};
+            CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in directory path")
+            })
+        };
+        #[cfg(target_os = "macos")]
+        let fd = {
             if self.fd < 0 {
                 let kq = unsafe { libc::kqueue() };
-                if kq < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+                reject_if!(kq < 0 => std::io::Error::last_os_error());
                 let _ = unsafe { libc::fcntl(kq, libc::F_SETFD, libc::FD_CLOEXEC) };
                 self.fd = kq;
             }
-            let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in directory path")
-            })?;
+            let c_path = directory()?;
             let dir_fd = unsafe {
                 libc::open(
                     c_path.as_ptr(),
                     libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
                 )
             };
-            if dir_fd < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            reject_if!(dir_fd < 0 => std::io::Error::last_os_error());
             let change = libc::kevent {
                 ident: dir_fd as usize,
                 filter: libc::EVFILT_VNODE,
@@ -799,28 +793,16 @@ impl DirWatch {
                 }
                 return Err(err);
             }
-            self.entries.push(WatchedDir {
-                path: path.to_path_buf(),
-                fd: dir_fd,
-                dev: meta.dev(),
-                ino: meta.ino(),
-                changed: false,
-            });
-            Ok(())
-        }
+            dir_fd
+        };
         #[cfg(target_os = "linux")]
-        {
-            use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let wd = {
             if self.fd < 0 {
                 let inotify = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-                if inotify < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+                reject_if!(inotify < 0 => std::io::Error::last_os_error());
                 self.fd = inotify;
             }
-            let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in directory path")
-            })?;
+            let c_path = directory()?;
             let wd = unsafe {
                 libc::inotify_add_watch(
                     self.fd,
@@ -828,28 +810,20 @@ impl DirWatch {
                     libc::IN_MOVE_SELF | libc::IN_DELETE_SELF,
                 )
             };
-            if wd < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            self.entries.push(WatchedDir {
-                path: path.to_path_buf(),
-                wd,
-                dev: meta.dev(),
-                ino: meta.ino(),
-                changed: false,
-            });
-            Ok(())
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            self.entries.push(WatchedDir {
-                path: path.to_path_buf(),
-                dev: meta.dev(),
-                ino: meta.ino(),
-                changed: false,
-            });
-            Ok(())
-        }
+            reject_if!(wd < 0 => std::io::Error::last_os_error());
+            wd
+        };
+        self.entries.push(WatchedDir {
+            path: path.to_path_buf(),
+            #[cfg(target_os = "macos")]
+            fd,
+            #[cfg(target_os = "linux")]
+            wd,
+            dev: meta.dev(),
+            ino: meta.ino(),
+            changed: false,
+        });
+        Ok(())
     }
 
     fn first_changed(&mut self) -> std::io::Result<Option<PathBuf>> {
@@ -1149,10 +1123,10 @@ impl ReadFiles {
                 }
             }
         }
-        let configs = self.cargo_home_configs.borrow().clone();
-        for (name, bytes) in configs {
-            let file = frozen.join(&name);
-            fs::write(&file, &bytes)
+        let configs = self.cargo_home_configs.borrow();
+        for (name, bytes) in configs.iter() {
+            let file = frozen.join(name);
+            fs::write(&file, bytes)
                 .map_err(|error| format!("write frozen CARGO_HOME config: {error}"))?;
             fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o444))
                 .map_err(|error| format!("protect frozen CARGO_HOME config: {error}"))?;
@@ -1163,26 +1137,23 @@ impl ReadFiles {
     }
 
     pub(super) fn unchanged(&self) -> Result<()> {
-        if let Some(dir) = self
+        let directory = self
             .dirs
             .borrow_mut()
             .first_changed()
-            .map_err(|error| format!("check watched Cargo directory: {error}"))?
-        {
+            .map_err(|error| format!("check watched Cargo directory: {error}"))?;
+        let changed = match directory {
+            Some(dir) => Some(dir),
+            None => self.snapshot.borrow().first_changed()?,
+        };
+        if let Some(path) = changed {
             return Err(format!(
                 "development host input {} changed during rebuild; retry open ios",
-                dir.display()
+                path.display()
             )
             .into());
         }
-        match self.snapshot.borrow().first_changed()? {
-            Some(file) => Err(format!(
-                "development host input {} changed during rebuild; retry open ios",
-                file.display()
-            )
-            .into()),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     /// Each configuration file Cargo loaded was one the key read, present. A file created
@@ -1260,10 +1231,8 @@ pub(super) fn host_artifacts(outputs: &[String]) -> Result<HostInputs> {
     let [examples, session, development] = outputs else {
         return Err("expected Cargo records of the three host recipes".into());
     };
-    let check = cargo_messages(examples)
-        .filter(|row| {
-            row["reason"] == "compiler-artifact" && row["target"]["name"] == "input-check"
-        })
+    let check = core_product::artifacts(examples, "input-check")
+        .filter(|row| row["target"]["name"] == "input-check")
         .find_map(|row| row["executable"].as_str().map(PathBuf::from));
     let archive = |messages, library| {
         core_product::artifact_archive(messages, library).ok_or(format!(
@@ -1365,27 +1334,22 @@ fn publish_wrapper(directory: &Path, digest: &str, bytes: &[u8]) -> std::io::Res
         fs::hard_link(file, &snapshot)?;
     }
     let metadata = fs::symlink_metadata(&snapshot)?;
-    if !metadata.is_file()
+    reject_if!(!metadata.is_file()
         || metadata.permissions().mode() & 0o777 != 0o555
-        || fs::read(&snapshot)? != bytes
-    {
-        return Err(std::io::Error::other(format!(
-            "invalid cached wrapper {}; remove it and rebuild",
-            snapshot.display()
-        )));
-    }
+        || fs::read(&snapshot)? != bytes =>
+        std::io::Error::other(format!("invalid cached wrapper {}; remove it and rebuild", snapshot.display())));
     Ok(snapshot)
 }
 
 fn archive_fresh(archive: &Path, output: &str) -> Option<bool> {
-    cargo_messages(output)
-        .find(|message| {
-            message["reason"] == "compiler-artifact"
-                && message["filenames"].as_array().is_some_and(|names| {
-                    names
-                        .iter()
-                        .any(|name| name.as_str().map(Path::new) == Some(archive))
-                })
+    let needle = archive.file_name()?.to_str()?;
+    core_product::artifacts(output, needle)
+        .find(|row| {
+            row["filenames"].as_array().is_some_and(|names| {
+                names
+                    .iter()
+                    .any(|name| name.as_str().map(Path::new) == Some(archive))
+            })
         })
         .and_then(|message| message["fresh"].as_bool())
 }

@@ -88,6 +88,25 @@ fn type_only_import_shares_the_contract_without_pulling_in_a_provider() {
         .unwrap_err()
         .contains("web"));
 }
+
+#[test]
+fn swift_escapes_operation_keywords_without_renaming_exports() {
+    let source = "module:
+  async import(label: string) -> string
+  present precedencegroup() -> unit
+  async importFile() -> string
+";
+    let (module, _) = parse::read(source, "local/meter").unwrap();
+    let schema = &module.schema;
+    let swift = codegen::generate_swift6(schema, "core", "ExactModules").unwrap();
+    assert_eq!(schema.operations[0].name, "import");
+    assert!(swift
+        .content
+        .contains("func `import`(context: CallContext, args: LocalMeter_ImportArgs)"));
+    assert!(swift.content.contains("func `precedencegroup`("));
+    assert!(swift.content.contains("func importFile("));
+}
+
 #[test]
 fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
     let app = App::new();
@@ -146,18 +165,17 @@ fn platform_dependencies_are_inputs_and_permissions_need_app_approval() {
         app.file(&format!("modules/barcode/android/{name}"), "");
     }
     let mut schema = load(&app.0, "local/barcode", Target::Android).unwrap();
-    let names = ["android.permission.CAMERA".to_owned()];
-    assert!(android_permissions(&app.0, &mut schema, &names).is_err());
+    let name = "android.permission.CAMERA".to_owned();
+    let requests = BTreeSet::from([(name.clone(), "Camera.aar!/AndroidManifest.xml".into())]);
+    assert!(android_permissions(&app.0, &mut schema, &requests).is_err());
     app.file(
         "app.json",
         r#"{"packages":["local/barcode"],"android":{"permissions":["android.permission.CAMERA"]}}"#,
     );
-    android_permissions(&app.0, &mut schema, &names).unwrap();
+    android_permissions(&app.0, &mut schema, &requests).unwrap();
     assert!(schema.slices[0]
         .contributions
-        .contains(&BundleContribution::AndroidPermission {
-            name: names[0].clone()
-        }));
+        .contains(&BundleContribution::AndroidPermission { name }));
     let files = inputs(&app.0, "local/barcode").unwrap();
     for name in [
         "Reader.kt",
@@ -616,4 +634,193 @@ fn seeded_linux_provider_is_one_rooted_source_bound_to_the_release() {
         std::os::unix::fs::symlink("../module.contract", dir.join("lib.rs")).unwrap();
         assert!(linux().is_err());
     }
+}
+
+const RECORDING: &str = "geolocation.background-updates";
+const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
+const BOTH: &str = "geolocation\n  requires geolocation.background-updates";
+
+fn location_release(app: &App, requires: &str, doc: &Value) -> Result<Release, String> {
+    app.file(
+        "modules/scanner/module.contract",
+        &format!("module:\n  requires {requires}\n  present start() -> bool\n"),
+    );
+    app.file("app.json", &doc.to_string());
+    release_for(&app.0, Target::Ios, "map", &["local/scanner"])
+}
+
+fn location_manifest() -> Value {
+    serde_json::json!({
+        "packages":["local/scanner"], "grants":["geolocation", RECORDING],
+        "apple":{"permissions":{(PURPOSE):"Record the route while locked."}}
+    })
+}
+
+#[test]
+fn seeded_ios_location_rejects_unpaired_or_unused_grants() {
+    let app = App::new();
+    let mut doc = location_manifest();
+    for (requires, missing) in [
+        (RECORDING, "requires geolocation"),
+        ("geolocation", RECORDING),
+    ] {
+        let error = location_release(&app, requires, &doc).unwrap_err();
+        assert!(error.contains(missing), "{error}");
+    }
+    for (only, missing) in [(RECORDING, "geolocation"), ("geolocation", RECORDING)] {
+        doc["grants"] = serde_json::json!([only]);
+        assert!(location_release(&app, BOTH, &doc)
+            .unwrap_err()
+            .contains(&format!("Add {missing} ")));
+    }
+}
+
+#[test]
+fn seeded_ios_location_recording_is_ios_only() {
+    let app = App::new();
+    location_release(&app, BOTH, &location_manifest()).unwrap();
+    for path in ["macos/Scanner.swift", "android/Scanner.kt", "web/index.js"] {
+        app.file(&format!("modules/scanner/{path}"), "");
+    }
+    for target in [Target::Macos, Target::Android, Target::Web] {
+        let error = load(&app.0, "local/scanner", target).unwrap_err();
+        assert!(
+            error.contains(RECORDING) && error.contains("iOS"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn seeded_ios_location_refusals_explain_both_safe_configurations() {
+    let app = App::new();
+    for requires in ["geolocation", BOTH] {
+        let mut doc = location_manifest();
+        if requires == "geolocation" {
+            doc["grants"] = serde_json::json!(["geolocation"]);
+        }
+        for field in [
+            "NSLocationAlwaysUsageDescription",
+            "NSLocationAlwaysAndWhenInUseUsageDescription",
+            "host.ios.backgroundModes",
+        ] {
+            let mut other = doc.clone();
+            if field == "host.ios.backgroundModes" {
+                other["host"]["ios"]["backgroundModes"] = serde_json::json!(["location"]);
+            } else {
+                other["apple"]["permissions"][field] = "Track visits.".into();
+            }
+            let error = location_release(&app, requires, &other).unwrap_err();
+            for hint in [
+                field,
+                "When In Use",
+                RECORDING,
+                "allowsBackgroundLocationUpdates",
+                "terminates",
+                PURPOSE,
+            ] {
+                assert!(error.contains(hint), "{error}");
+            }
+        }
+        for blank in [Value::Null, "   ".into()] {
+            doc["apple"]["permissions"][PURPOSE] = blank;
+            assert!(location_release(&app, requires, &doc)
+                .unwrap_err()
+                .contains(PURPOSE));
+        }
+    }
+    for grant in ["geolocation-background", "geolocation.always"] {
+        let mut doc = location_manifest();
+        doc["grants"] = serde_json::json!([grant]);
+        assert!(location_release(&app, grant, &doc)
+            .unwrap_err()
+            .contains("When In Use"));
+    }
+}
+
+#[test]
+fn seeded_ios_location_pins_recording_and_purpose_to_the_binary() {
+    let mut doc = location_manifest();
+    let app = App::new();
+    let reject = |binary: &Release, update: &Release| {
+        assert!(binary.check(update).is_err());
+        assert!(!update
+            .delivery_capabilities()
+            .is_subset(&binary.delivery_capabilities()));
+    };
+    let linked = location_release(&app, BOTH, &doc).unwrap();
+    let mut missing = linked.clone();
+    assert!(missing.grants.remove(&GrantSpec::Capability {
+        name: RECORDING.into()
+    }));
+    reject(&missing, &linked);
+    doc["apple"]["permissions"][PURPOSE] = "Another purpose.".into();
+    let changed = location_release(&app, BOTH, &doc).unwrap();
+    reject(&linked, &changed);
+    doc["grants"] = serde_json::json!(["geolocation"]);
+    let foreground = location_release(&app, "geolocation", &doc).unwrap();
+    reject(&foreground, &changed);
+    doc["apple"]["permissions"][PURPOSE] = "Center the map.".into();
+    reject(
+        &foreground,
+        &location_release(&app, "geolocation", &doc).unwrap(),
+    );
+}
+
+#[test]
+fn ios_device_grants_select_only_the_approved_purpose() {
+    let app = App::new();
+    for (name, key) in [
+        ("device.health-read", "NSHealthShareUsageDescription"),
+        ("device.health-write", "NSHealthUpdateUsageDescription"),
+        ("device.photos-add", "NSPhotoLibraryAddUsageDescription"),
+    ] {
+        let required = [GrantSpec::Capability { name: name.into() }];
+        let access = |target| apple_access(&app.0, "local/scanner", target, &required);
+        let mut doc = serde_json::json!({
+            "grants": [name],
+            "apple": {"permissions": {
+                (key): "  ",
+                "NSPhotoLibraryUsageDescription": "Browse albums."
+            }}
+        });
+        app.file("app.json", &doc.to_string());
+        let Err(error) = access(Target::Ios) else {
+            panic!("accepted a blank purpose for {name}");
+        };
+        assert_eq!(error.missing_purpose, Some(key));
+        assert!(error.message.contains(name));
+        assert!(access(Target::Macos).unwrap().purposes.is_empty());
+
+        doc["apple"]["permissions"][key] = "  Track a workout.  ".into();
+        app.file("app.json", &doc.to_string());
+        assert_eq!(
+            access(Target::Ios).unwrap().purposes,
+            BTreeMap::from([(key.into(), "Track a workout.".into())])
+        );
+    }
+}
+
+#[test]
+fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
+    let app = App::new();
+    app.file(
+        "modules/scanner/module.contract",
+        "module:\n  requires photos.library\n  present scan() -> string\n",
+    );
+    let record = |purpose: &str| {
+        let doc = serde_json::json!({
+            "packages":["local/scanner"],"grants":["photos.library"],
+            "apple":{"permissions":{"NSPhotoLibraryUsageDescription":purpose}}
+        });
+        app.file("app.json", &doc.to_string());
+        release_for(&app.0, Target::Ios, "shop", &["local/scanner"])
+    };
+    let reader = record("Read test album").unwrap();
+    assert!(reader
+        .check(&record("Read a different album").unwrap())
+        .is_err());
+    assert!(record("  ")
+        .unwrap_err()
+        .contains("NSPhotoLibraryUsageDescription"));
 }

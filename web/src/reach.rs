@@ -1,6 +1,7 @@
 //! Reach-end admission and selected browser geometry.
+use crate::control_emission::{optional, pick};
 use exact_kernel_style::{NodeType, PropId};
-use exact_plan::{BindingKind, EventKind, Plan};
+use exact_plan::{BindingKind, BindingsRow, EventKind, Plan};
 const RUNTIME: &str = include_str!("reach.js");
 const MARGIN: &str = r#"parts=(n.getAttribute('data-exact-margin')||'100%').trim().split(/\s+/),px=s=>parseFloat(s)*(s.endsWith('%')?port/100:1),before=px(parts[0]),after=px(parts[1]||parts[0]),"#;
 
@@ -73,26 +74,21 @@ impl EdgeMargin {
     }
 }
 
-pub(crate) fn enabled(plan: &Plan) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Virtualized as u16)
+fn virtualized(binding: BindingsRow) -> bool {
+    binding.kind == BindingKind::Prop && binding.id == PropId::Virtualized as u16
 }
+
+pub(crate) fn enabled(plan: &Plan) -> bool {
+    plan.bindings.iter().any(virtualized)
+}
+
 pub(crate) fn admit(plan: &Plan, site: usize) -> Result<(), String> {
     let node = plan.node(exact_plan::NodesId(site as u32));
-    if !node
-        .handlers
-        .iter()
-        .any(|h| plan.handler(h).event == EventKind::Reachend)
-    {
+    if !super::handles(plan, &node, EventKind::Reachend) {
         return Ok(());
     }
-    let virtualized = node
-        .bindings
-        .iter()
-        .map(|b| plan.binding(b))
-        .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Virtualized as u16);
-    if node.node_type != NodeType::List as u8 || !virtualized {
+    let mut bindings = node.bindings.iter().map(|id| plan.binding(id));
+    if node.node_type != NodeType::List as u8 || !bindings.any(virtualized) {
         return Err("reachend needs list virtualized=true and its keyed rows".into());
     }
     Ok(())
@@ -115,12 +111,10 @@ pub(crate) fn runtime(
     let end_only = if start { "!start&&" } else { "" };
     let window_only = window_rows && !contained;
     let window_ref = if window_only { "w" } else { "w?" };
-    let finish = if measured_end {
+    let finish = optional(measured_end, || {
         // A reached rail can wait for the tail measurement or its queued publication.
         format!("if({end_only}{window_ref}.a&&(!armed||!(within||near&&(w.frame||!b)||w.scrolling)))w.a=null;")
-    } else {
-        String::new()
-    };
+    });
     // The real tail supplies the box even when the observation supplies the forward bound.
     let live = "b.top<top+port+after";
     let forward = if measured_end {
@@ -140,12 +134,14 @@ pub(crate) fn runtime(
     } else {
         format!("{state}.next.at(-1)?.key")
     };
-    let origin = format!("({state}.port===n?n.getBoundingClientRect().top+n.clientTop:0)");
+    // An unmounted edge needs no port rectangle, even in a fixed-height list.
+    let ready = pick(measured_end || (window_rows && !start_only), "b&&");
     let ordinary = "n.getBoundingClientRect().top+n.clientTop";
+    let origin = format!("{ready}({state}.port===n?{ordinary}:0)");
     let (init, geometry, owns, bounds, top, listen) = match (window_rows, contained) {
         (false, _) => (
             String::new(), "last=n.lastElementChild,len=n.children.length,port=n.clientHeight".into(),
-            String::new(), "last.getBoundingClientRect()".into(), ordinary.into(),
+            String::new(), "last.getBoundingClientRect()".into(), format!("{ready}{ordinary}"),
             "n.addEventListener('scroll',n._edgeQueue,{passive:true});",
         ),
         (true, false) => (
@@ -157,7 +153,7 @@ pub(crate) fn runtime(
             format!("const {state}=windowLists.get(n);if({state}&&{state}.rows!=={state}.next)return;"),
             format!("last={state}?{last}:n.lastElementChild,len={state}?.next.length??n.children.length,port={state}?{state}.height:n.clientHeight"),
             format!("({state}||n.contains(end))&&"), format!("{state}?{bounds}:last.getBoundingClientRect()"),
-            format!("{state}?{}{origin}:{ordinary}", if measured_end { "b&&" } else { "" }),
+            format!("{state}?{origin}:{ordinary}"),
             "if(!windowLists.has(n))n.addEventListener('scroll',n._edgeQueue,{passive:true});",
         ),
     };
@@ -169,35 +165,17 @@ pub(crate) fn runtime(
     } else {
         MARGIN.into()
     };
-    let (settled, bounds, top, ready) = if measured_end {
-        (
-            String::new(),
-            format!("{window_ref}.measured?.(last)===false?0:{bounds}"),
-            if window_rows && contained {
-                top
-            } else {
-                format!("b&&{top}")
-            },
-            "b&&",
-        )
+    let settled = optional(measured && !measured_end, || {
+        format!("if({state}?.measured&&!{state}.measured(last))return;")
+    });
+    let bounds = if measured_end {
+        format!("{window_ref}.measured?.(last)===false?0:{bounds}")
     } else {
-        (
-            if measured {
-                format!("if({state}?.measured&&!{state}.measured(last))return;")
-            } else {
-                String::new()
-            },
-            bounds,
-            top,
-            if window_rows && !start_only {
-                "b&&"
-            } else {
-                ""
-            },
-        )
+        bounds
     };
     let remember = !window_only || start;
-    let window_page = "armed||=w.arm;w.arm=0;";
+    // A new page arms the end. Returning to a measured row disarms it until exit.
+    let window_page = "armed=w.arm??armed;w.arm=null;";
     let dom_page =
         "if(!len||end&&n.contains(end)&&(end!==last||len>size))armed=true;end=last;size=len;";
     let rearm = if start_only {
@@ -250,9 +228,7 @@ pub(crate) fn runtime(
             ("settled", &settled),
             ("bounds", &bounds),
             ("margin", &margin_read),
-            ("approached", &if measured_end {
-                format!("near={end_only}{window_ref}.near?.(port,after,true),")
-            } else { String::new() }),
+            ("approached", &optional(measured_end, || format!("near={end_only}{window_ref}.near?.(port,after,true),"))),
             ("nonempty", &nonempty),
             ("forward-bound", &forward),
             ("rearm-on-exit", &if !window_rows {
@@ -263,7 +239,7 @@ pub(crate) fn runtime(
                 // An absent pin can show an exit. Forward travel can lose a
                 // pin while the real tail catches up with the approached rail.
                 if measured_end {
-                    format!("if({end_only}!within&&b!==0&&({window_ref}.scrolling!==1||b?.bottom<=top-before))armed=true;")
+                    format!("if({end_only}!within&&(b!==0||!w.slots.has(len-1))&&({window_ref}.scrolling!==1||b?.bottom<=top-before))armed=true;")
                 } else {
                     format!("if({end_only}!within)armed=true;")
                 }

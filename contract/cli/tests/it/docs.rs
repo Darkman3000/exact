@@ -1,14 +1,8 @@
-//! Every example in the guides compiles (LLP 1086 D10): each fenced
-//! `contract` block in `docs/*.md`, the recipes (`docs/recipes/*.md`, LLP
-//! 1116 D3) and `README.md` compiles with no errors, those a builder copies
-//! (README's, the recipes', start-here's) with no warnings either, and each
-//! `contract-test` block parses. A deliberately partial block is fenced
-//! `text`. A `forma` block is checked as a design, and is the design of
-//! the `contract` blocks after it in its section (LLP 1121 D2). Every
-//! failure is reported in one run. So does every starter
-//! pattern (`docs/patterns/<name>/`, LLP 1116.001 D3), and the async lane
-//! verifies an app `exact new` made, untouched and with each pattern
-//! written into it.
+//! Compile the guides' `contract` examples and parse their `contract-test`
+//! blocks (LLP 1086 D10). Fence partial examples as `text`. A `forma` block
+//! supplies the design for subsequent examples in its section (LLP 1121 D2).
+//! Recipes must also compile without warnings (LLP 1116 D3). The async lane
+//! verifies an `exact new` app with each starter pattern (LLP 1116.001 D3).
 
 use std::path::{Path, PathBuf};
 
@@ -36,8 +30,12 @@ impl Block {
     }
 }
 
-/// `README.md`, every `docs/*.md` and every recipe (`docs/recipes/*.md`),
-/// by path from the repo root.
+const TESTING_GUIDE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/site/pages/testing.md"
+);
+
+/// The Contract reference, its recipes and the testing guide.
 pub(crate) fn documents() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../reference");
     let mut docs: Vec<PathBuf> = ["docs", "docs/recipes"]
@@ -46,6 +44,7 @@ pub(crate) fn documents() -> Vec<PathBuf> {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
         .collect();
+    docs.push(TESTING_GUIDE.into());
     docs.sort();
     docs
 }
@@ -141,12 +140,194 @@ pub(crate) fn blocks() -> Vec<Block> {
 }
 
 #[test]
-fn the_paging_columns_recipe_ignores_leave_and_loads_until_the_last_page() {
-    use crate::exact_runner::{Event, Runner};
-    use crate::exact_runner::{Kernel, Offer};
+fn testing_guide_covers_hostless_steps_and_each_example_parses() {
+    let guide = std::fs::read_to_string(TESTING_GUIDE).unwrap();
+    let section = guide.split_once("## Steps\n").unwrap().1;
+    let examples: Vec<_> = section
+        .lines()
+        .take_while(|line| !line.starts_with("## "))
+        .filter_map(|row| row.strip_prefix('|')?.split('|').next())
+        .flat_map(|cell| cell.split('`').skip(1).step_by(2))
+        .collect();
+    for step in [
+        "prefer prefers-reduced-motion",
+        "prefer prefers-color-scheme",
+        "prefer root-font-size",
+        "prefer visibility-state",
+        "prefer safe-area",
+        "rotate",
+        "pick",
+        "expect focused",
+        "expect name",
+        "expect fetch",
+        "expect request",
+        "expect no requests",
+    ] {
+        let prefix = format!("{step} ");
+        assert!(
+            examples
+                .iter()
+                .any(|s| *s == step || s.starts_with(&prefix)),
+            "missing `{step}` in Steps"
+        );
+    }
+    for example in examples {
+        contract::tests(&format!("test \"example\":\n  {example}\n"))
+            .unwrap_or_else(|e| panic!("testing.md: `{example}`: {e}"));
+    }
+}
+
+#[test]
+fn keyboard_recipes_keep_typing_or_dismiss_on_submit() {
+    use crate::exact_runner::from_plan_viewport;
+    use exact_core_engine::{CoreEngine, HostCommand};
+    use exact_engine_api::{Engine, DEFAULT_VIEWPORT};
+    use exact_plan::{EventKind, Value};
+
+    let examples = blocks();
+    let boot = |recipe: &str| {
+        let example = examples
+            .iter()
+            .find(|b| b.doc.ends_with(recipe) && b.info == "contract")
+            .unwrap_or_else(|| panic!("missing example in {recipe}"));
+        let plan = contract::compile(&example.body).unwrap();
+        let mut engine = from_plan_viewport(plan, 1, DEFAULT_VIEWPORT).unwrap();
+        engine.open("/").unwrap();
+        engine
+    };
+
+    let send = |app: &mut CoreEngine, field: &str, event, text: Option<&str>| {
+        app.dispatch_test_id_event(field, event, text.map(Value::str))
+            .unwrap_or_else(|e| panic!("{field} {event:?}: {e}"));
+    };
+
+    let mut split = boot("recipes/number-field.md");
+    send(&mut split, "bill", EventKind::Input, Some("84"));
+    assert!(split.take_host_commands().is_empty());
+    send(&mut split, "bill", EventKind::Submit, None);
+    assert_eq!(split.take_host_commands(), [HostCommand::Blur]);
+    for (typed, settled) in [("0", "2"), ("3", "3")] {
+        send(&mut split, "people", EventKind::Input, Some(typed));
+        send(&mut split, "people", EventKind::Change, Some(typed));
+        assert!(split.take_host_commands().is_empty());
+        send(&mut split, "people", EventKind::Submit, None);
+        assert_eq!(split.take_host_commands(), [HostCommand::Blur]);
+        let state = split.style_snapshot().unwrap();
+        assert_eq!(state.slot("peopleText"), Some(&Value::str(settled)));
+    }
+
+    let mut guests = boot("recipes/keyboard-and-focus.md");
+    send(&mut guests, "draft", EventKind::Focus, None);
+    send(&mut guests, "draft", EventKind::Input, Some("Guest"));
+    send(&mut guests, "draft", EventKind::Submit, None);
+    let state = guests.style_snapshot().unwrap();
+    assert!(matches!(state.slot("guests"), Some(Value::List(items)) if items.len() == 1));
+    assert_eq!(state.slot("draft"), Some(&Value::str("")));
+    assert!(guests.take_host_commands().is_empty());
+    send(&mut guests, "done", EventKind::Press, None);
+    assert_eq!(guests.take_host_commands(), [HostCommand::Blur]);
+}
+
+#[test]
+fn native_editor_recipe_tracks_equal_edits_and_rejects_late_ones() {
+    use crate::exact_runner::{Kernel, Runner};
     use exact_plan::Value;
 
-    let source = blocks()
+    let app = super::diagnostics::App::new("native-editor");
+    app.write(
+        "app.json",
+        r#"{"app":{"name":"Search","id":"org.example.search"},"packages":["local/search"]}"#,
+    );
+    let examples = blocks();
+    for file in [
+        "contract modules/search/module.contract",
+        "swift modules/search/ios/Search.swift",
+        "contract app.contract",
+    ] {
+        let block = examples
+            .iter()
+            .find(|b| b.doc.ends_with("recipes/native-views.md") && b.info == file)
+            .unwrap_or_else(|| panic!("missing {file} in native-views.md"));
+        app.write(file.split_once(' ').unwrap().1, &block.body);
+    }
+    let plan = contract::compile_path(&app.0.join("app.contract")).unwrap();
+    let mut runner =
+        Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+    let edit = |epoch, serial, text: &str| {
+        vec![Value::record(vec![
+            Value::Number(epoch),
+            Value::Number(serial),
+            Value::str(text),
+        ])]
+    };
+    for serial in [2., 3.] {
+        runner.act("accept", edit(0., serial, "生")).unwrap();
+        assert_eq!(runner.slot("ack"), Some(&Value::Number(serial)));
+    }
+    runner.act("accept", edit(0., 1., "old")).unwrap();
+    assert_eq!(runner.slot("ack"), Some(&Value::Number(3.)));
+    assert_eq!(runner.slot("query"), Some(&Value::str("生")));
+    for epoch in [1., 2.] {
+        runner.act("clear", vec![]).unwrap();
+        assert_eq!(runner.slot("epoch"), Some(&Value::Number(epoch)));
+    }
+    runner.act("accept", edit(0., 4., "late")).unwrap();
+    assert_eq!(runner.slot("ack"), Some(&Value::Number(0.)));
+    assert_eq!(runner.slot("query"), Some(&Value::str("")));
+    runner.act("accept", edit(2., 1., "new")).unwrap();
+    assert_eq!(runner.slot("query"), Some(&Value::str("new")));
+}
+
+#[test]
+fn intersect_help_and_paging_guide_match_native_admission() {
+    use crate::vocab::{stdout, vocab};
+    use exact_core_plan::{AdmissionHost, StyleColumn};
+
+    let text = stdout(&vocab(&["intersect", "intersect-margin"]));
+    let entries: serde_json::Value = serde_json::from_str(&stdout(&vocab(&[
+        "--json",
+        "intersect",
+        "intersect-margin",
+        "responsive-columns",
+    ])))
+    .unwrap();
+    let note = entries[0]["attribute"]["note"]
+        .as_str()
+        .expect("intersect help");
+    assert_eq!(entries[1]["attribute"]["note"], note);
+    assert_eq!(text.matches(note).count(), 2, "{text}");
+    let guide = entries[2]["recipe"]["text"].as_str().unwrap();
+    for help in [note, guide] {
+        for term in [
+            "The web and macOS deliver `intersect`",
+            "iOS",
+            "`reachend=`",
+            "`list virtualized=true`",
+            "`scroll=`",
+        ] {
+            assert!(help.contains(term), "missing {term} in {help}");
+        }
+    }
+    let plan = contract::compile(&paging_columns()).unwrap();
+    for (name, host, column) in [
+        ("iOS", AdmissionHost::UIKit, StyleColumn::Ios),
+        ("macOS", AdmissionHost::AppKit, StyleColumn::Web),
+        ("Android", AdmissionHost::AndroidCanvas, StyleColumn::Web),
+        ("Linux", AdmissionHost::Gtk, StyleColumn::Web),
+    ] {
+        let admission = exact_core_link::dynamic_images(column)
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap();
+        assert_eq!(
+            admission.missing.get("handlers.event.intersect"),
+            (host != AdmissionHost::AppKit).then_some(&1),
+            "{name}"
+        );
+    }
+}
+
+fn paging_columns() -> String {
+    blocks()
         .into_iter()
         .find(|block| {
             block.doc.ends_with("recipes/responsive-columns.md")
@@ -154,9 +335,17 @@ fn the_paging_columns_recipe_ignores_leave_and_loads_until_the_last_page() {
                 && block.body.starts_with("component Feed\n")
         })
         .expect("paging columns example")
-        .body;
+        .body
+}
+
+#[test]
+fn the_paging_columns_recipe_ignores_leave_and_loads_until_the_last_page() {
+    use crate::exact_runner::{Event, Runner};
+    use crate::exact_runner::{Kernel, Offer};
+    use exact_plan::Value;
+
     let mut runner = Runner::boot(
-        contract::compile(&source).unwrap(),
+        contract::compile(&paging_columns()).unwrap(),
         (),
         Kernel::with_monospace(),
         Default::default(),
@@ -624,17 +813,32 @@ fn wav() -> Vec<u8> {
 }
 
 #[test]
-fn content_design_readout_has_no_width_ceiling_warning() {
-    let block = blocks()
-        .into_iter()
-        .find(|b| b.doc.ends_with("recipes/content-design.md") && b.info == "contract")
-        .expect("content design readout");
-    let dir = std::env::temp_dir().join(format!("exact-content-design-{}", std::process::id()));
+fn readout_examples_pass_native_admission_without_width_warnings() {
+    let examples = blocks();
+    let dir = std::env::temp_dir().join(format!("exact-readouts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("app.contract");
-    std::fs::write(&path, block.body).unwrap();
-    let (result, warnings) = contract::compile_path_all_warned(&path, false);
+    let results = [
+        "numeric-readout.md",
+        "content-design.md",
+        "timer-that-survives-relaunch.md",
+    ]
+    .map(|recipe| {
+        let block = examples
+            .iter()
+            .find(|b| b.doc.ends_with(recipe) && b.info == "contract")
+            .expect(recipe);
+        std::fs::write(&path, &block.body).unwrap();
+        (recipe, contract::compile_path_all_warned(&path, false))
+    });
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(result.is_ok(), "{:?}", result.err());
-    assert!(warnings.is_empty(), "{warnings:?}");
+    for (recipe, (result, warnings)) in results {
+        let (plan, _) = result.unwrap();
+        assert!(warnings.is_empty(), "{recipe}: {warnings:?}");
+        for host in ["ios", "macos", "android"] {
+            let (links, target) = contract::target_links(host, &plan);
+            let missing = links.admit_on(target, &plan, |_, _| {}).unwrap().missing;
+            assert!(missing.is_empty(), "{recipe} on {host}: {missing:?}");
+        }
+    }
 }

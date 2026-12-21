@@ -1,800 +1,517 @@
 #![cfg(target_os = "macos")]
 
-//! Automated iOS Simulator + W1 verification for LLP 1245.000 Slice S2 (Multiline `textarea`):
-//! compiles the real production `apple/swift/Field.swift` + `apple/swift/TextArea.swift`
-//! for `iphonesimulator` and executes them on a real iOS Simulator via `xcrun simctl spawn`,
-//! each paired with W1 negative controls:
-//! 1. Shared `TextInputView` protocol conformance across `UITextField` and `SceneTextArea` (`UITextView`).
-//! 2. Controlled value sync, newline preservation, placeholder visibility & tint colour, font/ink/alignment/direction styling.
-//! 3. IME composition guard (`markedTextRange != nil`): engine value assignment during active composition
-//!    postpones overwriting live marked text until composition ends, then settles cleanly.
-//! 4. Readonly (`SceneFlag.fieldReadonly`) and disabled (`SceneFlag.disabled`) gating via `textView(_:shouldChangeTextIn:replacementText:)`
-//!    and `textInputApplyEnabled`.
-//! 5. Input, change-only (draft flushed on blur), and focus/blur native event posting + `resetRecycledInput` cleanup.
-//! 6. Paired W1 negative controls:
-//!    - Bypassing the `markedTextRange != nil` IME composition guard in `Field.swift` MUST fail the IME test.
-//!    - Bypassing `isEditable` readonly gating in `TextArea.swift` MUST fail the readonly gate test.
+//! Run the UIKit field and textarea sources on the pinned simulator (LLP 1245.000 S2).
+//! Only temporary copies of those sources carry the failing mutations.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use exact_apple_tool::{
+    build::{scene_headers, TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION, TEXT_INPUT_HINTS},
+    run_swift_in, sdk_tool,
+    simulator::simctl_output,
+    strings,
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
+const WITNESS: &str = "textarea-collapses-bidi-selection";
 
-struct SimulatorLease {
-    udid: String,
-    booted_by_us: bool,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-static SIM_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-impl Drop for SimulatorLease {
-    fn drop(&mut self) {
-        if self.booted_by_us {
-            let _ = Command::new("xcrun")
-                .args(["simctl", "shutdown", &self.udid])
-                .output();
-        }
-    }
-}
-
-fn acquire_simulator() -> Option<SimulatorLease> {
-    let guard = SIM_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let devices = json.get("devices")?.as_object()?;
-    let mut runtimes: Vec<(&String, &serde_json::Value)> = devices
-        .iter()
-        .filter(|(rt, _)| rt.contains("iOS"))
-        .collect();
-    runtimes.sort_by(|a, b| b.0.cmp(a.0));
-    let mut fallback_iphone: Option<String> = None;
-    for (_, list) in runtimes {
-        let Some(arr) = list.as_array() else {
-            continue;
-        };
-        for dev in arr {
-            if !dev
-                .get("isAvailable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(udid) = dev.get("udid").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let state = dev.get("state").and_then(|v| v.as_str()).unwrap_or("");
-            let name = dev.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if state == "Booted" {
-                return Some(SimulatorLease {
-                    udid: udid.to_owned(),
-                    booted_by_us: false,
-                    _guard: guard,
-                });
-            }
-            if fallback_iphone.is_none() && name.contains("iPhone") {
-                fallback_iphone = Some(udid.to_owned());
-            }
-        }
-    }
-    let udid = fallback_iphone?;
-    let boot = Command::new("xcrun")
-        .args(["simctl", "boot", &udid])
-        .output()
-        .ok()?;
-    if !boot.status.success()
-        && !String::from_utf8_lossy(&boot.stderr)
-            .contains("Unable to boot device in current state: Booted")
-    {
-        return None;
-    }
-    let ready = Command::new("xcrun")
-        .args(["simctl", "bootstatus", &udid, "-b"])
-        .output()
-        .ok()?;
-    if !ready.status.success() {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "shutdown", &udid])
-            .output();
-        return None;
-    }
-    Some(SimulatorLease {
-        udid,
-        booted_by_us: true,
-        _guard: guard,
-    })
-}
-
-fn sim_sdk() -> String {
-    let out = Command::new("xcrun")
-        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
-        .output()
-        .expect("xcrun --sdk iphonesimulator --show-sdk-path");
-    assert!(out.status.success());
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-fn sim_target() -> String {
-    let arch = std::env::consts::ARCH;
-    let swift_arch = if arch == "aarch64" { "arm64" } else { "x86_64" };
-    format!("{swift_arch}-apple-ios16.0-simulator")
-}
-
-fn run_on_sim(sim: &SimulatorLease, bin: &Path) -> std::process::Output {
-    Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn")
-}
-
-fn compile_swift(files: &[&Path], defines: &[&str], out_bin: &Path) {
-    let sdk = sim_sdk();
-    let triple = sim_target();
-    let mut args = vec![
-        "swiftc".to_owned(),
-        "-parse-as-library".to_owned(),
-        "-sdk".to_owned(),
-        sdk,
-        "-target".to_owned(),
-        triple,
-        "-swift-version".to_owned(),
-        "5".to_owned(),
-    ];
-    for def in defines {
-        args.push("-D".to_owned());
-        args.push((*def).to_owned());
-    }
-    for file in files {
-        args.push(file.to_str().unwrap().to_owned());
-    }
-    args.push("-o".to_owned());
-    args.push(out_bin.to_str().unwrap().to_owned());
-    let out = Command::new("xcrun")
-        .args(&args)
-        .output()
-        .expect("run swiftc");
-    assert!(
-        out.status.success(),
-        "swiftc failed:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-const TEXTAREA_HARNESS_SWIFT: &str = r#"
-import Foundation
-import UIKit
-
-enum SceneTable: UInt32 { case fieldhints = 1, textcolour = 2, fieldinsets = 3 }
-enum SceneNativeEvent: UInt32 { case focus = 4, blur = 5 }
-enum SceneFlag {
-  static let pressable: UInt32 = 1 << 0
-  static let editable: UInt32 = 1 << 1
-  static let focusable: UInt32 = 1 << 2
-  static let scrolls: UInt32 = 1 << 3
-  static let disabled: UInt32 = 1 << 4
-  static let fieldPolicy: UInt32 = 1 << 5
-  static let fieldLiteral: UInt32 = 1 << 6
-  static let fieldComputed: UInt32 = 1 << 7
-  static let fieldEditable: UInt32 = 1 << 8
-  static let fieldReadonly: UInt32 = 1 << 9
-  static let fieldInput: UInt32 = 1 << 10
-  static let fieldChange: UInt32 = 1 << 11
-  static let fieldFocus: UInt32 = 1 << 12
-  static let fieldBlur: UInt32 = 1 << 13
-  static let fieldKey: UInt32 = 1 << 14
-  static let nativeHover: UInt32 = 1 << 15
-  static let fieldSubmit: UInt32 = 1 << 16
-  static let authoredInert: UInt32 = 1 << 17
-  static let layoutRtl: UInt32 = 1 << 18
-  static let fieldMultiline: UInt32 = 1 << 19
-}
-struct ExactSceneHeader { var revision: UInt64 = 1; var generation: UInt32 = 1 }
-struct ExactSceneTarget { var revision: UInt64; var node: UInt32; var generation: UInt32 }
-struct ExactSceneNode { var node: UInt32; var generation: UInt32; var flags: UInt32 }
-struct ExactSceneTextColour { var light: UInt32; var dark: UInt32 }
-struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
-struct ExactSceneFieldHints {
-  var content_sizing: UInt32 = 0
-  var capitalization: UInt32 = 1
-  var keyboard: UInt32 = 0
-  var returnkey: UInt32 = 0
-  var content: UInt32 = 0
-  var correction_off: UInt32 = 0
-  var spelling_off: UInt32 = 0
-  var secure: UInt32 = 0
-  var coloured: UInt32 = 0
-  var light: UInt32 = 0
-  var dark: UInt32 = 0
-}
-final class ShownAuthority {
-  let raw = OpaquePointer(bitPattern: 0x100)!
-}
-struct ShownTarget {
-  var target: ExactSceneTarget
-  let authority = ShownAuthority()
-}
-struct NativeTarget {
-  let target: ExactSceneTarget
-}
-struct FieldCapture {
-  var isSecure: Bool { false }
-  static func editing(_ field: UITextField, allowed: Bool, marked: Bool) -> Self { Self() }
-  func extending(_ field: UITextField) -> Self { self }
-}
-struct FieldComposition {
-  var candidate: String?
-  var atAssignment: String?
-  var settlementText: String? { atAssignment ?? candidate }
-}
-func fieldComposition(_ text: String, _ capture: FieldCapture) -> FieldComposition {
-  FieldComposition(candidate: text)
-}
-func exact_session_field_edit_queued(
-  _ session: UnsafeMutableRawPointer, _ id: UInt32, _ generation: UInt32
-) -> Bool { false }
-
-var g_posted_texts: [(ExactSceneTarget, String)] = []
-var g_posted_focus: [(UInt32, SceneNativeEvent)] = []
-
-func postFieldText(
-  _ session: UnsafeMutableRawPointer, _ target: UnsafePointer<ExactSceneTarget>,
-  _ identity: OpaquePointer, _ bytes: UnsafePointer<UInt8>?, _ count: Int,
-  _ capture: FieldCapture, _ queued: UnsafeMutablePointer<Bool>
-) -> Bool {
-  let text = bytes.map { String(decoding: UnsafeBufferPointer(start: $0, count: count), as: UTF8.self) } ?? ""
-  g_posted_texts.append((target.pointee, text))
-  queued.pointee = true
-  return true
-}
-
-func searchFieldOwner(_ field: UITextField) -> SessionView? { nil }
-final class Snapshot {
-  let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
-  deinit { raw.deallocate() }
-  var header = ExactSceneHeader()
-  var nodes: [UInt32: ExactSceneNode] = [:]
-  var texts: [UInt32: String] = [:]
-  var fonts: [UInt32: Float] = [:]
-  var colours: [UInt32: ExactSceneTextColour] = [:]
-  var insets: [UInt32: ExactSceneFieldInsets] = [:]
-  var hints: [UInt32: ExactSceneFieldHints] = [:]
-  var placeholders: [UInt32: String] = [:]
-  var inertIds = Set<UInt32>()
-
-  func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
-  func text(_ id: UInt32) -> String { texts[id] ?? "" }
-  func font(_ id: UInt32) -> Float? { fonts[id] }
-  func inert(_ id: UInt32) -> Bool { inertIds.contains(id) }
-  func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { !inert(id) && node(id)?.generation == generation }
-  func shown(_ target: ExactSceneTarget) -> ShownTarget? { ShownTarget(target: target) }
-  func nativeTarget(_ id: UInt32) -> NativeTarget? {
-    nodes[id].map { NativeTarget(target: ExactSceneTarget(revision: header.revision, node: id, generation: $0.generation)) }
-  }
-  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
-    switch table {
-    case .fieldhints: return hints[id] as? T
-    case .textcolour: return colours[id] as? T
-    case .fieldinsets: return insets[id] as? T
-    }
-  }
-}
-
-final class SessionView: UIView {
-  var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
-  var snapshot: Snapshot? = Snapshot()
-  var views: [UInt32: UIView] = [:]
-  var fieldValues: [UInt32: String] = [:]
-  var dirtyFields: [UInt32: String?] = [:]
-  var changeDrafts: [UInt32: FieldChangeDraft] = [:]
-  var composingFields: [UInt32: FieldComposition] = [:]
-  var postedRuns = 0
-  var acknowledgement: CFRunLoopObserver?
-
-  deinit { session?.deallocate() }
-  func worked(_ kind: String, _ id: UInt32) {}
-  func listensToFieldEdits() -> Bool { true }
-  func refuse(_ msg: String) {}
-  func rememberFloatingSearch(_ field: UITextField) {}
-  func preserveSearchFont(_ field: UITextField, _ scene: Snapshot, _ id: UInt32) -> Bool { false }
-  func sessionError() -> String { "err" }
-  func runPosted(shown: Bool = false) {}
-  func platformFont(_ id: UInt32) -> UIFont {
-    UIFont.systemFont(ofSize: CGFloat(snapshot?.font(id) ?? 16))
-  }
-  func packedControlColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
-    UIColor(
-      red: CGFloat(light >> 24 & 255) / 255,
-      green: CGFloat(light >> 16 & 255) / 255,
-      blue: CGFloat(light >> 8 & 255) / 255,
-      alpha: CGFloat(light & 255) / 255
-    )
-  }
-  func deliverFieldInput(
-    _ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String,
-    _ capture: FieldCapture
-  ) {
-    guard let shown = snapshot?.shown(target) else { settleFields(); return }
-    _ = deliverText(shown, delivered, capture: capture)
-  }
-  func nativeInput(_ target: NativeTarget, _ kind: SceneNativeEvent) {
-    g_posted_focus.append((target.target.node, kind))
-  }
-  func compositionCapture(_ id: UInt32, extending capture: FieldCapture) -> FieldCapture { capture }
-  func retainCompositionCapture(_ id: UInt32, _ capture: FieldCapture) {}
-  func clearCompositionCapture(_ id: UInt32) {}
-  func consumeQueuedFieldCapture(_ id: UInt32, _ capture: FieldCapture) {}
-  func rememberFieldDelivery(_ id: UInt32, _ value: String) {}
-  func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {}
-  func holdUnpostedFieldCapture(_ id: UInt32, _ field: UITextField, _ composition: FieldComposition) {}
-  func unpostedFieldCapture(_ field: UITextField, matching value: String) -> FieldCapture? { nil }
-  func clearUnpostedFieldCapture(_ field: UITextField) {}
-  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {
-    guard let snapshot, let r = snapshot.hints[id] else { return false }
-    let value = snapshot.placeholders[id] ?? ""
-    let colour = r.coloured != 0 ? packedControlColour(r.light, r.dark) : nil
-    input.textInputSetPlaceholder(value, colour: colour)
-    return input.textInputApplyTraits(
-      r.capitalization == 0 ? .none : .sentences,
-      nil,
-      r.keyboard == 5 ? .emailAddress : .default,
-      r.returnkey == 1 ? .done : .default,
-      nil,
-      r.correction_off != 0 ? .no : .default,
-      r.spelling_off != 0 ? .no : .default,
-      r.secure != 0
-    )
-  }
-  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? { .natural }
-}
-
-@MainActor
-private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {
-  view.accessibilityTraits = traits
-}
-
-@main
-@MainActor
-struct TextAreaProbeMain {
-  nonisolated static func check(_ cond: Bool, _ msg: String) {
-    if !cond {
-      fputs("FAIL: \(msg)\n", stderr)
-      exit(2)
-    }
-  }
-
-  static func main() {
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-    let host = SessionView(frame: window.bounds)
-    window.addSubview(host)
-    window.isHidden = false
-    window.layoutIfNeeded()
-    let s = host.snapshot!
-
-    // Stand in for a trait owned by UIKit. An empty scene update must leave it in place.
-    for editor in [SceneTextArea(frame: .zero), GrowingTextArea(frame: .zero)] {
-      editor.accessibilityTraits = .header
-      setSceneTraits(host, editor, [])
-      check(editor.accessibilityTraits.contains(.header), "scene replaced native editor traits")
-      editor.textInputApplyEnabled(false, editable: true, readonly: false)
-      setSceneTraits(host, editor, .notEnabled)
-      check(editor.accessibilityTraits.contains([.header, .notEnabled]), "disabled editor traits")
-      setSceneTraits(host, editor, [])
-      check(!editor.accessibilityTraits.contains(.notEnabled), "inert alone is not disabled")
-      editor.textInputApplyEnabled(true, editable: true, readonly: true)
-      check(!editor.accessibilityTraits.contains(.notEnabled), "readonly editor reported disabled")
-      setSceneTraits(host, editor, .notEnabled)
-      editor.textInputResetRecycled()
-      check(editor.accessibilityTraits.contains(.header) && !editor.accessibilityTraits.contains(.notEnabled),
-        "recycled editor kept scene traits")
-    }
-
-    // 1. Mount both UITextField (id=1) and SceneTextArea/UITextView (id=2) side by side.
-    let single = UITextField(frame: CGRect(x: 16, y: 20, width: 300, height: 40))
-    single.tag = 1
-    host.views[1] = single
-    host.addSubview(single)
-    host.installField(single)
-    s.nodes[1] = ExactSceneNode(
-      node: 1, generation: 1,
-      flags: SceneFlag.editable | SceneFlag.fieldPolicy | SceneFlag.fieldComputed | SceneFlag.fieldInput
-    )
-    s.texts[1] = "Single"
-    host.fieldFace(1)
-    check(single.text == "Single", "UITextField initial controlled sync failed")
-
-    let area = GrowingTextArea(frame: CGRect(x: 16, y: 80, width: 300, height: 120))
-    area.tag = 2
-    host.views[2] = area
-    host.addSubview(area)
-    host.installTextArea(area)
-    s.nodes[2] = ExactSceneNode(
-      node: 2, generation: 1,
-      flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
-        | SceneFlag.fieldComputed | SceneFlag.fieldInput | SceneFlag.fieldFocus | SceneFlag.fieldBlur
-    )
-    s.fonts[2] = 18
-    s.colours[2] = ExactSceneTextColour(light: 0x112233FF, dark: 0x112233FF)
-    s.hints[2] = ExactSceneFieldHints(capitalization: 1, keyboard: 0, returnkey: 0, coloured: 1, light: 0x8899AAFF, dark: 0x8899AAFF)
-    s.insets[2] = ExactSceneFieldInsets(top: 3, right: 7, bottom: 5, left: 19)
-    s.placeholders[2] = "Write, then fold"
-    s.texts[2] = ""
-    host.fieldFace(2)
-    area.layoutIfNeeded()
-    check(area.font?.pointSize == 18, "textarea font size must sync to 18pt")
-
-    s.hints[2]!.content_sizing = 1
-    area.setNeedsLayout()
-    area.layoutIfNeeded()
-    check(!area.isScrollEnabled, "a fitting composer must leave scrolling to its parent")
-    area.text = Array(repeating: "line", count: 14).joined(separator: "\n")
-    area.setNeedsLayout()
-    area.layoutIfNeeded()
-    check(area.isScrollEnabled, "an overflowing composer must scroll to keep its caret visible")
-    area.contentOffset.y = 24
-    area.text = ""
-    area.setNeedsLayout()
-    area.layoutIfNeeded()
-    check(!area.isScrollEnabled && area.contentOffset == .zero, "a cleared composer must return to its origin")
-    s.hints[2]!.content_sizing = 0
-    area.setNeedsLayout()
-    area.layoutIfNeeded()
-    check(area.isScrollEnabled, "a fixed textarea keeps native scrolling")
-
-    // Placeholder is visible when text is empty, and hides once multiline text is synced.
-    let placeholderLabel = area.subviews.compactMap { $0 as? UILabel }.first
-    check(placeholderLabel != nil, "SceneTextArea must host placeholder UILabel")
-    check(placeholderLabel?.isHidden == false, "placeholder must be visible when textarea text is empty")
-    check(placeholderLabel?.text == "Write, then fold", "placeholder text mismatch")
-
-    check(area.textContainerInset == UIEdgeInsets(top: 3, left: 19, bottom: 5, right: 7)
-      && area.textContainer.lineFragmentPadding == 0, "textarea must edit inside its scene content box")
-    check(placeholderLabel?.frame.origin == CGPoint(x: 19, y: 3), "placeholder must use the same content origin")
-    s.insets[2] = nil
-    host.fieldFace(2)
-    area.layoutIfNeeded()
-    check(area.textContainerInset == .zero && placeholderLabel?.frame.origin == .zero,
-      "removing the scene insets must clear the editor and placeholder together")
-
-    // 2. Controlled multiline value sync with embedded newlines hides placeholder.
-    s.texts[2] = "Line 1\nLine 2"
-    host.fieldFace(2)
-    check(area.text == "Line 1\nLine 2", "textarea must preserve embedded newlines; got \(String(describing: area.text))")
-    check(placeholderLabel?.isHidden == true, "placeholder must hide when textarea has text")
-
-    host.textFieldDidBeginEditing(single)
-    host.textFieldDidEndEditing(single)
-    check(g_posted_focus.isEmpty, "unsubscribed field must not post")
-    s.nodes[1]!.flags |= SceneFlag.fieldFocus
-    host.textFieldDidBeginEditing(single)
-    host.textFieldDidEndEditing(single)
-    check(g_posted_focus.count == 1 && g_posted_focus[0].0 == 1 && g_posted_focus[0].1 == .focus,
-      "single-line field must deliver only the subscribed focus event")
-    s.nodes[1]!.flags |= SceneFlag.fieldBlur
-    s.inertIds.insert(1)
-    host.textFieldDidBeginEditing(single)
-    s.inertIds.remove(1)
-    s.nodes[1]!.flags |= SceneFlag.disabled
-    host.textFieldDidBeginEditing(single)
-    s.nodes[1]!.flags &= ~SceneFlag.disabled
-    let stale = UITextField()
-    stale.tag = 1
-    host.textFieldDidEndEditing(stale)
-    check(g_posted_focus.count == 1, "stale, disabled and inert editors must not post")
-    host.textFieldDidEndEditing(single)
-    check(g_posted_focus.count == 2 && g_posted_focus.last?.1 == .blur,
-      "subscribed field must deliver blur once")
-
-    // 3. Focus, multiline edit input delivery, and blur events.
-    host.textViewDidBeginEditing(area)
-    check(g_posted_focus.count == 3 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
-    area.text = "Line 1\nLine 2\nLine 3"
-    host.textViewDidChange(area)
-    check(
-      g_posted_texts.last?.0.node == 2 && g_posted_texts.last?.1 == "Line 1\nLine 2\nLine 3",
-      "textarea edit must post full multiline string; got \(g_posted_texts)"
-    )
-    host.textViewDidEndEditing(area)
-    check(g_posted_focus.count == 4 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .blur, "textarea blur event must post")
-
-    // 4. IME composition guard (`markedTextRange != nil`): engine echo/assignment during active
-    //    IME composition MUST NOT overwrite the live marked text until composition finishes!
-    s.texts[2] = "Line 1\nLine 2\nLine 3"
-    let observer = NotificationCenter.default.addObserver(
-      forName: NSTextStorage.didProcessEditingNotification, object: area.textStorage, queue: nil
-    ) { _ in check(false, "echoing a multiline edit rewrote text storage") }
-    host.fieldFace(2)
-    NotificationCenter.default.removeObserver(observer)
-    host.settleFields()
-    area.becomeFirstResponder()
-    area.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
-    check(area.markedTextRange != nil, "UITextView must have active markedTextRange for IME guard check")
-    // Drain the edit turn produced by `setMarkedText` (mirrors engine answering the composition edit).
-    host.settleFields()
-    let markedSnapshot = area.text ?? ""
-    s.texts[2] = "EngineOverwrite"
-    host.fieldFace(2)
-    host.settleFields()
-    check(
-      area.text == markedSnapshot,
-      "IME markedTextRange != nil MUST block engine overwrite during composition; got \(String(describing: area.text))"
-    )
-    // Ending composition via unmarkText + selection change releases the postponed engine value.
-    area.unmarkText()
-    host.textViewDidChangeSelection(area)
-    let deadline = Date().addingTimeInterval(2)
-    while host.composingFields[2] != nil && Date() < deadline {
-      RunLoop.main.run(mode: .default, before: deadline)
-    }
-    check(
-      area.text == "EngineOverwrite",
-      "after IME composition ends, postponed engine value must settle; got \(String(describing: area.text))"
-    )
-
-    // Drive UIKit's own edit callbacks through overflow and back. The mock
-    // scene acknowledges each accepted value before the next keystroke.
-    s.hints[2]!.content_sizing = 1
-    area.frame.size.height = 100
-    for insets: ExactSceneFieldInsets in [
-      .init(top: 3, right: 7, bottom: 5, left: 19),
-      .init(top: 0, right: 0, bottom: 0, left: 0),
-    ] {
-      s.insets[2] = insets
-      s.texts[2] = "A"
-      host.fieldFace(2)
-      area.selectedRange = NSRange(location: 1, length: 0)
-      let original = area.frame
-      for lines in [2, 3, 4, 5, 6, 5, 4, 3, 2, 1] {
-        let count = g_posted_texts.count
-        if lines > area.text.count { area.insertText("\n") } else { area.deleteBackward() }
-        let expected = "A" + String(repeating: "\n", count: lines - 1)
-        check(g_posted_texts.count == count + 1 && g_posted_texts.last?.1 == expected,
-          "each insert or delete must deliver the complete value once")
-        s.texts[2] = expected
-        host.fieldFace(2)
-        host.settleFields()
-        area.setNeedsLayout()
-        area.layoutIfNeeded()
-        check(area.selectedRange == NSRange(location: lines, length: 0),
-          "acknowledging a growing edit moved the caret")
-        check(area.frame == original, "the editor must leave frame ownership to layout")
-        if lines == 6 { check(area.isScrollEnabled, "editing through the cap must enable scrolling") }
-        if lines == 1 {
-          check(!area.isScrollEnabled && area.contentOffset == .zero,
-            "deleting back to one line must return scrolling to the parent")
-        }
-      }
-    }
-    s.hints[2]!.content_sizing = 0
-
-    // 5. Readonly & disabled gating (`isEditable`, `shouldChangeTextIn`).
-    s.nodes[2] = ExactSceneNode(
-      node: 2, generation: 1,
-      flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
-        | SceneFlag.fieldComputed | SceneFlag.fieldReadonly
-    )
-    area.textInputApplyEnabled(true, editable: true, readonly: true)
-    check(area.isEditable == false, "readonly textarea must set UITextView.isEditable = false")
-    check(
-      host.textView(area, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "x") == false,
-      "readonly textarea must refuse text changes in delegate"
-    )
-    area.textInputApplyEnabled(false, editable: true, readonly: false)
-    check(area.isEditable == false && area.isUserInteractionEnabled == false, "disabled textarea must disable editing and interaction")
-
-    // 6. Change-only textarea (id=3): edits stage draft without immediate post, then flush on blur.
-    let changeArea = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
-    changeArea.tag = 3
-    host.views[3] = changeArea
-    host.addSubview(changeArea)
-    host.installTextArea(changeArea)
-    s.nodes[3] = ExactSceneNode(
-      node: 3, generation: 1,
-      flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
-        | SceneFlag.fieldComputed | SceneFlag.fieldChange
-    )
-    s.texts[3] = "Initial"
-    host.fieldFace(3)
-    let countBefore = g_posted_texts.count
-    host.textViewDidBeginEditing(changeArea)
-    changeArea.text = "Initial\nEdited"
-    host.textViewDidChange(changeArea)
-    check(g_posted_texts.count == countBefore, "change-only textarea must defer post until blur")
-    s.header.revision += 1
-    host.textViewDidEndEditing(changeArea)
-    check(
-      g_posted_texts.count == countBefore + 1 && g_posted_texts.last?.0.node == 3
-        && g_posted_texts.last?.0.revision == s.header.revision
-        && g_posted_texts.last?.1 == "Initial\nEdited",
-      "change-only textarea must flush draft on blur; got \(g_posted_texts)"
-    )
-
-    for replace in [false, true] {
-      host.textViewDidBeginEditing(changeArea)
-      changeArea.text += "!"
-      host.textViewDidChange(changeArea)
-      check(host.textInputChangeDraftPending(UInt32(3)), "draft must exist before the scene changes")
-      s.header.revision += 1
-      if replace { s.nodes[3]?.generation += 1 } else { s.inertIds.insert(3) }
-      host.textViewDidEndEditing(changeArea)
-      check(g_posted_texts.count == countBefore + 1, "inert and replaced fields must drop drafts")
-      s.inertIds.remove(3)
-    }
-
-    // 7. Row recycling cleanup via shared resetRecycledInput clears SceneTextArea state.
-    host.resetRecycledInput(3, changeArea)
-    check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
-    check(host.fieldValues[3] == nil && host.dirtyFields[3] == nil, "resetRecycledInput must clear session field maps")
-
-    _ = window
-    print("S2_TEXTAREA_SIM_PASSED")
-    exit(0)
-  }
-}
-"#;
+#[path = "support/automation.rs"]
+mod automation;
 
 #[test]
-fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
-    let root = repo_root();
-    let field_src = fs::read_to_string(root.join("apple/swift/Field.swift")).unwrap();
-    let events = fs::read_to_string(root.join("apple/swift/FieldEvents.swift")).unwrap();
-    let without_events = field_src;
-    let field_src = format!("{without_events}\n{events}");
-    let insets = fs::read_to_string(root.join("apple/swift/InsetTextField.swift")).unwrap();
-    let growing = fs::read_to_string(root.join("apple/swift/GrowingTextArea.swift")).unwrap();
-    let area_src = format!(
-        "{}\n{insets}\n{growing}",
-        fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap()
+fn failed_startup_and_assertions_keep_the_cleanup_error_and_retry_deletion() {
+    automation::check_cleanup(
+        textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2,
     );
+}
 
-    let tmp = tempfile::tempdir().unwrap();
-    let field_path = tmp.path().join("Field.swift");
-    let area_path = tmp.path().join("TextArea.swift");
-    let harness_path = tmp.path().join("Harness.swift");
-    let bin = tmp.path().join("s2_textarea_bin");
-
-    fs::write(&field_path, &field_src).unwrap();
-    fs::write(&area_path, &area_src).unwrap();
-    fs::write(&harness_path, TEXTAREA_HARNESS_SWIFT).unwrap();
-
-    let defines = [
-        "FIELD",
-        "FIELD_POLICY",
-        "FIELD_INPUT",
-        "FIELD_CHANGE",
-        "CAPTURED_SHOWN",
-        "CANVAS_FIELD_EVENTS",
-    ];
-    compile_swift(&[&field_path, &area_path, &harness_path], &defines, &bin);
-
-    let core_bin = tmp.path().join("s2_textarea_core");
-    let core = &defines[..defines.len() - 1];
-    compile_swift(&[&field_path, &area_path, &harness_path], core, &core_bin);
-
-    // Omitting the selected event source leaves the unobserved editor's no-op in place.
-    let unobserved = tmp.path().join("Unobserved.swift");
-    let unobserved_bin = tmp.path().join("s2_textarea_unobserved");
-    fs::write(&unobserved, without_events).unwrap();
-    compile_swift(
-        &[&unobserved, &area_path, &harness_path],
-        core,
-        &unobserved_bin,
-    );
-
-    // W1 negative control 1: bypassing the `input.markedTextRange != nil` IME guard in Field.swift
-    // MUST fail the active IME composition test.
-    let seeded_ime = field_src.replacen("if input.markedTextRange != nil {", "if false {", 1);
-    assert_ne!(
-        seeded_ime, field_src,
-        "W1 IME composition guard anchor must exist in Field.swift"
-    );
-    let seed_ime_path = tmp.path().join("FieldSeedIme.swift");
-    let seed_ime_bin = tmp.path().join("s2_textarea_seed_ime");
-    fs::write(&seed_ime_path, &seeded_ime).unwrap();
-    compile_swift(
-        &[&seed_ime_path, &area_path, &harness_path],
-        &defines,
-        &seed_ime_bin,
-    );
-
-    // W1 negative control 2: ignoring `readonly` in TextArea.swift `textInputApplyEnabled`
-    // MUST fail the readonly `isEditable == false` check.
-    let seeded_ro = area_src.replacen(
-        "let canEdit = enabled && editable && !readonly",
-        "let canEdit = enabled && editable",
-        1,
-    );
-    assert_ne!(
-        seeded_ro, area_src,
-        "W1 readonly anchor must exist in TextArea.swift"
-    );
-    let seed_ro_path = tmp.path().join("TextAreaSeedRo.swift");
-    let seed_ro_bin = tmp.path().join("s2_textarea_seed_ro");
-    fs::write(&seed_ro_path, &seeded_ro).unwrap();
-    compile_swift(
-        &[&field_path, &seed_ro_path, &harness_path],
-        &defines,
-        &seed_ro_bin,
-    );
-
-    let seed_traits = tmp.path().join("TextAreaSeedTraits.swift");
-    let traits_bin = tmp.path().join("s2_textarea_seed_traits");
-    let overwritten = area_src.replace(
-        "area.sceneTraits = traits",
-        "area.accessibilityTraits = traits",
-    );
-    assert_ne!(overwritten, area_src);
-    fs::write(&seed_traits, overwritten).unwrap();
-    compile_swift(
-        &[&field_path, &seed_traits, &harness_path],
-        &defines,
-        &traits_bin,
-    );
-
-    let Some(sim) = acquire_simulator() else {
-        eprintln!("no iOS Simulator runtime available; verified compilation only");
-        return;
+// Build one additional copy for all writer mutations. Every launch chooses one
+// mutation, and the same copy with no mutation must pass the same checks as the clean build.
+fn seeded_sources(
+    dir: &Path,
+    sources: &[PathBuf],
+) -> (Vec<PathBuf>, BTreeMap<&'static str, String>) {
+    let copies = dir.join("mutations");
+    fs::create_dir(&copies).unwrap();
+    let mut inputs = sources.to_vec();
+    let mut cases = BTreeMap::new();
+    let mut condition = |name: &'static str, expected: &str| {
+        assert!(cases.insert(name, expected.to_owned()).is_none());
+        format!("(CommandLine.arguments.last == \"{name}\")")
     };
-
-    let res = run_on_sim(&sim, &bin);
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    let stderr = String::from_utf8_lossy(&res.stderr);
-    assert!(
-        res.status.success() && stdout.contains("S2_TEXTAREA_SIM_PASSED"),
-        "S2 TextArea simulator probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        res.status
+    let mut change = |file: &str, anchor: &str, replacement: &str, active: String| {
+        let path = inputs.iter_mut().find(|path| path.ends_with(file)).unwrap();
+        let text = fs::read_to_string(&*path).unwrap();
+        assert_eq!(
+            text.matches(anchor).count(),
+            1,
+            "ambiguous or missing {anchor}"
+        );
+        assert!(replacement.contains("$active"));
+        let changed = text.replace(anchor, &replacement.replace("$active", &active));
+        *path = copies.join(file);
+        fs::write(&*path, changed).unwrap();
+    };
+    let mut seed =
+        |name: &'static str, file: &str, anchor: &str, replacement: &str, expected: &str| {
+            change(file, anchor, replacement, condition(name, expected));
+        };
+    seed(
+        "missing-range",
+        "FieldCommands.swift",
+        "case 73: selectRange",
+        "case 73: if $active { break }; selectRange",
+        "UTF16 selection",
     );
-
-    let core = run_on_sim(&sim, &core_bin);
-    assert!(
-        core.status.success()
-            && String::from_utf8_lossy(&core.stdout).contains("S2_TEXTAREA_SIM_PASSED"),
-        "Core editor callbacks failed: {}",
-        String::from_utf8_lossy(&core.stderr)
+    seed(
+        "stale-range",
+        "FieldRangeUIKit.swift",
+        "guard snapshot?.header.revision == (",
+        "guard $active || snapshot?.header.revision == (",
+        "selection followed focus into a newer scene",
     );
-
-    let missing = run_on_sim(&sim, &unobserved_bin);
-    assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr)
-        .contains("single-line field must deliver only the subscribed focus event"));
-
-    let traits = run_on_sim(&sim, &traits_bin);
-    assert!(!traits.status.success());
-    assert!(String::from_utf8_lossy(&traits.stderr).contains("scene replaced native editor traits"));
-
-    let res_ime = run_on_sim(&sim, &seed_ime_bin);
-    assert!(
-        !res_ime.status.success(),
-        "W1 negative control 1 (bypassing IME markedTextRange guard) MUST fail"
+    seed(
+        "skip-acknowledgement",
+        "FieldCommands.swift",
+        "if var ack {",
+        "if var ack, !$active {",
+        "missing acknowledged selection command",
     );
-    let ime_err = String::from_utf8_lossy(&res_ime.stderr);
-    assert!(
-        ime_err.contains("IME markedTextRange != nil MUST block engine overwrite"),
-        "unexpected W1 IME seed stderr: {ime_err}"
+    seed(
+        "skip-direct",
+        "FieldCommands.swift",
+        "return takeFieldCommands(owner, buffer, receive)",
+        "return $active ? 0 : takeFieldCommands(owner, buffer, receive)",
+        "missing direct selection command",
     );
+    seed(
+        "select-replacement",
+        "ReplaceText.swift",
+        "if let next = position(edit.selection) { field.selectedTextRange = next }",
+        "if $active && field is UITextView {
+            field.selectedTextRange = position(NSRange(location: edit.target.location, length: text.utf16.count))
+        } else if let next = position(edit.selection) { field.selectedTextRange = next }",
+        "replace a UTF-16 range and move to its end",
+    );
+    seed(
+        "forget-undo",
+        "ReplaceText.swift",
+        "field.replace(target, withText: text)",
+        "field.replace(target, withText: text)
+        if $active { field.undoManager?.removeAllActions() }",
+        "undo the multiline replacement in one step",
+    );
+    seed(
+        "retired",
+        "SelectEditorText.swift",
+        "views[id] === editor,",
+        "($active || views[id] === editor),",
+        "selection reached a field retired during focus",
+    );
+    seed(
+        "missed-selection",
+        "Field.swift",
+        "revealInputCaret(field)",
+        "if !$active { revealInputCaret(field) }",
+        "selection waited for a keystroke",
+    );
+    seed(
+        "direction",
+        "Typography.swift",
+        "return raw - 1 == SceneKernelDirection.rtl.rawValue",
+        "return !$active && raw - 1 == SceneKernelDirection.rtl.rawValue",
+        "textarea lost its RTL direction",
+    );
+    seed(
+        "field-direction",
+        "Links.swift",
+        "switch writingDirection(id) {",
+        "switch $active && input is UITextField ? NSWritingDirection.leftToRight : writingDirection(id) {",
+        "field lost its RTL direction",
+    );
+    seed(
+        "traits",
+        "TextArea.swift",
+        "area.sceneTraits = traits",
+        "if $active { area.accessibilityTraits = traits } else { area.sceneTraits = traits }",
+        "scene replaced native editor traits",
+    );
+    seed(
+        "readonly",
+        "TextArea.swift",
+        "let canEdit = enabled && editable && !readonly",
+        "let canEdit = enabled && editable && ($active || !readonly)",
+        "readonly textarea must set UITextView.isEditable = false",
+    );
+    seed(
+        "restyled",
+        "GrowingTextArea.swift",
+        "guard markedTextRange == nil else { return }",
+        "guard $active || markedTextRange == nil else { return }",
+        "restyled marked textarea text",
+    );
+    seed(
+        "missed-style",
+        "GrowingTextArea.swift",
+        "if line != next {",
+        "if line != next, !$active || next == nil {",
+        "the next style pass missed the new line height",
+    );
+    seed(
+        "captured",
+        "Material.swift",
+        "hostView.insertSubview(ev, at: 0)",
+        "let children = hostView.subviews
+         hostView.insertSubview(ev, at: 0)
+         if $active { for child in children { ev.contentView.addSubview(child) } }",
+        "material captured editor content",
+    );
+    seed(
+        "drifting",
+        "Material.swift",
+        "effect.frame = editor.bounds",
+        "if !$active { effect.frame = editor.bounds }",
+        "the material scrolled with the editor",
+    );
+    let caret = condition(
+        "overwrite-caret",
+        "scene assignment overwrote the textarea mark at the caret",
+    );
+    // A shared guard can fail for just one editor. Select its concrete UIKit type
+    // so a textarea failure cannot stand in for exercising the single-line writer.
+    let mut editor = |file: &str,
+                      view: &str,
+                      anchor: &str,
+                      replacement: &str,
+                      area: (&'static str, &str),
+                      field: (&'static str, &str)| {
+        let multiline = condition(area.0, area.1);
+        let single = condition(field.0, field.1);
+        let active = format!(
+            "(({multiline} && {view} is UITextView) || ({single} && {view} is UITextField))"
+        );
+        change(file, anchor, replacement, active);
+    };
+    editor(
+        "Links.swift",
+        "self.views[id]",
+        "textAlignment($0.alignment - 1)",
+        "($active ? .left : textAlignment($0.alignment - 1))",
+        ("alignment", "textarea lost its right alignment"),
+        ("field-alignment", "field lost its right alignment"),
+    );
+    editor(
+        "Links.swift",
+        "input",
+        "field_returnkey(r.returnkey)",
+        "($active ? .default : field_returnkey(r.returnkey))",
+        ("hints", "textarea missed the Done return key"),
+        ("field-hints", "field missed the Done return key"),
+    );
+    editor(
+        "Links.swift",
+        "input",
+        "case .rightToLeft: input.semanticContentAttribute = .forceRightToLeft",
+        "case .rightToLeft: input.semanticContentAttribute = $active && input.markedTextRange != nil ? .forceLeftToRight : .forceRightToLeft",
+        ("marked-direction", "textarea lost its RTL direction after echo"),
+        ("field-marked-direction", "field lost its RTL direction after echo"),
+    );
+    editor(
+        "Field.swift",
+        "input",
+        "if input.markedTextRange != nil {",
+        &format!(
+            "if !$active && !({caret} && input is UITextView && input.selectedTextRange?.isEmpty == true)
+              && input.markedTextRange != nil {{"
+        ),
+        ("overwrite", "scene assignment overwrote the textarea mark"),
+        (
+            "field-overwrite",
+            "scene assignment overwrote the single-line mark",
+        ),
+    );
+    editor(
+        "Field.swift",
+        "input",
+        "if postponed {",
+        "if postponed {
+          if $active { input.unmarkText() }",
+        ("unmark", "scene assignment ended textarea composition"),
+        (
+            "field-unmark",
+            "scene assignment ended single-line composition",
+        ),
+    );
+    let postpone =
+        "composingFields[id, default: FieldComposition()].atAssignment = readTextInput(id, input)";
+    editor(
+        "Field.swift",
+        "input",
+        postpone,
+        &format!(
+            "{postpone}
+            if $active, let start = input.selectedTextRange?.start {{
+              input.selectedTextRange = input.textRange(from: start, to: start)
+            }}"
+        ),
+        ("move", "scene assignment moved the textarea selection"),
+        (
+            "field-move",
+            "scene assignment moved the single-line selection",
+        ),
+    );
+    let assignment =
+        "let postponed = composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true";
+    editor(
+        "Field.swift",
+        "input",
+        assignment,
+        &format!(
+            "{assignment}
+            if $active, !postponed, let start = input.selectedTextRange?.start {{
+              input.selectedTextRange = input.textRange(from: start, to: start)
+            }}"
+        ),
+        (
+            WITNESS,
+            "A😀אבגZ after echo expected UTF-16 selection {4, 1}, got {4, 0}",
+        ),
+        (
+            "field-selection",
+            "single-line selection changed after echo",
+        ),
+    );
+    editor(
+        "Field.swift",
+        "input",
+        "guard live != value else { return }",
+        "guard $active || live != value else { return }",
+        ("rewrite", "rewrote the mixed textarea value on commit"),
+        (
+            "field-rewrite",
+            "rewrote the mixed single-line value on commit",
+        ),
+    );
+    editor(
+        "Field.swift",
+        "input",
+        "if repeated { return }",
+        "if repeated && !$active { return }",
+        ("duplicate", "commit repeated the mixed textarea edit"),
+        (
+            "field-duplicate",
+            "commit repeated the mixed single-line edit",
+        ),
+    );
+    // Canonically equivalent strings can carry different bytes from a newer edit.
+    editor(
+        "Field.swift",
+        "field",
+        "guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }",
+        "guard $active ? (delivered == nil || delivered == live) : (delivered?.utf8.elementsEqual(live.utf8) != false) else { return }",
+        ("spelling", "a newer spelling was overwritten in editor 2"),
+        ("field-spelling", "a newer spelling was overwritten in editor 1"),
+    );
+    let commit = "writeTextInput(id, field, live, value)";
+    editor(
+        "Field.swift",
+        "field",
+        commit,
+        &format!(
+            "{commit}
+            if $active && live == value {{
+              let start = field.beginningOfDocument
+              field.selectedTextRange = field.textRange(from: start, to: start)
+            }}"
+        ),
+        ("caret", "textarea commit expected caret {4, 0}, got {0, 0}"),
+        (
+            "field-caret",
+            "single-line commit expected caret {4, 0}, got {0, 0}",
+        ),
+    );
+    (inputs, cases)
+}
 
-    let res_ro = run_on_sim(&sim, &seed_ro_bin);
-    assert!(
-        !res_ro.status.success(),
-        "W1 negative control 2 (ignoring readonly on UITextView.isEditable) MUST fail"
+fn material_source(dir: &Path) -> PathBuf {
+    let glass = include_str!("../../glass/GlassHost.swift");
+    let section = |from: &str, to: &str| {
+        assert_eq!(glass.matches(from).count(), 1);
+        assert_eq!(glass.matches(to).count(), 1);
+        &glass[glass.find(from).unwrap()..glass.find(to).unwrap()]
+    };
+    let effect = section("private final class GlassEffectView", "/// Opt-in UIKit");
+    let install = section("let ev = GlassEffectView(effect: nil)", "effect = ev");
+    let material = dir.join("Material.swift");
+    let source = format!(
+        r#"import UIKit
+private typealias GlassPress = UIGestureRecognizer
+{effect}
+@MainActor func installMaterial(_ hostView: UIView) -> UIVisualEffectView {{
+    let isGroup = false
+    let id: UInt32 = 8
+    {install}
+    return ev
+}}"#
     );
-    let ro_err = String::from_utf8_lossy(&res_ro.stderr);
-    assert!(
-        ro_err.contains("readonly textarea must set UITextView.isEditable = false"),
-        "unexpected W1 readonly seed stderr: {ro_err}"
-    );
+    fs::write(&material, source).unwrap();
+    material
+}
+
+#[test]
+#[ignore = "runs on a reserved iOS simulator in the textarea defect unit"]
+fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let swift = manifest.join("../swift");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let harness = manifest.join("tests/s2_textarea/Harness.swift");
+    let (header, scene) = scene_headers(false, false, true, true, false, false);
+    let bridge = dir.join("Scene.h");
+    fs::write(&bridge, header).unwrap();
+    fs::write(dir.join("Scene.swift"), scene).unwrap();
+    let links = dir.join("Links.swift");
+    let methods = [TEXT_INPUT_HINTS, TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION].concat();
+    fs::write(
+        &links,
+        format!("import UIKit\nextension SessionView {{\n{methods}}}\n"),
+    )
+    .unwrap();
+    let sdk = sdk_tool(
+        "xcrun",
+        &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
+    )
+    .unwrap();
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let target = format!("{arch}-apple-ios16.0-simulator");
+    let compile = |name: &str, canvas: bool, sources: &[PathBuf]| {
+        let bin = dir.join(name);
+        let mut args = strings(&[
+            "swiftc",
+            "-parse-as-library",
+            "-whole-module-optimization",
+            "-sdk",
+            &sdk,
+            "-target",
+            &target,
+            "-swift-version",
+            "5",
+            "-D",
+            "FIELD",
+            "-D",
+            "NATIVE_HINTS",
+            "-import-objc-header",
+            bridge.to_str().unwrap(),
+            "-D",
+            "FIELD_POLICY",
+            "-D",
+            "FIELD_INPUT",
+            "-D",
+            "FIELD_CHANGE",
+            "-D",
+            "CAPTURED_SHOWN",
+            "-D",
+            "TEXT_STYLES",
+            "-D",
+            "TYPOGRAPHY",
+        ]);
+        if canvas {
+            args.extend(strings(&["-D", "CANVAS_FIELD_EVENTS", "-D", "SCROLL"]));
+        }
+        args.extend(sources.iter().map(|path| path.display().to_string()));
+        args.extend([
+            harness.display().to_string(),
+            "-o".to_owned(),
+            bin.display().to_string(),
+        ]);
+        run_swift_in(dir, &args, dir).unwrap();
+        bin
+    };
+    let mut sources = [
+        "Field.swift",
+        "FieldCommands.swift",
+        "FieldRangeUIKit.swift",
+        "FieldFocus.swift",
+        "ReplaceText.swift",
+        "SelectEditorText.swift",
+        "TextArea.swift",
+        "TextAreaSelection.swift",
+        "MarkdownMenu.swift",
+        "InsetTextField.swift",
+        "GrowingTextArea.swift",
+        "Typography.swift",
+        "TextStyle.swift",
+    ]
+    .map(|file| swift.join(file))
+    .to_vec();
+    sources.push(manifest.join("../selection/TextReplacement.swift"));
+    sources.push(manifest.join("../selection/MarkdownEdit.swift"));
+    sources.push(dir.join("Scene.swift"));
+    sources.push(links);
+    sources.push(material_source(dir));
+    let unobserved = compile("unobserved", false, &sources);
+    sources.push(swift.join("FieldEvents.swift"));
+    let canvas = compile("canvas", true, &sources);
+    let core = compile("core", false, &sources);
+    let (inputs, seeds) = seeded_sources(dir, &sources);
+    let mutated = compile("mutated", true, &inputs);
+
+    let refused = automation::with_simulator("textarea", |sim| {
+        let run = |bin: &Path, name: &str, limit| {
+            simctl_output(&["spawn", &sim.id, bin.to_str().unwrap(), name], limit).unwrap()
+        };
+        // Keyboard services can still be starting on the second launch.
+        // Share the startup allowance across the clean launches.
+        let start = Instant::now();
+        for (bin, direction, seconds) in [
+            (&canvas, "--ltr", 120),
+            (&core, "--ltr", 150),
+            (&canvas, "--rtl", 160),
+            (&core, "--rtl", 170),
+            (&mutated, "--ltr", 180),
+        ] {
+            let remaining = Duration::from_secs(seconds).saturating_sub(start.elapsed());
+            let output = run(bin, direction, remaining);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success()
+                    && stdout.lines().any(|line| line == "S2_TEXTAREA_SIM_PASSED"),
+                "{} {direction}: {output:?}",
+                bin.display()
+            );
+        }
+        let refuse = |bin: &Path, name: &str, expected: &str| {
+            let output = run(bin, name, Duration::from_secs(30));
+            assert_eq!(output.status.code(), Some(2), "{name}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let observed = stderr
+                .lines()
+                .find_map(|line| line.strip_prefix("FAIL: "))
+                .unwrap_or_else(|| panic!("{name}: {output:?}"));
+            assert_eq!(observed, expected, "{name}");
+            eprintln!("{name} refused: {observed}");
+            observed.to_owned()
+        };
+        refuse(
+            &unobserved,
+            "unobserved",
+            "single-line field must deliver only the subscribed focus event",
+        );
+        let mut witness = None;
+        for (name, expected) in seeds {
+            let observed = refuse(&mutated, name, &expected);
+            if name == WITNESS {
+                witness = Some(observed);
+            }
+        }
+        witness.unwrap()
+    });
+    eprintln!("seed refused: textarea-collapses-bidi-selection :: {refused}");
 }

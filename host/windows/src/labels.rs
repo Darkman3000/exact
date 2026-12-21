@@ -2,15 +2,15 @@
 #[cfg(feature = "quads")]
 pub mod hardware;
 use display::{
-    frame::{Clip, Grid},
-    paint::{finish, Label, Native, Quad, View},
+    frame::{inner, Clip, Grid, Radii},
+    paint::{finish, Label, Native, Palette, Quad, View},
     Frame, Rect,
 };
 use exact_scene::{
     text::{AxisOffer, Measurement, StyledPlatform, WhiteSpace},
     Metrics, TextStyle,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{borrow::Cow, cell::Cell, collections::VecDeque, rc::Rc};
 use windows::{
     core::{w, Result, HRESULT},
     Win32::{
@@ -31,6 +31,7 @@ pub struct Measurer {
     failure: Rc<Cell<Option<HRESULT>>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub struct Style {
     pub size: f32,
     pub weight: u16,
@@ -40,25 +41,20 @@ pub struct Style {
 }
 
 fn content(text: &str, space: WhiteSpace) -> Vec<u16> {
-    if matches!(space, WhiteSpace::Pre | WhiteSpace::PreWrap) {
+    if space.preserves() {
         return text.encode_utf16().collect();
     }
-    let mut chars = Vec::new();
-    let mut pending = false;
-    for unit in text.encode_utf16() {
-        match unit {
-            10 if space == WhiteSpace::PreLine => {
-                pending = false;
-                chars.push(10);
+    let mut chars = Vec::with_capacity(text.len());
+    let lines = text.split(|ch| space == WhiteSpace::PreLine && ch == '\n');
+    for (i, line) in lines.enumerate() {
+        if i != 0 {
+            chars.push(10);
+        }
+        for (j, word) in line.split_ascii_whitespace().enumerate() {
+            if j != 0 {
+                chars.push(32);
             }
-            9 | 10 | 12 | 13 | 32 => pending = !chars.is_empty() && chars.last() != Some(&10),
-            _ => {
-                if pending {
-                    chars.push(32);
-                    pending = false;
-                }
-                chars.push(unit);
-            }
+            chars.extend(word.encode_utf16());
         }
     }
     chars
@@ -83,13 +79,10 @@ impl Style {
             if self.rtl {
                 format.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
             }
-            format.SetWordWrapping(
-                if matches!(self.space, WhiteSpace::Pre | WhiteSpace::Nowrap) {
-                    DWRITE_WORD_WRAPPING_NO_WRAP
-                } else {
-                    DWRITE_WORD_WRAPPING_WHOLE_WORD
-                },
-            )?;
+            format.SetWordWrapping(match self.space {
+                WhiteSpace::Pre | WhiteSpace::Nowrap => DWRITE_WORD_WRAPPING_NO_WRAP,
+                _ => DWRITE_WORD_WRAPPING_WHOLE_WORD,
+            })?;
             Ok(format)
         }
     }
@@ -114,8 +107,7 @@ impl Measurer {
         &self,
         text: &str,
         style: &Style,
-        width: f32,
-        height: f32,
+        (width, height): (f32, f32),
     ) -> Result<IDWriteTextLayout> {
         let chars = content(text, style.space);
         unsafe {
@@ -126,17 +118,12 @@ impl Measurer {
     }
 
     fn metrics(&self, request: &Measurement<'_>) -> Result<Metrics> {
-        let joined: String;
-        let text = if let [run] = request.runs {
-            run.text.as_ref()
-        } else {
-            joined = request.runs.iter().map(|run| run.text.as_ref()).collect();
-            &joined
+        let runs = request.runs;
+        let text = match runs {
+            [only] => Cow::Borrowed(only.text.as_ref()),
+            _ => Cow::Owned(runs.iter().map(|run| run.text.as_ref()).collect::<String>()),
         };
-        let face = request
-            .runs
-            .first()
-            .map_or(request.paragraph.strut, |run| run.style);
+        let face = runs.first().map_or(request.paragraph.strut, |r| r.style);
         let style = Style {
             size: face.font_size,
             weight: face.font_weight,
@@ -149,18 +136,26 @@ impl Measurer {
             AxisOffer::MaxContent => 16_777_216.,
             AxisOffer::Definite(width) => width.round(),
         };
-        let layout = self.layout(text, &style, width, 16_777_216.)?;
-        unsafe {
-            let mut m = DWRITE_TEXT_METRICS::default();
+        let layout = self.layout(&text, &style, (width, 16_777_216.))?;
+        space_lines(&layout, face.line_height)
+    }
+}
+
+// Split extra leading equally above and below the natural line.
+fn space_lines(layout: &IDWriteTextLayout, height: Option<f32>) -> Result<Metrics> {
+    let mut m = DWRITE_TEXT_METRICS::default();
+    unsafe {
+        layout.GetMetrics(&mut m)?;
+        let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+        layout.GetLineMetrics(Some(&mut lines), &mut m.lineCount)?;
+        let line = lines.first().copied().unwrap_or_default();
+        let mut baseline = line.baseline;
+        if let Some(h) = height {
+            baseline += (h - line.height) / 2.;
+            layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, h, baseline)?;
             layout.GetMetrics(&mut m)?;
-            let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
-            layout.GetLineMetrics(Some(&mut lines), &mut m.lineCount)?;
-            Ok(Metrics::new(
-                m.width.ceil(),
-                m.height.ceil(),
-                lines.first().map_or(0., |l| l.baseline),
-            ))
         }
+        Ok(Metrics::new(m.width.ceil(), m.height.ceil(), baseline))
     }
 }
 
@@ -182,19 +177,24 @@ impl Drop for Apartment {
 }
 
 // Bound scratch space even for a paragraph much larger than the viewport.
-const TILE_WIDTH: i32 = 512;
-const TILE_HEIGHT: i32 = 128;
-pub(super) struct Labels {
-    pub(super) grid: Grid,
+const TILE_WIDTH: i32 = 1024;
+const TILE_HEIGHT: i32 = 64;
+type Shape = (Style, Option<f32>, i32, i32, bool, u32, bool);
+
+/// Per-window DirectWrite metrics and drawing on the window's STA thread.
+pub struct Labels {
+    /// Map layout units to the client pixels of the next frame.
+    pub grid: Grid,
     pub(super) shown: Grid,
     measure: Measurer,
+    layouts: VecDeque<(Box<str>, Shape, IDWriteTextLayout)>,
     software: Option<Software>,
     pub(super) pending: Vec<Ink>,
     _apartment: Apartment,
 }
 
 impl Labels {
-    pub(super) fn new() -> Result<Self> {
+    pub fn new() -> Result<Self> {
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
             let apartment = Apartment;
@@ -202,6 +202,7 @@ impl Labels {
                 grid: Grid::ONE,
                 shown: Grid::ONE,
                 measure: Measurer::new()?,
+                layouts: VecDeque::new(),
                 software: None,
                 pending: Vec::new(),
                 _apartment: apartment,
@@ -209,86 +210,107 @@ impl Labels {
         }
     }
 
-    pub(super) fn platform(&self) -> Box<dyn StyledPlatform> {
+    /// Use these metrics when creating the engine for this window.
+    pub fn platform(&self) -> Box<dyn StyledPlatform> {
         Box::new(self.measure.clone())
     }
 
-    pub(super) fn check(&self) -> std::result::Result<(), String> {
+    /// Check both measurement and drawing before presenting the frame.
+    pub fn check(&self) -> std::result::Result<(), String> {
         self.measure.check()
     }
 
-    fn prepare(&self, view: &View<'_>, frame: &Frame, label: Label<'_>) -> Result<Option<Ink>> {
+    fn prepare(&mut self, view: &View<'_>, frame: &Frame, label: Label<'_>) -> Result<Option<Ink>> {
         let clip = self.grid.clip(label.clip).within(frame.bounds());
         if clip.rect.is_empty() || label.text.is_empty() || label.ink & 255 == 0 {
             return Ok(None);
         }
-        let id = match view
-            .snapshot
-            .item(label.id)
-            .map(|item| item.children.as_slice())
-        {
-            Some([child]) if label.button => *child,
+        let snapshot = view.snapshot;
+        let id = match snapshot.item(label.id) {
+            Some(item) if label.button && item.children.len() == 1 => item.children[0],
             _ => label.id,
         };
         let meta = view.companion.nodes.get(&id);
-        let paragraph = meta.and_then(|m| m.paragraph).unwrap_or_default();
+        let paragraph = meta.and_then(|m| m.paragraph);
         let style = Style {
-            size: if paragraph.size > 0. {
-                paragraph.size
-            } else {
-                16.
-            },
-            weight: match paragraph.weight {
-                0 => 400,
-                weight => weight,
-            },
+            size: paragraph.filter(|p| p.size > 0.).map_or(16., |p| p.size),
+            weight: paragraph.filter(|p| p.weight > 0).map_or(400, |p| p.weight),
             italic: meta.is_some_and(|m| m.font_slant != 0),
-            rtl: paragraph.rtl.unwrap_or(false),
+            rtl: paragraph.and_then(|p| p.rtl).unwrap_or(false),
             space: label.white_space,
         };
         let rect = label.rect;
-        let layout = self
-            .measure
-            .layout(label.text, &style, rect.w as f32, rect.h as f32)?;
+        let alignment = if label.button {
+            2
+        } else {
+            snapshot.row::<TextStyle>(id).map_or(0, |s| s.0.alignment)
+        };
+        let centered = label.button || label.field(view);
+        let height = paragraph.and_then(|p| p.line_height);
+        let ellipsis = meta.is_some_and(|m| m.text_overflow == 1)
+            && matches!(style.space, WhiteSpace::Nowrap | WhiteSpace::Pre);
+        let key = (style, height, rect.w, rect.h, centered, alignment, ellipsis);
+        // The same layout may still be in a displayed text layer. Set its
+        // alignments only on a miss. Every paint recomputes origin and clip.
+        let cached = self
+            .layouts
+            .iter()
+            .find(|(s, k, _)| *k == key && s.as_ref() == label.text);
+        let layout = if let Some((_, _, layout)) = cached {
+            layout.clone()
+        } else {
+            let layout = self
+                .measure
+                .layout(label.text, &style, (rect.w as f32, rect.h as f32))?;
+            if height.is_some() {
+                space_lines(&layout, height)?;
+            }
+            unsafe {
+                if alignment == 2 {
+                    layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                } else if matches!(alignment, 1 | 3) && (alignment == 3) != style.rtl {
+                    layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+                }
+                if centered {
+                    layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                }
+                if ellipsis {
+                    let sign = self.measure.factory.CreateEllipsisTrimmingSign(&layout)?;
+                    let trim = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        ..Default::default()
+                    };
+                    layout.SetTrimming(&trim, &sign)?;
+                }
+            }
+            if label.text.len() <= 256 {
+                self.layouts
+                    .push_front((label.text.into(), key, layout.clone()));
+                self.layouts.truncate(32);
+            }
+            layout
+        };
         unsafe {
-            let alignment = view
-                .snapshot
-                .row::<TextStyle>(id)
-                .map_or(0, |(s, _)| s.alignment);
-            if label.button || alignment == 2 {
-                layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            } else if matches!(alignment, 1 | 3) && (alignment == 3) != style.rtl {
-                layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
-            }
-            if label.button {
-                layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            }
             let edges = layout.GetOverhangMetrics()?;
             let (sx, sy) = self.grid.scale();
             let rect = self.grid.rect(rect);
-            let left = rect.x - (edges.left * sx).ceil() as i32 - 2;
-            let top = rect.y - (edges.top * sy).ceil() as i32 - 2;
-            let ink = Rect {
-                x: left,
-                y: top,
-                w: rect.x + rect.w + (edges.right * sx).ceil() as i32 + 2 - left,
-                h: rect.y + rect.h + (edges.bottom * sy).ceil() as i32 + 2 - top,
-            }
-            .intersect(clip.rect);
+            let edge = |v: f32| -(v.ceil() as i32) - 2;
+            let ink = rect
+                .inset([
+                    edge(edges.top * sy),
+                    edge(edges.right * sx),
+                    edge(edges.bottom * sy),
+                    edge(edges.left * sx),
+                ])
+                .intersect(clip.rect);
             if ink.is_empty() {
                 return Ok(None);
             }
-            let [r, g, b, _] = label.ink.to_be_bytes().map(|v| f32::from(v) / 255.);
             Ok(Some(Ink {
                 layout,
-                transform: Matrix3x2 {
-                    M11: sx,
-                    M22: sy,
-                    M31: rect.x as f32,
-                    M32: rect.y as f32,
-                    ..Default::default()
-                },
-                color: D2D1_COLOR_F { r, g, b, a: 1. },
+                transform: Matrix3x2::scale(sx, sy)
+                    * Matrix3x2::translation(rect.x as f32, rect.y as f32),
+                color: color(label.ink | 255),
                 opacity: label.ink & 255,
                 clip,
                 bounds: ink,
@@ -357,6 +379,16 @@ impl Ink {
     }
 }
 
+fn color(rgba: u32) -> D2D1_COLOR_F {
+    let [r, g, b, a] = rgba.to_be_bytes().map(|v| f32::from(v) / 255.);
+    D2D1_COLOR_F { r, g, b, a }
+}
+
+const PREMULTIPLIED_BGRA: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT {
+    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+};
+
 struct Software {
     target: ID2D1RenderTarget,
     bitmap: IWICBitmap,
@@ -380,10 +412,7 @@ impl Software {
                 &bitmap,
                 &D2D1_RENDER_TARGET_PROPERTIES {
                     r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                    },
+                    pixelFormat: PREMULTIPLIED_BGRA,
                     dpiX: 96.,
                     dpiY: 96.,
                     ..Default::default()
@@ -449,10 +478,20 @@ fn blend(pixel: &mut u32, bgra: &[u8], opacity: u32) {
         let sum = u32::from(bgra[i]) * opacity * 255 + (*pixel >> shift & 255) * (65025 - alpha);
         ((sum + 32512) / 65025).min(255) << shift
     };
-    *pixel = 0xff000000 | channel(0) | channel(1) | channel(2);
+    *pixel = channel(3) | channel(2) | channel(1) | channel(0);
 }
 
 impl Native for Labels {
+    fn focus(&self, frame: &mut Frame, rect: Rect, radii: Radii, clip: Clip, palette: Palette) {
+        let scale = self.grid.scale().1;
+        let width = |dips: f32| [((dips * scale).round() as i32).max(1); 4];
+        let outer = width(2.);
+        let ink = palette.pick([0x000000ff, 0xffffffff]);
+        frame.border(rect, radii, outer, [ink; 4], clip);
+        let (rect, radii) = inner(rect, radii, outer);
+        frame.border(rect, radii, width(1.), [ink ^ 0xffffff00; 4], clip);
+    }
+
     fn grid(&self) -> Grid {
         self.grid
     }

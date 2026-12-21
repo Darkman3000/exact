@@ -1,25 +1,16 @@
 use crate::tool_command;
-use exact_session_host::lease::process_identity;
+use exact_session_host::lease::{process_identity, PROCESS_START_ENV};
 use std::time::Duration;
 
 const CHECKSUM: &str = "executable.sha256";
 
 impl Recipe {
     fn ordinary_swift_selection(&self) -> String {
-        let mut flags: Vec<_> = self
+        let flags: Vec<_> = self
             .ordinary_swift_flags()
             .chain(strings(SWIFT_OBSERVATION))
-            .chain(strings(SWIFT_FRAMEWORKS))
+            .chain(frameworks(!self.kind.draws(), true))
             .collect();
-        if !self.kind.draws() {
-            flags.extend(strings(&[
-                "-framework",
-                "AVFoundation",
-                "-framework",
-                "CoreMedia",
-            ]));
-        }
-        flags.extend(strings(&["-framework", "CoreText"]));
         swift_flag_selection(&flags)
     }
 }
@@ -45,15 +36,14 @@ impl BuilderIdentity {
         // An unreaped process still has a start time but can no longer own a lock.
         let output = tool_command("ps")
             .args(["-p", &self.pid.to_string(), "-o", "stat=", "-o", "lstart="])
+            .envs(PROCESS_START_ENV)
             .output()
             .map_err(|e| format!("cannot inspect the host builder: {e}; restore ps"))?;
         if output.status.code() == Some(1) {
             return Ok(false);
         }
         let unreadable = "cannot inspect the host builder; check ps";
-        if !output.status.success() {
-            return Err(unreadable.into());
-        }
+        reject_if!(!output.status.success() => unreadable.into());
         let record = std::str::from_utf8(&output.stdout).map_err(|_| unreadable)?;
         let (state, start) = record
             .trim()
@@ -161,9 +151,7 @@ fn claim_host_build_with(
             notice(key);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(waiting().into());
-        }
+        reject_if!(remaining.is_zero() => waiting().into());
         std::thread::sleep(remaining.min(Duration::from_millis(100)));
     }
     let lock = BuilderLock(lock);
@@ -176,9 +164,7 @@ fn claim_host_build_with(
             let owner: BuilderIdentity = serde_json::from_slice(&record).map_err(|e| {
                 format!("prebuilt host {key} has an unreadable builder identity: {e}; check its .{HOST_BUILD_MARKER} entry")
             })?;
-            if owner.still_running()? {
-                return Err(waiting().into());
-            }
+            reject_if!(owner.still_running()? => waiting().into());
         }
         // A builder can exit before publishing its holder record.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -241,11 +227,8 @@ pub(super) fn prepare_for(
     let building = if host.exists() {
         None
     } else {
-        if kind == ResidentKind::Core && super::catalogue::declared("cache:apple-resident") {
-            return Err(Failure::environment(format!(
-                "resident simulator host {key} was not published; rerun the resident_host publisher"
-            )));
-        }
+        reject_if!(kind == ResidentKind::Core && super::catalogue::declared("cache:apple-resident") =>
+            Failure::environment(format!("resident simulator host {key} was not published; rerun the resident_host publisher")));
         claim_host_build(&host, &key)?
     };
     let Some(building) = building else {
@@ -291,7 +274,7 @@ pub(super) fn prepare_for(
     );
     rust_args.extend(strings(&[
         "--config",
-        &format!("build.rustflags={}", recipe.rust_flags(true)),
+        &format!("build.rustflags={}", recipe.rust_flags(true, true)),
     ]));
     if kind == ResidentKind::Calls {
         rust_args.extend(strings(&["--features", "app-calls"]));
@@ -339,13 +322,9 @@ pub(super) fn prepare_for(
         },
         None,
     )?;
-    if selection["swift flag selection"] != swift {
-        return Err(format!(
-            "resident Swift arguments differ from its build record: compiled {swift:?}, recorded {:?}",
-            selection["swift flag selection"]
-        )
-        .into());
-    }
+    reject_if!(selection["swift flag selection"] != swift =>
+        "resident Swift arguments differ from its build record: compiled {swift:?}, recorded {:?}",
+        selection["swift flag selection"]);
     let link = step(
         LINK,
         BuildStatus::Rebuilt,
@@ -386,9 +365,8 @@ fn commit_inputs(
 ) -> Result<()> {
     read.unchanged()?;
     read.configured(&inputs.configuration)?;
-    if current()? != key {
-        return Err("development host inputs changed during rebuild; retry open ios".into());
-    }
+    reject_if!(current()? != key =>
+        "development host inputs changed during rebuild; retry open ios");
     inputs.verify()
 }
 
@@ -396,10 +374,7 @@ fn validate(host: &Path, key: &str) -> Result<()> {
     let expected = fs::read_to_string(host.join(CHECKSUM))
         .map_err(|e| format!("prebuilt host {key}: {e}; remove this cache entry and rebuild"))?;
     let actual = digest(&fs::read(host.join("Hello.app/Hello")).map_err(|e| e.to_string())?);
-    if expected != actual {
-        return Err(
-            format!("prebuilt host {key} is corrupt; remove this cache entry and rebuild").into(),
-        );
-    }
+    reject_if!(expected != actual =>
+        "prebuilt host {key} is corrupt; remove this cache entry and rebuild");
     Ok(())
 }

@@ -103,10 +103,11 @@ pub enum StaticClass {
 /// the Core runtime crates, `scene/src`, and `kernel/style/src`.
 pub const CLOSED_STATICS: &[(&str, &str, StaticClass)] = &[
     // engine/core-*
-    ("engine/core-engine/src/origin_hooks.rs", "ACCOUNT_SOURCES", StaticClass::Fixed),
+    ("engine/core-engine/src/routing.rs", "LAST_ROUTER_REFUSAL", StaticClass::Diagnostic),
+    ("engine/core-link/src/development.rs", "ACCOUNT_SOURCES", StaticClass::Fixed),
     ("engine/core-link/src/math.rs", "SEGMENTS_LINKED", StaticClass::Fixed),
     ("engine/core-link/src/math.rs", "TABLE", StaticClass::InternTable),
-    ("engine/core-engine/src/routing.rs", "LAST_ROUTER_REFUSAL", StaticClass::Diagnostic),
+    ("engine/core-link/src/theme_batch.rs", "ACTIVE", StaticClass::Diagnostic),
     // plan/kernel-helpers
     ("plan/kernel-helpers/src/bridge.rs", "EDITS", StaticClass::Diagnostic),
     ("plan/kernel-helpers/src/bridge.rs", "THEME_TABLE", StaticClass::Diagnostic),
@@ -114,9 +115,14 @@ pub const CLOSED_STATICS: &[(&str, &str, StaticClass)] = &[
     // kernel/style/src
     ("kernel/style/src/corner.rs", "LINKED", StaticClass::Fixed),
     ("kernel/style/src/gradient.rs", "LINKED", StaticClass::Fixed),
+    ("kernel/style/src/mono_text.rs", "TEXT_ROWS_MASK", StaticClass::Fixed),
+    ("kernel/style/src/mono_text.rs", "PARAGRAPH_ROWS_MASK", StaticClass::Fixed),
     ("kernel/style/src/style/backdrop.rs", "LINKED", StaticClass::Fixed),
+    ("kernel/style/src/style/border.rs", "SRGB_LINEAR", StaticClass::Fixed),
     ("kernel/style/src/style/calc/mod.rs", "TABLE", StaticClass::InternTable),
     ("kernel/style/src/style/effects.rs", "LINKED", StaticClass::Fixed),
+    ("kernel/style/src/style/env.rs", "DIMENSION_MASK", StaticClass::Fixed),
+    ("kernel/style/src/style/env.rs", "ROOT_FONT_READER_MASK", StaticClass::Fixed),
     ("kernel/style/src/style/env.rs", "LINKED", StaticClass::Fixed),
     ("kernel/style/src/style/env.rs", "STRICT", StaticClass::Fixed),
     ("kernel/style/src/style/env.rs", "WARNED", StaticClass::Diagnostic),
@@ -157,6 +163,7 @@ pub const CLOSED_STATICS: &[(&str, &str, StaticClass)] = &[
     ("kernel/style/src/style_tree.rs", "WEB_CONTROL_START", StaticClass::Fixed),
     ("kernel/style/src/style_tree.rs", "WEB_BUTTON_START", StaticClass::Fixed),
     ("kernel/style/src/style_tree.rs", "WEB_PROJECTED_BUTTON_START", StaticClass::Fixed),
+    ("kernel/style/src/style_tree.rs", "START_MASKS", StaticClass::Fixed),
     ("kernel/style/src/timeline.rs", "LINKED", StaticClass::Fixed),
 ];
 
@@ -245,8 +252,7 @@ pub fn verify_closed_statics_inventory(repo_root: &Path) -> Result<usize, Vec<St
         };
         for (path, line, name) in scan_rust_statics_in_source(&rel, &src) {
             total += 1;
-            let listed = CLOSED_STATICS.iter().any(|(p, n, _)| *p == path && *n == name);
-            if !listed {
+            if !CLOSED_STATICS.iter().any(|(p, n, _)| *p == path && *n == name) {
                 unlisted.push(format!("{path}:{line}: unlisted static `{name}`"));
             }
         }

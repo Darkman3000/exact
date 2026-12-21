@@ -179,7 +179,7 @@ impl<'a> ColdContext<'a> {
     pub fn patched_fragment(&self, node: NodeKey) -> Option<FragmentId> {
         self.patched_live
             .and_then(|p| p.get(&node).map(|v| v.0))
-            .or_else(|| self.caches?.observation(&node).and_then(|o| o.accepted))
+            .or_else(|| self.caches?.observation(&node).and_then(|o| o.accepted()))
     }
 
     /// True iff `node` is a held patched boundary or has a held patched descendant whose
@@ -270,6 +270,12 @@ impl<'a> ColdContext<'a> {
             .filter(|&s| s != 0)
     }
 
+    /// True iff this cold-inline pass has any cached node entries to probe.
+    #[inline]
+    pub fn has_caches(&self) -> bool {
+        self.caches.is_some()
+    }
+
     /// Look up an already-cached `Layout` fragment for `node` at `(space, epoch)`,
     /// returning a retained `FragmentId` on hit (e.g. a boundary already revalidated in `TX`).
     #[inline]
@@ -322,44 +328,7 @@ impl<'a> ColdContext<'a> {
     /// configured, or unlinked solvers).
     #[inline]
     pub fn has_builtin(&mut self, solver: Solver) -> bool {
-        if !self.registry.is_default() {
-            return false;
-        }
-        let Some(slot) = Work::pool_slot(solver) else {
-            return false;
-        };
-        let state = self.builtin[slot];
-        if state != 0 {
-            return state == 2;
-        }
-        self.probe_builtin(solver, slot)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn probe_builtin(&mut self, solver: Solver, slot: usize) -> bool {
-        if let Some(f) = self.pool[slot].last() {
-            let ok = f.allows_cold_inline_dispatch();
-            self.builtin[slot] = if ok { 2 } else { 1 };
-            return ok;
-        }
-        let q = Question {
-            solver,
-            node: NodeKey::default(),
-            kind: QuestionKind::Layout(ConstraintSpace::default()),
-        };
-        let ok = match self.registry.frame_non_leaf(&q) {
-            Ok(mut f) => {
-                let allowed = f.allows_cold_inline_dispatch();
-                if allowed && self.pool[slot].len() < MAX_POOLED_FRAMES && f.prepare_for_pool() {
-                    self.pool[slot].push(f);
-                }
-                allowed
-            }
-            Err(_) => false,
-        };
-        self.builtin[slot] = if ok { 2 } else { 1 };
-        ok
+        check_builtin(self.registry, self.pool, self.builtin, solver)
     }
 
     /// True iff default measured leaves are registered with no configured
@@ -437,35 +406,66 @@ pub(crate) enum InlineOutcome {
     Fallback(Option<Box<dyn SolverFrame>>),
 }
 
+#[inline]
+fn check_builtin(
+    registry: &SolverRegistry,
+    pool: &mut [Vec<Box<dyn SolverFrame>>; 3],
+    builtin: &mut [u8; 3],
+    solver: Solver,
+) -> bool {
+    if !registry.is_default() {
+        return false;
+    }
+    let Some(slot) = Work::pool_slot(solver) else {
+        return false;
+    };
+    if builtin[slot] != 0 {
+        return builtin[slot] == 2;
+    }
+    probe_builtin(registry, pool, builtin, solver, slot)
+}
+
+#[cold]
+#[inline(never)]
+fn probe_builtin(
+    registry: &SolverRegistry,
+    pool: &mut [Vec<Box<dyn SolverFrame>>; 3],
+    builtin: &mut [u8; 3],
+    solver: Solver,
+    slot: usize,
+) -> bool {
+    let ok = if let Some(f) = pool[slot].last() {
+        f.allows_cold_inline_dispatch()
+    } else {
+        let q = Question {
+            solver,
+            node: NodeKey::default(),
+            kind: QuestionKind::Layout(ConstraintSpace::default()),
+        };
+        match registry.frame_non_leaf(&q) {
+            Ok(mut f) => {
+                let allowed = f.allows_cold_inline_dispatch();
+                if allowed && pool[slot].len() < MAX_POOLED_FRAMES && f.prepare_for_pool() {
+                    pool[slot].push(f);
+                }
+                allowed
+            }
+            Err(_) => false,
+        }
+    };
+    builtin[slot] = if ok { 2 } else { 1 };
+    ok
+}
+
 impl<T: LayoutTree> LayoutJob<T> {
     #[inline]
     pub(crate) fn has_builtin_solver(&self, work: &mut Work, solver: Solver) -> bool {
-        if !self.registry.is_default() {
-            return false;
-        }
-        let Some(slot) = Work::pool_slot(solver) else {
-            return false;
-        };
-        let state = work.builtin_solvers[slot];
-        if state != 0 {
-            return state == 2;
-        }
-        let mut dummy = Pages::default();
-        let mut dummy_marks = NodeMarks::default();
-        let mut cold = ColdContext::new(
-            &mut dummy,
-            None,
-            &mut dummy_marks,
+        check_builtin(
+            &self.registry,
             &mut work.frame_pool,
             &mut work.builtin_solvers,
-            &self.registry,
-            None,
-            None,
-            false,
-            None,
-            None,
-        );
-        cold.has_builtin(solver)
+            solver,
+        )
     }
 
     #[inline(never)]
@@ -485,10 +485,12 @@ impl<T: LayoutTree> LayoutJob<T> {
         let mut drained_q = 0u32;
         #[cfg(debug_assertions)]
         let mut drained_leaf = 0u32;
+        let mut last_parent: Option<(NodeKey, Epoch)> = None;
         for rec in records.drain(..) {
             drained_q = drained_q.saturating_add(1);
+            let info = self.tree.node_info(rec.child);
             #[cfg(debug_assertions)]
-            if self.tree.has_measured_leaf(rec.child) {
+            if info.has_leaf {
                 drained_leaf = drained_leaf.saturating_add(1);
             }
             if rec.child_run.is_some() {
@@ -497,25 +499,47 @@ impl<T: LayoutTree> LayoutJob<T> {
                     .cache_for(&self.state.arena, rec.child)
                     .store(rec.child_solver, CacheKind::Layout, rec.fragment);
             }
-            let parent_epoch = self.tree.epoch(rec.parent);
-            let child_epoch = self.tree.epoch(rec.child);
+            let parent_epoch = match last_parent {
+                Some((p, ep)) if p == rec.parent => ep,
+                _ => {
+                    let ep = self.tree.epoch(rec.parent);
+                    last_parent = Some((rec.parent, ep));
+                    ep
+                }
+            };
             let caller = Some((rec.parent, rec.parent_solver, parent_epoch, rec.parent_run));
-            if let Some(sizes) = rec.intrinsic_sizes {
-                let space = self.state.arena.space(rec.space);
-                let mut inp = IntrinsicInput {
-                    writing: self.tree.style(rec.child).writing,
+            let space = (rec.intrinsic_sizes.is_some() || rec.measure_unconstrained_block)
+                .then(|| self.state.arena.space(rec.space));
+            let intrinsic_input = rec.intrinsic_sizes.map(|sizes| {
+                let space = space.unwrap();
+                let inp = IntrinsicInput {
+                    writing: info.style.writing,
                     env: space.env,
                     percent_basis: space.percent_basis,
-                    epoch: child_epoch,
+                    orthogonal_flow: space.orthogonal_flow,
+                    epoch: info.epoch,
                     ..Default::default()
-                };
-                inp = inp.normalize_for(
+                }
+                .normalize_for(
                     rec.child_solver,
-                    self.tree.deps(rec.child),
-                    self.tree.hints(rec.child),
-                    self.tree.style(rec.child),
-                    self.tree.has_measured_leaf(rec.child),
+                    info.deps,
+                    info.hints,
+                    info.style,
+                    info.has_leaf,
                 );
+                (inp, sizes)
+            });
+            let measure_space = rec.measure_unconstrained_block.then(|| {
+                let mut msp = space.unwrap();
+                msp.fixed[1] = None;
+                msp.available[1] = Available::MaxContent;
+                msp.ignore_own_size[1] = true;
+                self.state
+                    .arena
+                    .intern_space_for(&msp, info.deps, info.hints)
+            });
+            let child_epoch = info.epoch;
+            if let Some((inp, sizes)) = intrinsic_input {
                 self.record_observation_inner(
                     caller,
                     rec.child,
@@ -526,16 +550,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                     rec.ineligible,
                 );
             }
-            if rec.measure_unconstrained_block {
-                let mut msp = self.state.arena.space(rec.space);
-                msp.fixed[1] = None;
-                msp.available[1] = Available::MaxContent;
-                msp.ignore_own_size[1] = true;
-                let ms_id = self.state.arena.intern_space_for(
-                    &msp,
-                    self.tree.deps(rec.child),
-                    self.tree.hints(rec.child),
-                );
+            if let Some(ms_id) = measure_space {
                 self.record_observation_inner(
                     caller,
                     rec.child,
@@ -557,7 +572,9 @@ impl<T: LayoutTree> LayoutJob<T> {
                 rec.ineligible,
             );
         }
-        work.cold_obs.records = records;
+        if records.capacity() <= 64 {
+            work.cold_obs.records = records;
+        }
         work.cold_obs.drained_questions = work.cold_obs.drained_questions.saturating_add(drained_q);
         #[cfg(debug_assertions)]
         {
@@ -572,7 +589,9 @@ impl<T: LayoutTree> LayoutJob<T> {
                 .bookmarks
                 .keep(&self.state.arena, bnode, bfrag, bserial);
         }
-        work.cold_obs.bookmarks = bookmarks;
+        if bookmarks.capacity() <= 64 {
+            work.cold_obs.bookmarks = bookmarks;
+        }
         serial
     }
 
@@ -591,25 +610,23 @@ impl<T: LayoutTree> LayoutJob<T> {
             CacheInput::Box(_, s, e) => Some((s, e)),
             _ => None,
         };
-        let bookmark_matches = match input {
-            CacheInput::Box(CacheKind::Layout, space, _) => self
-                .state
-                .bookmarks
-                .get(&q.node)
-                .is_some_and(|b| self.state.arena.with(b.fragment, |f| f.key.0) == space),
-            _ => false,
-        };
         let record_tx_cold = work.record_observations
-            && matches!(input, CacheInput::Box(CacheKind::Layout, ..))
             && budget.remaining > 1
-            && (!bookmark_matches
-                || (q.solver == Solver::Grid && self.tree.style(q.node).display.is_grid_lanes()))
-            && !self.state.patched_live.contains_key(&q.node);
+            && match input {
+                CacheInput::Box(CacheKind::Layout, space, _) => {
+                    !self.state.patched_live.contains_key(&q.node)
+                        && (!self.state.bookmarks.get(&q.node).is_some_and(|b| {
+                            self.state.arena.with(b.fragment, |f| f.key.0) == space
+                        }) || (q.solver == Solver::Grid
+                            && self.tree.style(q.node).display.is_grid_lanes()))
+                }
+                _ => false,
+            };
         let prev_for_node = if record_tx_cold {
             self.state
                 .caches
                 .observation(&q.node)
-                .and_then(|o| o.accepted)
+                .and_then(|o| o.accepted())
         } else if work.dirty_prev.is_empty() {
             None
         } else {
@@ -633,53 +650,10 @@ impl<T: LayoutTree> LayoutJob<T> {
             inline_cache: None,
         };
         let any_patched = self.state.any_patched_descendant || !self.state.patched_live.is_empty();
-        if let Some(frame) = work.frame_pool[slot].pop() {
-            let allow_cold = allow_cold && frame.allows_cold_inline_dispatch();
-            if record_tx_cold && allow_cold {
-                work.cold_obs.reset(self.state.pass_serial);
-            } else {
-                work.cold_obs.clear();
-            }
-            let mut cold = ColdContext::new(
-                &mut self.state.leaf_memos,
-                prev_for_node,
-                &mut work.cold_declined,
-                &mut work.frame_pool,
-                &mut work.builtin_solvers,
-                &self.registry,
-                (!self.state.caches.is_empty()).then_some(&self.state.caches),
-                Some(&self.state.patched_live),
-                any_patched,
-                (!self.state.bookmarks.is_empty()).then_some(&self.state.bookmarks),
-                (record_tx_cold && allow_cold).then_some(&mut work.cold_obs),
-            );
-            let mut used_cold = false;
-            let inline_res = frame.try_answer_inline(&q.kind, &ctx, budget).or_else(|| {
-                if !allow_cold {
-                    return None;
-                }
-                let res = frame.try_answer_cold_inline(&q.kind, &ctx, &mut cold, budget);
-                let transient = cold.take_transient_decline();
-                match &res {
-                    Some(Ok(_)) => used_cold = true,
-                    None if !transient && can_memo_decline(&q.kind) => cold.mark_declined(q.node),
-                    _ => {}
-                }
-                res
-            });
-            drop(cold);
-            work.frame_pool[slot].push(frame);
-            if used_cold {
-                work.used_cold = true;
-            } else {
-                work.cold_obs.clear();
-            }
-            return Ok(match inline_res {
-                Some(res) => InlineOutcome::Answered(res),
-                None => InlineOutcome::Fallback(None),
-            });
-        }
-        let frame = self.registry.frame_non_leaf(q)?;
+        let (frame, from_pool) = match work.frame_pool[slot].pop() {
+            Some(f) => (f, true),
+            None => (self.registry.frame_non_leaf(q)?, false),
+        };
         let allow_cold = allow_cold && frame.allows_cold_inline_dispatch();
         if record_tx_cold && allow_cold {
             work.cold_obs.reset(self.state.pass_serial);
@@ -714,16 +688,21 @@ impl<T: LayoutTree> LayoutJob<T> {
             res
         });
         drop(cold);
-        if let Some(res) = inline_res {
-            if used_cold {
-                work.used_cold = true;
-            } else {
-                work.cold_obs.clear();
-            }
+        if used_cold {
+            work.used_cold = true;
+        } else {
+            work.cold_obs.clear();
+        }
+        if from_pool {
+            work.frame_pool[slot].push(frame);
+            Ok(match inline_res {
+                Some(res) => InlineOutcome::Answered(res),
+                None => InlineOutcome::Fallback(None),
+            })
+        } else if let Some(res) = inline_res {
             work.recycle_frame(q.solver, frame);
             Ok(InlineOutcome::Answered(res))
         } else {
-            work.cold_obs.clear();
             Ok(InlineOutcome::Fallback(Some(frame)))
         }
     }
@@ -842,7 +821,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             self.state
                 .caches
                 .observation(&top.node)
-                .and_then(|o| o.accepted)
+                .and_then(|o| o.accepted())
         } else if !self.state.txn.active && !self.state.any_patched_descendant {
             self.state
                 .accepted

@@ -1,21 +1,23 @@
 use super::*;
 use exact_apple_tool::{ledger, ratchets};
 
-const SCENE_IMAGE_VIEW: &[u8] = b"_$s10ExactHello14SceneImageViewC";
-
-fn check_image_symbols(name: &str, map: &[u8], selected: bool) -> Result<()> {
+fn check_image_symbols(name: &str, module: &str, map: &[u8], selected: bool) -> Result<()> {
     let symbols = ledger::live_symbols(map)?;
     let mut failures = Vec::new();
+    let view_swift = format!("_$s{}{module}14SceneImageViewC", module.len()).into_bytes();
+    let view_objc = format!("_TtC{}{module}14SceneImageView", module.len()).into_bytes();
+    let loader_swift = format!("_$s{}{module}11ImageLoaderC", module.len()).into_bytes();
+    let loader_objc = format!("_TtC{}{module}11ImageLoader", module.len()).into_bytes();
     for (root, swift, objc) in [
         (
             "SceneImageView",
-            SCENE_IMAGE_VIEW,
-            b"_TtC10ExactHello14SceneImageView".as_slice(),
+            view_swift.as_slice(),
+            view_objc.as_slice(),
         ),
         (
             "ImageLoader",
-            b"_$s10ExactHello11ImageLoaderC",
-            b"_TtC10ExactHello11ImageLoader",
+            loader_swift.as_slice(),
+            loader_objc.as_slice(),
         ),
     ] {
         let present = symbols.iter().any(|symbol| {
@@ -39,7 +41,7 @@ fn check_image_symbols(name: &str, map: &[u8], selected: bool) -> Result<()> {
     }
     if symbols.iter().any(|symbol| {
         symbol
-            .strip_prefix(SCENE_IMAGE_VIEW)
+            .strip_prefix(view_swift.as_slice())
             .is_some_and(|member| member.starts_with(b"5point6inside4with"))
     }) {
         failures.push(format!("{name}: linked the image-in-control hit override"));
@@ -103,7 +105,7 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
         ) {
             Ok(product) => {
                 let result = ledger::product_link_map(&product)
-                    .and_then(|map| check_image_symbols(name, &map, name == "images"));
+                    .and_then(|map| check_image_symbols(name, "Images", &map, name == "images"));
                 for result in [result, ratchets::check_product(name, &product)] {
                     if let Err(error) = result {
                         errors.push(error.to_string());
@@ -155,8 +157,8 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
 #[test]
 fn image_literals_cannot_supply_or_link_a_class() {
     let map = b"# Symbols:\n0x0\t0x4\t[ 1] _main\n0x4\t0x20\t[ 1] literal string: SceneImageView and ImageLoader\n0x24\t0x40\t[ 1] literal string: _$s10ExactHello14SceneImageViewC5point6inside4with\n";
-    let control = check_image_symbols("images-control", map, false);
-    let selected = check_image_symbols("images", map, true);
+    let control = check_image_symbols("images-control", "ExactHello", map, false);
+    let selected = check_image_symbols("images", "ExactHello", map, true);
     assert!(control.is_ok(), "data-only image control: {control:?}");
     let error = selected.unwrap_err().to_string();
     for root in ["SceneImageView", "ImageLoader"] {
@@ -173,13 +175,14 @@ fn unused_image_symbols_are_refused_in_the_live_map() {
     let roots = "0x4\t0x4\t[ 1] _OBJC_CLASS_$__TtC10ExactHello14SceneImageView\n0x8\t0x4\t[ 1] _$s10ExactHello11ImageLoaderCMa\n";
     check_image_symbols(
         "images-control",
+        "ExactHello",
         format!("{map}# Dead Stripped Symbols:\n{roots}").as_bytes(),
         false,
     )
     .unwrap();
     let selected = format!("{map}{roots}");
-    check_image_symbols("images", selected.as_bytes(), true).unwrap();
-    let error = check_image_symbols("images-control", selected.as_bytes(), false)
+    check_image_symbols("images", "ExactHello", selected.as_bytes(), true).unwrap();
+    let error = check_image_symbols("images-control", "ExactHello", selected.as_bytes(), false)
         .unwrap_err()
         .to_string();
     assert!(
@@ -187,4 +190,90 @@ fn unused_image_symbols_are_refused_in_the_live_map() {
         "{error}"
     );
     assert!(error.contains("ImageLoader expected live=false"), "{error}");
+}
+
+#[test]
+#[ignore = "links both release image publishers against the device catalogues"]
+fn image_lists_link_placement_answers_to_their_publisher() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    fs::write(
+        &source,
+        include_str!("../../../images/tests/scroll/placement.contract")
+            .replace("list virtualized", "list id=\"feed\" virtualized")
+            .replace(
+                "count = count + 2",
+                "count = count + 2\n    scrollIntoView(\"feed\", 18, block=\"start\")",
+            ),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("app.json"),
+        r#"{"app":{"id":"com.example.feed","name":"Feed"}}"#,
+    )
+    .unwrap();
+    let options = Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    };
+    for companion in [true, false] {
+        let product = if companion {
+            build::build_app_from(options, "image-placement", &source)?
+        } else {
+            build::build_app_core_from(options, "image-placement", &source)?
+        };
+        let map = ledger::product_link_map(&product)?;
+        let symbols = ledger::live_symbols(&map)?;
+        let linked = |name: &str| symbols.contains(&name.as_bytes());
+        assert!(linked("_exact_clock_shown_place_lists"));
+        assert_eq!(linked("_exact_images_clock_shown_placed"), companion);
+        assert_eq!(linked("_exact_clock_shown_placed"), !companion);
+        assert_eq!(linked("_exact_images_snapshot_row"), companion);
+        assert!(linked("_exact_clock_shown_take_host_commands"));
+        assert_eq!(
+            linked("_exact_images_clock_shown_acknowledge_host_commands"),
+            companion
+        );
+        assert_eq!(
+            linked("_exact_clock_shown_acknowledge_host_commands"),
+            !companion
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "compares stripped device Core Hello with its parent revision"]
+fn stripped_hello_adds_zero_placement_bytes() -> Result<()> {
+    let baseline: u64 = std::env::var("EXACT_PLACEMENT_HELLO_BASELINE")
+        .expect("supply the parent's device Core Hello executable_bytes")
+        .parse()
+        .unwrap();
+    let hello = build::build_core(Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    })?;
+    let map = ledger::product_link_map(&hello)?;
+    check_image_symbols("hello", "Hello", &map, false)?;
+    for symbol in ledger::live_symbols(&map)? {
+        let name = String::from_utf8_lossy(symbol);
+        for root in [
+            "ListPlacement",
+            "ScrollPlacement",
+            "exact_scroll_placement",
+            "placement_observation",
+            "_place_lists",
+            "_shown_placed",
+            "_exact_images_",
+        ] {
+            assert!(!name.contains(root), "Hello linked {name}");
+        }
+    }
+    assert_eq!(
+        hello.executable_bytes, baseline,
+        "stripped device Hello changed"
+    );
+    Ok(())
 }

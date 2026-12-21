@@ -10,7 +10,7 @@ trait Encode {
 macro_rules! integers {
     ($($ty:ty),*) => {$(
         impl Encode for $ty {
-            fn encode(&self,out:&mut Vec<u8>){out.extend(self.to_le_bytes())}
+            fn encode(&self,out:&mut Vec<u8>){out.extend_from_slice(&self.to_le_bytes())}
         }
     )*};
 }
@@ -127,6 +127,9 @@ record!(ExclusionSpace { rects });
 record!(PlacedChild { offset, fragment });
 record!(ConstraintSpace {
     available,
+    stretch_fit,
+    orthogonal_flow,
+    auto_inline,
     fixed,
     percent_basis,
     ignore_own_size,
@@ -183,6 +186,7 @@ tags!(WritingMode{HorizontalTb=0,VerticalRl=1,VerticalLr=2,SidewaysRl=3,Sideways
 tags!(Direction{Ltr=0,Rtl=1});
 tags!(StaticAlignment{Near=0,Far=1,Center=2,SafeCenterNear=3,SafeCenterFar=4,SafeFar=5,SafeNear=6,SpaceCenter=7,SpaceEnd=8,SafeSpaceCenter=9,SafeSpaceEnd=10,SafeSpaceStart=11});
 tags!(FloatSide{None=0,Left=1,Right=2,InlineStart=3,InlineEnd=4});
+tags!(AutoInline{Normal=0,FitContent=1,Stretch=2});
 tags!(HeightProof{Definite=0,Measured=1,Unproved=2});
 impl Encode for Available {
     fn encode(&self, out: &mut Vec<u8>) {
@@ -198,6 +202,7 @@ impl Encode for Available {
 }
 impl Encode for ChildList {
     fn encode(&self, out: &mut Vec<u8>) {
+        out.reserve(8 + self.len() * 12);
         (self.len() as u64).encode(out);
         for v in self.iter() {
             v.encode(out)
@@ -272,7 +277,14 @@ impl Encode for alloc::rc::Rc<Vec<LineRecord>> {
 }
 impl CanonicalTree {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let kids: usize = self.fragments.iter().map(|f| f.children.len()).sum();
+        let cap = 64
+            + self.fragments.len() * 121
+            + kids * 12
+            + self.spaces.len() * 56
+            + self.exclusions.len() * 24
+            + self.lines.len() * 64;
+        let mut out = Vec::with_capacity(cap);
         self.encode(&mut out);
         out
     }
@@ -344,7 +356,21 @@ record!(LayoutReceipt {
 impl LayoutReceipt {
     /// Encode both roots and every operation in delivery order.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
+        // Allow for both baselines and the lines id. Only scrollports need two more rects.
+        let geometry_bound = |g: &Geometry| 72 + 32 * usize::from(g.scroll.is_some());
+        // The header includes an optional base root. Each tag and scene key take 13 bytes.
+        let header = 13 + 4 * usize::from(self.base_root.is_some());
+        let capacity = self.ops.iter().fold(header, |size, op| {
+            size + 13
+                + match op {
+                    ReceiptOp::Remove { .. } => 0,
+                    ReceiptOp::Reorder { .. } => 8,
+                    ReceiptOp::Replace { parent, .. } => 9 + 12 * usize::from(parent.is_some()),
+                    ReceiptOp::Update { geometry, .. } => geometry_bound(geometry),
+                    ReceiptOp::Insert { record, .. } => 29 + geometry_bound(&record.geometry),
+                }
+        });
+        let mut bytes = Vec::with_capacity(capacity);
         self.encode(&mut bytes);
         bytes
     }

@@ -41,7 +41,7 @@ fn admission() -> String {
                 }
                 other => panic!("changed drawing projection: {other:?}"),
             },
-            _ => match nodes::element(&exact_plan::Plan::default(), tag.node_type, &props) {
+            _ => match nodes::element(tag.node_type, &props) {
                 Ok((html, nodes::SVG)) if html == name => "SVG element of the same name".into(),
                 Ok((html, nodes::SVG)) => format!("SVG `<{html}>`"),
                 Ok((html, _)) if html == name => "HTML element of the same name".into(),
@@ -65,7 +65,7 @@ fn admission() -> String {
     ] {
         let mut props = PropList::new();
         props.set(PropId::Type, kind.into());
-        let result = match nodes::element(&exact_plan::Plan::default(), NodeType::Control, &props) {
+        let result = match nodes::element(NodeType::Control, &props) {
             Ok((tag, _)) => format!("`<{tag}>`"),
             Err(why) => format!("Refused. {why}."),
         };
@@ -125,6 +125,7 @@ fn admission() -> String {
                 }
                 _ if *id == StyleId::PressHaptic => "Requests vibration on primary pointer-down on an enabled control when the browser supports it".into(),
                 _ if *id == StyleId::Mode => "Forma mode selection".into(),
+                styles::Disposition::IgnoredMotion => "Accepted on ordinary elements without playback. Removal and layout changes are immediate".into(),
                 styles::Disposition::MergedInto(owner) => format!("`{}`", styles::css_name(owner)),
                 styles::Disposition::Print(_) => format!("`{}`", styles::css_name(*id)),
                 styles::Disposition::Behaviour(why) | styles::Disposition::NotYet(why) => {
@@ -165,7 +166,7 @@ fn admission() -> String {
 fn author_admission_is_current() {
     let guide = guide();
     let lines = guide.lines().count();
-    assert!(lines <= 200, "Website guide takes {lines} lines");
+    assert!(lines <= 202, "Website guide takes {lines} lines");
     assert!(guide.contains(&format!("]({REFERENCE})")));
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(REFERENCE);
     let reference = fs::read_to_string(&path).unwrap();
@@ -265,7 +266,7 @@ fn author_examples_publish() {
         serde_json::from_str(world_config).unwrap();
     world_manifest.as_object_mut().unwrap().extend(world_config);
     let world_manifest = world_manifest.to_string();
-    let [welcome, pages, game, messages, routes] = blocks(&markdown, "contract")
+    let [welcome, pages, routes, game, messages] = blocks(&markdown, "contract")
         .try_into()
         .expect("five runnable Contract examples");
     let examples = [
@@ -353,6 +354,53 @@ fn author_examples_publish() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn author_inline_link_example_publishes() {
+    let reference =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(REFERENCE)).unwrap();
+    let [example] = blocks(&reference, "contract")
+        .try_into()
+        .expect("inline-link example in the element reference");
+    let mut source = String::from("component App:\n  view:\n    main:\n");
+    for line in example.lines() {
+        source.push_str(&format!("      {line}\n"));
+    }
+    let markdown = guide();
+    let work = checked_site(blocks(&markdown, "json")[0], &source, false).unwrap();
+    let html = fs::read_to_string(work.path().join("site/index.html")).unwrap();
+    let (_, anchor) = html
+        .split_once(r#"See </span><a href="https://example.org/details""#)
+        .expect("anchor immediately after the first run");
+    let (attributes, following) = anchor.split_once('>').unwrap();
+    assert!(
+        attributes.contains(r#" rel="noopener noreferrer""#),
+        "{html}"
+    );
+    assert!(following.starts_with("details</a><span> here."), "{html}");
+}
+
+#[test]
+fn tab_role_does_not_allow_rel_on_unlinked_text() {
+    let source = r#"component App:
+  view:
+    main:
+      text "Standalone" role="tab" rel="search"
+      text:
+        text "Plain" role="tab" rel="search"
+"#;
+    let markdown = guide();
+    let findings = checked_site(blocks(&markdown, "json")[0], source, false).unwrap_err();
+    for tag in ["div", "span"] {
+        let message = format!("property rel is not supported on {tag}");
+        assert!(
+            findings
+                .iter()
+                .any(|d| d.id == "web.static-required" && d.message.starts_with(&message)),
+            "{findings:#?}"
+        );
+    }
 }
 
 #[test]

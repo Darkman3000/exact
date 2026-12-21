@@ -1,9 +1,4 @@
-use super::viewport::publish_overflow;
 use super::*;
-use crate::carried::remove_rows;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core::scene_delta::{StringProperty, TextNode};
 use exact_core::scene_names::{HostRow, NodeNumbers};
 use exact_core::{style_ir::Display, SlotId};
@@ -13,10 +8,14 @@ use exact_scene::{Font, Item, Kind, Node, Tables, Text, TextColour, TextStyle};
 
 mod structure;
 
+pub(super) fn hidden_label(kind: Kind, site: Site) -> bool {
+    kind == Kind::Box && site.node_type == NodeType::Text as u8
+}
+
 pub(super) struct Sites<const SELECT: u32> {
     authored: Vec<(Kind, Site)>,
     clips: Option<&'static exact_core_plan::ClipUnit>,
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
     pub(super) repeated:
         core::cell::RefCell<alloc::collections::BTreeMap<u32, Option<(Kind, Site)>>>,
     columns: Option<&'static exact_core_plan::ColumnLink>,
@@ -26,20 +25,23 @@ pub(super) struct Sites<const SELECT: u32> {
     presentation: exact_core_plan::presentation::Policies,
     pub roots: Vec<SlotId>,
     root_font: bool,
-    hidden_text: bool,
+    pub(super) hidden_text: bool,
     pub stacking: bool,
-    /// Development only: stacking inputs written into, or copied by a clone of, a
-    /// retained map.
+    /// Tracks writes and clone copies of retained stacking inputs during development.
     pub(super) stacking_written: crate::stacking::Written,
     pub(super) plan: exact_core_plan::PlanRef,
     pub(super) keyboard_policy: core::cell::OnceCell<Option<KeyboardPolicy>>,
     #[cfg(feature = "development")]
     unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
+    pub drawn_bars: bool,
+    uikit: bool,
     #[cfg(exact_canvas_images)]
     pub portable_symbols: bool,
     #[cfg(exact_native)]
     pub navigation: bool,
+    #[cfg(all(exact_native, exact_host_appkit))]
+    pub history_policy: bool,
     #[cfg(exact_native)]
     pub dialogs: bool,
     #[cfg(exact_native)]
@@ -49,10 +51,14 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(exact_native)]
     pub field_policy: bool,
     #[cfg(exact_native)]
+    pub selectable_paragraphs: bool,
+    #[cfg(not(exact_core_no_std))]
+    pub focus_bubbles: bool,
+    #[cfg(exact_native)]
     pub hover: bool,
-    #[cfg(all(exact_native, exact_host_appkit))]
+    #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
     pub key_capture: bool,
-    #[cfg(all(exact_native, exact_host_appkit))]
+    #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
     pub bubbling_keys: alloc::collections::BTreeSet<exact_plan::ActionsId>,
     #[cfg(all(exact_native, exact_host_appkit))]
     pointer: bool,
@@ -68,8 +74,7 @@ pub(super) struct Sites<const SELECT: u32> {
     /// Seed: a structural revision rebuilds every child of each changed parent.
     #[cfg(test)]
     pub rebuild_siblings: bool,
-    /// Seed: a turn that checks the retained stacking inputs copies the whole map and
-    /// drops the copy, still publishing the map it held.
+    /// Seed a needless clone of the stacking map while publishing the original.
     #[cfg(test)]
     pub copy_stacking: bool,
     #[cfg(test)]
@@ -89,8 +94,7 @@ pub(super) struct Defects {
     pub stale_index: bool,
     /// It splices each changed parent's children as one run.
     pub one_splice: bool,
-    /// It numbers a parent's created children, and a created node's children, last to
-    /// first.
+    /// It numbers new siblings and all children of new nodes in reverse order.
     pub misnumbered: bool,
     /// It leaves the created nodes' side rows out of its revision and the kept tables.
     pub drop_fresh_side: bool,
@@ -121,32 +125,32 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         let hidden_text = SELECT & links.property_mask & exact_core_plan::HIDDEN_TEXT != 0
             && exact_core_plan::visibility::selected(_uses);
-        let mut authored = Vec::new();
+        let order = exact_core_plan::mount_order(plan, links.regions);
+        let mut authored = Vec::with_capacity(order.len());
         let mut roots = Vec::new();
-        for id in exact_core_plan::mount_order(plan, links.regions) {
+        for id in order {
             let s = Site::with_styles(plan, id, None, links.clips);
             if s.root {
                 roots.push(SlotId::initial(authored.len() as u32));
             }
             authored.push(Self::kind(plan, s, None, hidden_text).map_err(fault)?);
         }
+        #[cfg(not(exact_core_no_std))]
+        let has = |key: &str| _uses.contains_key(key);
+        #[cfg(not(exact_core_no_std))]
+        let focus_bubbles = has("handlers.event.focusin") || has("handlers.event.focusout");
         #[cfg(exact_native)]
-        let chrome = [
-            "prop.navigationKey",
-            "prop.navigationBar",
-            "prop.navigationScroll",
-        ];
-        // A development build refuses links that leave the bar out; a release build, whose
-        // links are its own plan's, pays for no check.
+        let navigation =
+            has("prop.navigationKey") || has("prop.navigationBar") || has("prop.navigationScroll");
+        // Check for a missing bar during development. A release uses its own plan's links.
         #[cfg(exact_native)]
         debug_assert!(
-            SELECT & exact_core_plan::NATIVE_BAR != 0
-                || !chrome.iter().any(|key| _uses.contains_key(*key)),
+            SELECT & exact_core_plan::NATIVE_BAR != 0 || !navigation,
             "prop.navigationKey: regenerate the product links with its bar"
         );
         Ok(Self {
             clips: links.clips,
-            #[cfg(exact_host_appkit)]
+            #[cfg(any(exact_host_appkit, all(target_os = "linux", not(exact_core_no_std))))]
             repeated: Default::default(),
             columns: links.columns,
             #[cfg(exact_native)]
@@ -155,7 +159,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             presentation: links
                 .native
                 .and_then(|n| n.presentation)
-                .map(|resolve| resolve(plan))
+                .map(|resolve| resolve(plan, links.styles.map(|s| s.parse)))
                 .unwrap_or_default(),
             authored,
             hidden_text,
@@ -169,42 +173,45 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(feature = "development")]
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
+            drawn_bars: false,
+            uikit: links.uikit_scene(),
             #[cfg(exact_canvas_images)]
             portable_symbols: false,
             #[cfg(exact_native)]
-            navigation: chrome.iter().any(|key| _uses.contains_key(*key)),
+            navigation,
+            #[cfg(all(exact_native, exact_host_appkit))]
+            history_policy: has("prop.navigationHistory"),
             #[cfg(exact_native)]
             dialogs: SELECT & exact_core_plan::PROPERTY_WORDS != 0
                 && crate::native::needs_dialogs(plan),
             #[cfg(exact_native)]
             submit: false,
             #[cfg(exact_native)]
-            native_views: _uses.contains_key("node.NativeView"),
+            native_views: has("node.NativeView"),
             #[cfg(exact_native)]
-            field_policy: [
-                "handlers.event.submit",
-                "handlers.event.focus",
-                "handlers.event.blur",
-            ]
-            .iter()
-            .any(|key| _uses.contains_key(*key)),
+            selectable_paragraphs: links.publishes_selectable_text::<SELECT>(plan, _uses),
+            #[cfg(not(exact_core_no_std))]
+            focus_bubbles,
+            #[cfg(exact_native)]
+            field_policy: focus_bubbles
+                || has("handlers.event.submit")
+                || has("handlers.event.focus")
+                || has("handlers.event.blur"),
             #[cfg(exact_native)]
             hover: false,
-            #[cfg(all(exact_native, exact_host_appkit))]
+            #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
             key_capture: _uses.contains_key("handlers.event.keycapture"),
-            #[cfg(all(exact_native, exact_host_appkit))]
+            #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
             bubbling_keys: exact_core_plan::bubbling_keys(plan),
             #[cfg(all(exact_native, exact_host_appkit))]
             pointer: crate::carried::uses_pointer(_uses),
             #[cfg(exact_native)]
             snap: links.native.is_some_and(|n| n.snap.is_some())
-                && (_uses.contains_key("style.scroll_snap_type")
-                    || _uses.contains_key("style.scroll_snap_align")),
+                && (has("style.scroll_snap_type") || has("style.scroll_snap_align")),
             #[cfg(exact_native)]
             reorder: crate::carried::uses_reorder(_uses),
             #[cfg(exact_native)]
-            refresh: _uses.contains_key("handlers.event.refresh")
-                || _uses.contains_key("prop.refreshing"),
+            refresh: has("handlers.event.refresh") || has("prop.refreshing"),
             #[cfg(test)]
             refuse_after_row: false,
             #[cfg(test)]
@@ -217,7 +224,11 @@ impl<const SELECT: u32> Sites<SELECT> {
             defects: Defects::default(),
         })
     }
-    fn kind(
+    #[cfg(feature = "development")]
+    pub(super) fn has_unsupported_colour(&self, decl: u32) -> bool {
+        self.unsupported_colours.iter().any(|(d, _, _)| *d == decl)
+    }
+    pub(super) fn kind(
         plan: &Plan,
         s: Site,
         row: Option<&TextNode>,
@@ -242,15 +253,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         let control = if ty != NodeType::Control {
             None
         } else if SELECT & exact_core_plan::PROPERTY_WORDS != 0 {
-            let role = row
-                .map(|r| r.properties.owned(RoleTokens))
-                .transpose()?
-                .flatten();
-            let has_value = row
-                .map(|r| r.properties.owned(Value))
-                .transpose()?
-                .flatten()
-                .is_some();
+            let property = |field| row.map_or(Ok(None), |r| r.properties.owned(field));
+            let role = property(RoleTokens)?;
+            let has_value = property(Value)?.is_some();
             exact_schema::ControlKind::from_parts(ty, s.control(plan), role.as_deref(), has_value)
         } else {
             Some(UNNAMED_CONTROL)
@@ -263,9 +268,6 @@ impl<const SELECT: u32> Sites<SELECT> {
     /// A site's literal control type, read from the plan these sites were made from.
     pub(super) fn control(&self, site: Site) -> Option<&str> {
         site.control(&self.plan)
-    }
-    fn has_press(&self, core: &exact_core::CoreSession, slot: SlotId) -> bool {
-        self.site(core, slot).is_some_and(|(_, site)| site.press)
     }
     #[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
     pub(super) fn button_caption(&self, core: &exact_core::CoreSession, row: &TextNode) -> bool {
@@ -301,23 +303,12 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
     }
 
+    pub(super) fn authored(&self, id: SlotId) -> Option<(Kind, Site)> {
+        self.authored.get(id.slot as usize).copied()
+    }
     pub(super) fn site(&self, core: &exact_core::CoreSession, id: SlotId) -> Option<(Kind, Site)> {
-        self.authored.get(id.slot as usize).copied().or_else(|| {
-            let declared = exact_plan::NodesId(core.declaration(id)?);
-            if const { SELECT & exact_core_plan::WINDOWS != 0 }
-                && declared.0 == exact_core_plan::lists::VIEW
-            {
-                return Some((
-                    Kind::Box,
-                    Site {
-                        declaration: declared.0,
-                        node_type: NodeType::View as u8,
-                        ..Site::default()
-                    },
-                ));
-            }
-            self.repeated_site(declared)
-        })
+        self.authored(id)
+            .or_else(|| self.repeated_site(core.declaration(id)?))
     }
 
     /// The whole projection; with `KEYED`, the index of keyed rows a structural revision
@@ -330,6 +321,7 @@ impl<const SELECT: u32> Sites<SELECT> {
     ) -> Result<Projection, String> {
         let reader = core.reader();
         let mut tables = Tables {
+            items: Vec::with_capacity(reader.len() as usize),
             roots: numbers
                 .numbers(&reader, self.roots.iter().copied())
                 .map_err(fault)?,
@@ -338,19 +330,19 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut rows = exact_core::scene_names::PublishedRows::default();
         let mut keyed = Keyed::default();
         let mut stacking = (const { SELECT & exact_core_plan::PAINT_ORDER != 0 } && self.stacking)
-            .then(crate::stacking::Stacking::default);
+            .then(|| crate::stacking::Stacking::with_capacity(reader.len() as usize));
         let mut stacking_inputs = crate::stacking::Retained::new(&self.stacking_written);
         tables.sides.entries.clone_from(&entries.rows);
         #[cfg(exact_native)]
         let mut navigation = self
             .navigation
-            .then(|| crate::native::Navigation::new(&self.plan));
+            .then(|| crate::native::Navigation::new(&self.plan, self.drawn_bars));
         #[cfg(exact_native)]
         let mut dialogs = crate::native::Dialogs::default();
         #[cfg(exact_native)]
         let native_links = self.native.copied();
         #[cfg(exact_native)]
-        let mut snap_nodes: Vec<(SlotId, u32, u8, [f32; 4], Option<SlotId>)> = Vec::new();
+        let mut snap_nodes = Vec::new();
         for record in numbers.walk(&reader, &self.roots, !entries.rows.is_empty()) {
             let host = record.map_err(fault)?;
             let row_key = host.key.or_else(|| {
@@ -364,21 +356,19 @@ impl<const SELECT: u32> Sites<SELECT> {
                 if key == exact_route::PLACEHOLDER_VISIT_BIT {
                     for (&visit, (entry, _)) in tables.sides.entries.iter_mut() {
                         if visit & exact_route::PLACEHOLDER_VISIT_BIT != 0 && entry.node == 0 {
-                            entry.node = host.node;
-                            entry.outlet = outlet;
+                            (entry.node, entry.outlet) = (host.node, outlet);
                         }
                     }
                 } else if let Some((entry, _)) = tables.sides.entries.get_mut(&key) {
                     if entry.node == 0 {
-                        entry.node = host.node;
-                        entry.outlet = outlet;
+                        (entry.node, entry.outlet) = (host.node, outlet);
                     }
                 }
             }
+            let site_pair = self.site(core, host.row.id).ok_or("missing mounted site")?;
             #[cfg(exact_native)]
             if let Some(tree) = &mut navigation {
-                let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-                tree.node(&host, site, &self.plan)?;
+                tree.node(&host, site_pair, &self.plan)?;
             }
             #[cfg(exact_native)]
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
@@ -386,36 +376,38 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             if SELECT & exact_core_plan::PAINT_ORDER != 0 {
                 if let Some(stacking) = &mut stacking {
-                    let (kind, site) =
-                        self.site(core, host.row.id).ok_or("missing mounted site")?;
+                    let (kind, site) = site_pair;
                     let inputs = Self::stacking_inputs(core, &host.row, kind, site);
                     if crate::stacking::can_change(&self.plan, site) {
                         stacking_inputs.insert(host.row.id, inputs);
                     }
-                    stacking.visit(host.node, inputs);
+                    stacking.visit(inputs);
                 }
             }
             #[cfg(exact_native)]
             if self.snap && native_links.and_then(|t| t.snap).is_some() {
                 let snap = core.reader_extended(host.row.id).map_or(0, |e| e.snap);
                 if snap != 0 {
+                    let parent = host.row.layout.and_then(|l| l.parent);
                     snap_nodes.push((
                         host.row.id,
                         host.node,
                         snap,
                         core.host_frame(&host.row),
-                        host.row.layout.and_then(|l| l.parent),
+                        parent,
                     ));
                 }
             }
-            tables.items.push(self.row(core, host, &mut tables.sides)?);
+            tables
+                .items
+                .push(self.row_with_site(core, host, site_pair, &mut tables.sides)?);
             core.table_work().count(|c| c.sites_projected += 1);
         }
         if self.back_guards && !tables.sides.entries.is_empty() {
             structure::apply_back_guards(
                 &reader,
                 |n| numbers.id(n),
-                |slot| self.has_press(core, slot),
+                |slot, allow_pop| self.guards_back(core, slot, allow_pop),
                 &mut tables.sides.entries,
             );
         }
@@ -451,8 +443,14 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         #[cfg(exact_native)]
-        if let Some(tree) = &navigation {
-            tree.publish(&reader, numbers, &mut tables.sides, &entries.pushed)?;
+        if let Some(tree) = &mut navigation {
+            tree.publish(
+                &reader,
+                numbers,
+                &mut tables.sides,
+                &entries.pushed,
+                &self.plan,
+            )?;
             self.publish_tab_bars(&reader, numbers, &mut tables);
         }
         #[cfg(exact_native)]
@@ -490,28 +488,6 @@ impl<const SELECT: u32> Sites<SELECT> {
         })
     }
 
-    pub(super) fn keeps_stacking(
-        &self,
-        core: &exact_core_plan::paint::Reader<'_>,
-        last: &Projection,
-        updates: &[TextNode],
-    ) -> bool {
-        #[cfg(test)]
-        if self.copy_stacking {
-            drop(last.stacking_inputs.as_deref().cloned());
-        }
-        !(const { SELECT & exact_core_plan::PAINT_ORDER != 0 } && self.stacking)
-            || last.stacking_inputs.as_ref().is_none_or(|inputs| {
-                updates.iter().all(|row| {
-                    inputs.get(&row.id).is_none_or(|held| {
-                        self.site(core, row.id).is_some_and(|(kind, site)| {
-                            Self::stacking_inputs(core, row, kind, site) == *held
-                        })
-                    })
-                })
-            })
-    }
-
     /// Whether a structural delta changes no node's paint-order contribution: none of the
     /// removed nodes carried an effective stacking input or paint-order row, every updated
     /// node keeps its stacking inputs, and every created node has neutral stacking inputs.
@@ -526,22 +502,17 @@ impl<const SELECT: u32> Sites<SELECT> {
         if !(const { SELECT & exact_core_plan::PAINT_ORDER != 0 } && self.stacking) {
             return Some(Vec::new());
         }
-        if !self.keeps_stacking(core, last, &change.updated) {
-            return None;
-        }
+        self.check_stacking_updates(core, None, last, &change.updated)?;
         for &id in &change.removed {
-            if last
+            let eff = last
                 .stacking_inputs
                 .as_ref()
-                .and_then(|inputs| inputs.get(&id))
-                .is_some_and(|inputs| inputs.has_effect())
-            {
-                return None;
-            }
-            if numbers
+                .and_then(|m| m.get(&id))
+                .is_some_and(|i| i.has_effect());
+            let held = numbers
                 .held(id)
-                .is_some_and(|n| last.tables.sides.stacking.contains_key(&u64::from(n)))
-            {
+                .is_some_and(|n| last.tables.sides.stacking.contains_key(&u64::from(n)));
+            if eff || held {
                 return None;
             }
         }
@@ -570,6 +541,11 @@ impl<const SELECT: u32> Sites<SELECT> {
         if removed.is_empty() && created.is_empty() {
             return;
         }
+        if projection.stacking_inputs.is_none() && !created.is_empty() {
+            projection.stacking_inputs = Some(alloc::rc::Rc::new(crate::stacking::Retained::new(
+                &self.stacking_written,
+            )));
+        }
         if let Some(rc) = &mut projection.stacking_inputs {
             let map = alloc::rc::Rc::make_mut(rc);
             for id in removed {
@@ -581,16 +557,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             if map.is_empty() {
                 projection.stacking_inputs = None;
             }
-        } else if !created.is_empty() {
-            let mut map = crate::stacking::Retained::new(&self.stacking_written);
-            for (id, inputs) in created {
-                map.insert(id, inputs);
-            }
-            projection.stacking_inputs = Some(alloc::rc::Rc::new(map));
         }
     }
 
-    fn stacking_inputs(
+    pub(super) fn stacking_inputs(
         core: &exact_core_plan::paint::Reader<'_>,
         row: &TextNode,
         kind: Kind,
@@ -606,13 +576,8 @@ impl<const SELECT: u32> Sites<SELECT> {
     fn keep_paint_order(&self, node: u32, held: &exact_scene::Sides, new: &mut exact_scene::Sides) {
         if const { SELECT & exact_core_plan::PAINT_ORDER != 0 } && self.stacking {
             let key = u64::from(node);
-            match held.stacking.get(&key) {
-                Some(row) => {
-                    new.stacking.insert(key, row.clone());
-                }
-                None => {
-                    new.stacking.remove(&key);
-                }
+            if let Some(row) = held.stacking.get(&key) {
+                new.stacking.insert(key, row.clone());
             }
         }
     }
@@ -634,16 +599,22 @@ impl<const SELECT: u32> Sites<SELECT> {
         let reader = core.reader();
         #[cfg(exact_tier2_text)]
         let updates = self.with_text_ancestors(core, updates);
+        #[cfg(exact_native)]
+        let updates = self.with_button_parents(core, numbers, last, updates);
         let changes = next.rows.changes(updates);
         for (at, row) in changes.map_err(fault)? {
             let node = numbers.number(&reader, row.id).map_err(fault)?;
             let children = core::mem::take(&mut next.tables.items[at].children);
-            crate::carried::remove_rows(&mut next.tables.sides, node);
+            next.tables.sides.remove(exact_scene::Removal::new(
+                node.into(),
+                exact_scene::Table::Node as u32,
+            ));
             let host = HostRow::update(node, row, children).map_err(fault)?;
             #[cfg(exact_native)]
             if let Some(nav) = &mut next.nav {
-                let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-                let update = crate::native::Navigation::extract(&host, site, &self.plan, None)?;
+                let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
+                let update =
+                    crate::native::Navigation::extract(node, &host.row, site, &self.plan, None)?;
                 nav.apply(node, update);
             }
             #[cfg(exact_native)]
@@ -656,8 +627,14 @@ impl<const SELECT: u32> Sites<SELECT> {
             core.table_work().count(|c| c.sites_projected += 1);
         }
         #[cfg(exact_native)]
-        if let Some(nav) = &next.nav {
-            nav.publish(&reader, numbers, &mut next.tables.sides, &entries.pushed)?;
+        if let Some(nav) = &mut next.nav {
+            nav.publish(
+                &reader,
+                numbers,
+                &mut next.tables.sides,
+                &entries.pushed,
+                &self.plan,
+            )?;
             self.publish_tab_bars(&reader, numbers, &mut next.tables);
         }
         #[cfg(exact_native)]
@@ -690,19 +667,21 @@ impl<const SELECT: u32> Sites<SELECT> {
     ) -> Result<Option<Staged>, String> {
         #[cfg(all(exact_native, exact_tier2_text))]
         let updates = self.with_text_ancestors(core, updates);
-        if !self.keeps_stacking(core, last, &updates) {
+        #[cfg(exact_native)]
+        let updates = self.with_button_parents(core, numbers, last, updates);
+        let Some(stacking_updates) =
+            self.check_stacking_updates(core, Some(numbers), last, &updates)
+        else {
             return Ok(None);
-        }
+        };
         let reader = core.reader();
         let changes = last.rows.changes(updates).map_err(fault)?;
         let mut staged = Staged {
-            #[cfg(exact_native)]
-            dialog_updates: Vec::new(),
-            items: Vec::new(),
-            rows: exact_scene::Sides::default(),
-            removals: Vec::new(),
+            stacking_updates,
+            ..Staged::default()
         };
         let mut fresh = exact_scene::Sides::default();
+        let mut stand_in = Vec::new();
         for (at, row) in changes {
             let held = &last.tables.items[at];
             let node = held.node.node;
@@ -720,8 +699,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 return Ok(None);
             }
             // The record reads only whether the node has children; its children stay.
-            let stand_in = held.children.first().map_or(Vec::new(), |&c| vec![c]);
-            let host = HostRow::update(node, row, stand_in).map_err(fault)?;
+            stand_in.clear();
+            stand_in.extend(held.children.first().copied());
+            let host = HostRow::update(node, row, core::mem::take(&mut stand_in)).map_err(fault)?;
             #[cfg(exact_native)]
             if self.dialogs {
                 let entry = crate::native::Dialogs::entry(
@@ -737,8 +717,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
                 staged.dialog_updates.push((node, entry));
             }
-            let record = self.row(core, host, &mut fresh)?.node;
-            self.keep_paint_order(node, &last.tables.sides, &mut fresh);
+            let built = self.row(core, host, &mut fresh)?;
+            stand_in = built.children;
+            let record = built.node;
             core.table_work().count(|c| {
                 c.sites_projected += 1;
                 c.entries_compared += 1;
@@ -748,22 +729,17 @@ impl<const SELECT: u32> Sites<SELECT> {
                 let children = held.children.clone();
                 core.table_work()
                     .count(|c| c.bytes_copied += 4 * children.len() as u64);
-                staged.items.push((
-                    at,
-                    Item {
-                        node: record,
-                        children,
-                    },
-                ));
+                let node = record;
+                staged.items.push((at, Item { node, children }));
             }
-            let compared = crate::carried::diff_node_sides(
+            let compared = last.tables.sides.diff_node(
                 u64::from(node),
-                &last.tables.sides,
-                &fresh,
+                self.stacking,
+                &mut fresh,
+                true,
                 &mut staged.rows,
                 &mut staged.removals,
             );
-            crate::carried::remove_rows(&mut fresh, node);
             core.table_work().count(|c| c.entries_compared += compared);
             #[cfg(test)]
             if self.refuse_after_row {
@@ -783,7 +759,17 @@ impl<const SELECT: u32> Sites<SELECT> {
         host: HostRow,
         sides: &mut exact_scene::Sides,
     ) -> Result<Item, String> {
-        let (kind, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
+        let site_pair = self.site(core, host.row.id).ok_or("missing mounted site")?;
+        self.row_with_site(core, host, site_pair, sides)
+    }
+
+    fn row_with_site(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+        host: HostRow,
+        (kind, site): (Kind, Site),
+        sides: &mut exact_scene::Sides,
+    ) -> Result<Item, String> {
         let kind = if site.node_type == NodeType::Control as u8 {
             Self::kind(&self.plan, site, Some(&host.row), self.hidden_text)
                 .map_err(fault)?
@@ -791,6 +777,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         } else {
             kind
         };
+        let finish = |node, children| Ok(Item { node, children });
         let (row, node) = (&host.row, host.node);
         #[cfg(all(exact_native, exact_scene_admission))]
         if kind == Kind::Head {
@@ -800,10 +787,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             if let Some(title) = self.native.and_then(|rows| rows.title) {
                 title(&row.properties, node, sides)?;
             }
-            return Ok(Item {
-                node: Node::new(node, host.generation, kind as u32, 0, 0., 0., 0., 0.),
-                children: Vec::new(),
-            });
+            let head = Node::new(node, host.generation, kind as u32, 0, 0., 0., 0., 0.);
+            return finish(head, host.children);
         }
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && row.properties.role().is_none() {
             if let Some(tokens) = row
@@ -811,80 +796,70 @@ impl<const SELECT: u32> Sites<SELECT> {
                 .owned(StringProperty::RoleTokens)
                 .map_err(fault)?
             {
-                let img_without_images = !cfg!(any(exact_canvas_images, exact_vectors))
-                    && tokens
-                        .split_ascii_whitespace()
-                        .any(|t| t.eq_ignore_ascii_case("img") || t.eq_ignore_ascii_case("image"));
-                if !img_without_images {
-                    return Err(format!(
-                        "role `{tokens}` is not in scene/tables/scene.json; add it there"
-                    ));
-                }
+                return Err(format!(
+                    "role `{tokens}` is not in scene/tables/scene.json; add it there"
+                ));
             }
         }
-        let frame = core.host_frame(row);
-        let [x, y, width, height] = frame;
+        let [x, y, width, height] = core.host_frame(row);
         let generation = if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             core.list_generation(row.id).unwrap_or(host.generation)
         } else {
             host.generation
         };
-        if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 }
-            && kind == Kind::Box
-            && site.node_type == NodeType::Text as u8
-        {
-            return Ok(Item {
-                node: Node::new(
-                    node,
-                    generation,
-                    kind as u32,
-                    exact_scene::flag::AUTHOREDINERT,
-                    x,
-                    y,
-                    width,
-                    height,
-                ),
-                children: host.children,
-            });
+        let record = |flags| Node::new(node, generation, kind as u32, flags, x, y, width, height);
+        if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 } && hidden_label(kind, site) {
+            return finish(record(exact_scene::flag::AUTHOREDINERT), host.children);
+        }
+        if cfg!(exact_text_root) {
+            let text = row.text.try_string().map_err(fault)?;
+            insert(sides, Text::new(node), text);
+            return finish(record(kind.flags()), host.children);
         }
         let extended = core.reader_extended(row.id);
-        let paint = if SELECT & exact_core_plan::MOUNTED_STYLE != 0 {
-            core.paint(site.declaration, row, [width, height])
-        } else {
-            None
+        let carried = (SELECT & exact_core_plan::CARRIED != 0)
+            .then(|| row.properties.carried())
+            .flatten();
+        let carried_ref = carried.as_deref();
+        let carried_flag = |id: PropId| {
+            use exact_core::scene_delta::columns::Value;
+            matches!(
+                carried_ref.and_then(|s| s.get(id as u16)),
+                Some(Value::Bool(true))
+            )
         };
+        let paint = (SELECT & exact_core_plan::MOUNTED_STYLE != 0)
+            .then(|| core.paint(site.declaration, row, [width, height]))
+            .flatten();
         #[cfg(exact_native)]
         {
-            let mut site = site;
-            site.placeholder_colour = paint.as_ref().and_then(|p| p.placeholder);
             let linked = self.native.copied();
-            let dynamic_type = row.properties.carried().and_then(|set| {
-                match set.get(exact_core_plan::vocab::PropId::Type as u16) {
-                    Some(exact_core::scene_delta::columns::Value::Str(text)) => {
-                        text.try_string().ok()
-                    }
-                    _ => None,
-                }
-            });
-            let control = dynamic_type.as_deref().or_else(|| site.control(&self.plan));
-            crate::native::field(sides, node, kind, site, control, row, linked)?;
-            if let Some(edges) = extended.map(|e| e.field_insets).filter(|e| *e != [0; 4]) {
-                let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.0);
+            if kind == Kind::Field {
+                let mut site = site;
+                site.placeholder_colour = paint.as_ref().and_then(|p| p.placeholder);
+                let dynamic_type = carried_ref
+                    .and_then(|s| crate::carried::column_text(s, PropId::Type))
+                    .and_then(|t| t.try_string().ok());
+                let control = dynamic_type.as_deref().or_else(|| site.control(&self.plan));
+                let margins = extended.map(|e| e.field_margins()).unwrap_or_default();
+                crate::native::field(sides, node, margins, site, control, row, linked)?;
+            }
+            if let Some([top, right, bottom, left]) = extended.and_then(|e| e.content_insets()) {
                 side(
                     sides,
                     exact_scene::FieldInsets::new(node, top, right, bottom, left),
                 );
             }
-            if kind == Kind::Box && SELECT & exact_core_plan::STYLED != 0 {
+            if kind == Kind::Box && SELECT & exact_core_plan::STYLE_MASK != 0 {
                 helpers::mount_view_reader(core, row.id, node, sides);
             }
             if let Some(tables) = linked {
                 if let Some(viewport) = tables.viewport {
-                    viewport(&row.properties, node, sides)?;
+                    let root = self.roots.first() == Some(&row.id);
+                    viewport(&row.properties, node, root, sides)?;
                 }
                 if let Some(effect) = tables.effect {
-                    let disabled = SELECT & exact_core_plan::CARRIED != 0
-                        && row.properties.flag(PropId::DisabledStyled as u16) == Some(true);
+                    let disabled = carried_flag(PropId::DisabledStyled);
                     effect(
                         node,
                         paint.as_ref().and_then(|p| p.opacity),
@@ -895,7 +870,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
             }
         }
-        let computed_style = (SELECT & exact_core_plan::STYLED != 0)
+        let computed_style = (SELECT & exact_core_plan::STYLE_MASK != 0)
             .then(|| core.computed_style(row.id))
             .flatten();
         #[cfg(feature = "development")]
@@ -921,18 +896,25 @@ impl<const SELECT: u32> Sites<SELECT> {
             } else {
                 crate::border::paint::<false>
             };
-            if let Some(paint) = project(
+            let text_like = matches!(kind, Kind::Text | Kind::Field)
+                || (cfg!(exact_native) && kind == Kind::Button);
+            let border = extended.map_or_else(Default::default, |e| e.border);
+            if let Some(p) = project(
                 sides,
                 node,
-                extended.map_or_else(Default::default, |e| e.border),
+                border,
                 style,
                 paint.as_ref(),
-                matches!(kind, Kind::Text | Kind::Field)
-                    || (cfg!(exact_native) && kind == Kind::Button),
+                text_like,
                 symbol,
+                cfg!(exact_native) && kind == Kind::Button,
             )? {
-                side(sides, paint);
+                side(sides, p);
             }
+        }
+        #[cfg(any(exact_apple_world, test))]
+        if kind == Kind::Canvas {
+            side(sides, exact_scene::Site::new(node, site.declaration));
         }
         #[cfg(exact_native)]
         let presentation = self
@@ -946,8 +928,11 @@ impl<const SELECT: u32> Sites<SELECT> {
             record.grouped_edges = presentation.grouped_edges;
             side(sides, record);
         }
+        #[cfg(exact_geometry_observers)]
+        input::observations::project(&self.plan, site.declaration, core, row, node, sides);
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
+            core,
             sides,
             [width, height],
             node,
@@ -967,45 +952,83 @@ impl<const SELECT: u32> Sites<SELECT> {
         let tinted = false;
         #[cfg(exact_native)]
         let has_material = SELECT & exact_core_plan::CARRIED != 0
-            && if let Some(mat) = crate::carried::material_row(
+            && crate::carried::material_row_in(
                 node,
-                kind,
-                &row.properties,
+                carried_ref,
                 computed_style.as_deref(),
                 paint.as_ref().and_then(|p| p.glass_tint),
-            ) {
+            )
+            .is_some_and(|mat| {
                 let isolates = mat.material != 0;
                 side(sides, mat);
                 isolates
-            } else {
-                false
-            };
-        #[cfg(not(exact_native))]
-        let has_material = SELECT & exact_core_plan::CARRIED != 0
-            && row.properties.carried().is_some_and(|c| {
-                matches!(
-                    c.get(exact_schema::PropId::BackgroundMaterial as u16),
-                    Some(exact_core::scene_delta::columns::Value::Str(s))
-                        if s.with_str(|w| exact_schema::MATERIALS.contains(&w))
-                )
             });
-        let button = SELECT & exact_core_plan::CARRIED != 0
-            && kind == Kind::Button
-            && site.node_type == NodeType::Control as u8
-            && crate::carried::button_policy(&row.properties);
-        if let Some((positioned, policy)) = row.paint_position_for(
-            tinted || button || has_material || kind == Kind::Canvas,
-            SELECT & exact_core_plan::PROPERTY_WORDS != 0,
-        ) {
-            let rank = i64::from(positioned || policy);
-            side(
-                sides,
-                exact_scene::PaintOrder::new(node, rank, 0, policy.into()),
-            );
+        #[cfg(exact_native)]
+        if kind == Kind::Button {
+            let reader = core.reader();
+            let order = reader.child_order(row.id);
+            let mut seen_text = false;
+            let mut symbol_after_text = None;
+            let mut first_text_style = None;
+            for i in 0..order.len() {
+                let Some(cid) = order.get(i) else { continue };
+                let Some((_, csite)) = self.site(core, cid) else {
+                    continue;
+                };
+                let text = csite.node_type == NodeType::Text as u8;
+                if !text && csite.node_type != NodeType::Image as u8 {
+                    continue;
+                }
+                let cstyle = (SELECT & exact_core_plan::STYLE_MASK != 0)
+                    .then(|| core.computed_style(cid))
+                    .flatten();
+                if cstyle
+                    .as_deref()
+                    .is_some_and(|s| s.display == Display::None)
+                {
+                    continue;
+                }
+                if !text {
+                    symbol_after_text.get_or_insert(seen_text);
+                } else if reader
+                    .get(cid)
+                    .is_some_and(|cn| cn.text.with_str(|t| !t.trim().is_empty()))
+                {
+                    first_text_style = first_text_style.or(cstyle);
+                    seen_text = true;
+                }
+            }
+            if let Some(face) = crate::carried::button_face_row(
+                node,
+                carried_ref,
+                computed_style.as_deref(),
+                first_text_style.as_deref(),
+                paint.as_ref(),
+                symbol_after_text.unwrap_or(false),
+            ) {
+                side(sides, face);
+            }
         }
-        // A text whose paragraph resolves to right-to-left under a direction its author
-        // wrote is flagged, as the current engine's walk flags it; a direction the compiler
-        // implied authors nothing.
+        #[cfg(not(exact_native))]
+        let has_material = carried_ref
+            .and_then(|c| crate::carried::column_text(c, PropId::BackgroundMaterial))
+            .is_some_and(|s| s.with_str(|w| exact_schema::MATERIALS.contains(&w)));
+        if !self.stacking {
+            let button = kind == Kind::Button
+                && site.node_type == NodeType::Control as u8
+                && crate::carried::button_policy_in(carried_ref);
+            if let Some((positioned, policy)) = row.paint_position_for(
+                tinted || button || has_material || kind == Kind::Canvas,
+                SELECT & exact_core_plan::PROPERTY_WORDS != 0,
+            ) {
+                let rank = i64::from(positioned || policy);
+                side(
+                    sides,
+                    exact_scene::PaintOrder::new(node, rank, 0, policy.into()),
+                );
+            }
+        }
+        // Only an authored direction sets the paragraph's right-to-left flag.
         let rtl = matches!(kind, Kind::Text | Kind::Field)
             && row.layout.is_some_and(|l| {
                 l.text.directed() && l.direction == exact_core_plan::Direction::Rtl
@@ -1022,6 +1045,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             _ => 0,
         };
         let mut listeners = 0;
+        let mut drag_start = false;
         if SELECT & exact_core_plan::SCROLL_ACTIONS != 0
             && kind == Kind::Scroll
             && site.declaration != exact_core_plan::lists::VIEW
@@ -1029,6 +1053,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
             for id in declaration.handlers.iter() {
                 match self.plan.handler(id).event {
+                    exact_plan::EventKind::Scrolldragstart => drag_start = true,
                     exact_plan::EventKind::Scroll => listeners |= exact_scene::flag::SCROLLCHANGES,
                     exact_plan::EventKind::Scrollend => {
                         listeners |= exact_scene::flag::SCROLLCOMPLETION
@@ -1042,11 +1067,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             | indicators
             | helpers::header_flags::<SELECT>(&self.plan, site, row)
             | if rtl { exact_scene::flag::LAYOUTRTL } else { 0 }
-            | if kind == Kind::Field {
-                helpers::editor_flags(row)
-            } else {
-                0
-            };
+            | helpers::editor_flags(kind, row);
         #[cfg(exact_native)]
         let flags =
             if presentation.target && row.layout.is_some_and(|layout| layout.pinned_bottom()) {
@@ -1055,81 +1076,78 @@ impl<const SELECT: u32> Sites<SELECT> {
                 flags
             };
         #[cfg(exact_native)]
-        let (flags, preview) = crate::submit::native_flags(self, site, &row.properties, flags);
+        let (mut flags, preview) = crate::submit::native_flags(self, core, site, row, flags);
         #[cfg(exact_native)]
         crate::native::publish_drop(node, &row.properties, sides, preview);
         #[cfg(exact_native)]
-        let (flags, implicit_role) = match row
-            .properties
-            .owned(StringProperty::Href)
-            .map_err(fault)?
-            .filter(|s| !s.is_empty())
-        {
-            Some(href) => {
+        let implicit_role = match row.properties.owned(StringProperty::Href).map_err(fault)? {
+            Some(href) if !href.is_empty() => {
                 crate::native::publish_drag_offer(node, &row.properties, sides, &self.plan, site)?;
                 let external = !href.starts_with('/') || href.starts_with("//");
-                if external
-                    && !href.split_once(':').is_some_and(|(scheme, _)| {
-                        !scheme.is_empty()
-                            && scheme.chars().enumerate().all(|(i, c)| {
-                                c.is_ascii_alphabetic()
-                                    || (i > 0 && (c.is_ascii_digit() || "+-.".contains(c)))
-                            })
-                    })
-                {
+                if external && !crate::covered::valid_href_scheme(&href) {
                     return Err(format!(
                         "href `{href}` needs an absolute app path or URL; write a path starting / or include the URL scheme"
                     ));
                 }
-                insert(
-                    sides,
-                    exact_scene::Href::new(
-                        node,
-                        u32::from(external),
-                        u32::from(
-                            !external
-                                && row.properties.flag(PropId::Springload as u16) == Some(true),
-                        ),
-                    ),
-                    href,
-                );
-                (
-                    flags | exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE,
-                    Some(exact_scene::Role::Link as u32),
-                )
+                let springload = !external && carried_flag(PropId::Springload);
+                let link = exact_scene::Href::new(node, external.into(), springload.into());
+                insert(sides, link, href);
+                flags |= exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE;
+                Some(exact_scene::Role::Link as u32)
             }
-            None => (flags, crate::carried::separator_role(kind, &row.properties)),
+            // An inline button retains its text kind for shaping. The shown
+            // target still needs to accept presses on the run itself.
+            #[cfg(target_os = "ios")]
+            _ if SELECT & exact_core_plan::PROPERTY_WORDS != 0
+                && kind == Kind::Text
+                && site.press
+                && row.properties.role() == Some(exact_scene::Role::Button as u32)
+                && row
+                    .layout
+                    .and_then(|l| self.site(core, l.parent?))
+                    .is_some_and(|(k, _)| k == Kind::Text) =>
+            {
+                flags |= exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE;
+                None
+            }
+            _ => crate::carried::separator_role(kind, &row.properties),
         };
-        // A carried `focusable` or `disabled` is the node's flag, as the current engine's
-        // walk reads the property, and a carried accessibility state is a bit of its
-        // authored row; a product without carried columns reads none of them.
-        let (flags, mut state) = match (SELECT & exact_core_plan::CARRIED != 0, self.columns) {
+        // Carried columns put focus and disabled flags on the node and accessibility state on its row.
+        let (flags, mut state) = match (carried_ref.is_some(), self.columns) {
             (true, Some(columns)) => {
-                let bits = [exact_scene::flag::FOCUSABLE, exact_scene::flag::DISABLED];
-                let mut flags = (columns.flags)(&row.properties, flags, bits);
-                if row.properties.flag(PropId::Inert as u16) == Some(true) {
-                    flags |= exact_scene::flag::AUTHOREDINERT;
+                use exact_scene::flag as f;
+                let mut flags =
+                    (columns.flags)(&row.properties, flags, [f::FOCUSABLE, f::DISABLED]);
+                if carried_flag(PropId::Inert) {
+                    flags |= f::AUTHOREDINERT;
                 }
-                if row.properties.flag(PropId::Autofocus as u16) == Some(true) {
-                    flags |= exact_scene::flag::AUTOFOCUS;
+                if carried_flag(PropId::Autofocus) {
+                    flags |= f::AUTOFOCUS;
                 }
                 #[cfg(exact_canvas_images)]
                 if kind == Kind::Image && crate::carried::image_is_lazy(&row.properties) {
-                    flags |= exact_scene::flag::IMAGELAZY;
+                    flags |= f::IMAGELAZY;
                 }
                 (flags, (columns.state)(&row.properties))
             }
             _ => (flags, (0, 0)),
         };
+        #[cfg(all(feature = "painted-range", not(any(exact_native, exact_core_no_std))))]
+        if kind == Kind::Range {
+            use crate::forms::FormState;
+            if let Some(FormState::Range {
+                value, min, max, ..
+            }) = FormState::read(kind, &row.properties)
+            {
+                crate::carried::range_position(value, min, max, &mut state);
+            }
+        }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::CARRIED != 0 {
             if let Some(fc) =
                 crate::carried::form_control_row(node, kind, &row.properties, &mut state)
             {
                 side(sides, fc);
-            }
-            if let Some(chords) = crate::carried::shortcut_prop(&row.properties) {
-                insert(sides, exact_scene::Shortcut::new(node), chords);
             }
         }
         #[cfg(exact_native)]
@@ -1149,12 +1167,14 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::press_feedback(sides, node, flags, paint.as_ref());
-        let item = Node::new(node, generation, kind as u32, flags, x, y, width, height);
+        let item = record(flags);
         if site.clips || flags & exact_scene::flag::SCROLLS != 0 {
-            publish_overflow::<SELECT>(
+            super::viewport::publish_overflow::<SELECT>(
+                core,
                 sides,
                 &host,
                 site.clips,
+                drag_start,
                 extended,
                 &item,
                 computed_style.as_deref(),
@@ -1163,8 +1183,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         let fields = crate::carried::display_fields(row, kind).map_err(fault)?;
         #[cfg(exact_canvas_images)]
         if kind == Kind::Image {
-            let resolve: fn(&str) -> &str = if self.portable_symbols {
-                |s| s
+            let resolve = if self.portable_symbols {
+                (|s| s) as fn(&str) -> &str
             } else {
                 exact_schema::apple_symbol_name
             };
@@ -1211,40 +1231,38 @@ impl<const SELECT: u32> Sites<SELECT> {
                     .as_ref()
                     .map(|p| p.symbol(image.kind))
                     .unwrap_or_default();
-                if let Some(style) =
+                if let Some(s) =
                     exact_scene::ImageStyle::for_image(node, fit, extend, tint, ink, mode, colors)
                 {
-                    side(sides, style);
+                    side(sides, s);
                 }
             }
         }
         #[cfg(exact_native)]
         if kind == Kind::WebView {
-            use exact_core::scene_delta::columns::Value;
-            if let Some(columns) = row.properties.carried() {
-                if let Some(Value::Str(src)) = columns.get(PropId::Src as u16) {
-                    insert(
-                        sides,
-                        exact_scene::WebViewSource::new(node),
-                        src.try_string().map_err(fault)?,
-                    );
-                }
-            }
-        }
-        #[cfg(exact_native)]
-        if kind == Kind::Video {
-            if let Some(video) = crate::carried::video_props(&row.properties) {
-                let fit = paint.as_ref().map_or(0, |p| p.object_fit);
+            if let Some(src) = carried_ref.and_then(|c| crate::carried::column_text(c, PropId::Src))
+            {
                 insert(
                     sides,
-                    exact_scene::VideoMedia::new(node, video.flags, fit),
-                    video.src,
+                    exact_scene::WebViewSource::new(node),
+                    src.try_string().map_err(fault)?,
                 );
             }
         }
         #[cfg(exact_native)]
+        if kind == Kind::Video {
+            let fit = paint.as_ref().map_or(0, |p| p.object_fit);
+            crate::carried::publish_media(sides, node, &row.properties, fit).map_err(fault)?;
+        }
+        #[cfg(exact_native)]
         if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {
             insert(sides, exact_scene::NativeViewData::new(node), payload);
+        }
+        #[cfg(all(exact_native, exact_hatches))]
+        if let Some(payload) =
+            crate::carried::hatch_payload(kind, &row.properties, &self.plan, self.uikit)
+        {
+            insert(sides, exact_scene::Hatch::new(node), payload);
         }
         #[cfg(exact_vectors)]
         if matches!(kind, Kind::Svg | Kind::SvgPart) {
@@ -1274,6 +1292,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         // A node with a state and no authored role has its kind's role in the row.
         if role.is_some() || state.0 != 0 {
             let role = role.unwrap_or(kind.role() as u32);
+            if helpers::custom_radio_group::<SELECT>(role, row) {
+                state.0 |= exact_scene::state::CUSTOMRADIOGROUP;
+            }
             side(
                 sides,
                 exact_scene::Authored::new(node, role, state.0, state.1),
@@ -1287,25 +1308,21 @@ impl<const SELECT: u32> Sites<SELECT> {
             insert(sides, exact_scene::Label::new(node), label);
         }
         #[cfg(exact_native)]
-        if let Some(carried) = row.properties.carried() {
-            use exact_core::scene_delta::columns::Value;
+        if let Some(carried) = carried_ref {
             #[cfg(exact_host_appkit)]
-            crate::carried::keyboard_hints(carried.as_ref(), node, sides);
-            if let Some(Value::Str(help)) = carried.get(PropId::Title as u16) {
+            crate::carried::keyboard_hints(carried, node, sides);
+            if let Some(help) = crate::carried::column_text(carried, PropId::Title) {
                 let help = help.try_string().map_err(fault)?;
                 if !help.is_empty() {
                     insert(sides, exact_scene::AdvisoryTitle::new(node), help);
                 }
             }
-            let text = |id: PropId| {
-                match carried.get(id as u16) {
-                    Some(Value::Str(s)) => s.try_string().ok(),
-                    _ => None,
-                }
-                .unwrap_or_default()
-            };
-            let menu_placement = text(PropId::MenuPlacement);
-            let key_shortcuts = text(PropId::AccessibilityKeyShortcuts);
+            let [menu_placement, key_shortcuts] =
+                [PropId::MenuPlacement, PropId::AccessibilityKeyShortcuts].map(|id| {
+                    crate::carried::column_text(carried, id)
+                        .and_then(|s| s.try_string().ok())
+                        .unwrap_or_default()
+                });
             if !menu_placement.is_empty() || !key_shortcuts.is_empty() {
                 let title = sides
                     .labels
@@ -1319,22 +1336,25 @@ impl<const SELECT: u32> Sites<SELECT> {
                 let checked = state.0 & (CHECKED | PRESSED | SELECTED) != 0;
                 let flags = u32::from(disabled) | (u32::from(checked) << 1);
                 let spec = format!(
-                    "{}:{}{}:{}{}:{}",
+                    "{}:{menu_placement}{}:{key_shortcuts}{}:{title}",
                     menu_placement.len(),
-                    menu_placement,
                     key_shortcuts.len(),
-                    key_shortcuts,
                     title.len(),
-                    title
                 );
                 insert(sides, exact_scene::MenuCommand::new(node, flags), spec);
+                if !key_shortcuts.trim().is_empty() {
+                    insert(sides, exact_scene::Shortcut::new(node), key_shortcuts);
+                }
             }
         }
         if let Some((level, size, weight)) = fields.heading {
             side(sides, exact_scene::Heading::new(node, level, size, weight));
         }
-        let is_markdown = kind == Kind::Text && crate::carried::markdown(&row.properties);
+        let is_markdown = kind == Kind::Text && crate::carried::markdown_in(carried_ref);
         if let Some(mut text) = fields.text {
+            let record = Text::new(node);
+            #[cfg(exact_native)]
+            let record = crate::submit::text_record(self, site, record);
             if kind == Kind::Text {
                 let transform = computed_style.as_deref().map_or(0, |s| s.text_transform());
                 if transform != 0 {
@@ -1343,7 +1363,22 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
                 #[cfg(not(exact_core_no_std))]
                 if is_markdown {
-                    text = crate::carried::markdown_text(&text);
+                    let pieces = exact_markdown::pieces(&text);
+                    #[cfg(exact_native)]
+                    if record.selectable != 0 && transform == 0 {
+                        crate::carried::publish_markdown_links(
+                            sides,
+                            node,
+                            &row.properties,
+                            &pieces,
+                        );
+                    }
+                    #[cfg(exact_apple_markdown)]
+                    let displayed =
+                        crate::carried::markdown::publish(pieces, core, row.id, node, sides)?;
+                    #[cfg(not(exact_apple_markdown))]
+                    let displayed = pieces.into_iter().map(|piece| piece.text).collect();
+                    text = displayed;
                 }
                 #[cfg(exact_typography)]
                 if let Some(row) = extended {
@@ -1351,9 +1386,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                     text = hyphens.shown(text.into()).into_owned();
                 }
             }
-            let record = Text::new(node);
-            #[cfg(exact_native)]
-            let record = crate::submit::text_record(self, site, record);
             insert(sides, record, text);
         }
         #[cfg(exact_tier2_text)]
@@ -1375,8 +1407,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             if let Some(font) = size {
                 side(sides, Font::new(node, font));
             }
-            if let Some(color) = text.color {
-                side(sides, TextColour::new(node, color[0], color[1]));
+            if let Some([l, d]) = text.color {
+                side(sides, TextColour::new(node, l, d));
             }
             if text.weight != 0 || text.alignment != 0 || is_markdown || cfg!(exact_typography) {
                 let style = TextStyle {
@@ -1388,25 +1420,25 @@ impl<const SELECT: u32> Sites<SELECT> {
                 };
                 #[cfg(exact_typography)]
                 let style = {
-                    let typography = extended.map_or_else(Default::default, |row| row.typography);
-                    let whitespace = exact_schema::WhiteSpace::from_wire(typography.whitespace)
+                    let t = extended.map_or_else(Default::default, |r| r.typography);
+                    let ws = exact_schema::WhiteSpace::from_wire(t.whitespace)
                         .ok_or("publish a valid white-space operand")?;
                     TextStyle {
                         direction: text.direction,
-                        clamp: typography.clamp,
-                        hyphens: crate::viewport::paragraph_hyphens(typography.hyphens) as u32,
-                        trim: typography.text_box_trim().into(),
-                        edge: typography.text_box_edge().into(),
-                        overflow: typography.overflow.into(),
-                        spacing: f32::from_bits(typography.spacing),
-                        decoration: extended.map_or(0, |row| row.decoration.into()),
+                        clamp: t.clamp,
+                        hyphens: crate::viewport::paragraph_hyphens(t.hyphens) as u32,
+                        trim: t.text_box_trim().into(),
+                        edge: t.text_box_edge().into(),
+                        overflow: t.overflow.into(),
+                        spacing: f32::from_bits(t.spacing),
+                        decoration: extended.map_or(0, |r| r.decoration.into()),
                         slant: text.face.slant.into(),
                         numeric: text.face.numeric.into(),
                         family: text.face.family.into(),
                         whitespace: crate::viewport::text_white_space(
                             site.node_type == NodeType::TextInput as u8,
                             is_markdown,
-                            whitespace,
+                            ws,
                         ) as u32,
                         baseline: text.baseline,
                         line_height_set: text.has_line_height.into(),
@@ -1417,55 +1449,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 side(sides, style);
             }
         }
-        Ok(Item {
-            node: item,
-            children: host.children,
-        })
-    }
-}
-
-/// The rows the pending delta rebuilds, held beside the last projection until the revision
-/// they make is published.
-pub(super) struct Staged {
-    #[cfg(exact_native)]
-    dialog_updates: Vec<(u32, crate::native::DialogEntry)>,
-    /// The records that changed, in preorder, with their children.
-    pub items: Vec<(usize, Item)>,
-    pub rows: exact_scene::Sides,
-    pub removals: Vec<exact_scene::Removal>,
-}
-impl Staged {
-    /// Seed: leave out the last changed side row, from the revision and the projection.
-    #[cfg(test)]
-    pub(super) fn drop_last_row(&mut self) {
-        struct Last<'a>(&'a mut exact_scene::Sides, bool);
-        impl exact_scene::Visit for Last<'_> {
-            fn side<R: exact_scene::Side>(&mut self) {
-                if !self.1 {
-                    self.1 = R::of_mut(self.0).pop_last().is_some();
-                }
-            }
-        }
-        exact_scene::each_side(&mut Last(&mut self.rows, false));
-    }
-    /// Install only the changed records, upserts, and removals into `last`.
-    pub(super) fn install(
-        self,
-        last: &mut Projection,
-        rows: exact_scene::Sides,
-        removals: &[exact_scene::Removal],
-    ) {
-        #[cfg(exact_native)]
-        for (node, entry) in self.dialog_updates {
-            last.dialogs.apply(node, entry);
-        }
-        for (at, item) in self.items {
-            last.tables.items[at].node = item.node;
-        }
-        for r in removals {
-            crate::carried::remove_table_key(&mut last.tables.sides, r.table, r.key);
-        }
-        crate::carried::merge_sides(&mut last.tables.sides, rows);
+        finish(item, host.children)
     }
 }
 
@@ -1493,4 +1477,8 @@ impl AsRef<Tables> for Projection {
 #[path = "publication_helpers.rs"]
 mod helpers;
 use helpers::fault;
-pub(super) use helpers::{extent, is_split_placeholder, navigates, Keyed};
+pub(super) use helpers::{extent, is_split_placeholder, navigates, Keyed, Staged};
+
+#[cfg(test)]
+#[path = "publication_tests.rs"]
+mod tests;

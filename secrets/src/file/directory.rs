@@ -515,7 +515,7 @@ mod platform {
             let marker = match self.open_entry(name, OFlags::RDWR) {
                 Ok(file) => {
                     self.check_credential_leaf(&file)?;
-                    let mut observed = Vec::new();
+                    let mut observed = Vec::with_capacity(binding.len() + 1);
                     (&file)
                         .take(binding.len() as u64 + 1)
                         .read_to_end(&mut observed)?;
@@ -544,6 +544,11 @@ mod platform {
             Ok(marker)
         }
 
+        #[cfg(all(target_os = "linux", feature = "linux-service"))]
+        pub(in crate::file) fn contains(&self, name: &str) -> io::Result<bool> {
+            entry_exists(&self.0, name)
+        }
+
         pub(in crate::file) fn check_marker(
             &self,
             name: &str,
@@ -555,7 +560,7 @@ mod platform {
                 return Err(moved());
             }
             self.check_credential_leaf(&file)?;
-            let mut observed = Vec::new();
+            let mut observed = Vec::with_capacity(binding.len() + 1);
             file.take(binding.len() as u64 + 1)
                 .read_to_end(&mut observed)?;
             if observed != binding {
@@ -764,11 +769,13 @@ mod platform {
             Err(rustix::io::Errno::NOENT) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        if !file.metadata()?.is_file() {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
             return Err(io::Error::other("secret storage requires a regular file"));
         }
         check(&file)?;
-        let mut value = String::new();
+        let cap = metadata.len().min(4 * 1024 * 1024) as usize;
+        let mut value = String::with_capacity(cap);
         file.read_to_string(&mut value)?;
         Ok(Some(value))
     }

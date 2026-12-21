@@ -1,6 +1,100 @@
 use super::{host, received, sample, Acknowledgement, Engine, Snapshot, Text, Verdict, VIEWPORT};
 use exact_plan::Plan;
 
+#[test]
+fn a_passive_outline_keeps_the_scene_and_descendant_presses_across_remounts() {
+    use exact_engine_api::Event;
+    let render = |style: &str| {
+        let source = r#"component App:
+  state shown = true
+  state count = 0
+  action toggle:
+    shown = !shown
+  action increment:
+    count = count + 1
+  view:
+    column STYLE testId="panel":
+      button "Toggle" press=toggle testId="toggle"
+      view height=4 testId="separator"
+      if shown:
+        for i in range(2) key=i:
+          row STYLE testId=(i == 0 ? "first-row" : "second-row"):
+            button "Add" press=increment testId=(i == 0 ? "first" : "second")
+      text `Count ${count}` testId="count"
+"#
+        .replace("STYLE", style);
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        let mut frames = Vec::new();
+        for (count, mounted, press) in [
+            (0, true, Some("second")),
+            (1, true, Some("toggle")),
+            (1, false, Some("toggle")),
+            (1, true, Some("first")),
+            (2, true, None),
+        ] {
+            let ack = received(&mut engine, &mut scene);
+            let label = super::find(&mut engine, "count").unwrap();
+            assert_eq!(
+                scene.row::<Text>(label).unwrap().1,
+                format!("Count {count}")
+            );
+            assert_eq!(super::find(&mut engine, "first").is_some(), mounted);
+            assert!(super::find(&mut engine, "separator").is_some());
+            frames.push(scene.tables());
+            #[cfg(all(exact_native, exact_host_appkit))]
+            {
+                let mut declared = Vec::new();
+                if !style.is_empty() {
+                    declared.push(super::find(&mut engine, "panel").unwrap());
+                    if mounted {
+                        for id in ["first-row", "second-row"] {
+                            declared.push(super::find(&mut engine, id).unwrap());
+                        }
+                    }
+                }
+                let bit = exact_scene::flag::SUPPRESSFOCUSRING;
+                for item in &mut frames.last_mut().unwrap().items {
+                    let expected = declared.contains(&item.node.node);
+                    assert_eq!(item.node.flags & bit != 0, expected, "{item:?}");
+                    item.node.flags &= !bit;
+                }
+            }
+            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            if let Some(id) = press {
+                let node = super::find(&mut engine, id).unwrap();
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+            }
+        }
+        frames
+    };
+    let bare = render("");
+    let outlined = render(r#"outline-style="none""#);
+    assert_eq!(outlined, bare);
+}
+
+#[test]
+fn passive_box_selection_exclusion_keeps_the_bare_scene() {
+    let render = |style: &str| {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    column {style}:\n      text \"Caption\"\n"
+        ))
+        .unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        received(&mut engine, &mut scene);
+        let root = scene.tables().roots[0];
+        let label = scene.item(root).unwrap().children[0];
+        assert_eq!(scene.row::<Text>(label).unwrap().1, "Caption");
+        scene.tables()
+    };
+    assert_eq!(render(r#"user-select="none""#), render(""));
+}
+
 #[cfg(exact_typography)]
 #[test]
 fn shown_hyphens_match_the_paragraph_without_changing_source_offsets() {
@@ -158,14 +252,9 @@ fn a_host_presents_hello_and_can_refuse_its_frozen_revision() {
 
 #[test]
 fn mounted_hidden_labels_reserve_space_and_stay_out_of_text_queries() {
-    check_mounted_labels("column");
-    check_mounted_labels(SHORT_SCROLL);
-}
-
-fn check_mounted_labels(parent: &str) {
-    use exact_engine_api::{Answered, Event, Question};
-    let source = format!(
-        r#"component App:
+    for parent in ["column", SHORT_SCROLL] {
+        let source = format!(
+            r#"component App:
   state shown = true
   action toggle:
     shown = !shown
@@ -177,10 +266,127 @@ fn check_mounted_labels(parent: &str) {
           text `Reserved ${{i}}` visibility="hidden" height=24 aria-label="Private"
       text "Footer"
 "#
-    );
-    let mut engine =
-        exact_core_engine::CoreEngine::new(&contract::compile(&source).unwrap(), 1, host(VIEWPORT))
-            .unwrap();
+        );
+        check_mounted_labels(&contract::compile(&source).unwrap(), parent == SHORT_SCROLL);
+    }
+}
+
+#[test]
+fn shared_hidden_labels_reflow_like_visible_text_when_their_value_or_width_changes() {
+    use exact_engine_api::Event;
+    use exact_scene::{Kind, Label, Paint};
+
+    let render = |visibility: &str| {
+        let visible = visibility.is_empty();
+        let source = format!(
+            r##"component App:
+  state long = true
+  action toggle:
+    long = !long
+  view:
+    column:
+      Line(long=long)
+      Line(long=long)
+      button "Toggle" press=toggle
+component Line(long: bool):
+  view:
+    text (long ? "One two red blue" : "One") aria-label="Label" background-color="#ff0000" {visibility}
+"##
+        );
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        assert_eq!(plan.component_uses.len(), 2);
+        let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+        #[cfg(exact_tier2_text)]
+        engine.set_tier2_layout_factory(
+            Box::new(|| {
+                let shaper = exact_layout::DeterministicShaper::default();
+                exact_core_layout::driver_all_with_inline(std::rc::Rc::new(
+                    std::cell::RefCell::new(shaper),
+                ))
+            }),
+            Box::new(()),
+        );
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        std::array::from_fn(|step| {
+            let ack = received(&mut engine, &mut scene);
+            let root = scene.tables().roots[0];
+            let children = &scene.item(root).unwrap().children;
+            let (&button, labels) = children.split_last().unwrap();
+            assert_eq!(labels.len(), 2);
+            for &id in labels {
+                let kind = if visible { Kind::Text } else { Kind::Box };
+                assert_eq!(scene.item(id).unwrap().node.kind, kind as u32);
+                assert_eq!(scene.inert(id), !visible);
+                assert_eq!(scene.row::<Text>(id).is_some(), visible);
+                assert_eq!(scene.row::<Label>(id).is_some(), visible);
+                assert_eq!(scene.row::<Paint>(id).is_some(), visible);
+                #[cfg(exact_tier2_text)]
+                assert_eq!(scene.row::<exact_scene::GlyphLines>(id).is_some(), visible);
+            }
+            let frame = [labels[0], labels[1], button].map(|id| {
+                let mut node = scene.item(id).unwrap().node;
+                if visible && id != button {
+                    node.kind = Kind::Box as u32;
+                    node.flags = exact_scene::flag::AUTHOREDINERT;
+                }
+                node
+            });
+            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            match step {
+                0 => assert_eq!(engine.resize(sample(64.)), Verdict::Accepted),
+                1 | 2 => {
+                    assert_eq!(engine.post(Event::Press { node: button }), Verdict::Queued);
+                    assert_eq!(engine.run(), Verdict::Accepted);
+                }
+                _ => {}
+            }
+            frame
+        })
+    };
+    let visible = render("");
+    let [wide, narrow, short, restored] = visible;
+    assert!(narrow[0].height > wide[0].height);
+    assert!(narrow[2].y > short[2].y);
+    assert_eq!(narrow, restored);
+    assert_eq!(render(r#"visibility="hidden""#), visible);
+}
+
+#[test]
+fn mounted_hidden_component_labels_reserve_space_after_remount() {
+    let source = r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    view height=32:
+      button "Toggle" press=toggle
+      if shown:
+        Reserved()
+        Reserved()
+      text "Footer"
+component Reserved:
+  view:
+    text "Reserved" visibility="hidden" height=24 aria-label="Private"
+"#;
+    let mut plan = contract::compile(source).unwrap();
+    assert_eq!(plan.component_uses.len(), 2);
+    check_mounted_labels(&Plan::decode(&plan.encode()).unwrap(), false);
+
+    // The compiler inlines calls under scroll. A plain view preserves them with the same bindings.
+    let root = plan
+        .nodes
+        .to_mut()
+        .iter_mut()
+        .find(|n| n.parent.is_none() && n.arm.is_none())
+        .unwrap();
+    root.node_type = exact_core_plan::vocab::NodeType::ScrollView as u8;
+    check_mounted_labels(&Plan::decode(&plan.encode()).unwrap(), true);
+}
+
+fn check_mounted_labels(plan: &Plan, scroll: bool) {
+    use exact_engine_api::{Answered, Event, Question};
+    let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     let mut footer_at = Vec::new();
@@ -205,7 +411,7 @@ fn check_mounted_labels(parent: &str) {
         assert!(words.iter().any(|s| s == "Footer"));
         assert!(!words.iter().any(|s| s.starts_with("Reserved")));
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
-        if parent == SHORT_SCROLL {
+        if scroll {
             let footer = scene.item(footer).unwrap().node;
             let port = scene.item(root).unwrap().node;
             assert_eq!(port.kind, exact_scene::Kind::Scroll as u32);
@@ -322,6 +528,106 @@ fn a_controlled_editor_discards_a_refused_edit_and_measures_the_next_key() {
     let accepted = find(&mut engine, "accepted").unwrap();
     assert_eq!(scene.row::<Text>(accepted).unwrap().1, "one\ntwo");
     assert_eq!(scene.item(accepted).unwrap().node.y, 48.);
+}
+
+#[test]
+fn text_edits_supply_the_input_event_after_bound_and_forwarded_arguments() {
+    use super::find;
+    use exact_engine_api::{Answered, Event, Question};
+
+    let source = r#"component App:
+  state draft = ""
+  action edit(value: string, e: InputEvent):
+    draft = value
+  action save(prefix: string, value: string, e: InputEvent):
+    let unselected = e.selectionStart == 0 && e.selectionEnd == 0 && e.selectionDirection == "none"
+    let unspecified = e.inputType == "" && e.data == none && !e.cancelable && !e.isComposing
+    if e.value == value && !e.checked && unselected && unspecified:
+      draft = prefix + value
+  action plain(value: string):
+    draft = value
+  view:
+    column:
+      textarea testId="direct" aria-label="Message" value=draft input=edit
+      Composer(onEdit=save("child:"))
+      Field(id="name", onEdit=save("change:"))
+      Field(id="other", onEdit=edit)
+      input testId="plain" aria-label="Title" input=plain
+      text draft testId="saved"
+component Composer(onEdit: action(string, InputEvent)):
+  view:
+    textarea testId="forwarded" aria-label="Reply" input=onEdit
+component Field(id: string, onEdit: action(string, InputEvent)):
+  view:
+    view:
+      input testId=id aria-label=id change=onEdit
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    assert!(plan.uses_frames_format());
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let saved = find(&mut engine, "saved").unwrap();
+    for (id, value, expected) in [
+        ("direct", "one\ntwo", "one\ntwo"),
+        ("forwarded", "a🌱\nb", "child:a🌱\nb"),
+        ("name", "Ada", "change:Ada"),
+        ("other", "Second", "Second"),
+        ("plain", "Title", "Title"),
+    ] {
+        let node = find(&mut engine, id).unwrap();
+        let edit = Event::Text {
+            node,
+            text: value.into(),
+        };
+        assert_eq!(engine.post(edit), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{id}");
+        assert_eq!(
+            engine.sync(Question::Text { node: saved }),
+            Ok(Answered::Texts(vec![expected.into()])),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn date_and_time_edits_supply_the_input_event() {
+    use super::find;
+    use exact_engine_api::{Answered, Event, Question};
+
+    let plan = contract::compile(
+        r#"component App:
+  state day = "2026-12-06"
+  state meal = "12:30"
+  action pickDay(value: string, e: InputEvent):
+    let unselected = e.selectionStart == 0 && e.selectionEnd == 0 && e.selectionDirection == "none"
+    if e.value == value && !e.checked && unselected && e.data == none:
+      day = value
+  action pickMeal(value: string, e: InputEvent):
+    if e.value == value:
+      meal = value
+  view:
+    column:
+      input type="date" value=day input=pickDay aria-label="Day" testId="day"
+      input type="time" value=meal change=pickMeal aria-label="Meal" testId="meal"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    for (id, text) in [("day", "2026-12-07"), ("meal", "13:45")] {
+        let node = find(&mut engine, id).unwrap();
+        let edit = Event::Text {
+            node,
+            text: text.into(),
+        };
+        assert_eq!(engine.post(edit), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{id}");
+        assert_eq!(
+            engine.sync(Question::Text { node }),
+            Ok(Answered::Texts(vec![text.into()])),
+            "{id}"
+        );
+    }
 }
 
 #[test]
@@ -609,7 +915,7 @@ fn date_input_keeps_accepted_verdict_when_change_is_refused_or_skipped() {
 
 #[cfg(exact_select_control)]
 #[test]
-fn native_popup_follows_the_host_font_within_authored_heights() {
+fn native_popup_respects_authored_heights_when_rem_changes() {
     let plan = contract::compile(
         r#"component App:
   view:
@@ -632,10 +938,17 @@ fn native_popup_follows_the_host_font_within_authored_heights() {
                 Verdict::Accepted
             );
         }
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
         let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        assert_eq!(scene.item(controls[0]).unwrap().node.height, font.max(44.));
+        let title_size = if cfg!(exact_host_appkit) {
+            VIEWPORT.font
+        } else {
+            font
+        };
+        assert_eq!(
+            scene.item(controls[0]).unwrap().node.height,
+            title_size.max(44.)
+        );
         assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
     }
 }
@@ -730,8 +1043,7 @@ fn pressable_text_keeps_its_action_when_the_label_changes() {
     let mut scene = Snapshot::default();
     let activation = exact_scene::flag::PRESSABLE | exact_scene::flag::FOCUSABLE;
     for (step, expected) in ["Show", "Hide", "Show"].into_iter().enumerate() {
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
         let root = scene.item(scene.tables().roots[0]).unwrap();
         let label = root.children[0];
         let node = root.children[1];
@@ -760,7 +1072,7 @@ fn markdown_measurement_uses_the_displayed_lines() {
     struct Lines;
     impl StyledPlatform for Lines {
         fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
-            let text = r.runs[0].text.as_ref();
+            let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
             assert!(!text.contains("**"), "measure the rendered text: {text:?}");
             let lines = match r.paragraph.white_space {
                 WhiteSpace::PreWrap | WhiteSpace::PreLine => text.lines().count(),
@@ -794,8 +1106,7 @@ fn markdown_measurement_uses_the_displayed_lines() {
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     for (step, expected) in [66., 22., 66.].into_iter().enumerate() {
-        let ack = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
         let root = scene.item(scene.tables().roots[0]).unwrap();
         let heights: Vec<_> = root
             .children
@@ -813,4 +1124,108 @@ fn markdown_measurement_uses_the_displayed_lines() {
         );
         assert_eq!(engine.run(), Verdict::Accepted);
     }
+}
+
+#[test]
+fn live_border_and_label_commit_together_on_press() {
+    use exact_core_plan::{Links, StyleColumn, StyleUnit};
+    use exact_engine_api::Event;
+    use exact_scene::Paint;
+
+    let plan = contract::compile(
+        r##"component App:
+  state ink = "#123456"
+  action change(next: string):
+    ink = next
+  view:
+    column:
+      view testId="box" width=40 height=40 color="#112233" border-width=1 border-style="solid" border-color=ink
+      text ink testId="label"
+      button "Blue" testId="blue" press=change("#0000FF")
+      button "Transparent" testId="clear" press=change("transparent")
+      button "RGBA" testId="rgba" press=change("rgba(0,0,0,0)")
+      button "Hex" testId="hex" press=change("#00000000")
+      button "Invalid" testId="bad" press=change("rgb(1,2)")
+"##,
+    )
+    .unwrap();
+    // Use the scalar link a generated product gets for an open colour slot.
+    const LINKS: Links = Links {
+        styles: Some(&StyleUnit {
+            parse: exact_core_plan::parse_scalar_open,
+            ..*exact_core_link::DYNAMIC.styles.unwrap()
+        }),
+        ..exact_core_link::DYNAMIC
+    };
+    let mut inputs = host(VIEWPORT);
+    inputs.column = StyleColumn::Ios;
+    let mut engine = exact_core_engine::CoreEngine::selected(plan, 1, inputs, LINKS).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    super::present(&mut engine, &mut scene);
+    let frame = super::find(&mut engine, "box").unwrap();
+    let label = super::find(&mut engine, "label").unwrap();
+    let mut refused = Vec::new();
+    for (id, word, expected) in [
+        ("blue", "#0000FF", 0x0000ffff),
+        ("clear", "transparent", 0),
+        ("rgba", "rgba(0,0,0,0)", 0),
+        ("hex", "#00000000", 0),
+        ("bad", "rgb(1,2)", 0),
+        ("blue", "#0000FF", 0x0000ffff),
+    ] {
+        let node = super::find(&mut engine, id).unwrap();
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        let verdict = engine.run();
+        if id == "bad" {
+            assert_eq!(verdict, Verdict::CommitRefused);
+            assert!(engine.take_revision().unwrap().is_none());
+            continue;
+        }
+        if verdict != Verdict::Accepted {
+            refused.push((word, verdict));
+            continue;
+        }
+        super::present(&mut engine, &mut scene);
+        assert_eq!(scene.row::<Text>(label).unwrap().1, word);
+        let paint = scene.row::<Paint>(frame).unwrap().0;
+        assert_eq!([paint.top, paint.right, paint.bottom, paint.left], [1.; 4]);
+        assert_eq!(
+            [
+                paint.top_light,
+                paint.right_light,
+                paint.bottom_light,
+                paint.left_light,
+                paint.top_dark,
+                paint.right_dark,
+                paint.bottom_dark,
+                paint.left_dark
+            ],
+            [expected; 8],
+            "{word}"
+        );
+    }
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+#[test]
+fn timed_progress_publishes_the_fraction_in_the_applied_scene() {
+    let plan = contract::compile("component App\n  view\n    progress start=0 end=2000\n").unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let first = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(first), Verdict::Accepted);
+    assert_eq!(
+        engine.post(exact_engine_api::Event::Clock { by_ms: Some(1000.) }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    received(&mut engine, &mut scene);
+    let bar = scene
+        .row::<exact_scene::Authored>(scene.tables().roots[0])
+        .unwrap()
+        .0;
+    assert_ne!(bar.state & exact_scene::state::VALUED, 0);
+    assert_eq!(bar.value, 500_000);
 }

@@ -28,6 +28,24 @@ struct NativeViewRefusal: Error, CustomStringConvertible {
   let description: String
 }
 
+// A mount can queue a delivery which in turn queues another native input.
+// Keep the first turn outstanding until its successor has been scheduled.
+@MainActor
+func queueNativeViewTurn(
+  _ host: @autoclosure () -> AppModuleHost?, _ work: @escaping @MainActor @Sendable () -> Void
+) {
+  #if os(macOS)
+    let owner = host()
+    owner?.queuedViewTurns += 1
+    DispatchQueue.main.async {
+      defer { owner?.queuedViewTurns -= 1 }
+      work()
+    }
+  #else
+    DispatchQueue.main.async(execute: work)
+  #endif
+}
+
 @MainActor
 final class NativeMount {
   private(set) var instance: ExactNativeInstance?
@@ -40,6 +58,41 @@ final class NativeMount {
   private var unbind: (() -> Void)?
   private(set) var nonce: UInt64 = 0
   private var pendingEvents: [() -> Void]?
+  #if !os(macOS)
+    private weak var container: UIView?
+    private var savedMask: UIView.AutoresizingMask?
+    private var requestedMask: UIView.AutoresizingMask = []
+    private var accessoryAdopted = false
+
+    private func applyEffectiveMask(_ parent: UIView) {
+      let effective: UIView.AutoresizingMask =
+        accessoryAdopted ? [.flexibleWidth, .flexibleHeight] : requestedMask
+      if !effective.isEmpty {
+        if savedMask == nil { savedMask = parent.autoresizingMask }
+        parent.autoresizingMask = effective
+        container = parent
+      } else if let prior = savedMask, container === parent {
+        parent.autoresizingMask = prior
+        savedMask = nil
+        container = nil
+      }
+    }
+
+    func setAccessoryAdopted(_ adopted: Bool, on parent: UIView) {
+      accessoryAdopted = adopted
+      applyEffectiveMask(parent)
+    }
+
+    private func syncContainerMask(_ parent: UIView, _ mask: UIView.AutoresizingMask) {
+      if let previous = container, previous !== parent, let prior = savedMask {
+        previous.autoresizingMask = prior
+        savedMask = nil
+        container = nil
+      }
+      requestedMask = mask
+      applyEffectiveMask(parent)
+    }
+  #endif
 
   // Widget construction and setProps can synchronously emit events. Only an
   // acknowledged mount may release those events, outside the apply stack.
@@ -56,7 +109,7 @@ final class NativeMount {
       let events = self.pendingEvents ?? []
       self.pendingEvents = nil
       if !events.isEmpty {
-        DispatchQueue.main.async { [weak self] in
+        queueNativeViewTurn(self.host) { [weak self] in
           for send in events {
             guard self?.nonce == generation else { return }
             send()
@@ -72,22 +125,28 @@ final class NativeMount {
     measure: @escaping (CGSize) -> Void = { _ in },
     deliver: @escaping (SceneNativeEvent, String) -> Void
   ) throws {
-    let parts = payload.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false)
-    guard let name = parts.first, !name.isEmpty else {
+    let sep = payload.utf8.firstIndex(of: 0)
+    let name = sep.map { payload[..<$0] } ?? payload[...]
+    guard !name.isEmpty else {
       teardown()
       return
     }
-    let json = parts.count == 2 ? String(parts[1]) : "{}"
+    let jsonSlice = sep.map { payload[payload.utf8.index(after: $0)...] }
     let host = AppModuleHost.owned(by: owner)
     let unchanged =
       self.host === host && self.node == node && self.generation == generation && tag == name
-    if unchanged && instance != nil && json == propsJSON { return }
+    let sameProps = jsonSlice.map { $0 == propsJSON } ?? (propsJSON == "{}")
+    if unchanged && instance != nil && sameProps { return }
+    let json = jsonSlice.map(String.init) ?? "{}"
     var props = Self.decodeProps(json)
     let identifier = props.removeValue(forKey: "@exact:id")
     if let instance, unchanged, self.identifier == identifier {
       if !accepted { stage(host) }
       do {
         try instance.setProps(props)
+        #if !os(macOS)
+          syncContainerMask(parent, instance.containerAutoresizingMask)
+        #endif
         propsJSON = json
         return
       } catch {
@@ -142,6 +201,7 @@ final class NativeMount {
     #if os(macOS)
       child.autoresizingMask = [.width, .height]
     #else
+      syncContainerMask(parent, created.containerAutoresizingMask)
       child.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     #endif
     parent.addSubview(child)
@@ -179,6 +239,10 @@ final class NativeMount {
     unbind = nil
     failure?.removeFromSuperview()
     failure = nil
+    #if !os(macOS)
+      requestedMask = []
+      if let parent = container { applyEffectiveMask(parent) }
+    #endif
     if let existing = instance {
       instance = nil
       existing.destroy()

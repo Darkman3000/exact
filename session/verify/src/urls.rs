@@ -1,14 +1,15 @@
 //! The URL portion of the walk's state key (LLP 1172 P10).
 use crate::{key, replay, walk, Seed};
 use exact_core_route::Routes;
-use exact_engine_api::Engine;
 use exact_plan::Plan;
 use exact_plan_observe as persist;
 use exact_route::{Entry, Router};
 use exact_session::api::{Answer, Op};
-use exact_session::{Carries, Carrying, Provenance, Resolved};
+use exact_session::test_driver::TestApp;
+use exact_session::{Carries, Provenance};
 use exact_session_verify_api::{Claim, Counterexample, Evidence, Fact, Walked};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+#[cfg(test)]
 use std::path::Path;
 
 pub struct Projection<'a> {
@@ -186,7 +187,7 @@ impl Checks {
         context: &walk::Context<'_>,
         seed: Option<Seed>,
     ) where
-        E: Engine + Carries + Resolved + Provenance + walk::Inspect,
+        E: Carries + Provenance,
         M: Fn() -> Result<E, String>,
     {
         let projection = context.urls;
@@ -266,8 +267,7 @@ impl Checks {
         &self,
         walked: &Walked,
         replay: crate::facts::Replay<'_>,
-        app: &Path,
-        carrying: Carrying,
+        app: TestApp<'_>,
         plan: &Plan,
     ) -> Claim {
         let mut walked = walked.clone();
@@ -310,7 +310,7 @@ impl Checks {
                 again.inputs.clone(),
             )?;
             let source = test_contract(&again.inputs, assertion)?;
-            let run = replay_test(app, carrying, plan, &source, assertion)?;
+            let run = replay_test(app, plan, &source, assertion)?;
             Ok::<_, String>(reached.with_test_contract(source, &run.0, &run.1)?)
         };
         match attempted() {
@@ -339,8 +339,7 @@ fn test_contract(inputs: &[String], assertion: &Assertion) -> Result<String, Str
 }
 
 fn replay_test(
-    app: &Path,
-    carrying: Carrying,
+    app: TestApp<'_>,
     plan: &Plan,
     source: &str,
     assertion: &Assertion,
@@ -364,7 +363,7 @@ fn replay_test(
         return Err("the generated test changed its assertion".into());
     }
     let mode = exact_session::test_driver::CompileMode::Verification;
-    replay::with_session(app, carrying, (None, mode), |client| {
+    replay::with_session(app, (None, mode), |client| {
         let call = |op| client.call(op).map_err(|r| r.message);
         for step in steps {
             replay::test_step(client, step)?;

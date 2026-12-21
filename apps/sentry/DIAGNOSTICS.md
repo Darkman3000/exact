@@ -1,11 +1,13 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Trace and profile with Sentry
 
-[Run the checkout example](README.md#start-the-receiver) on one target
+[Run the checkout example](GUIDE.md#start-the-receiver) on one target
 and send a test error. Match its `contexts.trace.trace_id` to the
 `Apply coupon` trace, the warning log and the rejection counter.
 Keep the same checkout, receiver and `$work` directory for these tests.
 The examples use synthetic data on a local receiver. Review the
-[collection settings](README.md#before-using-a-hosted-project) before
+[collection settings](GUIDE.md#before-using-a-hosted-project) before
 pointing the app at a hosted project.
 
 ## Time the first screen
@@ -378,12 +380,12 @@ Sentry sees the database as PostgreSQL. Choose `postgresql`, `mysql`
 or `sqlite` for a provider that throws on failure. The same result or
 throw reaches the caller. Passing `captureFailures` reports a
 `DatabaseError` at the TypeScript call site. Use the
-[same scope](README.md#share-context-for-one-operation) on the outer
+[same scope](GUIDE.md#share-context-for-one-operation) on the outer
 action to avoid reporting a rethrown error twice.
 
 ## Trace an AI operation
 
-Run [setup](README.md#use-the-pattern-in-an-app) with `--ai` and a
+Run [setup](GUIDE.md#use-the-pattern-in-an-app) with `--ai` and a
 positive `tracesSampleRate` in your app. Use the optional
 [traceAI helper](report-ai.ts) around your existing model call. The
 last callback reads usage from a successful result. For example,
@@ -517,7 +519,7 @@ returned by the original call, as the sample does.
 For a standalone suggestion, pass `eventId: null`. Only pass contact
 details the user explicitly offered for this note. They appear under
 `contexts.feedback` on that report. Files follow the same limits as
-[error attachments](README.md#attach-a-diagnostic-file).
+[error attachments](GUIDE.md#attach-a-diagnostic-file).
 
 ```ts
 import { feedback } from 'local/reporter';
@@ -766,7 +768,7 @@ scaled to fit 640 pixels. It uses only positions, sizes and the roles
 controls. Even a box's presence or size can reveal information.
 
 Unmeasured controls are skipped. Allow room for two files in the
-[attachment budget](README.md#attach-a-diagnostic-file) and leave both filenames
+[attachment budget](GUIDE.md#attach-a-diagnostic-file) and leave both filenames
 free. A browser that blocks canvas readback can still send the tree.
 The native settings below take precedence for their respective files.
 The next anonymous message should carry neither file.

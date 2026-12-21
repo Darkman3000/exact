@@ -1,9 +1,9 @@
 //! App navigation receives a separate VIEW filter for every validated custom scheme.
-use crate::Result;
+use crate::{verify::quoted, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-fn literal(s: &str) -> Result<String> {
+pub(super) fn literal(s: &str) -> Result<String> {
     serde_json::to_string(s)
         .map(|quoted| quoted.replace('$', "\\$"))
         .map_err(|e| e.to_string())
@@ -49,10 +49,6 @@ pub(super) fn stage(
         return Err("Android protocol handlers require one launch activity".into());
     }
     Ok(manifest.replace(close, &format!("{filters}{close}")))
-}
-
-fn quoted(value: &str) -> Option<&str> {
-    value.strip_prefix('"')?.split_once('"').map(|(v, _)| v)
 }
 
 // The pinned aapt2 emits direct filter children indented by four spaces and
@@ -105,11 +101,8 @@ pub(crate) fn verify(
             return Err(invalid.into());
         }
         let mut body = Vec::new();
-        while lines
-            .peek()
-            .is_some_and(|row| row.starts_with("               "))
-        {
-            body.push(lines.next().unwrap());
+        while let Some(row) = lines.next_if(|row| row.starts_with("               ")) {
+            body.push(row);
         }
         let tags = body
             .chunks(2)
@@ -129,7 +122,7 @@ pub(crate) fn verify(
         }
     }
     if let Some(scheme) = routes.keys().next() {
-        return Err(format!("packaged Android manifest lacks protocol {scheme}"));
+        bail!("packaged Android manifest lacks protocol {scheme}");
     }
     Ok(())
 }
@@ -140,81 +133,4 @@ fn seeded_kotlin_template_literal_escapes_quoted_interpolation() {
         literal(r#"/next?label="$value"&path=\x&url=%s"#).unwrap(),
         r#""/next?label=\"\$value\"&path=\\x&url=%s""#
     );
-}
-
-#[test]
-#[ignore = "requires the Android SDK and aapt2"]
-fn seeded_aapt2_packs_one_view_filter_per_custom_scheme() {
-    use std::{fs, process::Command};
-    let temp = tempfile::tempdir().unwrap();
-    let app = temp.path().join("app");
-    fs::create_dir(&app).unwrap();
-    fs::write(app.join("app.json"),r#"{
-        "app":{"id":"dev.exact.orders","name":"Orders"},
-        "protocol_handlers":[{"protocol":"orders","url":"/details?url=%s"},{"protocol":"orders+payment","url":"/pay?url=%s"}]
-    }"#).unwrap();
-    let plan = contract::compile(
-        r#"routes nav:
-  home "/":
-    order "/details"
-    payment "/pay"
-
-component App:
-  derive link = searchParam(top(nav), "url")
-  view:
-    text link
-"#,
-    )
-    .unwrap();
-    let out = temp.path().join("staged");
-    super::stage_android_native_views(&plan, &app, &out).unwrap();
-    let file = out.join("AndroidManifest.xml");
-    let xml = fs::read_to_string(&file).unwrap();
-    fs::write(file, xml.replace("EXACT_PACKAGE", "dev.exact.orders")).unwrap();
-
-    let aapt = std::env::var("EXACT_AAPT2").unwrap();
-    let jar = std::env::var("EXACT_ANDROID_JAR").unwrap();
-    let link = Command::new(&aapt)
-        .current_dir(&out)
-        .args([
-            "link",
-            "-I",
-            &jar,
-            "--manifest",
-            "AndroidManifest.xml",
-            "-o",
-            "app.apk",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        link.status.success(),
-        "{}",
-        String::from_utf8_lossy(&link.stderr)
-    );
-    let dump = Command::new(aapt)
-        .current_dir(&out)
-        .args([
-            "dump",
-            "xmltree",
-            "app.apk",
-            "--file",
-            "AndroidManifest.xml",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        dump.status.success(),
-        "{}",
-        String::from_utf8_lossy(&dump.stderr)
-    );
-    let tree = String::from_utf8(dump.stdout).unwrap();
-    let expected = exact_module_schema::local::protocol_routes(&app).unwrap();
-    verify(&tree, "exact.android.ExactActivity", expected.clone()).unwrap();
-    assert!(verify(
-        &tree.replace("orders+payment", "undeclared"),
-        "exact.android.ExactActivity",
-        expected
-    )
-    .is_err());
 }

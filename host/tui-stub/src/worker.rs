@@ -93,9 +93,7 @@ enum WorkerCmd {
         generation: u64,
         effective_plan: Plan,
     },
-    AbortReload {
-        generation: u64,
-    },
+    AbortReload,
     UpdateReloadStatus(ReloadStatus),
     ReloadSettled {
         req_id: u64,
@@ -251,6 +249,14 @@ fn plan_source_sets(plan: &Plan) -> (HashSet<String>, HashSet<String>) {
 
 impl TsWorkerBridge {
     pub fn spawn(cfg: WorkerConfig) -> Result<Self, String> {
+        Self::spawn_with_policy(cfg, Arc::default())
+    }
+
+    /// The launcher supplies the worker's grants before either boot path runs guest code.
+    pub fn spawn_with_policy(
+        cfg: WorkerConfig,
+        policy: Arc<ibex_standalone::capabilities::Policy>,
+    ) -> Result<Self, String> {
         let wake = Arc::new(WakePipe::new().map_err(|e| format!("create wake pipe: {e}"))?);
         let coalescer = Arc::new(Mutex::new(CoalescerState::default()));
         let surfaces = Arc::new(SurfaceStore::new());
@@ -283,6 +289,10 @@ impl TsWorkerBridge {
         let worker = thread::Builder::new()
             .name("exact-tui-ts".to_string())
             .spawn(move || {
+                if let Err(error) = ibex_standalone::capabilities::install(policy) {
+                    let _ = init_tx.send(Err(error));
+                    return;
+                }
                 run_worker_thread(
                     cfg,
                     cmd_rx,
@@ -367,8 +377,8 @@ impl TsWorkerBridge {
     }
 
     /// Abort a staged TS reload, cancelling staging timers and disposers.
-    pub fn abort_ts_reload(&self, generation: u64) {
-        let _ = self.cmd_tx.send(WorkerCmd::AbortReload { generation });
+    pub fn abort_ts_reload(&self) {
+        let _ = self.cmd_tx.send(WorkerCmd::AbortReload);
         let _ = self.event_wake_tx.send(HostEvent::Wake);
     }
 
@@ -859,7 +869,10 @@ fn run_worker_thread(
 
     let aot_spec = cfg.aot;
     let mut active_plan = cfg.plan;
-    let mut active_gen: u64 = 0;
+    // Registrations are tagged by module run. A generation cannot tag them: a Plan-only reload
+    // takes one without a run, and a rollback stages an earlier one again.
+    let mut active_run: u64 = 0;
+    let mut staged_run: u64 = 0;
     let mut staged_ns: Option<(u64, HostRoot)> = None;
 
     PROMISE_CTX.with(|cell| {
@@ -915,7 +928,7 @@ fn run_worker_thread(
                 }
                 cmd @ (WorkerCmd::StageReload { .. }
                 | WorkerCmd::CommitReload { .. }
-                | WorkerCmd::AbortReload { .. }
+                | WorkerCmd::AbortReload
                 | WorkerCmd::UpdateReloadStatus(_)
                 | WorkerCmd::ReloadSettled { .. }) => {
                     reload_q.push_back(cmd);
@@ -953,19 +966,20 @@ fn run_worker_thread(
                     effective_plan,
                     ibc_bytes,
                 } => {
-                    if let Some((old_gen, old_root)) = staged_ns.take() {
+                    if let Some((_, old_root)) = staged_ns.take() {
                         vm.unpin_host_root(old_root);
                         cancel_staging_timers(&mut vm);
-                        dispose_surface_listeners_for_gen(&mut vm, old_gen);
-                        dispose_hot_gen(&mut vm, old_gen, &captured_logs);
+                        dispose_surface_listeners_for_gen(&mut vm, staged_run);
+                        dispose_hot_gen(&mut vm, staged_run, &captured_logs);
                     }
+                    staged_run += 1;
                     let _ = vm.drain_microtasks();
                     staging_exit_attempted.store(false, Ordering::Release);
                     staged_invals.lock().unwrap().clear();
                     staging_flag.store(true, Ordering::Release);
-                    set_surface_reload_state(generation, true);
-                    set_serve_reload_state(generation, true);
-                    set_hot_reload_staging(&mut vm, generation, true);
+                    set_surface_reload_state(staged_run, true);
+                    set_serve_reload_state(staged_run, true);
+                    set_hot_reload_staging(&mut vm, staged_run, true);
                     vm.set_deadline(Some(Instant::now() + Duration::from_secs(2)));
                     let run_res = if let Some(spec) = aot_spec
                         && let Some(mod_id) = aot_mod_id
@@ -1044,15 +1058,15 @@ fn run_worker_thread(
                             });
                         }
                         Err(diags) => {
-                            set_hot_reload_staging(&mut vm, active_gen, false);
-                            set_surface_reload_state(active_gen, false);
-                            set_serve_reload_state(active_gen, false);
+                            set_hot_reload_staging(&mut vm, active_run, false);
+                            set_surface_reload_state(active_run, false);
+                            set_serve_reload_state(active_run, false);
                             staging_flag.store(false, Ordering::Release);
                             staged_invals.lock().unwrap().clear();
                             cancel_staging_timers(&mut vm);
-                            dispose_surface_listeners_for_gen(&mut vm, generation);
-                            dispose_serve_for_gen(&mut vm, generation);
-                            dispose_hot_gen(&mut vm, generation, &captured_logs);
+                            dispose_surface_listeners_for_gen(&mut vm, staged_run);
+                            dispose_serve_for_gen(&mut vm, staged_run);
+                            dispose_hot_gen(&mut vm, staged_run, &captured_logs);
                             let _ = reload_ev_tx.send(WorkerReloadEvent::StageResult {
                                 generation,
                                 result: Err(diags),
@@ -1078,17 +1092,18 @@ fn run_worker_thread(
                                 vm.set_root(r_ns, new_ns);
                             }
                             vm.unpin_host_root(root);
-                            let prev_gen = active_gen;
-                            active_gen = generation;
+                            let prev_run = active_run;
+                            active_run = staged_run;
                             commit_staging_timers(&mut vm);
-                            set_hot_reload_staging(&mut vm, active_gen, false);
-                            set_surface_reload_state(active_gen, false);
-                            set_serve_reload_state(active_gen, false);
+                            set_hot_reload_staging(&mut vm, active_run, false);
+                            set_hot_reload_visible_generation(&mut vm, generation);
+                            set_surface_reload_state(active_run, false);
+                            set_serve_reload_state(active_run, false);
                             staging_flag.store(false, Ordering::Release);
-                            dispose_surface_listeners_for_gen(&mut vm, prev_gen);
-                            dispose_serve_for_gen(&mut vm, prev_gen);
-                            dispose_hot_gen(&mut vm, prev_gen, &captured_logs);
-                            run_on_commit_for_gen(&mut vm, active_gen, &captured_logs);
+                            dispose_surface_listeners_for_gen(&mut vm, prev_run);
+                            dispose_serve_for_gen(&mut vm, prev_run);
+                            dispose_hot_gen(&mut vm, prev_run, &captured_logs);
+                            run_on_commit_for_gen(&mut vm, active_run, &captured_logs);
                             let _ = vm.drain_microtasks();
                         } else {
                             vm.unpin_host_root(root);
@@ -1105,23 +1120,19 @@ fn run_worker_thread(
                     wake.signal();
                 }
 
-                WorkerCmd::AbortReload { generation } => {
-                    if let Some((s_gen, root)) = staged_ns.take() {
-                        vm.unpin_host_root(root);
-                        if s_gen != generation {
-                            dispose_surface_listeners_for_gen(&mut vm, s_gen);
-                            dispose_hot_gen(&mut vm, s_gen, &captured_logs);
-                        }
-                    }
-                    set_hot_reload_staging(&mut vm, active_gen, false);
-                    set_surface_reload_state(active_gen, false);
-                    set_serve_reload_state(active_gen, false);
+                WorkerCmd::AbortReload => {
+                    set_hot_reload_staging(&mut vm, active_run, false);
+                    set_surface_reload_state(active_run, false);
+                    set_serve_reload_state(active_run, false);
                     staging_flag.store(false, Ordering::Release);
                     staged_invals.lock().unwrap().clear();
                     cancel_staging_timers(&mut vm);
-                    dispose_surface_listeners_for_gen(&mut vm, generation);
-                    dispose_serve_for_gen(&mut vm, generation);
-                    dispose_hot_gen(&mut vm, generation, &captured_logs);
+                    if let Some((_, root)) = staged_ns.take() {
+                        vm.unpin_host_root(root);
+                        dispose_surface_listeners_for_gen(&mut vm, staged_run);
+                        dispose_serve_for_gen(&mut vm, staged_run);
+                        dispose_hot_gen(&mut vm, staged_run, &captured_logs);
+                    }
                 }
 
                 WorkerCmd::UpdateReloadStatus(status) => {

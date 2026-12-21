@@ -2,21 +2,14 @@
 #![cfg_attr(exact_core_no_std, no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
+use alloc::{
+    borrow::ToOwned,
+    boxed::Box,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
 #[cfg(not(exact_core_no_std))]
 pub mod app;
@@ -29,6 +22,8 @@ mod carried;
 mod clock_arm;
 mod covered;
 mod data;
+#[cfg(not(exact_core_no_std))]
+pub use data::stream;
 pub use data::{Capability, DataPath};
 
 /// The source declared by the live owner of a one-shot HTTP capability.
@@ -57,41 +52,25 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         })
     }
 }
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(exact_engine_development)]
 mod canonical;
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(exact_engine_development)]
 pub use canonical::{CanonicalCore, CanonicalCoreOptions};
 #[cfg(all(feature = "ssr", not(exact_core_no_std), not(exact_core_product)))]
 pub mod style_snapshot;
 #[cfg(all(feature = "ssr", not(exact_core_no_std), not(exact_core_product)))]
 pub use style_snapshot::{
     project_static_snapshot, project_static_snapshot_at, project_static_snapshot_indexed,
-    DevStyleSnapshot, PlanIndex, SsrCollection, SsrCollectionRow, SsrEvalOutcome, SsrInstanceStep,
-    SsrNode, SsrViewId,
+    DevStyleSnapshot, IndexTables, PlanIndex, SsrCollection, SsrCollectionRow, SsrEvalOutcome,
+    SsrInstanceStep, SsrNode, SsrViewId,
 };
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(exact_engine_development)]
 mod development;
 #[cfg(all(exact_native, not(exact_core_no_std)))]
 mod dialogs;
 #[cfg(not(exact_core_no_std))]
 pub use clock_arm::PostedInputs;
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(exact_engine_development)]
 pub use development::{Compiled, Declaration, Detail, Exclusion, Place, SelectionMount};
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::{
@@ -121,6 +100,8 @@ pub mod drag;
 pub mod forms;
 #[cfg(not(exact_core_no_std))]
 mod host_commands;
+#[cfg(not(exact_core_no_std))]
+pub use host_commands::EditorCommand;
 mod input;
 mod journal;
 #[cfg(not(exact_core_no_std))]
@@ -129,6 +110,8 @@ mod lifecycle;
 pub use lifecycle::{CoreLifecycle, Lifecycle, LifecycleDialogs, LifecyclePublisher};
 #[cfg(exact_native)]
 mod native;
+#[cfg(any(exact_orientationlock, feature = "development"))]
+pub mod orientation;
 #[cfg(not(exact_core_no_std))]
 mod origin_hooks;
 mod publication;
@@ -138,12 +121,21 @@ mod publisher;
 mod refusal;
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod reorder;
+#[cfg(all(
+    not(exact_core_no_std),
+    any(not(exact_core_product), exact_shared_settings)
+))]
+mod shared_settings;
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod transfer;
 #[cfg(all(feature = "development", not(exact_core_no_std)))]
 pub use carried::Offered;
 #[cfg(not(exact_core_no_std))]
-pub use reorder::ReorderPart;
+pub use reorder::{ListAnchor, ReorderPart};
+#[cfg(any(exact_orientationlock, exact_wakelock, feature = "development"))]
+mod screen;
+#[cfg(all(test, exact_engine_development))]
+mod screen_tests;
 #[cfg_attr(exact_core_no_std, path = "stacking_absent.rs")]
 mod stacking;
 mod state;
@@ -174,6 +166,8 @@ pub mod terminal_menus;
 mod terminal_reload;
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::CarryReport;
+#[cfg(all(feature = "desktop-audio", not(exact_core_no_std)))]
+pub use terminal_companion::{AudioEvent, AudioTrack};
 #[cfg(not(exact_core_no_std))]
 pub use terminal_companion::{
     DesktopCommand, FieldPreferences, ParagraphFacts, SnapFacts, TerminalCompanion,
@@ -184,7 +178,7 @@ use alloc::collections::VecDeque;
 use exact_core::layout_seam::{Constraints, LayoutRefusalKey, LayoutRetirement, SessionInputs};
 use exact_core::style_ir::BodyFont;
 use exact_core::{CoreFault, CoreVerdict, RefusalCause};
-use exact_core_plan::{Admitted, IntoPlan, Links, Session};
+use exact_core_plan::{ActionError, Admitted, IntoPlan, Links, Session};
 use exact_engine_api::*;
 use exact_location::Reason;
 use exact_plan::Plan;
@@ -256,6 +250,12 @@ pub struct CoreEngine<
     /// The plan as construction admitted it under `links`, which open boots.
     admitted: Admitted<DATA, SELECT>,
     session: Option<Session<DATA, SELECT>>,
+    /// This window's handle on the store its app shares.
+    #[cfg(all(
+        not(exact_core_no_std),
+        any(not(exact_core_product), exact_shared_settings)
+    ))]
+    shared_settings: Option<alloc::sync::Arc<shared_settings::Shared>>,
     #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
     drag_owner: Option<drag::Owner>,
     /// The release queue of a session a launch booted and the routes table refused.
@@ -278,6 +278,8 @@ pub struct CoreEngine<
     /// The mounted wake holders and the result committed with them (LLP 1172.008.001).
     #[cfg(any(exact_wakelock, feature = "development"))]
     wake: wake::Holders,
+    #[cfg(any(exact_orientationlock, feature = "development"))]
+    orientation: orientation::Holders,
     #[cfg(not(exact_core_no_std))]
     calls: CallMetrics,
     #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -290,7 +292,10 @@ pub struct CoreEngine<
 
 pub use data::SurfaceMessage;
 #[cfg(not(exact_core_no_std))]
-pub use state::{HostCommand, RevealPosition, ShareRequest};
+pub use state::{
+    HostCommand, RangeMode, ReplacementSelection, RevealPosition, ShareRequest, TextRange,
+    TextReplacement,
+};
 
 /// Opt-in virtualized list row-pair matcher callback (`LLP 1251.000`, P9).
 /// Installed only by Apple list constructors so `CoreEngine` never statically references
@@ -395,7 +400,7 @@ where
 {
     // A native reveal owns both the list window seek and the post-apply scroll.
     const HOST_REVEALS: bool = cfg!(all(
-        any(exact_host_appkit, target_os = "ios"),
+        any(exact_host_appkit, exact_list_reveals, target_os = "ios"),
         not(exact_core_no_std)
     )) && SELECT & exact_core_plan::HOST_COMMANDS != 0;
 
@@ -416,21 +421,21 @@ where
         host: HostInputs,
         links: Links,
     ) -> Result<Self, String> {
-        Self::product_with(plan.into_plan(), id, host, links, Admitted::new)
+        Self::product_with(plan, id, host, links, Admitted::new)
     }
 
-    fn product_with(
-        shared: exact_core_plan::PlanRef,
+    /// The app may reuse admission for this immutable input and these resolved links.
+    pub fn product_with<P: IntoPlan>(
+        shared: P,
         id: u64,
         host: HostInputs,
         mut links: Links,
-        admit: impl FnOnce(exact_core_plan::PlanRef, Links) -> Result<Admitted<DATA, SELECT>, String>,
+        admit: impl FnOnce(P, Links) -> Result<Admitted<DATA, SELECT>, String>,
     ) -> Result<Self, String> {
         // Explicit product metrics can differ from the host's typography.
         links.style_column.get_or_insert(host.column);
         let column = exact_core_plan::vocab::column_index(host.column);
-        // A product without a router (`ROUTES` false) links no location check either.
-        links.routes = links.routes.filter(|_| ROUTES).map(routing::checked);
+        routing::link::<ROUTES>(&mut links);
         let sample = sample(host.viewport)
             .map_err(LayoutRefusalKey::key)?
             .ok_or("use a representable viewport and body font")?;
@@ -442,7 +447,7 @@ where
                     .then_some([host.viewport.width, host.viewport.height]);
                 WindowState::new(sample.0, sample.1, points)
             },
-            HostConfig::new(viewport::measure_points(host.platform), column),
+            HostConfig::new(viewport::measure_points::<SELECT>(host.platform), column),
         )
     }
 
@@ -457,7 +462,7 @@ where
         let used = admitted.used();
         // The location table refuses a routes table it cannot open, as the current engine's
         // constructor does; a product without a router links neither.
-        if links.routes.is_some() && plan.router.is_some() {
+        if ROUTES && links.routes.is_some() && plan.router.is_some() {
             exact_core_route::canonical_url(plan, None).map_err(|e| e.to_string())?;
         }
         // Each construction has its own document generation, so no receipt, observation or
@@ -484,6 +489,11 @@ where
             links,
             admitted,
             session: None,
+            #[cfg(all(
+                not(exact_core_no_std),
+                any(not(exact_core_product), exact_shared_settings)
+            ))]
+            shared_settings: None,
             #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
             drag_owner: None,
             closed: None,
@@ -503,6 +513,8 @@ where
             kept: None,
             #[cfg(any(exact_wakelock, feature = "development"))]
             wake: wake::Holders::of(plan),
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            orientation: orientation::Holders::of(plan),
             #[cfg(not(exact_core_no_std))]
             calls: CallMetrics::default(),
             #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -612,6 +624,20 @@ where
         self.admitted.set_root_settings(store);
     }
 
+    /// Install the platform's fitted switch frame before the first open.
+    #[cfg(exact_switch_control)]
+    pub fn set_switch_size(&mut self, width: f32, height: f32) -> Result<(), &'static str> {
+        use exact_core::layout_seam::point_units;
+        let dimension = |points| {
+            point_units(points)
+                .ok()
+                .filter(|&units| units > 0)
+                .ok_or("supply a positive, finite switch frame in points")
+        };
+        self.host.switch_size = Some([dimension(width)?, dimension(height)?]);
+        Ok(())
+    }
+
     /// Opt-in native button caption sizing policy (`LLP 1258.003` D1).
     pub fn set_native_button_sizing(&mut self, enabled: bool) {
         self.host.native_button_sizing = enabled;
@@ -653,7 +679,7 @@ where
     }
 
     /// Open a session scoped to a signed-in account partition (`LLP 1172.009` step 3),
-    /// hydrating from `kept` only if it decodes as an `EXKP` v2 image owned by `account_key`
+    /// hydrating from `kept` only if it decodes as an `EXKP` v2 or v4 image owned by `account_key`
     /// and recording subsequent live answers under `account_key`.
     /// Passing an empty `account_key` fails closed to an unscoped `open`.
     pub fn open_kept_for_account(
@@ -662,6 +688,16 @@ where
         account_key: &str,
         kept: &[u8],
     ) -> Result<String, Refusal> {
+        self.open_kept_scoped(url, kept, Some(account_key))
+    }
+
+    fn open_kept_scoped(
+        &mut self,
+        url: &str,
+        bytes: &[u8],
+        account: Option<&str>,
+    ) -> Result<String, Refusal> {
+        use exact_core_plan::kept::{has_kept_declared, KeptImage};
         if self.session.is_some() {
             return Err(Refusal {
                 reason: Reason::Table,
@@ -669,37 +705,34 @@ where
                 fix: "call open",
             });
         }
-        if !DATA || account_key.is_empty() || !exact_core_plan::kept::has_kept_declared(&self.plan)
+        if !DATA
+            || account == Some("")
+            || (account.is_none() && bytes.is_empty())
+            || !has_kept_declared(&self.plan)
         {
             return self.open_with_seed(url, None);
         }
-        let decoded = (!kept.is_empty())
-            .then(|| {
-                exact_core_plan::kept::KeptImage::decode_for_account(
-                    &self.plan,
-                    kept,
-                    Some(account_key),
-                )
-            })
-            .flatten();
-        let (canonical, image) = match decoded {
-            Some(img) => match self.open_with_seed(url, Some(&img)) {
-                Ok(canonical) => (canonical, img),
-                Err(_) => (
-                    self.open_with_seed(url, None)?,
-                    exact_core_plan::kept::KeptImage::for_account(account_key.to_owned()),
-                ),
-            },
-            None => (
-                self.open_with_seed(url, None)?,
-                exact_core_plan::kept::KeptImage::for_account(account_key.to_owned()),
-            ),
+        // A refused first frame retries without stored answers. An account still
+        // needs its own empty image for subsequent writes.
+        let mut image = KeptImage::decode_for_account(&self.plan, bytes, account);
+        let seeded = image
+            .as_ref()
+            .and_then(|seed| self.open_with_seed(url, Some(seed)).ok());
+        let canonical = match seeded {
+            Some(url) => url,
+            None => {
+                let url = self.open_with_seed(url, None)?;
+                image = account.map(|key| KeptImage::for_account(key.to_owned()));
+                url
+            }
         };
-        self.kept = Some(Box::new(KeptStore {
-            image,
-            dirty: false,
-            conditional: alloc::collections::BTreeMap::new(),
-        }));
+        // Retain unchanged resources without marking the image dirty at open.
+        if let Some(image) = image {
+            self.kept = Some(Box::new(KeptStore {
+                image,
+                ..KeptStore::default()
+            }));
+        }
         Ok(canonical)
     }
 
@@ -719,20 +752,41 @@ where
         self.log.action_refusal(turn)
     }
 
+    /// Display a refused input after rollback, even when the host has no turn inspector.
+    pub fn turn_error(&self, verdict: Verdict) -> String {
+        let styles = SELECT & (exact_core_plan::MOUNTED_STYLE | exact_core_plan::BOUND_STYLE) != 0;
+        if (styles || cfg!(not(exact_literal_timers))) && verdict == Verdict::CommitRefused {
+            let last = self.action_refusal(self.recorded().saturating_sub(1));
+            match last.map(|r| &r.error) {
+                Some(ActionError::MalformedStyle { binding }) if styles => {
+                    let detail = exact_core_plan::style_refusal(&self.plan, *binding);
+                    return format!("turn {verdict:?}. {detail}");
+                }
+                #[cfg(not(exact_literal_timers))]
+                Some(ActionError::TaskInterval) => {
+                    return "TaskInterval: use a whole delay from 1 through 4294967295 ms".into();
+                }
+                _ => {}
+            }
+        }
+        format!("turn {verdict:?}; inspect the engine record")
+    }
+
     /// The index the next recorded turn takes.
     fn recorded(&self) -> u64 {
         self.log.next_index()
     }
 
-    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) {
-        self.record_with_arrival(cause, verdict, writes, None);
+    fn record(&mut self, cause: Cause, verdict: Verdict, writes: Vec<Write>) -> Verdict {
+        self.record_with_arrival(cause, verdict, writes, None)
     }
 
-    /// Sample Unix milliseconds and minutes east of UTC at the first elapsed
-    /// reading. The same sample can supply the device's time zone and locale.
+    /// Sample Unix milliseconds, UTC offset and place at open and on host refresh.
     #[cfg(any(exact_wall_clock, feature = "development"))]
     pub fn set_wall_clock(&mut self, sample: WallClock) {
-        if DATA && self.admitted.used().contains_key("resource.exactTime") {
+        if !self.plan.texts.is_empty()
+            || (DATA && self.admitted.used().contains_key("resource.exactTime"))
+        {
             self.timing.wall_clock = Some(sample);
         }
     }
@@ -778,7 +832,7 @@ where
                     self.go(&canonical, &mut writes)
                 };
                 let turn = self.recorded();
-                self.record(Cause::Open(canonical), verdict, writes);
+                let verdict = self.record(Cause::Open(canonical), verdict, writes);
                 if verdict != Verdict::Accepted {
                     let refused = self.refusal(turn).and_then(LayoutRefusalKey::named);
                     return Err(refused.map_or_else(
@@ -798,7 +852,11 @@ where
             .session_inputs(self.view.scene.session(), &self.window);
         let launch_rooted =
             (ROUTES && self.window.rooted).then_some(exact_core_plan::LAUNCH_ROOTED);
-        let split_geom = self.window.split_geometry();
+        let split_geom = if ROUTES {
+            self.window.split_geometry()
+        } else {
+            Default::default()
+        };
         #[cfg(not(exact_core_no_std))]
         let boot_now = self
             .timing
@@ -811,16 +869,11 @@ where
         #[cfg(exact_core_no_std)]
         let boot_now = self.timing.boot_clock;
         #[cfg(any(exact_wall_clock, feature = "development"))]
-        if let Some(sample) = self.timing.wall_clock {
-            let facts = self.host.facts.get_or_insert_with(Default::default);
-            let (epoch, offset) = sample(facts).map_err(|detail| Refusal {
-                reason: Reason::Missing,
-                detail: detail.into(),
-                fix: "check the device date and time zone and reopen",
-            })?;
-            facts.epoch_at_zero = epoch - boot_now;
-            facts.utc_offset = offset;
-        }
+        self.sample_wall_clock(boot_now).map_err(|detail| Refusal {
+            reason: Reason::Missing,
+            detail: detail.into(),
+            fix: "check the device date and time zone and reopen",
+        })?;
         let opened = self.admitted.boot_with_kept(
             inputs,
             self.window.viewport,
@@ -845,11 +898,9 @@ where
         })?;
         // A launch the table spells is installed; one it refuses is refused before the
         // session is, so a host is never told a URL the table did not give.
-        let Some((canonical, entries)) = routing::projection::<DATA, ROUTES, SELECT>(
-            &self.plan,
-            &session,
-            self.window.split_geometry(),
-        ) else {
+        let Some((canonical, entries)) =
+            routing::projection::<DATA, ROUTES, SELECT>(&self.plan, &session, split_geom)
+        else {
             // The refused session's layout is the closing host's to release in steps.
             self.closed = after(self.closed.take(), session.take_layout_retirement());
             self.record(
@@ -873,6 +924,8 @@ where
         }
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        self.orientation.open();
         self.session = Some(session);
         #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
         {
@@ -882,11 +935,9 @@ where
         {
             self.host.image_intrinsics.clear();
             self.calls.reset();
-            #[cfg(all(feature = "development", not(exact_core_product)))]
+            #[cfg(exact_engine_development)]
             if let Some(dev) = &mut self.inspect.dev {
-                dev.focused_field = None;
-                dev.tracks_context = false;
-                dev.open_menu = None;
+                dev.opened();
             }
             #[cfg(feature = "app-modules")]
             self.module_samples.clear();
@@ -898,46 +949,15 @@ where
         self.url = canonical.clone();
         self.sync_window_target();
         self.view.status.changed(false);
-        self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
-        Ok(canonical)
-    }
-
-    fn record_with_arrival(
-        &mut self,
-        cause: Cause,
-        verdict: Verdict,
-        writes: Vec<Write>,
-        arrival: Option<Arrival>,
-    ) {
-        let effects = self.work_events();
-        let index = self.recorded();
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let write_count = writes.len();
-        journal::record_with_arrival(
-            &mut self.log.turns,
-            index,
-            &self.url,
-            cause,
-            verdict,
-            writes,
-            effects,
-            arrival,
-        );
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.record_dev_detail(index, None, None, write_count);
-        #[cfg(not(exact_core_no_std))]
-        if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
-            self.timing.arm.commit_arrival(arrival);
-            self.retire_clock_arm();
+        let verdict = self.record(Cause::Open(canonical.clone()), Verdict::Accepted, writes);
+        if verdict != Verdict::Accepted {
+            return Err(Refusal {
+                reason: Reason::Table,
+                detail: format!("opening viewport refused: {verdict:?}"),
+                fix: "check resize, scroll and focus handlers",
+            });
         }
+        Ok(canonical)
     }
 }
 
@@ -1038,6 +1058,7 @@ where
         {
             let node = match **input {
                 Event::Press { node } | Event::Text { node, .. } => node,
+                Event::Field { node, .. } => node,
                 _ => {
                     #[cfg(not(exact_core_no_std))]
                     self.finish_timed_arrival(false);
@@ -1045,10 +1066,7 @@ where
                 }
             };
             let target = exact_scene::Target::new(*revision, node, *generation);
-            if self
-                .displayed(target, exact_scene::Snapshot::accepts_target)
-                .is_none()
-            {
+            if !self.accepts_shown(target, input) {
                 #[cfg(not(exact_core_no_std))]
                 self.finish_timed_arrival(false);
                 return Verdict::Dropped;
@@ -1059,11 +1077,7 @@ where
         };
         #[cfg(exact_native)]
         let secure = queued.secure || self.secure(input);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(exact_engine_development)]
         let dev_aimed = self.dev_aim_input(input);
         #[cfg(exact_back_fence_active)]
         if let Some(want) = back_fence {
@@ -1093,24 +1107,14 @@ where
         let arrival = queued.arrival;
         #[cfg(exact_core_no_std)]
         let arrival = None;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let turn_index = self.recorded();
-        self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        let verdict = self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
+        #[cfg(exact_engine_development)]
         if let Some((target, handler, old)) = dev_aimed {
             #[cfg(exact_native)]
             let dev_secure = secure;
             #[cfg(not(exact_native))]
             let dev_secure = false;
-            self.patch_dev_detail(turn_index, target, handler, old, dev_secure);
+            self.describe_last_turn(target, handler, old, dev_secure);
         }
         if due_verdict != Verdict::Accepted {
             due_verdict
@@ -1133,20 +1137,19 @@ where
         }
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
         match question {
-            Question::Find { test_id } => session
-                .target(&test_id)
+            Question::Find { test_id } => self
+                .test_target(&test_id)
                 .map(|id| session.reader().number(id).ok_or(Verdict::AppRefused))
                 .transpose()
                 .map(Answered::Node),
             Question::Disabled { test_id } => Ok(Answered::Disabled(
-                session
-                    .target(&test_id)
+                self.test_target(&test_id)
                     .map(|id| self.view.slot_disabled(&session.reader(), id)),
             )),
             Question::Text { node } => self.texts(node).map(Answered::Texts),
             #[cfg(not(exact_core_no_std))]
             Question::Sources => {
-                #[cfg(all(feature = "development", not(exact_core_product)))]
+                #[cfg(exact_engine_development)]
                 if self.inspect.dev.is_some() {
                     return Ok(Answered::Texts(self.dev_sources()));
                 }
@@ -1161,7 +1164,7 @@ where
             Question::Sources => Ok(Answered::Texts(Vec::new())),
             #[cfg(not(exact_core_no_std))]
             Question::Site { node } => {
-                #[cfg(all(feature = "development", not(exact_core_product)))]
+                #[cfg(exact_engine_development)]
                 if self.inspect.dev.is_some() {
                     return self
                         .dev_site(node)
@@ -1188,17 +1191,9 @@ where
             }
             #[cfg(exact_core_no_std)]
             Question::Site { .. } => Err(Verdict::AppRefused),
-            #[cfg(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            ))]
+            #[cfg(exact_engine_development)]
             Question::SetToken { name, value } => self.edit_design_token(name, value),
-            #[cfg(not(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            )))]
+            #[cfg(not(exact_engine_development))]
             Question::SetToken { .. } => Err(Verdict::AppRefused),
             // A product that binds no `wakelock` links no holders to answer from.
             Question::Wakelock => Err(Verdict::AppRefused),
@@ -1252,65 +1247,6 @@ where
         self.settle(shown, false)
     }
 
-    fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        // A timer or a data reply can request a distant row without changing
-        // any visible state. Mount it before testing whether a scene is due.
-        #[cfg(not(exact_core_no_std))]
-        if Self::HOST_REVEALS && !self.view.status.in_flight() {
-            self.collect_host_commands(None);
-        }
-        #[cfg(all(exact_native, not(exact_core_no_std)))]
-        let dialog_ready = self.has_pending_dialog_commands() && !self.view.status.in_flight();
-        #[cfg(not(all(exact_native, not(exact_core_no_std))))]
-        let dialog_ready = false;
-        let Some(session) = &mut self.session else {
-            return Ok(None);
-        };
-        session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
-        // An answer can retire a list's placement request without changing the core.
-        #[cfg(exact_native)]
-        let placing = session.placements_moved();
-        #[cfg(not(exact_native))]
-        let placing = false;
-        if !self.view.status.ready(session.core()) && !dialog_ready && !placing {
-            #[cfg(test)]
-            if self.tests.seed == Seed::BlockedWalk {
-                let mut numbers = self.view.numbers.clone();
-                let _ = self.view.sites.project::<EDITS>(
-                    &session.style_reader(),
-                    &self.view.entries,
-                    &mut numbers,
-                );
-            }
-            // A turn can change the wake result and nothing the scene shows.
-            #[cfg(any(exact_wakelock, feature = "development"))]
-            {
-                let wake = self.wake_change();
-                self.refresh_wake(wake);
-            }
-            return Ok(None);
-        }
-        if ROUTES {
-            self.expire_inspector();
-        }
-        #[cfg(exact_native)]
-        let moved = self.place_lists();
-        // Include rows prepared by list placement before the walk consumes them.
-        #[cfg(any(exact_wakelock, feature = "development"))]
-        let wake = self.wake_change();
-        #[cfg(exact_native)]
-        let next = self.walk_native(!moved)?;
-        #[cfg(not(exact_native))]
-        let next = {
-            let next = self.delta(true)?;
-            self.freeze_revision(next.as_ref())?;
-            next
-        };
-        #[cfg(any(exact_wakelock, feature = "development"))]
-        self.refresh_wake(wake);
-        Ok(next)
-    }
-
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         self.open_with_seed(url, None)
     }
@@ -1329,17 +1265,9 @@ where
 
     fn forget_turns(&mut self, before: u64) {
         let forgotten = self.log.forget(before);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(exact_engine_development)]
         self.forget_dev_details(forgotten);
-        #[cfg(not(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        )))]
+        #[cfg(not(exact_engine_development))]
         let _ = forgotten;
         if let Some(session) = &mut self.session {
             session.forget_outcomes();
@@ -1354,6 +1282,8 @@ where
             self.closed = retired;
             #[cfg(any(exact_wakelock, feature = "development"))]
             self.wake.close();
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.orientation.close();
         }
         if let Some(queue) = self.closed.as_mut() {
             if !queue() {
@@ -1363,23 +1293,119 @@ where
         }
         true
     }
+
+    fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.take_revision_observing_edits(|_| {})
+    }
+}
+
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+where
+    Self: DataPath,
+{
+    fn take_revision_observing_edits(
+        &mut self,
+        observe: impl FnOnce(&Self),
+    ) -> Result<Option<Revision>, String> {
+        // A timer or a data reply can request a distant row without changing
+        // any visible state. Mount it before testing whether a scene is due.
+        #[cfg(not(exact_core_no_std))]
+        if Self::HOST_REVEALS && !self.view.status.in_flight() {
+            self.prepare_host_commands();
+        }
+        #[cfg(all(exact_native, not(exact_core_no_std)))]
+        let dialog_ready = self.has_pending_dialog_commands() && !self.view.status.in_flight();
+        #[cfg(not(all(exact_native, not(exact_core_no_std))))]
+        let dialog_ready = false;
+        let Some(session) = &mut self.session else {
+            return Ok(None);
+        };
+        session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
+        #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+        let offer_end = self.window.reveals_element();
+        #[cfg(all(exact_native, any(not(exact_host_appkit), exact_core_no_std)))]
+        let offer_end = false;
+        // An answer or reveal can retire placement without changing the core.
+        // Leave the withdrawal pending until the next frame can carry it.
+        #[cfg(exact_native)]
+        let placing = self.view.places_lists.is_some()
+            && !self.view.status.in_flight()
+            && session.placements_moved(offer_end);
+        #[cfg(not(exact_native))]
+        let placing = false;
+        if !self.view.status.ready(session.core()) && !dialog_ready && !placing {
+            #[cfg(test)]
+            if self.tests.seed == Seed::BlockedWalk {
+                let _ = self.view.project::<EDITS>(&session.style_reader());
+            }
+            #[cfg(any(exact_orientationlock, feature = "development"))]
+            self.refresh_orientation();
+            // A turn can change the wake result and nothing the scene shows.
+            #[cfg(any(exact_wakelock, feature = "development"))]
+            {
+                let wake = self.wake_change();
+                self.refresh_wake(wake);
+            }
+            return Ok(None);
+        }
+        if ROUTES {
+            self.expire_placements();
+        }
+        #[cfg(exact_native)]
+        let moved = self
+            .place_lists(offer_end)
+            .map_err(|v| format!("list viewport measurement refused: {v:?}"))?;
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        self.refresh_orientation();
+        // Include rows prepared by list placement before the walk consumes them.
+        observe(self);
+        #[cfg(any(exact_wakelock, feature = "development"))]
+        let wake = self.wake_change();
+        #[cfg(exact_native)]
+        let next = self.walk_native(!moved)?;
+        #[cfg(not(exact_native))]
+        let next = {
+            let next = self.delta(true)?;
+            self.freeze_revision(next.as_ref())?;
+            next
+        };
+        #[cfg(any(exact_wakelock, feature = "development"))]
+        self.refresh_wake(wake);
+        #[cfg(any(exact_orientationlock, feature = "development"))]
+        if next.is_some() {
+            self.orientation.seen.clear();
+        }
+        Ok(next)
+    }
 }
 
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> Calls
     for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
+        self.map_calls(|_, call, _| call)
+    }
+}
+
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<true, EDITS, ROUTES, SELECT>
+{
+    fn map_calls<T>(&mut self, project: impl Fn(&Self, Call<Capability>, bool) -> T) -> Vec<T> {
         let calls = self
             .session
             .as_mut()
-            .map_or_else(Vec::new, |s| s.take_calls());
+            .map_or_else(Vec::new, Session::take_calls);
         calls
             .into_iter()
-            .map(|issued| Call {
-                capability: self.capability(issued.capability),
-                target: issued.call.target,
-                source: issued.call.source,
-                args: issued.call.args,
+            .map(|issued| {
+                let call = Call {
+                    capability: self.capability(issued.capability),
+                    target: issued.call.target,
+                    source: issued.call.source,
+                    args: issued.call.args,
+                };
+                project(self, call, issued.call.forced)
             })
             .collect()
     }
@@ -1432,53 +1458,6 @@ where
     }
 }
 
-impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> KeptAnswers
-    for CoreEngine<DATA, EDITS, ROUTES, SELECT>
-where
-    Self: DataPath,
-{
-    fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
-        if self.session.is_some() {
-            return Err(Refusal {
-                reason: Reason::Table,
-                detail: "session is already open".into(),
-                fix: "call open",
-            });
-        }
-        if !DATA || kept.is_empty() || !exact_core_plan::kept::has_kept_declared(&self.plan) {
-            return self.open_with_seed(url, None);
-        }
-        let Some(decoded) = exact_core_plan::kept::KeptImage::decode(&self.plan, kept) else {
-            return self.open_with_seed(url, None);
-        };
-        match self.open_with_seed(url, Some(&decoded)) {
-            Ok(canonical) => {
-                // Keep previously stored entries in memory so subsequent take_kept() preserves
-                // other kept resources when a single resource updates, without marking dirty now.
-                self.kept = Some(Box::new(KeptStore {
-                    image: decoded,
-                    dirty: false,
-                    conditional: alloc::collections::BTreeMap::new(),
-                }));
-                Ok(canonical)
-            }
-            Err(_) => self.open_with_seed(url, None),
-        }
-    }
-
-    fn take_kept(&mut self) -> Option<Vec<u8>> {
-        if !DATA {
-            return None;
-        }
-        let store = self.kept.as_mut()?;
-        if !store.dirty {
-            return None;
-        }
-        store.dirty = false;
-        Some(store.image.encode())
-    }
-}
-
 #[cfg(test)]
 mod seed_tests;
 #[cfg(test)]
@@ -1496,5 +1475,7 @@ mod kept_answers_tests;
 mod kept_tests;
 #[cfg(test)]
 mod routing_tests;
+#[cfg(all(test, exact_native))]
+mod selection_tests;
 #[cfg(all(test, debug_assertions))]
 mod work_tests;

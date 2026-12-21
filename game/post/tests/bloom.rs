@@ -54,6 +54,29 @@ fn mutated(mut frame: exact_gpu_device::Frame, from: &str, to: &str) -> exact_gp
     panic!("the seed must change the shader the game drew");
 }
 
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "hourly bloom pixels on the native device"]
+fn saturated_highlight_keeps_its_halo() {
+    // Exposure of -14 stops brings the brightest half-float value down to about 4.
+    let patch = || patch::frame([64, 64], 65504., 9);
+    let limit = pixels(patch());
+    // Some devices saturate half-float writes. Supply an overflowing blue channel at the load.
+    let overflow = pixels(mutated(
+        patch(),
+        "let sampled = textureLoad(post_colour, pixel, 0);",
+        "let raw = textureLoad(post_colour, pixel, 0);
+         let blue = unpack2x16float(select(0u, 0x7c00u, raw.b > 0.0)).x;
+         let sampled = vec4f(raw.rg, blue, raw.a);",
+    ));
+    assert!(halo(&limit));
+    assert!(halo(&overflow), "an overbright source lost its halo");
+    assert!(
+        limit == overflow,
+        "brightness beyond the float target changed the picture"
+    );
+}
+
 #[test]
 #[ignore = "hourly bloom pixels on the native device"]
 fn radiance_threshold_and_order() {
@@ -181,6 +204,46 @@ fn moving_source_and_resolution() {
             "holding radius in pixels must lose the scaled halo"
         );
     }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn grade_keeps_overflowing_highlights_local_before_bloom() {
+    // A device may saturate half-float writes. Supply both signs at the texture read.
+    let scene = |bits: &str| {
+        mutated(
+            patch::frame([64, 64], 65504., 10),
+            "let sampled = textureLoad(post_colour, pixel, 0);",
+            &format!(
+                "let raw = textureLoad(post_colour, pixel, 0);
+                let rg = select(raw.rg, unpack2x16float({bits}), raw.r == 65504.0);
+                let sampled = vec4f(rg, raw.ba);"
+            ),
+        )
+    };
+    let reference = pixels(scene("0xfbff7bffu"));
+    let at = |x: usize| reference[4 * (32 * 64 + x)];
+    assert!(at(32) > 180 && at(40) >= 12 && at(63) <= 1);
+    let difference = |actual: &[u8]| {
+        actual
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap()
+    };
+    let overflow = || scene("0xfc007c00u");
+    let error = difference(&pixels(overflow()));
+    assert!(
+        error <= 1,
+        "overflow changed the graded picture by {error}/255"
+    );
+    let unbounded = mutated(
+        overflow(),
+        "clamp(colour.rgb, vec3f(-65504.0), vec3f(65504.0))",
+        "colour.rgb",
+    );
+    assert!(difference(&pixels(unbounded)) > 1);
 }
 
 #[test]

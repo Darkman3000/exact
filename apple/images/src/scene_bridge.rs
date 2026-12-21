@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub struct ImageProducer {
     inner: scene::Producer,
     generation: u32,
-    taken: bool,
+    pub(super) taken: bool,
 }
 
 impl ImageProducer {
@@ -31,6 +31,7 @@ pub struct CoreImageScene {
     pub producer: ImageProducer,
     inner_flight: Option<Acknowledgement>,
     inner_shown: Option<(u64, u64)>,
+    accessible: bool,
     applied_sizes: BTreeMap<u32, (f32, f32)>,
 }
 
@@ -40,6 +41,7 @@ impl CoreImageScene {
             producer: ImageProducer::new(session)?,
             inner_flight: None,
             inner_shown: None,
+            accessible: false,
             applied_sizes: BTreeMap::new(),
         })
     }
@@ -53,7 +55,20 @@ impl CoreImageScene {
         self.producer.inner.session()
     }
 
-    fn inner_revision(&self, outer: u64) -> Option<u64> {
+    // Unlike input observations, commands belong only to an accepted image frame.
+    pub(super) fn command_receipt(&self, mut ack: Acknowledgement) -> Option<Acknowledgement> {
+        let h = self.producer.snapshot().header;
+        if self.producer.taken
+            || !self.producer.inner.based()
+            || ack != Acknowledgement::new(h.session, h.revision, h.generation)
+        {
+            return None;
+        }
+        ack.revision = self.inner_revision(ack.revision)?;
+        Some(ack)
+    }
+
+    pub(super) fn inner_revision(&self, outer: u64) -> Option<u64> {
         self.inner_shown
             .filter(|&(shown_outer, _)| shown_outer == outer)
             .map(|(_, inner)| inner)
@@ -73,7 +88,8 @@ impl CoreImageScene {
             return Ok(None);
         };
         let (images, vectors) = engine.image_and_vector_rows()?;
-        convert_tables(core_tables, &images, &vectors, true).map(Some)
+        let tables = exact_core_scene::project_image_tables!(core_tables, scene);
+        Ok(Some(with_image_rows(tables, images, &vectors, true)))
     }
 
     pub fn take_with_access(
@@ -102,34 +118,50 @@ impl CoreImageScene {
         if self.producer.taken {
             return Ok(None);
         }
-        let inner = engine.take_revision()?;
-        let force_project = inner.is_some() || self.producer.snapshot().header.revision == 0;
-        if !force_project {
-            return Ok(None);
-        }
-        if let Some(inner_rev) = &inner {
-            let h = inner_rev.header;
-            if self.producer.generation != h.generation {
-                self.producer.inner = scene::Producer::new(h.session, h.generation)?;
-                self.producer.generation = h.generation;
+        let (delta, image_edits) = engine.take_image_update()?;
+        let inner = delta.as_ref().map(|rev| {
+            let h = rev.header;
+            Acknowledgement::new(h.session, h.revision, h.generation)
+        });
+        if let Some(ack) = inner {
+            if self.producer.generation != ack.generation {
+                self.producer.inner = scene::Producer::new(ack.session, ack.generation)?;
+                self.producer.generation = ack.generation;
             }
-        }
-        let Some((core_tables, images, vectors, list_parents)) =
-            engine.project_companion_snapshot()?
-        else {
+        } else if self.producer.snapshot().header.revision != 0 {
             return Ok(None);
+        }
+        let direct = match delta {
+            Some(delta) if !image_edits && self.accessible == accessible => {
+                self.publish_nodes(engine, &delta)?
+            }
+            _ => None,
         };
-        let tables = convert_tables(core_tables, &images, &vectors, accessible)?;
+        let (next, list_parents) = if let Some(revision) = direct {
+            (Some(revision), Vec::new())
+        } else {
+            let Some((core_tables, (images, vectors), list_parents)) =
+                engine.project_companion_snapshot()?
+            else {
+                return Ok(None);
+            };
+            let tables = exact_core_scene::project_image_tables!(core_tables, scene, borrow);
+            let tables = with_image_rows(tables, images, &vectors, accessible);
+            (self.producer.inner.walked(tables)?, list_parents)
+        };
         #[allow(unused_mut)]
-        let Some(mut rev) = self.producer.inner.walked(tables)?
-        else {
-            if let Some(inner_rev) = inner {
-                let h = inner_rev.header;
-                let ack = Acknowledgement::new(h.session, h.revision, h.generation);
-                let _ = engine.acknowledge(ack);
-                self.inner_shown = Some((self.producer.snapshot().header.revision, h.revision));
+        let mut rev = match next {
+            Some(rev) => rev,
+            #[cfg(exact_native)]
+            None if engine.has_in_flight_commands() => self.producer.inner.effect_revision()?,
+            None => {
+                if let Some(ack) = inner {
+                    let _ = engine.acknowledge(ack);
+                    self.inner_shown =
+                        Some((self.producer.snapshot().header.revision, ack.revision));
+                }
+                return Ok(None);
             }
-            return Ok(None);
         };
         #[cfg(feature = "reports")]
         if paired && rev.header.whole == 0 && !rev.removals.is_empty() && !list_parents.is_empty() {
@@ -140,49 +172,114 @@ impl CoreImageScene {
         }
         #[cfg(not(feature = "reports"))]
         let _ = (paired, list_parents);
-        if let Some(inner_rev) = inner {
-            let h = inner_rev.header;
-            self.inner_flight = Some(Acknowledgement::new(h.session, h.revision, h.generation));
-        }
+        self.inner_flight = inner;
         self.producer.taken = true;
+        self.accessible = accessible;
         Ok(Some(rev))
+    }
+
+    /// A node-only edit can reuse every side row. Verify the core and image bases
+    /// still agree on placement before publishing against the image revision.
+    fn publish_nodes(
+        &mut self,
+        engine: &CoreEngine,
+        delta: &exact_core_scene::Revision,
+    ) -> Result<Option<scene::Revision>, String> {
+        use exact_core_scene::{Header, Table};
+        let producer = &mut self.producer.inner;
+        let Some(held) = producer.acknowledged_tables() else {
+            return Ok(None);
+        };
+        if delta.header.whole != 0
+            || delta.header.tables != Header::table_bit(Table::Node as u32)
+            || !delta.removals.is_empty()
+            || self.inner_shown != Some((producer.snapshot().header.revision, delta.header.base))
+            || delta.children.get(..delta.header.roots as usize) != Some(held.roots.as_slice())
+        {
+            return Ok(None);
+        }
+        let mut edits = Vec::with_capacity(delta.nodes.len());
+        for row in &delta.nodes {
+            let Some((index, core)) = engine.companion_item(row.node) else {
+                return Ok(None);
+            };
+            let Some(old) = held.items.get(index) else {
+                return Ok(None);
+            };
+            if old.node.key() != row.key()
+                || core.node.key() != row.key()
+                || old.children != core.children
+            {
+                return Ok(None);
+            }
+            let item = exact_core_scene::project_image_tables!(@item core.clone(), scene);
+            if old.node.kind != item.node.kind {
+                return Ok(None);
+            }
+            if old.node != item.node {
+                edits.push((index, item));
+            }
+        }
+        let roots = held.roots.clone();
+        let rows: Vec<_> = edits.iter().map(|(_, item)| item).collect();
+        producer.publish_delta_in_place(
+            &roots,
+            &rows,
+            &scene::Sides::default(),
+            Vec::new(),
+            |_, _| {},
+            |tables| {
+                for (index, item) in &edits {
+                    tables.items[*index].node = item.node;
+                }
+            },
+        )
     }
 
     fn check_flight(&self, a: Acknowledgement) -> Result<(), Verdict> {
         if a.session != self.session() {
             return Err(Verdict::WrongSession);
         }
-        if !self.producer.taken || a.revision != self.producer.snapshot().header.revision {
-            return Err(Verdict::OutOfOrder);
-        }
-        if let Some(inner) = self.inner_flight {
-            if a.generation != inner.generation {
-                return Err(Verdict::OutOfOrder);
-            }
-        } else if a.generation != self.producer.snapshot().header.generation {
+        let h = self.producer.snapshot().header;
+        let generation = self
+            .inner_flight
+            .map_or(h.generation, |inner| inner.generation);
+        if !self.producer.taken || a.revision != h.revision || a.generation != generation {
             return Err(Verdict::OutOfOrder);
         }
         Ok(())
     }
 
-    pub fn acknowledge(&mut self, engine: &mut CoreEngine, a: Acknowledgement) -> Verdict {
-        if let Err(v) = self.check_flight(a) {
-            return v;
-        }
+    fn acknowledge_with<T: Default>(
+        &mut self,
+        a: Acknowledgement,
+        apply: impl FnOnce(Acknowledgement) -> Result<T, Verdict>,
+    ) -> Result<T, Verdict> {
+        self.check_flight(a)?;
         let scene_ack = scene::Acknowledgement::new(a.session, a.revision, a.generation);
-        if self.producer.inner.acknowledge(&scene_ack).is_err() {
-            return Verdict::OutOfOrder;
-        }
-        if let Some(inner) = self.inner_flight.take() {
-            let v = engine.acknowledge(inner);
-            if v != Verdict::Accepted {
-                self.inner_flight = Some(inner);
-                return v;
-            }
+        self.producer
+            .inner
+            .acknowledge(&scene_ack)
+            .map_err(|_| Verdict::OutOfOrder)?;
+        let value = if let Some(inner) = self.inner_flight {
+            let value = apply(inner)?;
             self.inner_shown = Some((a.revision, inner.revision));
-        }
+            self.inner_flight = None;
+            value
+        } else {
+            T::default()
+        };
         self.producer.taken = false;
-        Verdict::Accepted
+        Ok(value)
+    }
+
+    pub fn acknowledge(&mut self, engine: &mut CoreEngine, a: Acknowledgement) -> Verdict {
+        self.acknowledge_with(a, |inner| match engine.acknowledge(inner) {
+            Verdict::Accepted => Ok(()),
+            other => Err(other),
+        })
+        .err()
+        .unwrap_or(Verdict::Accepted)
     }
 
     #[cfg(exact_native)]
@@ -191,27 +288,7 @@ impl CoreImageScene {
         engine: &mut CoreEngine,
         a: Acknowledgement,
     ) -> Result<Vec<DialogCommand>, Verdict> {
-        self.check_flight(a)?;
-        let scene_ack = scene::Acknowledgement::new(a.session, a.revision, a.generation);
-        if self.producer.inner.acknowledge(&scene_ack).is_err() {
-            return Err(Verdict::OutOfOrder);
-        }
-        let commands = if let Some(inner) = self.inner_flight.take() {
-            match engine.acknowledge_dialogs(inner) {
-                Ok(commands) => {
-                    self.inner_shown = Some((a.revision, inner.revision));
-                    commands
-                }
-                Err(v) => {
-                    self.inner_flight = Some(inner);
-                    return Err(v);
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        self.producer.taken = false;
-        Ok(commands)
+        self.acknowledge_with(a, |inner| engine.acknowledge_dialogs(inner))
     }
 
     #[cfg(exact_native)]
@@ -223,12 +300,12 @@ impl CoreImageScene {
         if let Err(v) = self.check_flight(a) {
             return v;
         }
-        if let Some(inner) = self.inner_flight.take() {
+        if let Some(inner) = self.inner_flight {
             let v = engine.refuse(inner);
             if v != Verdict::Accepted {
-                self.inner_flight = Some(inner);
                 return v;
             }
+            self.inner_flight = None;
         }
         self.producer.inner.refused();
         self.producer.taken = false;
@@ -267,7 +344,7 @@ impl CoreImageScene {
         engine: &mut CoreEngine,
         shown: ShownIdentity,
         target: exact_core_scene::Target,
-        mut event: Event,
+        event: Event,
         #[cfg(exact_native)] secure: bool,
     ) -> Verdict {
         if shown.construction.session != self.session() {
@@ -300,21 +377,11 @@ impl CoreImageScene {
         let Some(inner_rev) = self.inner_revision(target.revision) else {
             return Verdict::Dropped;
         };
-        match &mut event {
-            #[cfg(exact_native)]
-            Event::Native {
-                target: inner_target,
-                ..
-            } => {
-                inner_target.revision = inner_rev;
-            }
-            #[cfg(exact_native)]
-            Event::Submit {
-                target: inner_target,
-            } => {
-                inner_target.revision = inner_rev;
-            }
-            _ => {}
+        #[cfg(exact_native)]
+        let mut event = event;
+        #[cfg(exact_native)]
+        if let Event::Native { target, .. } | Event::Submit { target } = &mut event {
+            target.revision = inner_rev;
         }
         #[cfg(exact_native)]
         let input: ShownInput = match event {
@@ -343,7 +410,11 @@ impl CoreImageScene {
         t: exact_core_scene::Target,
     ) -> Result<bool, String> {
         let shown = self.producer.snapshot();
+        // UIKit may flush a callback from the acknowledged frame before confirming its replacement.
+        let pending_base =
+            self.producer.taken && t.revision != 0 && t.revision == shown.header.base;
         if !(t.revision == shown.header.revision
+            || pending_base
             || ALLOW_OLD && t.revision != 0 && t.revision < shown.header.revision)
             || shown.inert(t.node)
             || !shown.item(t.node).is_some_and(|item| {
@@ -352,15 +423,24 @@ impl CoreImageScene {
         {
             return Ok(false);
         }
-        let Some(core_tables) = engine.project_tables()? else {
-            return Ok(false);
-        };
         if ALLOW_OLD {
             return Ok(true);
         }
         if !engine.image_scroll_visible(t.node, t.generation) {
             return Ok(false);
         }
+        // Image and core revisions can advance independently. Match the displayed
+        // image frame to the core rows that produced it, including during a take.
+        if engine.current_image_frame().is_some_and(|core| {
+            core.session == shown.header.session
+                && core.generation == shown.header.generation
+                && self.inner_revision(shown.header.revision) == Some(core.revision)
+        }) {
+            return Ok(true);
+        }
+        let Some(core_tables) = engine.project_tables()? else {
+            return Ok(false);
+        };
         // Earlier actions in this flush can change an unrelated label. Check
         // the scroller and its rows in preorder without rebuilding image tables.
         let mut items = core_tables
@@ -417,69 +497,35 @@ impl exact_apple_session::LifecyclePublisher<CoreEngine> for CoreImageScene {
     }
 }
 
-fn map_kind(kind: u32) -> u32 {
-    exact_core_scene::Kind::of(kind)
-        .and_then(|k| scene::Kind::named(k.name()))
-        .map_or(kind, |k| k as u32)
-}
-
-fn map_role(role: u32) -> u32 {
-    exact_core_scene::Role::of(role)
-        .and_then(|r| scene::Role::named(r.name()))
-        .map_or(role, |r| r as u32)
-}
-
-fn convert_tables(
-    core: exact_core_scene::Tables,
-    images: &[exact_apple_session::ImageNodeRow],
+fn with_image_rows(
+    mut tables: scene::Tables,
+    images: Vec<exact_apple_session::ImageNodeRow>,
     vectors: &[exact_apple_session::VectorNodeRow],
     accessible: bool,
-) -> Result<scene::Tables, String> {
-    let mut base = serde_json::to_value(scene::Sides::default()).map_err(|e| e.to_string())?;
-    let src = serde_json::to_value(&core.sides).map_err(|e| e.to_string())?;
-    if let (Some(dst_map), Some(src_map)) = (base.as_object_mut(), src.as_object()) {
-        for (k, v) in src_map {
-            if dst_map.contains_key(k) {
-                dst_map.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    let mut sides: scene::Sides = serde_json::from_value(base).map_err(|e| e.to_string())?;
-    for (authored, _) in sides.roles.values_mut() {
-        authored.role = map_role(authored.role);
-        if !accessible {
+) -> scene::Tables {
+    let sides = &mut tables.sides;
+    if !accessible {
+        for (authored, _) in sides.roles.values_mut() {
             authored.state = 0;
             authored.value = 0;
         }
     }
-    let image_nodes: BTreeMap<u32, &exact_apple_session::ImageNodeRow> =
-        images.iter().map(|row| (row.node, row)).collect();
-    let mut items = Vec::with_capacity(core.items.len());
-    for item in core.items {
-        let mut node: scene::Node =
-            serde_json::from_value(serde_json::to_value(item.node).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-        if let Some(img) = image_nodes.get(&node.node) {
+    let mut image_flags: Vec<_> = images.iter().map(|r| (r.node, r.lazy)).collect();
+    image_flags.sort_unstable_by_key(|&(node, _)| node);
+    for item in &mut tables.items {
+        let node = &mut item.node;
+        if let Ok(idx) = image_flags.binary_search_by_key(&node.node, |&(id, _)| id) {
             node.kind = scene::Kind::Image as u32;
             node.flags |= scene::Kind::Image.flags();
-            if img.lazy {
+            if image_flags[idx].1 {
                 node.flags |= scene::flag::IMAGELAZY;
             }
-        } else {
-            node.kind = map_kind(node.kind);
         }
-        items.push(scene::Item {
-            node,
-            children: item.children,
-        });
     }
     for row in images {
         sides.images.insert(
             u64::from(row.node),
-            (
-                scene::ImageSource::new(row.node, row.kind),
-                row.source.clone(),
-            ),
+            (scene::ImageSource::new(row.node, row.kind), row.source),
         );
         if let Some(style) = scene::ImageStyle::for_image(
             row.node,
@@ -532,12 +578,12 @@ fn convert_tables(
     }
     #[cfg(not(exact_vectors))]
     let _ = vectors;
-    Ok(scene::Tables {
-        roots: core.roots,
-        items,
-        sides,
-    })
+    tables
 }
+
+#[cfg(test)]
+#[path = "scene_bridge_tests.rs"]
+mod tests;
 
 #[cfg(all(test, feature = "reports"))]
 mod row_pairs_tests {
@@ -551,135 +597,63 @@ mod row_pairs_tests {
     }
 
     #[test]
-    fn take_paired_emits_image_list_pairs_while_take_with_access_emits_none_and_fields_stay_unpaired(
-    ) {
-        let cards_src = include_str!("../../tool/tests/list/row_recycle/cards.contract");
-        let cards_plan = contract::compile(cards_src).unwrap().encode();
+    fn only_paired_scroll_deltas_replace_image_rows() {
+        let cards = include_str!("../../tool/tests/list/row_recycle/cards.contract");
+        let plan = contract::compile(cards).unwrap().encode();
         let viewport = Viewport {
             width: 390.,
             height: 844.,
             font: 17.,
         };
         let mut engine =
-            exact_apple_session::core_engine(&cards_plan, 77, Box::new(Fixed), viewport).unwrap();
+            exact_apple_session::core_engine(&plan, 77, Box::new(Fixed), viewport).unwrap();
         assert_eq!(engine.open("/").unwrap(), "/");
         let mut companion = CoreImageScene::new(77).unwrap();
-
-        // First revision is whole: 0 pairs.
-        let whole = companion
+        let mut revision = companion
             .take_paired_with_access(&mut engine, false)
             .unwrap()
-            .expect("initial image scene");
-        assert_eq!(whole.header.whole, 1);
-        assert!(whole.replaces.is_empty());
-        let h = whole.header;
-        assert_eq!(
-            companion.acknowledge(
-                &mut engine,
-                Acknowledgement::new(h.session, h.revision, h.generation)
-            ),
-            Verdict::Accepted
-        );
-
-        // Scroll to swap rows: `take_paired_with_access` must emit pairs over `Kind::Image` subtrees.
-        let list_id = companion
-            .producer
-            .snapshot()
-            .tables()
-            .items
+            .unwrap();
+        assert_eq!(revision.header.whole, 1);
+        assert!(revision.replaces.is_empty());
+        let list = revision
+            .nodes
             .iter()
-            .find(|i| i.node.flags & scene::flag::SCROLLS != 0)
-            .expect("list scroller")
-            .node
+            .find(|n| n.flags & scene::flag::SCROLLS != 0)
+            .unwrap()
             .node;
-        let list_gen = companion
-            .producer
-            .snapshot()
-            .item(list_id)
-            .unwrap()
-            .node
-            .generation;
-        let value = "640".as_bytes().to_vec();
-        let record = exact_core_scene::Observation {
-            session: h.session,
-            revision: h.revision,
-            generation: h.generation,
-            node: list_id,
-            node_generation: list_gen,
-            interaction: 0,
-            kind: exact_core_scene::Observed::Scroll as u32,
-            phase: exact_core_scene::Phase::Changed as u32,
-            value_offset: 0,
-            value_count: value.len() as u32,
-        };
-        assert_eq!(
-            engine.post(Event::Observed { record, value }),
-            Verdict::Queued
-        );
-        assert_eq!(engine.run(), Verdict::Accepted);
 
-        let delta = companion
-            .take_paired_with_access(&mut engine, false)
+        // Exercise offset-only reports and the native range of 100 rows in a 96-point port.
+        let maximum = 100. * 32. - 96.;
+        for (offset, paired) in [(640., true), (1280., false), (1920., true), (2560., false)] {
+            let h = revision.header;
+            let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+            assert_eq!(companion.acknowledge(&mut engine, ack), Verdict::Accepted);
+            let node = companion.producer.snapshot().item(list).unwrap().node;
+            let target = exact_core_scene::Target::new(h.revision, list, node.generation);
+            let (mut record, mut value) =
+                scroll_observation(h.session, h.generation, target, offset, maximum, false);
+            if offset <= 1280. {
+                value = offset.to_string().into_bytes();
+                record.value_count = value.len() as u32;
+            }
+            assert_eq!(
+                engine.post(Event::Observed { record, value }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            revision = if paired {
+                companion.take_paired_with_access(&mut engine, false)
+            } else {
+                companion.take_with_access(&mut engine, false)
+            }
             .unwrap()
-            .expect("paired image delta");
-        assert_eq!(delta.header.whole, 0);
-        assert!(
-            !delta.replaces.is_empty(),
-            "CoreImageScene::take_paired_with_access must emit row pairs for cards.contract"
-        );
-        assert!(
-            delta
+            .expect("image scroll delta");
+            assert_eq!(revision.header.whole, 0);
+            assert!(revision
                 .nodes
                 .iter()
-                .any(|n| n.kind == scene::Kind::Image as u32),
-            "companion revision must carry Kind::Image nodes"
-        );
-        let dh = delta.header;
-        assert_eq!(
-            companion.acknowledge(
-                &mut engine,
-                Acknowledgement::new(dh.session, dh.revision, dh.generation)
-            ),
-            Verdict::Accepted
-        );
-
-        // Unpaired `take_with_access` must emit 0 pairs on the next scroll.
-        let list_gen2 = companion
-            .producer
-            .snapshot()
-            .item(list_id)
-            .unwrap()
-            .node
-            .generation;
-        let value2 = "1280".as_bytes().to_vec();
-        let record2 = exact_core_scene::Observation {
-            session: dh.session,
-            revision: dh.revision,
-            generation: dh.generation,
-            node: list_id,
-            node_generation: list_gen2,
-            interaction: 0,
-            kind: exact_core_scene::Observed::Scroll as u32,
-            phase: exact_core_scene::Phase::Changed as u32,
-            value_offset: 0,
-            value_count: value2.len() as u32,
-        };
-        assert_eq!(
-            engine.post(Event::Observed {
-                record: record2,
-                value: value2,
-            }),
-            Verdict::Queued
-        );
-        assert_eq!(engine.run(), Verdict::Accepted);
-        let unpaired = companion
-            .take_with_access(&mut engine, false)
-            .unwrap()
-            .expect("unpaired image delta");
-        assert_eq!(unpaired.header.whole, 0);
-        assert!(
-            unpaired.replaces.is_empty(),
-            "unpaired take_with_access must emit 0 pairs"
-        );
+                .any(|n| n.kind == scene::Kind::Image as u32));
+            assert_eq!(!revision.replaces.is_empty(), paired, "scroll at {offset}");
+        }
     }
 }

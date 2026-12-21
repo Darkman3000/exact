@@ -533,6 +533,7 @@ component App:
 
 #[test]
 fn local_font_uses_the_published_asset_and_authored_weight_range() {
+    use sha2::{Digest, Sha256};
     let app = fixture();
     let out = app.path().join("site");
     std::fs::write(
@@ -552,16 +553,45 @@ component App
     .unwrap();
     let result = build(app.path(), &out);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let font = published_asset(&out, "Book", "ttf");
+    let font = published_asset(&out, "Book", "woff2");
     let html = std::fs::read_to_string(out.join("index.html")).unwrap();
     assert!(html.contains(&format!(
-        "@font-face{{font-family:\"Book\";src:url(\"/assets/{}\");font-weight:100 900;",
+        "@font-face{{font-family:\"Book\";src:url(\"/assets/{}\") format(\"woff2\");font-weight:100 900;",
         font.file_name().unwrap().to_str().unwrap()
     )));
-    assert_eq!(
-        std::fs::read(font).unwrap(),
-        include_bytes!("fixtures/InterVariable.ttf").as_slice()
-    );
+    let woff2 = std::fs::read(&font).unwrap();
+    let hash = format!("{:x}", Sha256::digest(&woff2));
+    assert_eq!(font, out.join(format!("assets/Book.{}.woff2", &hash[..12])));
+    let published = result
+        .artifacts
+        .iter()
+        .find(|a| Path::new(&a.path) == font)
+        .unwrap();
+    assert_eq!(published.revision, hash);
+    assert_eq!(&woff2[..4], b"wOF2");
+    assert!(woff2.len() < include_bytes!("fixtures/InterVariable.ttf").len() / 2);
+}
+
+#[test]
+fn seeded_malformed_font_fails_before_publication() {
+    let app = fixture();
+    let out = app.path().join("site");
+    std::fs::write(
+        app.path().join("app.contract"),
+        r#"font "Book" = "assets/Book.ttf"
+component App:
+  view:
+    text "Chapter one" font-family="Book"
+"#,
+    )
+    .unwrap();
+    for bytes in [b"junk" as &[u8], &[0; 12], b"OTTO\0\0\0\0\0\0\0\0"] {
+        std::fs::write(app.path().join("assets/Book.ttf"), bytes).unwrap();
+        let refused = build(app.path(), &out);
+        assert_ne!(refused.exit_code, 0, "{bytes:?}");
+        assert!(refused.findings[0].message.contains("assets/Book.ttf"));
+        assert!(!out.exists());
+    }
 }
 
 #[test]
@@ -583,42 +613,77 @@ fn private_maps_follow_grouped_modules_without_changing_publication() {
         "score.ts",
         "export function score(s: string): number {return s.length}",
     );
-    write("app.contract", "component App:\n  state draft = \"sample\"\n  resource points = rate(draft) as shape number else empty()\n  view:\n    text `${points}`\n");
-    let run = |dir: &str, maps: bool| {
-        let result = exact_static_web::build_recorded(
-            &exact_static_web::Build {
-                app: app.clone(),
-                out: root.join(dir),
-                development: false,
-                fragment: None,
-            },
-            Some(&exact_static_web::build_record::Recording {
-                toolchain: "test",
-                previous: None,
-                app_source_maps: maps,
-            }),
+    let contract = "component App:\n  state draft = \"sample\"\n  resource points = rate(draft) as shape number else empty()\n  view:\n    text `${points}`\n";
+    write("app.contract", contract);
+    let compare = || {
+        let output = tempfile::tempdir_in(root).unwrap();
+        let root = output.path();
+        let run = |dir: &str, maps: bool| {
+            let result = exact_static_web::build_recorded(
+                &exact_static_web::Build {
+                    app: app.clone(),
+                    out: root.join(dir),
+                    development: false,
+                    fragment: None,
+                },
+                Some(&exact_static_web::build_record::Recording {
+                    toolchain: "test",
+                    previous: None,
+                    app_source_maps: maps,
+                }),
+            );
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            result
+        };
+        let plain = run("plain", false);
+        let mapped = run("mapped", true);
+        assert!(plain.result.get("app_source_maps").is_none());
+        assert_eq!(
+            plain.receipt.input["inputs_sha256"],
+            mapped.receipt.input["inputs_sha256"]
         );
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        result.result
+        assert_eq!(plain.result["files"], mapped.result["files"]);
+        let maps = mapped.result["app_source_maps"].as_object().unwrap();
+        for file in mapped.result["files"].as_array().unwrap() {
+            let name = file["file"].as_str().unwrap();
+            let published = std::fs::read(root.join("mapped").join(name)).unwrap();
+            assert_eq!(
+                published,
+                std::fs::read(root.join("plain").join(name)).unwrap(),
+                "{name}"
+            );
+            if let Some(record) = maps.get(name) {
+                use sha2::{Digest, Sha256};
+                assert_eq!(
+                    record["sha256"],
+                    format!("{:x}", Sha256::digest(&published))
+                );
+                assert_eq!(record["map"]["version"], 3);
+                assert!(record["map"].get("sourcesContent").is_none());
+            }
+        }
+        maps.clone()
     };
-    let plain = run("plain", false);
-    let mapped = run("mapped", true);
-    assert!(plain.get("app_source_maps").is_none());
-    assert_eq!(plain["files"], mapped["files"]);
-    let maps = mapped["app_source_maps"].as_object().unwrap();
+    let maps = compare();
     assert_eq!(maps.len(), 2);
     for (asset, record) in maps {
         assert!(asset.starts_with("assets/app.") && asset.ends_with(".mjs"));
-        assert_eq!(
-            std::fs::read(root.join("plain").join(asset)).unwrap(),
-            std::fs::read(root.join("mapped").join(asset)).unwrap()
-        );
         let source = if asset.ends_with("/m0.mjs") {
             "app.ts"
         } else {
             "score.ts"
         };
         assert_eq!(record["map"]["sources"], serde_json::json!([source]));
-        assert!(record["map"].get("sourcesContent").is_none());
+    }
+
+    write("app.json", include_str!("auth-cookie/app.json"));
+    write("app.contract", &contract.replace("component App:", "type Account = { state: string, subject: string, error: string, }\ncomponent App:\n  resource session = exactAccount() as shape Account"));
+    let bundled = compare();
+    assert_eq!(bundled.len(), 1);
+    let sources = bundled.values().next().unwrap()["map"]["sources"]
+        .as_array()
+        .unwrap();
+    for name in ["app.ts", "score.ts"] {
+        assert!(sources.iter().any(|source| source == name));
     }
 }

@@ -91,6 +91,14 @@ class ReorderGrip: UIGestureRecognizer {
   }
 }
 
+@MainActor private func cancelFoldAnimations(_: some UIView, _: CALayer, verticalOnly: Bool) {}
+@MainActor private func syncFoldGestureDrag(_: some AnyObject, _: AnyObject, height: CGFloat) {}
+@MainActor private func cancelFoldGestureHeight(_: some AnyObject, _: UIView, _: CALayer?) {}
+@MainActor private func clearFoldGestureDrag(_: some AnyObject, _: AnyObject) {}
+@MainActor private func syncFoldHeightDrag(
+  _: some AnyObject, node: UInt32, view: UIView?, active: Bool
+) {}
+
 // Each grip has its own recognizer, but a reorder session owns one contact.
 @MainActor
 struct ReorderContact {
@@ -280,9 +288,10 @@ final class GestureSessionHost {
       }
     }
     for (node, wire, payload) in items {
-      // A timer can commit the hold while UIKit still tracks the original button.
-      if wire == SceneNativeEvent.longpress.rawValue, let bridge = bridges[node],
-        let root = bridge.view, let origin = bridge.pressOrigin,
+      // UIKit can still send touchUpInside after a hold or swipe commits.
+      if let event = SceneNativeEvent(rawValue: wire),
+        event == .longpress || event == .swipeleft || event == .swiperight,
+        let bridge = bridges[node], let root = bridge.view, let origin = bridge.pressOrigin,
         let button = sequence(first: origin, next: \.superview).first(where: { $0 is UIControl })
           as? UIControl,
         button.isTracking, button.isDescendant(of: root),
@@ -787,6 +796,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
   }
 
   func close(returningTo host: SessionView? = nil) {
+    clearFoldGestureDrag(hostSession, self)
     (handoffScroll, dragOriginCenter) = (nil, nil)
     let id = UInt32(nodeId)
     // Style may have created or recycled the paint layer earlier in this revision.
@@ -837,13 +847,16 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
         .scaledBy(x: pose.scale, y: pose.scale)
       setVisual(CATransform3DMakeAffineTransform(transform), alpha: pose.alpha)
     }
+    syncFoldGestureDrag(hostSession, self, height: pose.height)
     if let view, pose.height.isFinite, pose.height >= 0, pose.height != view.bounds.height {
       let offset = (pose.height - view.bounds.height) / 2
       hostSession.noAnim {
+        let paint = paintLayer
+        cancelFoldGestureHeight(hostSession, view, paint)
         view.bounds.size.height = pose.height
         view.center.y += offset
-        paintLayer?.bounds.size.height = pose.height
-        paintLayer?.position.y += offset
+        paint?.bounds.size.height = pose.height
+        paint?.position.y += offset
       }
     }
     return pose.active
@@ -888,29 +901,23 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
       var skipStep = false
       if let (minDetent, _) = handoffBounds {
         if phase == 0 {
-          if let scroll = sheetScroll(at: touch.view, within: view) {
-            handoffScroll = scroll
+          handoffScroll = sheetScroll(at: touch.view, within: view)
+          if let scroll = handoffScroll {
             handoffLastY = feedY
             handoffConsumedY = 0
             handoffLockedOffset = max(scroll.contentOffset.y, -scroll.adjustedContentInset.top)
             handoffSheetOwns = currentTy > minDetent + 0.5
-          } else {
-            handoffScroll = nil
-            handoffSheetOwns = false
           }
         } else if let scroll = handoffScroll {
-          let dy = feedY - handoffLastY
-          handoffLastY = feedY
-          let topY = -scroll.adjustedContentInset.top
-          let atTop = scroll.contentOffset.y <= topY + 0.5
-          let expanded = currentTy <= minDetent + 0.5
           if phase == 1 {
-            let sheetOwns = !expanded || (atTop && dy > 0)
-            handoffSheetOwns = sheetOwns
-            if sheetOwns {
-              let lockY = atTop ? topY : handoffLockedOffset
-              handoffLockedOffset = lockY
-              scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: lockY)
+            let dy = feedY - handoffLastY
+            handoffLastY = feedY
+            let (topY, atTop) = scroll.panTop
+            let expanded = currentTy <= minDetent + 0.5
+            handoffSheetOwns = !expanded || (atTop && dy > 0)
+            if handoffSheetOwns {
+              if atTop { handoffLockedOffset = topY }
+              scroll.contentOffset.y = handoffLockedOffset
               scroll.panGestureRecognizer.setTranslation(.zero, in: scroll)
               feedY -= handoffConsumedY
             } else {
@@ -919,10 +926,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
               skipStep = true
             }
           } else if phase == 2 {
-            if handoffSheetOwns {
-              scroll.setContentOffset(
-                CGPoint(x: scroll.contentOffset.x, y: handoffLockedOffset), animated: false)
-            }
+            if handoffSheetOwns { scroll.contentOffset.y = handoffLockedOffset }
             feedY -= handoffConsumedY
             handoffScroll = nil
           } else {
@@ -959,6 +963,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     case 2 where state == .began || state == .changed: state = .changed
     case 3, 4:
       guard !hostSession.hasActiveTouches(for: self) || phase == 3 else { break }
+      clearFoldGestureDrag(hostSession, self)
       if state == .began || state == .changed {
         state = code == 3 ? .ended : .cancelled
       } else if state == .possible {
@@ -982,6 +987,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
     feed(touches, phase: 3)
   }
   override func reset() {
+    clearFoldGestureDrag(hostSession, self)
     (pressOrigin, handoffScroll, dragOriginCenter) = (nil, nil, nil)
     hostSession.releaseTouches(ownedBy: self, cancelAt: max(lastTime, CACurrentMediaTime()))
     super.reset()
@@ -1114,7 +1120,7 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
   let depth: UInt32
   private weak var touchedView: UIView?
   private weak var sheet: UIView?
-  private weak var paint: CALayer?
+  private var targetNode: UInt32 = 0
   private var pinnedBottom = false
   private var start: CGFloat = 0
 
@@ -1143,10 +1149,21 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
 
   private func display(_ height: CGFloat) {
     guard let sheet else { return }
+    let sheetLayer = sheet.layer
+    let host = session?.sessionView
+    let paint = host.flatMap {
+      $0.views[targetNode] === sheet ? $0.reorderPaintLayer(targetNode) : nil
+    }
+    if let host {
+      cancelFoldAnimations(host, sheetLayer, verticalOnly: true)
+      if let paint, paint !== sheetLayer {
+        cancelFoldAnimations(host, paint, verticalOnly: true)
+      }
+    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    resizeHeightDrag(sheet.layer, to: height, pinnedBottom: pinnedBottom)
-    if let paint, paint !== sheet.layer {
+    resizeHeightDrag(sheetLayer, to: height, pinnedBottom: pinnedBottom)
+    if let paint, paint !== sheetLayer {
       resizeHeightDrag(paint, to: height, pinnedBottom: pinnedBottom)
     }
     CATransaction.commit()
@@ -1154,8 +1171,9 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
 
   func cancelHold() {
     if sheet != nil { display(start) }
+    syncFoldHeightDrag(self, node: targetNode, view: nil, active: false)
     sheet = nil
-    paint = nil
+    targetNode = 0
   }
 
   @objc private func step() {
@@ -1170,8 +1188,9 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
       guard let row = host.snapshot?.node(id) else { return }
       pinnedBottom = row.flags & SceneFlag.heightDragPinnedBottom != 0
       sheet = target
-      paint = host.reorderPaintLayer(id)
+      targetNode = id
       start = target.bounds.height
+      syncFoldHeightDrag(self, node: id, view: target, active: true)
       display(max(0, start - translation(in: target.window).y))
     case .changed:
       guard target === sheet else {

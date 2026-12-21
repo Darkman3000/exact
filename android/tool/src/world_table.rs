@@ -7,7 +7,6 @@
 //! keys, extra world keys, or malformed `worlds` declarations.
 
 use crate::Result;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +28,41 @@ pub struct GeneratedWorldTable {
     pub spec: WorldSpec,
     pub package_dir: PathBuf,
     pub manifest: PathBuf,
+    pub baker: Baker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Baker {
+    Shaders,
+    Assets,
+    Standalone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorldPackage {
+    pub spec: WorldSpec,
+    pub dir: PathBuf,
+    pub baker: Baker,
+    pub dependencies: Vec<String>,
+    capabilities: bool,
+}
+
+impl WorldPackage {
+    pub fn verify_command(
+        &self,
+        cmd: &mut std::process::Command,
+        shaders: &Path,
+        assets: Option<&Path>,
+    ) {
+        cmd.args(["run", "--offline", "--locked", "--manifest-path"])
+            .arg(self.dir.join("Cargo.toml"))
+            .args(["-p", &self.spec.package])
+            .args(["--example", "bake_shaders", "--", "--verify", "vulkan"])
+            .arg(shaders);
+        if let Some(path) = assets {
+            cmd.arg("--assets").arg(path);
+        }
+    }
 }
 
 /// Derive the canonical Android world/shader stem from a Cargo package name:
@@ -36,19 +70,11 @@ pub struct GeneratedWorldTable {
 pub fn world_stem(package: &str) -> Result<String> {
     let trimmed = package.trim();
     if !valid_cargo_package(trimmed) {
-        return Err(format!(
-            "invalid world package name {package:?}; use an ASCII Cargo package name"
-        ));
+        bail!("invalid world package name {package:?}; use an ASCII Cargo package name");
     }
     let stem = trimmed.strip_prefix("exact-game-").unwrap_or(trimmed);
-    if stem.is_empty()
-        || !stem
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(format!(
-            "world package {package:?} produces an invalid shader/world stem {stem:?}"
-        ));
+    if stem.is_empty() {
+        bail!("world package {package:?} produces an invalid shader/world stem {stem:?}");
     }
     Ok(stem.to_string())
 }
@@ -68,36 +94,32 @@ fn valid_cargo_package(name: &str) -> bool {
 /// - Any non-object value, non-`"world"` key, multiple entries, empty string,
 ///   or non-string value -> `Err(...)`.
 pub fn parse_worlds_value(value: &serde_json::Value) -> Result<Option<WorldSpec>> {
-    let Some(worlds) = value.get("worlds") else {
-        return Ok(None);
-    };
+    let worlds = &value["worlds"];
     if worlds.is_null() {
         return Ok(None);
     }
     let Some(map) = worlds.as_object() else {
-        return Err(format!(
+        bail!(
             "app.json `worlds` must be a JSON object mapping \"world\" to a package name, got {worlds}"
-        ));
+        );
     };
     if map.is_empty() {
         return Ok(None);
     }
     if map.len() > 1 {
         let keys: Vec<&str> = map.keys().map(String::as_str).collect();
-        return Err(format!(
+        bail!(
             "Android embedded apps support at most one surface named \"world\" (rules/DEFERRED.md); found worlds keys {keys:?}"
-        ));
+        );
     }
     let (key, raw_val) = map.iter().next().expect("non-empty map");
     if key != "world" {
-        return Err(format!(
+        bail!(
             "unsupported Android worlds key {key:?}; Android embedded apps require sole surface key \"world\""
-        ));
+        );
     }
     let Some(package) = raw_val.as_str() else {
-        return Err(format!(
-            "app.json `worlds.world` must be a package name string, got {raw_val}"
-        ));
+        bail!("app.json `worlds.world` must be a package name string, got {raw_val}");
     };
     let trimmed = package.trim();
     if trimmed.is_empty() {
@@ -116,16 +138,12 @@ pub fn parse_app_worlds(app_dir: &Path) -> Result<Option<WorldSpec>> {
     if !app_json.is_file() {
         return Ok(None);
     }
-    let text =
-        fs::read_to_string(&app_json).map_err(|e| format!("read {}: {e}", app_json.display()))?;
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", app_json.display()))?;
-    parse_worlds_value(&value)
+    parse_worlds_value(&read_app_json(&app_json)?)
 }
 
-fn path_of(entry: &toml::Value, base: &Path) -> Option<PathBuf> {
-    let path = Path::new(entry.get("path")?.as_str()?);
-    Some(base.join(path))
+pub(crate) fn read_app_json(path: &Path) -> Result<serde_json::Value> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
 fn read_toml(path: &Path) -> Result<toml::Value> {
@@ -133,121 +151,139 @@ fn read_toml(path: &Path) -> Result<toml::Value> {
     toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
-fn package_name_in(dir: &Path) -> Option<String> {
-    let manifest = dir.join("Cargo.toml");
-    let doc = read_toml(&manifest).ok()?;
-    doc.get("package")?
-        .get("name")?
-        .as_str()
-        .map(str::to_string)
+fn text<'a>(table: &'a toml::Value, key: &str) -> Option<&'a str> {
+    table.get(key)?.as_str()
 }
 
-/// Collect path-resolved world crates from `<app-dir>/Cargo.toml` and `game/Cargo.toml`.
-fn discover_world_packages(workspace: &Path, app_dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
-    let mut found = BTreeMap::new();
+fn package_name(doc: &toml::Value) -> Option<&str> {
+    text(doc.get("package")?, "name")
+}
 
-    // 1. Game workspace members (`game/Cargo.toml`).
-    let game_dir = workspace.join("game");
-    let game_manifest = game_dir.join("Cargo.toml");
-    if game_manifest.is_file() {
-        let doc = read_toml(&game_manifest)?;
-        if let Some(members) = doc
-            .get("workspace")
-            .and_then(|w| w.get("members"))
-            .and_then(|m| m.as_array())
-        {
-            for member in members {
-                if let Some(rel) = member.as_str() {
-                    let dir = game_dir.join(rel);
-                    if let Some(name) = package_name_in(&dir) {
-                        if let Ok(canon) = dir.canonicalize() {
-                            found.insert(name, canon);
-                        }
-                    }
+fn dependencies(doc: &toml::Value) -> impl Iterator<Item = (&str, &toml::Value)> {
+    doc.get("dependencies")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flatten()
+        .map(|(key, entry)| (text(entry, "package").unwrap_or(key), entry))
+}
+
+fn package_dir(workspace: &Path, app: Option<&Path>, package: &str) -> Result<PathBuf> {
+    if let Some(app) = app.filter(|dir| dir.join("Cargo.toml").is_file()) {
+        let doc = read_toml(&app.join("Cargo.toml"))?;
+        if package_name(&doc) == Some(package) {
+            return Ok(app.to_owned());
+        }
+        for (name, entry) in dependencies(&doc) {
+            if name == package {
+                if let Some(path) = text(entry, "path") {
+                    return Ok(app.join(path));
                 }
             }
         }
     }
-
-    // 2. App-local `Cargo.toml` overrides (self-packaged or explicit path deps).
-    let app_manifest = app_dir.join("Cargo.toml");
-    if app_manifest.is_file() {
-        let doc = read_toml(&app_manifest)?;
-        if let Some(name) = doc
-            .get("package")
-            .and_then(|p| p.get("name"))
-            .and_then(|n| n.as_str())
-        {
-            if let Ok(canon) = app_dir.canonicalize() {
-                found.insert(name.to_string(), canon);
-            }
-        }
-        if let Some(deps) = doc.get("dependencies").and_then(|d| d.as_table()) {
-            for (dep_key, entry) in deps {
-                if let Some(path) = path_of(entry, app_dir) {
-                    let pkg = entry
-                        .get("package")
-                        .and_then(|p| p.as_str())
-                        .unwrap_or(dep_key.as_str());
-                    if let Ok(canon) = path.canonicalize() {
-                        found.insert(pkg.to_string(), canon);
-                    }
-                }
-            }
+    let game = workspace.join("game");
+    let doc = read_toml(&game.join("Cargo.toml"))?;
+    let members = doc
+        .get("workspace")
+        .and_then(|w| w.get("members"))
+        .and_then(toml::Value::as_array)
+        .ok_or("missing workspace members in game/Cargo.toml")?;
+    for path in members.iter().filter_map(toml::Value::as_str) {
+        let dir = game.join(path);
+        if read_toml(&dir.join("Cargo.toml")).is_ok_and(|d| package_name(&d) == Some(package)) {
+            return Ok(dir);
         }
     }
-
-    Ok(found)
+    Err(format!(
+        "world package {package:?} was not found in app Cargo.toml or game/Cargo.toml"
+    ))
 }
 
-/// Generate an isolated `exact-android-world-table` crate under `out_dir` linking
-/// only `exact-game-android`, `exact-game-android-surface-ffi`, `exact-gpu-vulkan`
-/// (`frame-pacing`), and the app's sole declared world crate.
-///
-/// Returns `Ok(None)` when `app.json` declares no worlds (UI-only app).
+fn has_baker(dir: &Path, doc: &toml::Value) -> bool {
+    let example = doc
+        .get("example")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|e| text(e, "name") == Some("bake_shaders"));
+    if let Some(path) = example.and_then(|e| text(e, "path")) {
+        return dir.join(path).is_file();
+    }
+    let auto = doc["package"]
+        .get("autoexamples")
+        .and_then(toml::Value::as_bool);
+    (example.is_some() || auto != Some(false))
+        && (dir.join("examples/bake_shaders.rs").is_file()
+            || dir.join("examples/bake_shaders/main.rs").is_file())
+}
 
-fn world_uses_capabilities(package_dir: &Path, package: &str) -> Result<bool> {
-    let manifest = package_dir.join("Cargo.toml");
-    let text = fs::read_to_string(&manifest)
-        .map_err(|e| format!("read {} for {package}: {e}", manifest.display()))?;
-    let doc: toml::Value = toml::from_str(&text)
-        .map_err(|e| format!("parse {} for {package}: {e}", manifest.display()))?;
-    match doc
-        .get("package")
-        .and_then(|p| p.get("metadata"))
+pub(crate) fn resolve_world(
+    workspace: &Path,
+    app: Option<&Path>,
+    spec: WorldSpec,
+) -> Result<WorldPackage> {
+    let package = &spec.package;
+    if package == TABLE_PACKAGE {
+        bail!("world package name {package:?} is reserved for the generated Android world table");
+    }
+    let source = package_dir(workspace, app, package)?;
+    let dir = source
+        .canonicalize()
+        .map_err(|e| format!("resolve world {package} at {}: {e}", source.display()))?;
+    let doc = read_toml(&dir.join("Cargo.toml")).map_err(|e| format!("world {package}: {e}"))?;
+    if package_name(&doc) != Some(package) {
+        bail!(
+            "{} must declare package {package}",
+            dir.join("Cargo.toml").display()
+        );
+    }
+    let world = doc["package"]
+        .get("metadata")
         .and_then(|m| m.get("exact"))
-        .and_then(|e| e.get("world"))
-        .and_then(|w| w.get("capabilities"))
-    {
+        .and_then(|m| m.get("world"));
+    let flag = |key: &str| match world.and_then(|w| w.get(key)) {
         None => Ok(false),
         Some(toml::Value::Boolean(b)) => Ok(*b),
-        Some(other) => Err(format!(
-            "world {package} has invalid [package.metadata.exact.world].capabilities = {other}; expected boolean"
+        Some(_) => Err(format!(
+            "world {package} needs a boolean for [package.metadata.exact.world].{key}"
         )),
-    }
+    };
+    // Drift's specification lives in the standalone Android host.
+    let baker = if world.is_none() && dir == workspace.join("game/fixtures/drift") {
+        Baker::Standalone
+    } else {
+        let renderer = world.and_then(|w| text(w, "renderer"));
+        if renderer != Some("baked") {
+            bail!(
+                "Android world {package} requires renderer = \"baked\" in [package.metadata.exact.world]"
+            );
+        }
+        if !has_baker(&dir, &doc) {
+            bail!(
+                "world {package} needs a bake_shaders example. Add examples/bake_shaders.rs using exact-game-bake"
+            );
+        }
+        if flag("assets")? {
+            Baker::Assets
+        } else {
+            Baker::Shaders
+        }
+    };
+    let dependencies = dependencies(&doc)
+        .filter(|(_, dep)| dep.get("optional").and_then(toml::Value::as_bool) != Some(true))
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    let capabilities = flag("capabilities")?;
+    Ok(WorldPackage {
+        spec,
+        dir,
+        baker,
+        dependencies,
+        capabilities,
+    })
 }
 
-fn world_requires_assets(package_dir: &Path, package: &str) -> Result<bool> {
-    let manifest = package_dir.join("Cargo.toml");
-    let text = fs::read_to_string(&manifest)
-        .map_err(|e| format!("read {} for {package}: {e}", manifest.display()))?;
-    let doc: toml::Value = toml::from_str(&text)
-        .map_err(|e| format!("parse {} for {package}: {e}", manifest.display()))?;
-    match doc
-        .get("package")
-        .and_then(|p| p.get("metadata"))
-        .and_then(|m| m.get("exact"))
-        .and_then(|e| e.get("world"))
-        .and_then(|w| w.get("assets"))
-    {
-        None => Ok(false),
-        Some(toml::Value::Boolean(b)) => Ok(*b),
-        Some(other) => Err(format!(
-            "world {package} has invalid [package.metadata.exact.world].assets = {other}; expected boolean"
-        )),
-    }
-}
-
+/// Generate the per-app surface library for the single declared world.
 pub fn generate_world_table(
     workspace: &Path,
     app_dir: &Path,
@@ -256,25 +292,16 @@ pub fn generate_world_table(
     let Some(spec) = parse_app_worlds(app_dir)? else {
         return Ok(None);
     };
-    if spec.package == TABLE_PACKAGE {
-        return Err(format!(
-            "world package name {:?} is reserved for the generated Android world table",
-            spec.package
-        ));
-    }
-
-    let packages = discover_world_packages(workspace, app_dir)?;
-    let package_dir = packages.get(&spec.package).cloned().ok_or_else(|| {
-        format!(
-            "world package {:?} declared in {} was not found in app Cargo.toml or game/Cargo.toml",
-            spec.package,
-            app_dir.join("app.json").display()
-        )
-    })?;
-
     let ws_canon = workspace
         .canonicalize()
         .map_err(|e| format!("canonicalize workspace {}: {e}", workspace.display()))?;
+    let WorldPackage {
+        spec,
+        dir: package_dir,
+        baker,
+        capabilities,
+        ..
+    } = resolve_world(&ws_canon, Some(app_dir), spec)?;
     let crate_ident = spec.package.replace('-', "_");
     let stem_lit =
         serde_json::to_string(&spec.stem).map_err(|e| format!("format stem literal: {e}"))?;
@@ -282,6 +309,7 @@ pub fn generate_world_table(
     let src_dir = out_dir.join("src");
     fs::create_dir_all(&src_dir).map_err(|e| format!("create {}: {e}", src_dir.display()))?;
 
+    let dependency = |path: &str| ws_canon.join(path).display().to_string();
     let cargo_toml = format!(
         r#"[workspace]
 
@@ -310,20 +338,15 @@ overflow-checks = true
 codegen-units = 1
 panic = "unwind"
 "#,
-        game_android = ws_canon.join("game/android").display().to_string(),
-        surface_ffi = ws_canon
-            .join("game/android/surface-ffi")
-            .display()
-            .to_string(),
-        game_host = ws_canon.join("game/host").display().to_string(),
-        gpu_vulkan = ws_canon.join("gpu/vulkan").display().to_string(),
+        game_android = dependency("game/android"),
+        surface_ffi = dependency("game/android/surface-ffi"),
+        game_host = dependency("game/host"),
+        gpu_vulkan = dependency("gpu/vulkan"),
         pkg = spec.package,
         pkg_dir = package_dir.display().to_string(),
     );
 
-    let requires_assets = world_requires_assets(&package_dir, &spec.package)?;
-    let uses_capabilities = world_uses_capabilities(&package_dir, &spec.package)?;
-    let hosted_with_assets_expr = if requires_assets || uses_capabilities {
+    let hosted_with_assets_expr = if baker == Baker::Assets || capabilities {
         format!("Some({crate_ident}::hosted_world_with_assets)")
     } else {
         "None".to_string()
@@ -397,14 +420,10 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut RawJavaVm, _: *mut c_void) -> 
     // so offline builds resolve dependencies reproducibly.
     let app_lock = app_dir.join("Cargo.lock");
     let game_lock = ws_canon.join("game/Cargo.lock");
-    let lock_src = if app_lock.is_file() {
-        Some(app_lock)
-    } else if game_lock.is_file() {
-        Some(game_lock)
-    } else {
-        None
-    };
-    if let Some(src) = lock_src {
+    if let Some(src) = [app_lock, game_lock]
+        .into_iter()
+        .find(|path| path.is_file())
+    {
         fs::copy(&src, out_dir.join("Cargo.lock"))
             .map_err(|e| format!("copy {} -> Cargo.lock: {e}", src.display()))?;
     }
@@ -412,112 +431,10 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut RawJavaVm, _: *mut c_void) -> 
     Ok(Some(GeneratedWorldTable {
         spec,
         package_dir,
+        baker,
         manifest,
     }))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .unwrap()
-    }
-
-    #[test]
-    fn world_stem_strips_exact_game_prefix_and_validates_names() {
-        assert_eq!(world_stem("exact-game-plant-life").unwrap(), "plant-life");
-        assert_eq!(world_stem("exact-game-drift").unwrap(), "drift");
-        assert_eq!(world_stem("exact-game-greybox").unwrap(), "greybox");
-        assert_eq!(world_stem("chronobounce").unwrap(), "chronobounce");
-        assert!(world_stem("").is_err());
-        assert!(world_stem("9bad").is_err());
-        assert!(world_stem("../escape").is_err());
-    }
-
-    #[test]
-    fn seeded_unsupported_or_malformed_worlds_declarations_fail_closed() {
-        // UI-only cases return Ok(None).
-        assert_eq!(parse_worlds_value(&serde_json::json!({})).unwrap(), None);
-        assert_eq!(
-            parse_worlds_value(&serde_json::json!({ "worlds": null })).unwrap(),
-            None
-        );
-        assert_eq!(
-            parse_worlds_value(&serde_json::json!({ "worlds": {} })).unwrap(),
-            None
-        );
-
-        // Valid single "world" succeeds.
-        assert_eq!(
-            parse_worlds_value(&serde_json::json!({
-                "worlds": { "world": "exact-game-plant-life" }
-            }))
-            .unwrap(),
-            Some(WorldSpec {
-                package: "exact-game-plant-life".into(),
-                stem: "plant-life".into(),
-            })
-        );
-
-        // Seeded W1 failures: non-"world" key, two keys, non-object, non-string, empty string.
-        for bad in [
-            serde_json::json!({ "worlds": { "garden": "exact-game-plant-life" } }),
-            serde_json::json!({ "worlds": { "world": "exact-game-plant-life", "extra": "exact-game-drift" } }),
-            serde_json::json!({ "worlds": ["exact-game-plant-life"] }),
-            serde_json::json!({ "worlds": { "world": 42 } }),
-            serde_json::json!({ "worlds": { "world": "" } }),
-        ] {
-            assert!(
-                parse_worlds_value(&bad).is_err(),
-                "expected fail-closed refusal for {bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn generated_plant_life_world_table_links_only_plant_life_without_drift_greybox_or_apple_world()
-    {
-        let ws = root();
-        let tmp = tempfile::tempdir().unwrap();
-        let gen = generate_world_table(&ws, &ws.join("apps/plant-life"), tmp.path())
-            .unwrap()
-            .expect("plant-life declares a world");
-        assert_eq!(gen.spec.package, "exact-game-plant-life");
-        assert_eq!(gen.spec.stem, "plant-life");
-
-        let cargo_toml = fs::read_to_string(&gen.manifest).unwrap();
-        let lib_rs = fs::read_to_string(tmp.path().join("src/lib.rs")).unwrap();
-        assert!(
-            cargo_toml.contains("exact-game-plant-life ="),
-            "{cargo_toml}"
-        );
-        assert!(
-            cargo_toml.contains("features = [\"frame-pacing\"]"),
-            "{cargo_toml}"
-        );
-        assert!(!cargo_toml.contains("exact-game-drift"), "{cargo_toml}");
-        assert!(!cargo_toml.contains("exact-game-greybox"), "{cargo_toml}");
-        assert!(!cargo_toml.contains("exact-apple-world"), "{cargo_toml}");
-        assert!(
-            lib_rs.contains("exact_game_plant_life::hosted_world"),
-            "{lib_rs}"
-        );
-        assert!(lib_rs.contains("EXACT_VULKAN_BUNDLE_SHA256"), "{lib_rs}");
-        assert!(lib_rs.contains("open_aaudio_stream"), "{lib_rs}");
-        assert!(lib_rs.contains("fn open_audio("), "{lib_rs}");
-        assert!(!lib_rs.contains("exact_game_drift"), "{lib_rs}");
-        assert!(!lib_rs.contains("exact_game_greybox"), "{lib_rs}");
-
-        // Hello app generates None (0 B world cost).
-        let hello_tmp = tempfile::tempdir().unwrap();
-        assert!(
-            generate_world_table(&ws, &ws.join("apps/hello"), hello_tmp.path())
-                .unwrap()
-                .is_none()
-        );
-    }
-}
+mod tests;

@@ -12,7 +12,7 @@ fn admission_work(components: usize, calls: usize, repetitions: usize) -> Admiss
     }
     for i in 0..components {
         source += &format!(
-            "component Badge{i}\n  props\n    gap: number\n  view\n    text \"Badge\" margin-top=gap\n"
+            "component Badge{i}\n  props\n    gap: number\n  view\n    text \"Badge\" margin-top=gap margin-bottom=(gap + 1)\n"
         );
     }
     let file = contract_syntax::parse(&source).unwrap();
@@ -102,6 +102,32 @@ fn a_component_choosing_its_designs_tokens_and_modes_stays_compiled_once() {
 }
 
 #[test]
+fn optional_tints_can_choose_literal_colors_but_the_payload_needs_the_caller() {
+    let source = r##"type Viewport = { width: number }
+component App:
+  view:
+    column:
+      Label(tint=some("#123456"))
+      Label(tint=none)
+component Label(tint: string?, t: number = 1):
+  resource vp = exactViewport() as shape Viewport
+  derive fill = match tint { case some(t) => t, case none => "#abcdef" }
+  view:
+    column:
+      text `${vp.width}` color=fill
+"##;
+    let retained = |src: &str| kept(&contract_syntax::parse(src).unwrap()).0;
+    assert!(retained(source).is_empty());
+    let literal = source.replace("=> t,", "=> \"#123456\",");
+    assert_eq!(retained(&literal), ["Label"]);
+    let arm = literal.replace(
+        "      text `${vp.width}` color=fill",
+        "      match tint:\n        some(t):\n          text \"Label\" color=t\n        case none",
+    );
+    assert_eq!(retained(&arm), ["Label"]);
+}
+
+#[test]
 fn admission_reads_no_measures_an_earlier_design_left() {
     let source = "component App\n  view\n    column\n      Badge(on=true)\n      Badge(on=false)\ncomponent Badge\n  props\n    on: bool\n  view\n    text \"Badge\" margin-top=(on ? \"gap.big\" : \"4px\")\n";
     let file = designed(source, None);
@@ -132,10 +158,609 @@ fn admission_folds_the_design_only_for_a_shared_component() {
 }
 
 #[test]
+fn admission_checks_each_distinct_expanded_style_value_once() {
+    let checks = |values: &[&str]| {
+        let mut source =
+            String::from("enum Size = Small | Large\ncomponent App\n  view\n    column\n");
+        for value in values {
+            source += &format!("      Badge(gap={value})\n");
+        }
+        source += "component Badge\n  props\n    gap: number\n  view\n    text \"Badge\" margin-top=gap\n";
+        let (names, work) = kept(&contract_syntax::parse(&source).unwrap());
+        assert_eq!(names, ["Badge"]);
+        work.style_checks
+    };
+    assert_eq!(checks(&["4"; 64]), 1);
+    assert_eq!(checks(&["4", "8", "4", "8", "12"]), 3);
+    // The same operands with different match patterns must not share a check.
+    let small = "(match Size.Small { case Small => 4, case Large => 8 })";
+    let large = "(match Size.Small { case Large => 4, case Small => 8 })";
+    assert_eq!(checks(&[small, small, large]), 2);
+}
+
+#[test]
+fn admission_indexes_distinct_style_values() {
+    let work = admission_work(1, 64, 1);
+    assert_eq!(work.style_checks, 128);
+    assert!(work.style_probes <= 64, "{work:?}");
+}
+
+#[test]
+fn admission_checks_a_later_invalid_value_for_each_attribute() {
+    let source = r#"component App
+  view
+    column
+      Badge(n=2)
+      Badge(n=2)
+      Badge(n=0)
+component Badge
+  props
+    n: number
+  view
+    text "Badge" margin-top=n widows=n
+"#;
+    // Zero is a valid margin. The minimum for widows is one.
+    let (names, work) = kept(&contract_syntax::parse(source).unwrap());
+    assert_eq!(work.style_checks, 4);
+    assert!(names.is_empty());
+}
+
+#[test]
 fn a_repeated_expanded_style_admission_walk_exceeds_its_bound() {
     for components in [8, 64] {
         let work = admission_work(components, 2, 2);
         assert_eq!(work.walks, 2);
         assert!(!bounded(&work, 1 + components * 2, true));
     }
+}
+
+fn lower_with_census(
+    source: &str,
+    design: Option<&str>,
+    tier: crate::ComponentTier,
+    capture_census: bool,
+) -> (exact_plan::Plan, Option<crate::FramingCensus>) {
+    let file = designed(source, design);
+    let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let mut capture = crate::LowerCapture::default();
+    let options = crate::LowerOptions {
+        capture_framing_census: capture_census,
+        ..crate::LowerOptions::default()
+    };
+    let (plan, _) = crate::lower_all_with_options(
+        &checked,
+        &analysis,
+        None,
+        false,
+        crate::Profile::default(),
+        None,
+        tier,
+        options,
+        Some(&mut capture),
+    )
+    .unwrap();
+    (plan, capture.framing_census)
+}
+
+#[test]
+fn repeated_component_uses_the_default_only_for_an_omitted_prop() {
+    let source = r#"component App
+  view
+    column
+      Badge()
+      Badge(label="Sale")
+
+component Badge(label: string = "New")
+  view
+    text label
+"#;
+    let lower = |src| lower_with_census(src, None, crate::ComponentTier::Frames, false).0;
+    let plan = lower(source);
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 2);
+    let explicit = source
+        .replace("Badge()", r#"Badge(label="New")"#)
+        .replace(r#" = "New""#, "");
+    assert_eq!(plan, lower(&explicit));
+}
+
+#[test]
+fn a_shared_body_admits_an_own_role_and_an_element_command() {
+    let source = r#"component App
+  view
+    column
+      Field(id="a")
+      Field(id="b")
+
+component Field(id: string)
+  action go
+    focus(id)
+  view
+    row role="region" aria-label=id
+      input id=id aria-label=id
+      button press=go appearance="none"
+        text id
+"#;
+    let reason = |src: &str| {
+        let (plan, census) = lower_with_census(src, None, crate::ComponentTier::Frames, true);
+        let reason = census.unwrap().components[0].rejection_reason.clone();
+        assert_eq!(
+            plan.component_defs.len(),
+            usize::from(reason.is_none()),
+            "{src}"
+        );
+        reason
+    };
+    for role in [
+        "img",
+        "log",
+        "none",
+        "presentation",
+        "progressbar",
+        "region",
+        "separator",
+    ] {
+        assert_eq!(reason(&source.replace("region", role)), None, "{role}");
+    }
+    for command in [
+        "blur(id)",
+        "selectText(id)",
+        "setSelectionRange(id, 0, 1)",
+        r#"setSelectionRange(id, 0, 1, "forward")"#,
+    ] {
+        assert_eq!(
+            reason(&source.replace("focus(id)", command)),
+            None,
+            "{command}"
+        );
+    }
+    for command in ["focus()", "blur()", "openURL(id)"] {
+        assert_eq!(
+            reason(&source.replace("focus(id)", command)).as_deref(),
+            Some("incomplete-types-or-impure-action"),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        reason(&source.replace("region", "tab")).as_deref(),
+        Some("placed-or-ambient-attr")
+    );
+}
+
+#[test]
+fn an_untyped_action_prop_called_with_no_arguments_is_shared() {
+    let source = r#"component App
+  state taps = 0
+  action add(step: number)
+    taps = taps + step
+  view
+    column
+      text `${taps}`
+      Retry(label="A", retry=add(2))
+      Retry(label="B", retry=add(5))
+
+component Retry(label: string, retry: action)
+  view
+    button press=retry appearance="none"
+      text label
+"#;
+    let unbound = |src: &str| src.replace("add(2)", "add").replace("add(5)", "add");
+    let direct = unbound(source)
+        .replace("add(step: number)", "add")
+        .replace("taps + step", "taps + 1");
+    let local = source.replace(
+        "  view\n    button press=retry",
+        "  action tap\n    retry()\n  view\n    button press=tap",
+    );
+    let lower = |src: &str| lower_with_census(src, None, crate::ComponentTier::Frames, false).0;
+    for src in [source, &direct, &local] {
+        let plan = lower(src);
+        assert_eq!(plan.component_defs.len(), 1);
+        assert_eq!(plan.component_uses.len(), 2);
+        assert_eq!(
+            plan,
+            lower(&src.replace("retry: action", "retry: action()"))
+        );
+    }
+
+    // A press can supply a MouseEvent even when the handler binds no arguments.
+    let mixed = source
+        .replace(
+            "  action add",
+            "  action click(e: MouseEvent)\n    taps = taps + e.detail\n  action add",
+        )
+        .replace(
+            "    column",
+            r#"    column
+      Retry(label="C", retry=click)"#,
+        );
+    let plan = lower(&mixed);
+    assert!(plan.takes_mouse_record());
+    assert_eq!(plan.component_uses.len(), 2);
+    assert!(plan
+        .component_use_actions
+        .iter()
+        .all(|a| a.curried.len == plan.action(a.target).params.len));
+
+    for src in [
+        source.replace(
+            "    button press=retry",
+            r#"    column
+      Child(label=label, retry=retry)
+component Child(label: string, retry: action)
+  view
+    button press=retry"#,
+        ),
+        unbound(source).replace("press=retry", "press=retry(2)"),
+        unbound(&local).replace("retry()", "retry(2)"),
+        unbound(source)
+            .replace("press=retry", "hover=retry")
+            .replace("step: number", "step: bool")
+            .replace("taps + step", "step ? 1 : 0"),
+    ] {
+        let (_, census) = lower_with_census(&src, None, crate::ComponentTier::Frames, true);
+        assert_eq!(
+            census.unwrap().components[0].rejection_reason.as_deref(),
+            Some("incomplete-types-or-impure-action"),
+            "{src}"
+        );
+    }
+}
+
+// A shared body's width query read `@exact_rm` through the `Ref::Resource(u32::MAX)`
+// placeholder and panicked when the root's own `exactViewport()` answered the query.
+#[test]
+fn a_shared_body_reads_the_root_viewport_behind_a_width_query() {
+    let source = r#"type Viewport = { width: number }
+component App
+  resource viewport = exactViewport() as shape Viewport
+  view
+    column
+      Badge(label="A")
+      Badge(label="B")
+
+style Wide
+  opacity=1
+  @media (max-width: 744.9px)
+    opacity=0.5
+
+component Badge(label: string)
+  view
+    row
+      text(label, class=Wide)
+"#;
+    let lower = |src| lower_with_census(src, None, crate::ComponentTier::Frames, false).0;
+    assert_eq!(lower(source).component_defs.len(), 1);
+    // Without an authored viewport the queries read a synthetic one on the root.
+    let synthetic = source.replace(
+        "  resource viewport = exactViewport() as shape Viewport\n",
+        "",
+    );
+    assert_eq!(lower(&synthetic).component_defs.len(), 1);
+}
+
+#[test]
+fn framing_census_is_off_by_default_and_reports_stages_reasons_and_counts() {
+    let design = "forma app\n\ntheme\n  brand = #2563eb\n";
+    let src = r##"component App
+  view
+    column
+      ShellIcon(size=16, color="#ef4444")
+      ShellIcon(size=16, color="brand")
+      ShellIcon(size=16, color="light-dark(#111111, #eeeeee)")
+      ShellIcon(size=16, color="currentColor")
+      Counter(label="A")
+      Counter(label="B")
+      CondIcon(filled=true)
+      CondIcon(filled=false)
+      Solo(label="one")
+
+component ShellIcon
+  props
+    size: number
+    color: string
+  view
+    svg width=size height=size viewBox="0 0 24 24" color=color
+      path d="M2 2h20v20H2z" fill="currentColor"
+
+component Counter
+  props
+    label: string
+  state count = 0
+  action inc
+    count = count + 1
+  view
+    button appearance="none" press=inc
+      text `${label}:${count}`
+
+component CondIcon
+  props
+    filled: bool
+  view
+    svg width=16 height=16 viewBox="0 0 24 24"
+      if filled
+        path d="M2 2h20v20H2z" fill="currentColor"
+      else
+        path d="M4 4h16v16H4z" fill="none" stroke="currentColor"
+
+component Solo
+  props
+    label: string
+  view
+    text label
+"##;
+    // Off by default (P9): no census captured.
+    let (_plan_off, census_off) =
+        lower_with_census(src, Some(design), crate::ComponentTier::Frames, false);
+    assert!(census_off.is_none());
+
+    // Opt-in census captures every component's stage, span, reason, context counts, and totals.
+    let (plan, census) = lower_with_census(src, Some(design), crate::ComponentTier::Frames, true);
+    let census = census.expect("opt-in framing census captured");
+    assert_eq!(census.plan_nodes, plan.nodes.len());
+    assert_eq!(census.total_compiled_uses, plan.component_uses.len());
+    assert!(!census.used_entry_fallback);
+    assert_eq!(census.final_defs, vec!["Counter", "ShellIcon"]);
+
+    let by_name = |name: &str| {
+        census
+            .components
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("missing census entry for {name}"))
+    };
+
+    let icon = by_name("ShellIcon");
+    assert_eq!(icon.stage, crate::FramingStage::Display);
+    assert_eq!(icon.rejection_reason, None);
+    assert_eq!(icon.final_defs, vec!["ShellIcon"]);
+    assert_eq!(icon.remaining_inline_uses, 0);
+    assert_eq!(icon.context_counts.get("default"), Some(&4));
+    assert!(icon.span.line > 1);
+
+    let counter = by_name("Counter");
+    assert_eq!(counter.stage, crate::FramingStage::Frame);
+    assert_eq!(counter.rejection_reason, None);
+    assert_eq!(counter.final_defs, vec!["Counter"]);
+    assert_eq!(counter.remaining_inline_uses, 0);
+    assert_eq!(counter.context_counts.get("default"), Some(&2));
+
+    let cond = by_name("CondIcon");
+    assert_eq!(cond.stage, crate::FramingStage::Fallback);
+    assert_eq!(cond.rejection_reason.as_deref(), Some("conditional-svg"));
+    assert!(cond.final_defs.is_empty());
+    assert_eq!(cond.remaining_inline_uses, 2);
+
+    let solo = by_name("Solo");
+    assert_eq!(solo.stage, crate::FramingStage::Fallback);
+    assert_eq!(solo.rejection_reason.as_deref(), Some("single-use"));
+    assert_eq!(solo.remaining_inline_uses, 1);
+
+    // JSON serialization round-trips cleanly.
+    let json: serde_json::Value = serde_json::from_str(&census.to_json_string()).unwrap();
+    assert_eq!(json["plan_nodes"].as_u64(), Some(plan.nodes.len() as u64));
+    assert_eq!(json["remaining_inline_uses"].as_u64(), Some(3));
+
+    // Inline tier records tier-inline cleanly.
+    let (_inline_plan, inline_census) =
+        lower_with_census(src, Some(design), crate::ComponentTier::Inline, true);
+    let inline_census = inline_census.unwrap();
+    assert!(inline_census.final_defs.is_empty());
+    assert!(inline_census
+        .components
+        .iter()
+        .all(|c| c.stage == crate::FramingStage::Fallback
+            && c.rejection_reason.as_deref() == Some("tier-inline")));
+}
+
+#[test]
+fn svg_tint_admission_accepts_direct_svg_and_path_tint_and_keeps_others_strict() {
+    let design = "forma app\n\ntheme\n  brand = #2563eb\n";
+    let src = r##"component App
+  state on = false
+  state dyn_tint = "#ef4444"
+  view
+    column
+      SvgIcon(size=16, color="#ef4444")
+      SvgIcon(size=16, color="brand")
+      SvgIcon(size=16, color=(on ? "#16a34a" : "#64748b"))
+      SvgIcon(size=16, color=dyn_tint)
+      PathIcon(size=16, color="#111111")
+      PathIcon(size=16, color="brand")
+      VarIcon(size=16, color="#ef4444")
+      VarIcon(size=16, color="light-dark(var(--brand), #ffffff)")
+      FillIcon(size=16, tint="#ef4444")
+      FillIcon(size=16, tint="#2563eb")
+      DerivedTintIcon(size=16, color="#ef4444")
+      DerivedTintIcon(size=16, color="#2563eb")
+      TextTint(label="a", color="#ef4444")
+      TextTint(label="b", color="#2563eb")
+
+component SvgIcon
+  props
+    size: number
+    color: string
+  view
+    svg width=size height=size viewBox="0 0 24 24" color=color
+      path d="M2 2h20v20H2z" fill="currentColor"
+
+component PathIcon
+  props
+    size: number
+    color: string
+  view
+    svg width=size height=size viewBox="0 0 24 24"
+      path d="M2 2h20v20H2z" color=color fill="currentColor"
+
+component VarIcon
+  props
+    size: number
+    color: string
+  view
+    svg width=size height=size viewBox="0 0 24 24" color=color
+      path d="M2 2h20v20H2z" fill="currentColor"
+
+component FillIcon
+  props
+    size: number
+    tint: string
+  view
+    svg width=size height=size viewBox="0 0 24 24"
+      path d="M2 2h20v20H2z" fill=tint
+
+component DerivedTintIcon
+  props
+    size: number
+    color: string
+  derive resolved = color
+  view
+    svg width=size height=size viewBox="0 0 24 24" color=resolved
+      path d="M2 2h20v20H2z" fill="currentColor"
+
+component TextTint
+  props
+    label: string
+    color: string
+  view
+    text label color=color
+"##;
+    let (plan, census) = lower_with_census(src, Some(design), crate::ComponentTier::Frames, true);
+    let census = census.unwrap();
+    assert_eq!(
+        census.final_defs,
+        vec!["PathIcon", "SvgIcon"],
+        "unexpected census: {census:#?}"
+    );
+    assert_eq!(plan.component_uses.len(), 5);
+
+    let by_name = |name: &str| census.components.iter().find(|c| c.name == name).unwrap();
+    let svg_icon = by_name("SvgIcon");
+    assert_eq!(svg_icon.stage, crate::FramingStage::Display);
+    assert_eq!(svg_icon.remaining_inline_uses, 1);
+    assert_eq!(svg_icon.context_counts.get("default"), Some(&3));
+    assert_eq!(svg_icon.context_counts.get("unproved_tint"), Some(&1));
+
+    let path_icon = by_name("PathIcon");
+    assert_eq!(path_icon.stage, crate::FramingStage::Display);
+    assert_eq!(path_icon.remaining_inline_uses, 0);
+
+    let var_icon = by_name("VarIcon");
+    assert_eq!(var_icon.stage, crate::FramingStage::Fallback);
+    assert_eq!(var_icon.remaining_inline_uses, 2);
+
+    for strict in ["FillIcon", "DerivedTintIcon", "TextTint"] {
+        let entry = by_name(strict);
+        assert_eq!(entry.stage, crate::FramingStage::Fallback, "{strict}");
+        assert_eq!(
+            entry.rejection_reason.as_deref(),
+            Some("literal-input"),
+            "{strict} must keep strict literal-input rejection"
+        );
+    }
+}
+
+#[test]
+fn selective_nested_parent_fallback_preserves_siblings_and_depth_boundary() {
+    let src = r##"component App
+  state dyn_tint = "#ef4444"
+  view
+    column
+      BadButtonParent(label="bad1")
+      BadButtonParent(label="bad2")
+      BadTintParent(tint=dyn_tint)
+      BadTintParent(tint="#2563eb")
+      GoodCard(title="one")
+      GoodCard(title="two")
+      Badge(label="root1")
+      Badge(label="root2")
+      ShellIcon(size=16, color="#111111")
+      ShellIcon(size=16, color="#222222")
+
+component Badge
+  props
+    label: string
+  view
+    text label
+
+component ShellIcon
+  props
+    size: number
+    color: string
+  view
+    svg width=size height=size viewBox="0 0 24 24" color=color
+      path d="M2 2h20v20H2z" fill="currentColor"
+
+component BadButtonParent
+  props
+    label: string
+  view
+    button
+      Badge(label=label)
+
+component BadTintParent
+  props
+    tint: string
+  view
+    row
+      ShellIcon(size=16, color=tint)
+
+component GoodCard
+  props
+    title: string
+  state open = false
+  action toggle
+    open = !open
+  view
+    column
+      button appearance="none" press=toggle
+        Badge(label=title)
+      if open
+        ShellIcon(size=16, color="#16a34a")
+"##;
+    let (_plan, census) = lower_with_census(src, None, crate::ComponentTier::Frames, true);
+    let census = census.unwrap();
+    assert_eq!(census.final_defs, vec!["Badge", "GoodCard", "ShellIcon"]);
+    let by_name = |name: &str| census.components.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(
+        by_name("BadButtonParent").rejection_reason.as_deref(),
+        Some("nested-parent-uncovered-body-site")
+    );
+    assert_eq!(
+        by_name("BadTintParent").rejection_reason.as_deref(),
+        Some("nested-parent-uncovered-body-site")
+    );
+    assert_eq!(by_name("GoodCard").stage, crate::FramingStage::Frame);
+    assert_eq!(by_name("Badge").stage, crate::FramingStage::Display);
+    assert_eq!(by_name("ShellIcon").stage, crate::FramingStage::Display);
+
+    // Depth 16 vs depth 17 boundary: depth 16 compiles all 16 defs; depth 17 prunes D0 and keeps 16.
+    let chain = |depth: usize| -> String {
+        let mut s = String::from(
+            "component App\n  view\n    column\n      D0(label=\"a\")\n      D0(label=\"b\")\n",
+        );
+        for i in 0..depth {
+            if i + 1 < depth {
+                s.push_str(&format!(
+                    "component D{i}\n  props\n    label: string\n  view\n    column\n      D{}(label=label)\n",
+                    i + 1
+                ));
+            } else {
+                s.push_str(&format!(
+                    "component D{i}\n  props\n    label: string\n  view\n    text label\n"
+                ));
+            }
+        }
+        s
+    };
+    let (p16, c16) = lower_with_census(&chain(16), None, crate::ComponentTier::Frames, true);
+    assert_eq!(p16.component_defs.len(), 16);
+    assert_eq!(c16.unwrap().final_defs.len(), 16);
+
+    let (p17, c17) = lower_with_census(&chain(17), None, crate::ComponentTier::Frames, true);
+    let c17 = c17.unwrap();
+    assert_eq!(p17.component_defs.len(), 16);
+    let d0 = c17.components.iter().find(|c| c.name == "D0").unwrap();
+    assert_eq!(d0.stage, crate::FramingStage::Fallback);
+    assert_eq!(d0.rejection_reason.as_deref(), Some("nested-dag-pruned"));
 }

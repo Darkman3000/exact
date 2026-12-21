@@ -10,12 +10,14 @@ import subprocess
 import sys
 import tempfile
 from xml.etree import ElementTree as XML
+from xml.parsers.expat import ExpatError
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 import mobile_release as release
 from mobile_release import check, run, ANDROID
 
 ROOT = Path(__file__).resolve().parent.parent
+REBUILD = "Run the worker again to rebuild the input, then approve the new input."
 
 
 def latest(folder):
@@ -59,35 +61,61 @@ def module(raw, work, dest, meta, icon):
     proto = work / "resources.apk"
     run(aapt, "link", "--proto-format", "-I", framework, "--manifest", xml,
         "-A", raw / "assets", "-o", proto, *resources)
+    write_module(raw, proto, dest, meta)
+
+
+def write_module(raw, proto, dest, meta):
+    world = meta.get("world")
     with ZipFile(dest / "base.zip", "x", ZIP_DEFLATED) as base, ZipFile(proto) as apk:
         for name in apk.namelist():
             path = "manifest/" + name if name == "AndroidManifest.xml" else name
             add_bytes(base, path, apk.read(name))
-        for path in sorted((raw / "dex").glob("classes*.dex")) + [raw / release.LIB]:
+        for path in sorted((raw / "dex").glob("classes*.dex")):
             add_bytes(base, path.relative_to(raw).as_posix(), path.read_bytes())
-    symbol = dest / release.SYMBOL
-    symbol.parent.mkdir(parents=True)
-    shutil.copyfile(raw / "unstripped/libexact_android.so", symbol)
+        for lib in release.android_libraries(world).values():
+            add_bytes(base, lib, (raw / lib).read_bytes())
+            symbol = dest / release.symbol_path(lib)
+            symbol.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(raw / "unstripped" / symbol.name, symbol)
     mapping = raw / "unstripped/mapping.txt"
     if mapping.exists():
         shutil.copyfile(mapping, dest / "symbols/mapping.txt")
-    meta["native"], meta["plan"] = release.android_input(dest)
+    meta.update(release.android_input(dest, world))
 
 
 def android(app, work, dest, meta, icon):
-    check("-" not in meta["id"], "invalid Android application ID")
     check(meta["rehearsal"] or icon, "supply --icon with a PNG for distribution")
+    world = release.android_world(app)
+    if world:
+        meta["world"] = world
     raw = work / "raw"
     subprocess.run([ROOT / "android/hybrid/build.sh", app, "--profile", "release", "--core",
                     "--name", "Exact", "--out", work / "unused.apk", "--play-input", raw],
-                   cwd=ROOT, stdout=sys.stderr, check=True,
-                   env=dict(os.environ, CARGO_PROFILE_RELEASE_DEBUG="line-tables-only"))
+                   cwd=ROOT, stdout=sys.stderr, check=True)
     module(raw, work, dest, meta, icon)
 
 
-def device_product(app, work, meta):
+def keychain_request(path, revision):
+    data = path.read_bytes() if path.is_file() else b""
+    check(revision == "sha256:" + release.digest(data),
+          f"{path.name} is missing or differs from the build receipt. " + REBUILD)
+    try:
+        request = plistlib.loads(data)
+        groups = request.get(release.KEYCHAIN, []) if isinstance(request, dict) else None
+        check(isinstance(groups, list) and all(isinstance(group, str) for group in groups),
+              f"expected a dictionary whose {release.KEYCHAIN} is a list of strings")
+    except (ValueError, ExpatError) as error:
+        # The device link wrote these bytes, so only an app.json value can make them unreadable.
+        raise ValueError(f"Cannot read {path}: {error}. Remove any control character from the "
+                         "entitlement values in app.json, such as host.ios.associatedDomains. "
+                         + REBUILD) from None
+    return groups
+
+
+def device_product(app, work, dest, meta):
     symbols = work / "App.app.dSYM"
     env = dict(os.environ, EXACT_DEVICE_DSYM=str(symbols),
+               EXACT_DEVICE_ICON_OWNER="xcode" if meta["product"] == "ios" else "linker",
                CARGO_PROFILE_RELEASE_DEBUG="line-tables-only")
     # Resolve the SDK's pinned Rust toolchain even when called from a job directory.
     command = ["cargo", "run", "--offline", "--quiet", "--profile", "host-dev",
@@ -98,8 +126,19 @@ def device_product(app, work, meta):
     if result.returncode:
         sys.stderr.buffer.write(result.stdout)
         raise ValueError("the device host did not produce a payload")
-    product = Path(json.loads(result.stdout)["result"]["bundle"])
+    receipt = json.loads(result.stdout)
+    product = Path(receipt["result"]["bundle"])
     release.inventory(product)
+    revisions = {ROOT / a["path"]: a["revision"] for a in receipt["artifacts"]}
+    if meta["product"] == "ios":
+        path = product.with_name("entitlements.plist")
+        meta[release.KEYCHAIN] = keychain_request(path, revisions.get(path))
+    record = product.with_name(release.EXPRESSION_RECORD)
+    if record in revisions:
+        archived = dest / record.name
+        shutil.copyfile(record, archived)
+        check(revisions[record] == "sha256:" + release.sha(archived),
+              "expression record differs from the build receipt")
     copied = work / "Payload" / product.name
     shutil.copytree(product, copied)
     info = copied / "Info.plist"
@@ -118,12 +157,14 @@ def device_product(app, work, meta):
     info.write_bytes(plistlib.dumps(plist))
     target = dict(meta, product="ios-payload")
     meta["native"], meta["plan"] = release.apple_product(copied, target, signed=False)
+    check(revisions.get(product / "hello.plan") == "sha256:" + meta["plan"],
+          "The copied hello.plan differs from the build receipt. " + REBUILD)
     check(release.uuid(symbols) == meta["native"], "device symbols do not match")
     return copied, symbols
 
 
 def ios_payload(app, work, dest, meta):
-    copied, symbols = device_product(app, work, meta)
+    copied, symbols = device_product(app, work, dest, meta)
     with ZipFile(dest / "symbols.zip", "x") as archive:
         for name in release.inventory(symbols):
             add_bytes(archive, f"{symbols.name}/{name}", (symbols / name).read_bytes())
@@ -147,8 +188,9 @@ def archive_project(folder, info, meta):
         return add("XCConfigurationList", buildConfigurations=[config],
                    defaultConfigurationName="Release", defaultConfigurationIsVisible=0)
 
+    product = info["CFBundleExecutable"]
     app = add("PBXFileReference", explicitFileType="wrapper.application",
-              path="Hello.app", sourceTree="BUILT_PRODUCTS_DIR")
+              path=f"{product}.app", sourceTree="BUILT_PRODUCTS_DIR")
     assets = add("PBXFileReference", lastKnownFileType="folder.assetcatalog",
                  path="Assets.xcassets", sourceTree="<group>")
     resources = add("PBXResourcesBuildPhase", files=[add("PBXBuildFile", fileRef=assets)],
@@ -157,14 +199,14 @@ def archive_project(folder, info, meta):
                runOnlyForDeploymentPostprocessing=0, alwaysOutOfDate=1,
                shellPath="/bin/sh", name="Copy prelinked device product",
                shellScript='set -eu\n/usr/bin/ditto "$SRCROOT/Files" "$TARGET_BUILD_DIR/$WRAPPER_NAME"\n')
-    settings = configs(PRODUCT_NAME="Hello", PRODUCT_BUNDLE_IDENTIFIER=meta["id"],
+    settings = configs(PRODUCT_NAME=product, PRODUCT_BUNDLE_IDENTIFIER=meta["id"],
                        INFOPLIST_FILE="App.plist", GENERATE_INFOPLIST_FILE="NO",
                        ASSETCATALOG_COMPILER_APPICON_NAME="AppIcon",
                        IPHONEOS_DEPLOYMENT_TARGET=info["MinimumOSVersion"],
                        TARGETED_DEVICE_FAMILY="1,2", SDKROOT="iphoneos", ARCHS="arm64",
                        ALWAYS_SEARCH_USER_PATHS="NO", SKIP_INSTALL="NO", STRIP_INSTALLED_PRODUCT="NO",
                        CODE_SIGNING_ALLOWED="NO", ENABLE_USER_SCRIPT_SANDBOXING="NO")
-    target = add("PBXNativeTarget", name="Hello", productName="Hello", productReference=app,
+    target = add("PBXNativeTarget", name="App", productName=product, productReference=app,
                  productType="com.apple.product-type.application", buildConfigurationList=settings,
                  buildPhases=[resources, copy], buildRules=[], dependencies=[])
     products = add("PBXGroup", name="Products", children=[app], sourceTree="<group>")
@@ -181,8 +223,13 @@ def archive_project(folder, info, meta):
 
 def package_device(copied, symbols, work, dest, meta, icon, privacy):
     info = plistlib.loads((copied / "Info.plist").read_bytes())
-    check(info["CFBundleExecutable"] == "Hello", "unexpected device executable")
+    executable = info.get("CFBundleExecutable", "")
+    check(isinstance(executable, str) and bool(executable)
+          and executable == Path(executable).name and (copied / executable).is_file(),
+          "unexpected device executable")
     check(re.fullmatch(r"[0-9]+\.[0-9]+", info["MinimumOSVersion"]), "invalid device version")
+    check(not (copied / "Assets.car").exists() and "CFBundleIcons" not in info,
+          "a prelinked icon would overwrite the archive icon")
     check(re.fullmatch(r"[A-Za-z0-9.-]+", meta["id"]), "invalid Apple bundle identifier")
     check(isinstance(plistlib.loads(privacy.read_bytes()), dict), "supply a privacy manifest")
     folder = work / "Package"
@@ -210,7 +257,7 @@ def package_device(copied, symbols, work, dest, meta, icon, privacy):
         dict(filename="Icon.png", idiom="universal", platform="ios", size="1024x1024")])))
     project = archive_project(folder, info, meta)
     archive = dest / "App.xcarchive"
-    subprocess.run(["xcodebuild", "-project", project, "-scheme", "Hello", "-configuration",
+    subprocess.run(["xcodebuild", "-project", project, "-scheme", "App", "-configuration",
                     "Release", "-destination", "generic/platform=iOS", "-archivePath", archive,
                     "-derivedDataPath", work / "DerivedData", "-disableAutomaticPackageResolution",
                     "archive"], cwd=folder, stdout=sys.stderr, check=True)
@@ -227,18 +274,19 @@ def prepare(args):
     out = args.out.absolute()
     check(not out.resolve().is_relative_to(app.resolve()), "use an output outside the app")
     release.version_check(args.version, args.build_number)
-    identifier, label = release.identity(app)
+    platform = args.kind.split("-")[0]
+    identifier, label = release.identity(app, platform)
     check(args.rehearsal or args.kind == "ios-payload" or not identifier.startswith("com.example."),
           "example IDs require --rehearsal")
     meta = dict(id=identifier, name=label, version=args.version, build=args.build_number,
-                platform=args.kind.split("-")[0], product=args.kind,
+                platform=platform, product=args.kind,
                 source=release.source_id(app), rehearsal=args.rehearsal or args.kind == "ios-payload",
                 compiler=run("git", "-C", ROOT, "rev-parse", "HEAD").strip())
     with release.publish(out) as dest, tempfile.TemporaryDirectory() as tmp:
         if args.kind == "android":
             android(app, Path(tmp), dest, meta, args.icon)
         elif args.kind == "ios":
-            copied, symbols = device_product(app, Path(tmp), meta)
+            copied, symbols = device_product(app, Path(tmp), dest, meta)
             package_device(copied, symbols, Path(tmp), dest, meta, args.icon, args.privacy)
         elif args.kind == "ios-payload":
             ios_payload(app, Path(tmp), dest, meta)

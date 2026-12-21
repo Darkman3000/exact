@@ -30,6 +30,8 @@ pub mod metal;
 pub mod reload;
 mod screens;
 mod shelf;
+#[cfg(all(unix, any(test, feature = "save-on-signals")))]
+mod signals;
 mod start;
 #[cfg(target_os = "linux")]
 pub mod vulkan;
@@ -158,7 +160,7 @@ pub struct Command {
     pub capture_at: Vec<u64>,
 }
 
-const USAGE: &str = "fix: use --held [--window] [--ticks N] [--input FILE] [--screenshot PNG] [--report JSON] [--frames FILE] [--hash] [--save FILE] [--load FILE], --offscreen, --seconds T, --size WxH, --scale S";
+const USAGE: &str = "fix: use --held [--window] [--ticks N] [--input FILE] [--screenshot PNG] [--report JSON] [--frames FILE] [--hash] [--save FILE] [--load FILE], --offscreen, --seconds T [--input FILE], --size WxH, --scale S";
 
 impl Command {
     /// Reads the arguments after the program's name; refuses an unknown one.
@@ -226,11 +228,30 @@ impl Command {
             }
         }
         c.ticks = ticks.unwrap_or_default();
-        let script =
-            c.ticks > 0 || c.input.is_some() || c.screenshot.is_some() || c.report.is_some();
-        let script = script || c.frames.is_some();
-        if (script || c.hash || c.save.is_some() || c.load.is_some() || c.window) && !c.held {
-            return Err("a script needs a held clock; fix: add --held".into());
+        let capture =
+            ticks.is_some() || c.screenshot.is_some() || c.report.is_some() || c.frames.is_some();
+        let needs_held = capture || c.hash || c.save.is_some() || c.load.is_some() || c.window;
+        #[cfg(debug_assertions)]
+        if c.reload_stdio
+            && (c.held
+                || needs_held
+                || c.seconds.is_some()
+                || c.offscreen
+                || c.input.is_some()
+                || c.seed.is_some())
+        {
+            return Err("reload accepts only --size and --scale (fix: omit --reload-stdio or drop the other run options)".into());
+        }
+        if needs_held && !c.held {
+            return Err(
+                "capture needs a held clock; fix: add --held and omit --seconds and --offscreen"
+                    .into(),
+            );
+        }
+        if c.input.is_some() && !c.held && c.seconds.is_none() {
+            return Err(
+                "--input needs a run length; fix: use --held --ticks N or --seconds T".into(),
+            );
         }
         if c.held && (c.seconds.is_some() || c.offscreen) {
             return Err(
@@ -246,6 +267,23 @@ impl Command {
     fn displays(&self) -> bool {
         !self.held || self.window || self.screenshot.is_some() || self.report.is_some()
     }
+}
+
+/// A Metal-only app can use the same entry as a development window.
+/// An explicit bundle takes precedence over the app's own resource.
+#[cfg(all(target_os = "macos", not(feature = "wgpu")))]
+pub fn run<G: Game<Args: Send>>(mut options: Options<G>) -> ExitCode {
+    if options.start.bundle().is_none() {
+        let bundle = std::env::current_exe()
+            .and_then(|exe| std::fs::read(exe.with_file_name("../Resources/game.shaders")));
+        match bundle {
+            Ok(bytes) => options.start = options.start.shaders(bytes),
+            Err(e) => return ended(Err(format!(
+                "cannot load Metal shaders ({e}); fix: supply Start::shaders or package Contents/Resources/game.shaders"
+            ))),
+        }
+    }
+    metal::run(options)
 }
 
 /// Runs a game in a window, offscreen, or held. On macOS and Linux a game
@@ -365,14 +403,36 @@ fn offscreen_by<G: Game<Args: Send>>(
         }
     };
     let make = move |pixels, _: Option<()>| make(pixels);
-    let world = spawn_by::<G, ()>(options, &command, make, rx, wake, tell, None, None)?;
-    if let Some(seconds) = command.seconds {
-        std::thread::sleep(Duration::from_secs_f64(seconds));
-        let _ = events.send(Event::Close);
-    }
-    let note = note.recv().ok();
+    let world = spawn_by::<G, ()>(options, &command, make, rx, wake, tell, || {}, None, None)?;
+    let note = wait_offscreen(&events, &note, command.seconds);
     let _ = world.join();
     report(note.ok_or("the world ended without a note")?, started)
+}
+
+fn wait_offscreen(
+    events: &mpsc::Sender<Event>,
+    note: &Receiver<Note>,
+    seconds: Option<f64>,
+) -> Option<Note> {
+    let wait = seconds.map_or(Duration::MAX, Duration::from_secs_f64);
+    match note.recv_timeout(wait) {
+        Ok(ended) => Some(ended),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = events.send(Event::Close);
+            note.recv().ok()
+        }
+    }
+}
+
+#[test]
+fn a_refused_offscreen_run_ends_before_the_timer_requests_close() {
+    let (events, rx) = mpsc::channel();
+    let (notes, note) = mpsc::channel();
+    let stopped = Note::Stopped("invalid script".into());
+    notes.send(stopped.clone()).unwrap();
+    assert_eq!(wait_offscreen(&events, &note, Some(0.0)), Some(stopped));
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
 }
 
 fn drawable_sizes(times: &[Timed]) -> String {
@@ -387,11 +447,33 @@ fn drawable_sizes(times: &[Timed]) -> String {
     sizes
 }
 
+/// A timing run can finish with only skipped turns or only presented frames.
+fn turns_with_no_frame(summary: &Summary) -> Option<String> {
+    use std::fmt::Write;
+    if summary.times.is_empty() && summary.skipped.is_empty() {
+        return None;
+    }
+    let mut line = String::from("turns with no frame: ");
+    if summary.skipped.is_empty() {
+        line.push_str("none");
+    }
+    for (i, (why, turns)) in summary.skipped.iter().enumerate() {
+        if i > 0 {
+            line.push_str(", ");
+        }
+        write!(line, "{why} {turns}").unwrap();
+    }
+    Some(line)
+}
+
 /// Prints what a live run measured. A world that stopped has said why already.
 pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
     let Note::Closed(summary) = note else {
         return Err(String::new());
     };
+    if let Some(hash) = summary.script_hash {
+        println!("script tick {}, hash {hash:016x}", summary.ticks);
+    }
     if summary.turns == 0 {
         return Ok(());
     }
@@ -401,6 +483,9 @@ pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
         "{}\nframes {}, the first {first:.1} ms after start; turns {}, idle {}, at rest {}; display period {:.3} ms",
         s.display, s.frames, s.turns, s.idle, s.resting, s.period.as_secs_f64() * 1e3
     );
+    if let Some(skipped) = turns_with_no_frame(s) {
+        println!("{skipped}");
+    }
     print!("{}", drawable_sizes(&s.times));
     let periods = |d: Duration| d.as_secs_f64() / summary.period.as_secs_f64();
     let names = [
@@ -454,7 +539,17 @@ pub fn spawn_with<E: Executor, G: Game<Args: Send>>(
 ) -> Result<std::thread::JoinHandle<()>, String> {
     let display = move |pixels, _: Option<()>| display(pixels);
     let tell = move |told: Told| tell(told.unwrap_or_else(Note::Stopped));
-    spawn_by::<G, ()>(options, command, display, events, wake, tell, None, None)
+    spawn_by::<G, ()>(
+        options,
+        command,
+        display,
+        events,
+        wake,
+        tell,
+        || {},
+        None,
+        None,
+    )
 }
 
 /// A world thread that made its screen before its world. The default entry
@@ -504,6 +599,7 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
     events: Receiver<Event>,
     wake: Option<Wake>,
     tell: impl Fn(Told) + Send + 'static,
+    on_stop: impl FnOnce() + Send + 'static,
     early: Option<Early<S>>,
     surface: Option<world::SurfaceWake>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
@@ -515,6 +611,8 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
     // The display's size is validated on the caller's thread before transferring
     // any window surface onto the world thread.
     let pixels = start::sized(seed).pixels(points, scale)?;
+    #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+    let (mut end, live) = signals::live(&options.start, &command, wake.as_ref())?.unzip();
     let body = move |first: Option<S>| {
         let ran = std::cell::Cell::new(false);
         let note = world::caught(|| {
@@ -530,7 +628,20 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
                 print!("{}", held::write(&command, &mut world, &drawn)?);
                 return Ok(Note::Closed(Summary::default()));
             }
+            let script = if let Some(path) = command.input.as_deref() {
+                if options.start.keeps_saves() {
+                    return Err("a timed script could overwrite a persistent save; fix: use a start without a store".into());
+                }
+                Some(held::timed_input(held::read_script(path)?)?)
+            } else {
+                None
+            };
             let mut world = live_world(&options, display, points, scale, seed)?;
+            if script.is_some() {
+                let [width, height] = points;
+                println!("script view --size {width}x{height} --scale {scale}");
+            }
+            world.script = script;
             if let Some(make) = options.start.consumes() {
                 let reader = world.reader();
                 let mut consumer = world.session.read(|_| make(Run::Live, reader.clone()))?;
@@ -549,8 +660,26 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
             }
             world.timing = timing;
             ran.set(true);
-            Ok(world.run_notifying(events, |on| tell(Ok(Note::PointerWanted(on)))))
+            let note = world.run_notifying(events, |on| tell(Ok(Note::PointerWanted(on))));
+            // Releasing the display or a consumer can block. Record the quit
+            // failure and confirm the signal's save before cleanup starts.
+            if matches!(note, Note::Stopped(_)) {
+                on_stop();
+            }
+            #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+            if let Some(end) = end.take() {
+                let _ = end.send(matches!(note, Note::Closed(_)));
+            }
+            Ok(note)
         });
+        #[cfg(all(unix, any(test, feature = "save-on-signals")))]
+        if let Some(live) = live {
+            // A refusal before the world ran has no close note.
+            if let Some(end) = end {
+                let _ = end.send(false);
+            }
+            live.settle();
+        }
         tell(match note {
             Err(refusal) if !ran.get() => Err(refusal),
             note => Ok(note.unwrap_or_else(Note::Stopped)),
@@ -566,4 +695,37 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
             .spawn(move || body(None)),
     };
     thread.map_err(|e| format!("no world thread: {e}; fix: free a thread"))
+}
+
+/// Call once from `main` with the game's options and its entry, such as
+/// `run` or a closure that calls `run_overlay`. Requires `save-on-signals`.
+/// A successful run exits with status 0. A setup or run failure exits with 1.
+///
+/// On Unix this takes SIGTERM and SIGINT for the rest of the process.
+/// The first signal asks a live window or offscreen world with a store to
+/// close. The process ends by that signal after the save, or exits with 1
+/// if the save fails or takes more than 10 seconds. Only one world at a
+/// time can save this way. A second signal, or one without such a world,
+/// ends the process immediately. Simultaneous signals may count as one.
+///
+/// Previously ignored signals now end the process. A handler installed
+/// outside `signal-hook` still runs. Other platforms just run the game.
+#[cfg(any(test, feature = "save-on-signals"))]
+pub fn run_saving_on_signals<G: Game>(
+    options: Options<G>,
+    run: impl FnOnce(Options<G>) -> ExitCode,
+) -> ! {
+    #[cfg(unix)]
+    let (options, received) = signals::watch(options).unwrap_or_else(|error| {
+        let _ = ended(Err(error));
+        std::process::exit(1)
+    });
+    let status = run(options);
+    #[cfg(unix)]
+    if received.load(std::sync::atomic::Ordering::SeqCst) {
+        // The signal thread owns the exit even after the last world has settled.
+        std::thread::sleep(window::QUIT_WAIT);
+        std::process::exit(1);
+    }
+    std::process::exit(i32::from(status != ExitCode::SUCCESS))
 }

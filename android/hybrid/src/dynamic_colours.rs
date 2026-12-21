@@ -5,9 +5,9 @@
 
 use crate::delta::rgba_to_argb;
 use crate::Session;
+use exact_scene::{flag, ColourRole, ColourRoles, Paint, Revision, Snapshot, Table};
 #[cfg(exact_native)]
-use exact_scene::Material;
-use exact_scene::{flag, ColourRole, ColourRoles, Kind, Paint, Revision, Snapshot, Table};
+use exact_scene::{ButtonFace, Material};
 #[cfg(all(exact_native, exact_scene_admission))]
 use exact_scene::{ColourScope, ScopeAccent};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -327,7 +327,7 @@ pub(crate) fn collect_role_invalidations(
         let material_removed = {
             #[cfg(exact_native)]
             {
-                r.table == Table::Material as u32
+                r.table == Table::Material as u32 || r.table == Table::ButtonFace as u32
             }
             #[cfg(not(exact_native))]
             {
@@ -370,6 +370,10 @@ pub(crate) fn collect_role_invalidations(
     }
     #[cfg(exact_native)]
     for row in &rev.materials {
+        paint_changed.insert(row.node);
+    }
+    #[cfg(exact_native)]
+    for row in &rev.button_faces {
         paint_changed.insert(row.node);
     }
     paint_changed.extend(scope_changed.iter().copied());
@@ -463,7 +467,7 @@ fn select_accent_text_surface(
 
 /// Resolve the effective opaque painted surface behind `AccentColorText` at `node`.
 ///
-/// Walks `Paint`, `ColourRoles.background`, `Material`, and `Kind::Field` fallback backgrounds
+/// Walks `Paint`, `ColourRoles.background`, `Material`, and field and picker fallback backgrounds
 /// top-down in paint order over the window's host surface (`host_dark`), matching `delta.rs`'s
 /// encoded background precedence 1-for-1 (including nested `AccentColorText` backgrounds,
 /// cross-scheme transitions, and Glass/field fallbacks over transparent fills). When
@@ -573,18 +577,24 @@ fn resolve_effective_accent_surface_argb(
         let mut fallback_fill = false;
         #[cfg(exact_native)]
         if (bg_argb >> 24) == 0 {
-            if let Some((mat, _)) = snap.row::<Material>(id) {
-                if let Some(rgba) = crate::material::material_background_rgba(mat, id_dark) {
-                    if rgba != 0 {
-                        bg_argb = rgba_to_argb(rgba);
-                        fallback_fill = true;
-                    }
+            let rgba = snap
+                .row::<Material>(id)
+                .and_then(|(mat, _)| crate::material::material_background_rgba(mat, id_dark))
+                .or_else(|| {
+                    snap.row::<ButtonFace>(id).and_then(|(face, _)| {
+                        crate::material::button_face_background_rgba(face, id_dark)
+                    })
+                });
+            if let Some(rgba) = rgba {
+                if rgba != 0 {
+                    bg_argb = rgba_to_argb(rgba);
+                    fallback_fill = true;
                 }
             }
         }
         if (bg_argb >> 24) == 0
             && snap.item(id).is_some_and(|i| {
-                i.node.kind == Kind::Field as u32 && i.node.flags & flag::FIELDBARE == 0
+                crate::fields::field_surface(i.node.kind) && i.node.flags & flag::FIELDBARE == 0
             })
         {
             bg_argb = palette

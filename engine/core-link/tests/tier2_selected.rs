@@ -5,7 +5,8 @@ fn rotation_keeps_its_presenter_across_tiers_and_development_builds() {
     use exact_core_link as link;
     use exact_core_plan::AdmissionHost;
 
-    let canvas = cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas;
+    let canvas =
+        cfg!(exact_native) && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas;
     for (angle, planar) in [("45deg", true), ("x 45deg", false)] {
         let plan = contract::compile(&format!(
             "component App:\n  view:\n    text \"Arrow\" rotate=\"{angle}\"\n"
@@ -45,13 +46,47 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     let path = dir.join("app.plan");
     std::fs::write(&path, block_tier2.encode()).unwrap();
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
-        .args(["--has-images", "--tier2-text", "--has-video"])
+        .args([
+            "--has-images",
+            "--tier2-text",
+            "--has-markdown",
+            "--has-video",
+            "--has-list-placement",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let reader = contract::compile(
+        r#"component App:
+  state plain = true
+  view:
+    text "Water **level**" markup=(plain ? "none" : "markdown")
+"#,
+    )
+    .unwrap();
+    std::fs::write(&path, reader.encode()).unwrap();
+    let markup = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+        .args(["--tier2-text", "--has-markdown"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let chat = contract::compile(include_str!(
+        "../../../android/hybrid/tests/fixtures/list-placement/app.contract"
+    ))
+    .unwrap();
+    std::fs::write(&path, chat.encode()).unwrap();
+    let placement = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+        .arg("--has-list-placement")
         .arg(&path)
         .output()
         .unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+    assert!(placement.status.success(), "{placement:?}");
+    assert_eq!(placement.stdout, b"1\n");
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"0 1 0\n");
+    assert_eq!(result.stdout, b"0 1 0 0 0\n");
+    assert!(markup.status.success(), "{markup:?}");
+    assert_eq!(markup.stdout, b"0 1\n");
     assert!(String::from_utf8(result.stderr)
         .unwrap()
         .contains("balance"));
@@ -101,12 +136,22 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     assert!(bound_links.contains("Keyword(1)"), "{bound_links}");
     assert!(bound_links.contains("Keyword(0)"), "{bound_links}");
 
-    // Tier-1 emit stays untouched (`driver_block_without_inline`, zero `driver_*_tier2`).
     let plain = contract::compile("component App\n  view\n    text \"hello\"\n").unwrap();
     assert!(!exact_core_link::needs_tier2_text(&plain));
     let plain_links = exact_core_link::emit(&plain).unwrap();
-    assert!(plain_links.contains("driver_block_without_inline"));
+    assert!(plain_links.contains("driver_text_root"), "{plain_links}");
+    assert!(!plain_links.contains("driver_block"));
+    assert!(exact_core_link::emit_tier2(&plain)
+        .unwrap()
+        .contains("driver_block_tier2"));
     assert!(!plain_links.contains("_tier2"));
+
+    // Stateful mount installs the text after creating the box.
+    let state =
+        contract::compile("component App:\n  state n = 1\n  view:\n    text \"Hi\"\n").unwrap();
+    assert!(exact_core_link::emit(&state)
+        .unwrap()
+        .contains("driver_block_without_inline"));
 }
 
 #[test]
@@ -344,6 +389,7 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             keyboard_gap: 0.0,
             window_content: None,
             screen: None,
+            titlebar_area: None,
         },
         // 2x1 folded duo with fractional segments and explicit regions.
         LayoutEnv {
@@ -355,6 +401,7 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             keyboard_gap: 0.0,
             window_content: None,
             screen: None,
+            titlebar_area: None,
         },
     ];
 
@@ -697,6 +744,30 @@ component App
 }
 
 #[test]
+fn only_a_returned_font_calculation_links_the_pixel_input() {
+    for (size, needed) in [
+        ("`calc(50% - ${n}px)`", true),
+        ("`max(${n}px, 0px)`", true),
+        ("n", false),
+        ("`${n}px`", false),
+        ("`min(1rem, ${n}px)` == label ? n : 16", false),
+    ] {
+        let source = format!(
+            r#"component App:
+  state n = 2
+  state label = ""
+  view:
+    text "Today" font-size=({size})
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        assert_eq!(links.contains("Op::InputPx"), needed, "{size}");
+        assert_eq!(links.contains("font_math: Some("), needed, "{size}");
+    }
+}
+
+#[test]
 fn pull_offset_preserves_the_selected_container_and_window_math() {
     let plan = contract::compile(
         r#"
@@ -853,4 +924,403 @@ component App:
         }
         assert!(!links.contains("clamp(12px, calc(100vh - 16rem - 160px), 48px)"));
     }
+}
+
+#[test]
+fn title_bar_area_lengths_keep_their_style_unit() {
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    column
+      view width="10px" height="env(titlebar-area-height, 0px)"
+      view height="calc(env(titlebar-area-height, 0px) + 8px)"
+      view width="env(titlebar-area-width, 100%)"
+      view width="env(titlebar-area-width)" height="env(titlebar-area-y, 0)"
+"#,
+    )
+    .unwrap();
+    let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    for emitted in [
+        exact_core_link::emit(&decoded),
+        exact_core_link::emit_appkit(&decoded, false, false, true, false),
+        exact_core_link::emit_uikit(&decoded, false, false, true, false),
+    ] {
+        let links = emitted.unwrap();
+        assert!(links.contains("Some(&exact_core_plan::StyleUnit {"));
+        assert!(links.contains("Op::TitleBar(2, None)"));
+        for var in [1, 2, 3] {
+            assert!(links.contains(&format!("Op::TitleBar({var}, Some(")));
+        }
+        assert!(links.contains("enable_insets"));
+    }
+}
+
+#[test]
+fn title_bar_area_reads_the_reported_area_or_the_authored_fallback() {
+    use exact_core::layout_seam::{Constraints, LayoutEnv};
+    use exact_core_plan::{viewport_data::Sample, StyleColumn};
+
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    view testId="root" width="100%"
+      view width=900
+        view testId="bar" width="env(titlebar-area-width, 50%)" height="calc(env(titlebar-area-height, 0px) + 8px)"
+        view testId="offset" width="env(titlebar-area-x, 12px)" height="env(titlebar-area-y, 17px)"
+        view testId="bare" width="env(titlebar-area-width)" height="env(titlebar-area-height, 0)"
+        view testId="sum" width="calc(env(titlebar-area-x) + env(titlebar-area-width))" height=10
+        view testId="mixed" width="calc(env(titlebar-area-x, 0px) + env(viewport-segment-width 1 0, 17px))" height=10
+"#,
+    )
+    .unwrap();
+    let space = Constraints::from_points(1024., 600.).unwrap();
+    let mut session = exact_core_link::boot(plan, 1, space, StyleColumn::Web).unwrap();
+    let root = session.target("root").unwrap();
+    let mut update = |titlebar_area| {
+        let env = LayoutEnv {
+            viewport: [1024., 600.],
+            titlebar_area,
+            ..Default::default()
+        };
+        session.resize_env_sample(
+            &[root],
+            space,
+            Default::default(),
+            Sample::from_env(&env),
+            Some(env),
+            None,
+        )?;
+        let size = |name| {
+            let node = session.target(name).unwrap();
+            let [_, _, width, height] = session.reader().get(node).unwrap().frame();
+            (width, height)
+        };
+        Ok::<_, exact_core_plan::ActionError>(["bar", "offset", "bare", "sum", "mixed"].map(size))
+    };
+    let absent = [(450., 8.), (12., 17.), (900., 0.), (900., 10.), (17., 10.)];
+    assert_eq!(update(None).unwrap(), absent);
+    assert_eq!(
+        update(Some([78., 0., 822., 32.])).unwrap(),
+        [(822., 40.), (78., 0.), (822., 32.), (900., 10.), (95., 10.)]
+    );
+    for invalid in [-1., f32::NAN, f32::MAX] {
+        assert!(update(Some([0., 0., invalid, 0.])).is_err());
+    }
+    assert_eq!(
+        update(Some([0., 4.5, 0., 0.])).unwrap(),
+        [(0., 8.), (0., 4.5), (0., 0.), (0., 10.), (17., 10.)]
+    );
+    assert_eq!(update(None).unwrap(), absent);
+}
+
+#[test]
+fn open_line_height_tracks_pixels_factors_and_inherited_values() {
+    use exact_core_plan::{
+        Declaration::{Clear, Invalid, Set},
+        StyleValue::{Auto, Factor, Length, Rem},
+    };
+    use exact_plan::Value;
+    let plan = contract::compile(
+        r#"component App:
+  state height = 36
+  view:
+    text "A" line-height=`${height}px`
+"#,
+    )
+    .unwrap();
+    let line = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    use exact_core_plan::open_line_height as open;
+    assert!(exact_core_link::emit(&plan)
+        .unwrap()
+        .contains("LineHeights::PLAIN"));
+    let control = contract::compile(
+        r#"component App:
+  state size = 36
+  action resize:
+    size = size + 1
+  view:
+    column:
+      button "Grow" press=resize
+      text "A" font-size=(size * 0.5) line-height="13px"
+"#,
+    )
+    .unwrap();
+    let linked = exact_core_link::emit(&control).unwrap();
+    assert!(linked.contains("parse_scalar_open"));
+    assert!(!linked.contains("LineHeights::PLAIN"));
+    let full = |v: &Value| (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, v);
+    for (value, expected) in [
+        (Value::str("0px"), Set(Length(0))),
+        (Value::str("1.1px"), Set(Length(70))),
+        (Value::str("1.1015625px"), Set(Length(71))),
+        (Value::str("3.0192px"), Set(Length(193))),
+        (Value::str(" 40.5PX "), Set(Length(2592))),
+        (Value::str("1.25e1px"), Set(Length(800))),
+        (Value::str("40.0000001px"), Set(Length(2560))),
+        (Value::Number(0.), Set(Factor(0))),
+        (Value::Number(1.5), Set(Factor(1.5_f32.to_bits()))),
+        (Value::str("1.5em"), Set(Factor(1.5_f32.to_bits()))),
+        (Value::str("1.25REM"), Set(Rem(1.25_f32.to_bits()))),
+        (
+            Value::str("2.1267e37rem"),
+            Set(Rem(2.1267e37_f32.to_bits())),
+        ),
+        (Value::str("\t.15e1rem\n"), Set(Rem(1.5_f32.to_bits()))),
+        (Value::str(" NORMAL "), Set(Auto)),
+        (Value::str(""), Clear),
+        (Value::str("  "), Clear),
+        (Value::str(" unset "), Clear),
+        (Value::str("InHerit"), Clear),
+    ] {
+        assert_eq!(open(&value), Some(expected), "{value:?}");
+        assert_eq!(open(&value), full(&value), "{value:?}");
+    }
+    let overflow = Value::str("33554432px");
+    assert_eq!(open(&overflow), None);
+    assert_eq!(full(&overflow), None);
+    for word in [
+        "-1px", "40.px", "NaNpx", "1e999px", "40pxpx", "4é", "40%", "1.5",
+    ] {
+        let value = Value::str(word);
+        assert!(matches!(full(&value), Some(Invalid(_))), "{word}");
+        assert_eq!(open(&value), None, "{word}");
+    }
+    for word in [
+        "1.rem",
+        "1.e2rem",
+        "1.5rem\u{a0}",
+        "\u{b}1rem",
+        "1.5 rem",
+        "2.13e37rem",
+        "3e37rem",
+        "3.4028235e38rem",
+    ] {
+        use exact_core::style_ir::{literal, StylePropId};
+        let value = Value::str(word);
+        assert!(matches!(full(&value), Some(Invalid(_))), "{word:?}");
+        assert_eq!(open(&value), None, "{word:?}");
+        assert_eq!(
+            literal::value(StylePropId::LINE_HEIGHT, literal::Literal::Str(word)),
+            None,
+            "{word:?}"
+        );
+    }
+    for n in [-1., f64::NAN, f64::INFINITY, f64::MAX] {
+        assert_eq!(open(&Value::Number(n)), None);
+    }
+}
+
+#[test]
+fn open_text_lengths_subscribe_only_when_a_body_unit_can_arrive() {
+    for (expression, required) in [
+        ("size", false),
+        ("`${size}px`", false),
+        ("`${size}REM`", true),
+        ("unit", true),
+        ("`${unit}m`", true),
+    ] {
+        let source = format!(
+            r#"component App:
+  state size = 2
+  state unit = "40px"
+  action change:
+    unit = size > 3 ? "1.5rem" : "1.5re"
+    size = size + 1
+  view:
+    column:
+      text "A" font-size=20 line-height={expression}
+      button "Go" press=change
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::emit(&plan).unwrap();
+        assert!(links.contains("LineHeights::PLAIN"), "{expression}");
+        assert_eq!(links.contains("BODY_READERS"), required, "{expression}");
+        let spacing = contract::compile(&source.replace("line-height", "letter-spacing")).unwrap();
+        let links = exact_core_link::emit(&spacing).unwrap();
+        assert_eq!(
+            links.contains("BODY_READERS"),
+            required,
+            "spacing {expression}"
+        );
+    }
+}
+
+#[test]
+fn fixed_card_inset_bakes_the_row_distance_for_each_apple_host() {
+    let plan = contract::compile(
+        r#"style Cards:
+  listStyle="inset-grouped"
+component App:
+  view:
+    list class=Cards cardInset=8:
+      section:
+        header:
+          text "Amount"
+        row:
+          text "One serving"
+"#,
+    )
+    .unwrap();
+    let uikit = exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
+    let appkit = exact_core_link::emit_appkit(&plan, false, true, true, true).unwrap();
+    for (links, column, units) in [(uikit, "Ios", 28 * 64), (appkit, "Web", 18 * 64)] {
+        let arm = format!(
+            r#"{column}) if !b.written && v.as_str() == Some("-exact-grouped-row-inset+8") => Some(Set(Length({units})))"#
+        );
+        assert_eq!(links.matches(&arm).count(), 2, "{arm}");
+        assert!(!links.contains("ControllerPadding("));
+    }
+}
+
+#[test]
+fn video_controls_predicate_and_cli_query_gate_opt_in_linking() {
+    let cases = [
+        ("component App\n  view\n    text \"hello\"\n", false, false),
+        (
+            "component App\n  view\n    video \"demo.mp4\" width=160 height=90\n",
+            true,
+            false,
+        ),
+        (
+            "component App\n  view\n    video \"demo.mp4\" controls=false width=160 height=90\n",
+            true,
+            false,
+        ),
+        (
+            "component App\n  view\n    video \"demo.mp4\" controls=true width=160 height=90\n",
+            true,
+            true,
+        ),
+        (
+            "component App\n  state shown = false\n  view\n    video \"demo.mp4\" controls=shown width=160 height=90\n",
+            true,
+            true,
+        ),
+        (
+            "component App\n  view\n    audio \"demo.mp3\" controls=true\n",
+            false,
+            false,
+        ),
+        (
+            "component App\n  view\n    column\n      audio \"demo.mp3\" controls=true\n      video \"demo.mp4\" controls=false width=160 height=90\n",
+            true,
+            false,
+        ),
+    ];
+    let dir =
+        std::env::temp_dir().join(format!("exact-core-video-controls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (idx, (src, want_video, want_controls)) in cases.iter().enumerate() {
+        let plan = contract::compile(src).unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_video(&plan),
+            *want_video,
+            "{src}"
+        );
+        assert_eq!(
+            exact_core_link::plan_uses_video_controls(&plan),
+            *want_controls,
+            "{src}"
+        );
+        let path = dir.join(format!("case-{idx}.plan"));
+        std::fs::write(&path, plan.encode()).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+            .args(["--has-video", "--has-video-controls"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let expected = format!("{} {}\n", u8::from(*want_video), u8::from(*want_controls));
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), expected, "{src}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn logical_bar_lengths_emit_distinct_controller_operands() {
+    let source = r#"
+component App
+  state gap = 3
+  view
+    column width="var(--exact-bar-inset-start)" height=`max(${gap}px, var(--exact-bar-inset-end, 5px))`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in ["Op::Bar(false)", "Op::Bar(true)"] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for edge in ["left", "right", "top", "middle"] {
+        assert!(
+            contract::compile(&source.replace("inset-start", &format!("inset-{edge}"))).is_err()
+        );
+    }
+}
+
+#[test]
+fn inline_safe_area_and_region_lengths_wait_for_the_computed_direction() {
+    let source = r#"
+component App
+  state gap = 4
+  view
+    column width="var(--exact-safe-area-inset-start)" height=`max(${gap}px, var(--exact-readable-content-corners-inset-end, 5px))`
+      column padding-top="var(--exact-window-content-safe-area-inset-end, 1px)" padding-bottom="var(--exact-screen-safe-area-inset-start, 3px)"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in [
+        "Op::LocalInset(4)",
+        "Op::LocalRegion(4, 5)",
+        "Op::WindowInset(false, 5, Some(1.0))",
+        "Op::WindowInset(true, 4, Some(3.0))",
+    ] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for bad in [
+        "var(--exact-safe-area-inset-middle)",
+        "env(safe-area-inset-start)",
+        "var(--exact-layout-margins-inset-end, red)",
+    ] {
+        assert!(
+            contract::compile(&source.replace("var(--exact-safe-area-inset-start)", bad)).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn custom_font_stacks_write_escaped_names_and_faces_into_one_buffer() {
+    use exact_plan::builder::{Face, PlanBuilder};
+    use exact_plan::StackMemberKind::{Family, Serif};
+
+    let mut b = PlanBuilder::new(0, 0);
+    let face = Face {
+        source: "assets/b.ttf",
+        weight: [300, 700],
+        stretch: [1000, 1000],
+        italic: true,
+    };
+    let family = b.font_family("A\"B", &[face]);
+    b.font_stack(&[(Family, Some(family)), (Serif, None)]);
+    b.font_stack(&[(Family, Some(family))]);
+    let plan = b.finish().unwrap();
+    let (bytes, count, _, _) =
+        allocations::measure(|| exact_core_link::serialize_custom_font_stacks(&plan).unwrap());
+    assert_eq!(
+        bytes,
+        br#"{"stacks":{"8":["A\"B","serif"],"9":["A\"B"]},"faces":{"A\"B":[{"source":"assets/b.ttf","weight":300,"weightMax":700,"italic":true}]}}"#
+    );
+    assert_eq!(count, 1);
 }

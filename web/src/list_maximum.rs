@@ -1,4 +1,5 @@
 //! Length admission for the browser's list and positional record values.
+use crate::control_emission::pick;
 use crate::plan::Plan;
 use exact_plan::{TypeKind, TypesId};
 
@@ -18,16 +19,11 @@ pub(crate) fn runtime(plan: &Plan, development: bool, carrier: Carrier) -> Strin
         Carrier::Transaction | Carrier::Route | Carrier::ScalarRegion => false,
     };
     // Reply decoders already admit arrays. Visit state arrives without that check.
-    let array = if plan.slots.iter().any(|slot| contains(plan, slot.ty)) {
-        "if(!Array.isArray(v))throw Error('expected list');"
-    } else {
-        ""
-    };
-    let count = if development {
-        "$work.maxima=($work.maxima||0)+1;"
-    } else {
-        ""
-    };
+    let array = pick(
+        plan.slots.iter().any(|slot| contains(plan, slot.ty)),
+        "if(!Array.isArray(v))throw Error('expected list');",
+    );
+    let count = pick(development, "$work.maxima=($work.maxima||0)+1;");
     let (parameter, refusal) = if narrow {
         ("", "0")
     } else {
@@ -176,21 +172,4 @@ pub(crate) fn without_carrier(
             "{reason}. The list `{path}` declares a maximum of {maximum} and this entry has no enforcing carrier"
         ),
     )
-}
-
-pub(crate) fn visit(plan: &Plan, slots: &[u32], excluded: &[usize]) -> String {
-    slots
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !excluded.contains(i))
-        .filter_map(|(i, &slot)| {
-            let ty = plan.slots[slot as usize].ty;
-            let value = format!("v[{i}]");
-            contains(plan, ty).then(|| {
-                let name = plan.str(plan.slots[slot as usize].name);
-                let check = admit(plan, ty, value.clone(), name);
-                format!("try{{{check};}}catch{{{value}=routeInitial[{i}];}}")
-            })
-        })
-        .collect()
 }

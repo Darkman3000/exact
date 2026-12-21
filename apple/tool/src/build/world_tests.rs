@@ -665,7 +665,8 @@ overflow-world = {{ path = {:?} }}
         "x86_64-apple-darwin"
     };
     let worlds = BTreeMap::from([("world".to_string(), "overflow-world".to_string())]);
-    let isolated = build_archive(&root, &app_dir, &worlds, target, &out).unwrap();
+    let isolated =
+        build_archive_with_options(&root, &app_dir, &worlds, target, &out, true, false).unwrap();
     assert_eq!(
         isolated.extension().and_then(|e| e.to_str()),
         Some("o"),
@@ -765,6 +766,20 @@ return 0;
     assert!(stdout.contains("CONTAINED:"), "stdout={stdout:?}");
 }
 
+fn canvas_selector() -> String {
+    let plan = contract::compile(
+        r#"component App
+  view
+    column
+      canvas surface=world() aria-label="Five dice" width=100 height=100
+      canvas surface=arena() aria-label="world" width=100 height=100
+      canvas width=100 height=100
+"#,
+    )
+    .unwrap();
+    world_surface_selector(&plan, "garden")
+}
+
 #[test]
 fn world_swift_hooks_bind_hud_for_worlds_and_are_empty_for_hello() {
     let mut sources = Vec::new();
@@ -780,7 +795,7 @@ fn world_swift_hooks_bind_hud_for_worlds_and_are_empty_for_hello() {
     assert!(sources.is_empty() && bridge.is_empty());
 
     let mut hello = String::new();
-    emit_swift_hooks(&mut hello, false, None, &[]);
+    emit_swift_hooks(&mut hello, false, "", &[]);
     assert!(hello.contains("@inline(__always) func worldFace(_ id: UInt32) {}"));
     assert!(hello.contains("@inline(__always) func drainWorldCommands() {}"));
     assert!(!hello.contains("WorldView"));
@@ -788,19 +803,26 @@ fn world_swift_hooks_bind_hud_for_worlds_and_are_empty_for_hello() {
     assert!(!hello.contains("exact_session_take_surface_message"));
 
     let mut plant = String::new();
-    emit_swift_hooks(&mut plant, true, Some("arena"), &[]);
+    emit_swift_hooks(&mut plant, true, &canvas_selector(), &[]);
     assert!(plant.contains("exact_session_set_surface_record"));
     assert!(plant.contains("exact_session_take_surface_message"));
     assert!(plant.contains("world.postMessage(text)"));
     assert!(plant.contains("world.onRecord"));
     assert!(plant.contains("world.surfaceName = surface"));
-    assert!(plant.contains("\"arena\""));
+    assert!(
+        include_str!("../../../world/swift/WorldView.swift").contains("guard !surfaceName.isEmpty")
+    );
+    assert!(!plant.contains("snapshot?.name(id)"));
+    assert!(plant.contains("worldSurface(snapshot?.row(id, .site))"));
+    assert!(plant.contains(r#"case 1: return "world""#));
+    assert!(plant.contains(r#"case 2: return "arena""#));
+    assert!(plant.contains(r#"case 3: return "garden""#));
 }
 
 #[test]
 fn seeded_world_hooks_without_record_or_command_bridge_are_refused() {
     let mut plant = String::new();
-    emit_swift_hooks(&mut plant, true, Some("arena"), &[]);
+    emit_swift_hooks(&mut plant, true, &canvas_selector(), &[]);
     let dropped_record = plant.replace("exact_session_set_surface_record", "noop");
     assert!(!dropped_record.contains("exact_session_set_surface_record"));
     let dropped_cmd = plant.replace("exact_session_take_surface_message", "noop");
@@ -842,7 +864,7 @@ fn only_declared_two_finger_worlds_select_the_contact_view_and_bridge() {
                 selected
             );
             let mut hooks = String::new();
-            emit_swift_hooks(&mut hooks, true, None, &surfaces);
+            emit_swift_hooks(&mut hooks, true, &canvas_selector(), &surfaces);
             assert_eq!(hooks.contains("twoContactInput"), selected);
             assert_eq!(hooks.contains("[97, 114, 101, 110, 97]"), selected);
         }
@@ -1015,4 +1037,20 @@ fn linux_world_archive_checks_the_rewritten_macho() {
         let refusal = isolate(&[]).unwrap_err().to_string();
         assert!(refusal.contains(reason), "{refusal}");
     }
+}
+
+#[test]
+fn macos_release_world_enables_fat_lto_while_leaving_dev_and_ios_unchanged() {
+    assert!(world_release_cargo_configs("aarch64-apple-darwin", false).is_empty());
+    assert!(world_release_cargo_configs("aarch64-apple-ios", false).is_empty());
+
+    let ios_dbg = world_release_cargo_configs("aarch64-apple-ios", true);
+    assert!(ios_dbg.contains(&"profile.release.debug=\"line-tables-only\""));
+    assert!(ios_dbg.contains(&"profile.release.strip=false"));
+    assert!(!ios_dbg.iter().any(|c| c.contains("lto")));
+
+    let mac_rel = world_release_cargo_configs("aarch64-apple-darwin", true);
+    assert!(mac_rel.contains(&"profile.release.debug=\"line-tables-only\""));
+    assert!(mac_rel.contains(&"profile.release.strip=false"));
+    assert!(mac_rel.contains(&"profile.release.lto=\"fat\""));
 }

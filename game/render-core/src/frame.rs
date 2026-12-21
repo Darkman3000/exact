@@ -317,13 +317,9 @@ impl Renderer {
             .then(|| self.gpu.post_depth())
             .flatten()
             .and_then(|resolve| resolve(self, passes, &planned));
-        let depth_source = |at, pass: &ScheduledPass| {
-            if let Some((encoded, depth)) = post_depth {
-                if encoded == at {
-                    return depth;
-                }
-            }
-            pass.depth_from.unwrap_or(pass.target)
+        let depth_source = |at, pass: &ScheduledPass| match post_depth {
+            Some((encoded, depth)) if encoded == at => depth,
+            _ => (!pass.color_only).then_some(pass.depth_from.unwrap_or(pass.target)),
         };
         #[cfg(debug_assertions)]
         let scan = self.fault(RenderFault::ScanGeometryScopes);
@@ -356,9 +352,6 @@ impl Renderer {
                     &mut self.slots[plan.producer].registered.geometry[batch.geometry as usize];
                 geometry.scopes.insert(ScopeKey(batch.scope));
             }
-        }
-        if self.fault(RenderFault::GeometryUserSet) && !self.tracks_view_geometry() {
-            self.track_view_geometry();
         }
         let faults = [
             self.fault(RenderFault::GeometryUsersRebuilt),
@@ -396,6 +389,7 @@ impl Renderer {
         } else if self.gpu.zero_base.has_groups() {
             self.gpu.zero_base.release_groups(&mut w);
         }
+        let mut scene_pixels = facts.pixels;
         // Each texture a pass of this frame drew, and the matrix it drew through.
         let mut drawn: Vec<(&'static str, [f32; 16])> = Vec::new();
         for (n, pass) in passes.iter().enumerate() {
@@ -434,7 +428,7 @@ impl Renderer {
                         .map(|i| passes[i].target)
                         .unwrap_or(PassTarget::View)
                 } else {
-                    depth_source(n, pass)
+                    depth_source(n, pass).unwrap_or(pass.target)
                 };
                 let depth_ops = if hud_depth_fault {
                     Some((DepthLoad::Load, Keep::Store))
@@ -442,7 +436,6 @@ impl Renderer {
                     depth_ops(
                         passes,
                         n,
-                        source,
                         depth_source,
                         self.fault(RenderFault::SharedDepth)
                             || self.fault(RenderFault::HudTestsDepth),
@@ -512,8 +505,17 @@ impl Renderer {
             for float in matrix {
                 put_u32(float.to_bits());
             }
+            // Fractional effects read the scene's viewport. A final presentation
+            // pass uses the display's pixel centres.
+            if !FIXED && pass.name == "post.scene" {
+                scene_pixels = size;
+            }
             let globals_size = if pass.post.is_some() {
-                facts.pixels
+                if matches!(pass.target, PassTarget::View) {
+                    facts.pixels
+                } else {
+                    scene_pixels
+                }
             } else if matches!(pass.camera, PassCamera::Screen) {
                 size
             } else if let Some(pixel) = self.pixel.as_ref().filter(|_| facts.pixel.is_some()) {
@@ -524,9 +526,7 @@ impl Renderer {
                 } else {
                     size
                 }
-            } else if matches!(pass.target, PassTarget::View)
-                || matches!(pass.name, "post.scene" | "post.depth")
-            {
+            } else if matches!(pass.target, PassTarget::View) {
                 math.virtual_size()
             } else {
                 size

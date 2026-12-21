@@ -1,10 +1,8 @@
-//! Shared `ReorderDrop` validation and dispatch in `CoreEngine` (`LLP 1215.004` D3, P13).
+//! List item identity for reordering and sheet invokers (LLP 1215.004 D3, LLP 1172.002 E4).
 
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core::scene_delta::{columns::Value as ColValue, ReaderProjection, StringProperty};
+use exact_core::{keyed::Scalar, SlotId};
 use exact_core_plan::vocab::{NodeType, PropId};
 use exact_plan::Value;
 
@@ -24,73 +22,15 @@ where
             return Verdict::AppRefused;
         };
         if self
-            .displayed(target, |scene, t| {
-                t.revision != 0
-                    && t.revision <= scene.header.revision
-                    && scene.item(t.node).is_some_and(|i| {
-                        i.node.generation == t.generation
-                            && i.node.flags & exact_scene::flag::DISABLED == 0
-                    })
-                    && !scene.inert(t.node)
-            })
+            .navigable(target, exact_scene::NativeEvent::ReorderDrop)
             .is_none()
         {
             return Verdict::Dropped;
         }
-        let Some((target_id, item_val, before_val, record_val)) =
-            self.prepare_drop(target.node, target.generation, p)
-        else {
+        let Some((id, args)) = self.prepare_drop(target.node, target.generation, p) else {
             return Verdict::Dropped;
         };
-        let session = self.session.as_mut().expect("mounted session");
-        let sample = {
-            #[cfg(not(exact_core_no_std))]
-            let cached = self.timing.arm.turn_sample;
-            #[cfg(exact_core_no_std)]
-            let cached = None;
-            cached.or_else(|| self.timing.clock.as_mut().map(|clock| clock()))
-        };
-        let changed = match session
-            .dispatch_reorder_drop(target_id, item_val, before_val, record_val, sample)
-        {
-            Ok(changed) => changed,
-            Err(error) => {
-                self.log.refused.push((
-                    self.log.forgotten + self.log.turns.len() as u64,
-                    refusal::Reason::Action(ActionRefusal::new(
-                        session.handler(target_id, exact_plan::EventKind::Reorderdrop),
-                        error,
-                        false,
-                    )),
-                ));
-                return Verdict::CommitRefused;
-            }
-        };
-        let mut did_route_change = false;
-        for slot in changed {
-            writes.push(journal::write(
-                &self.plan,
-                slot,
-                session.slot(slot).unwrap(),
-            ));
-            if Some(slot) == self.plan.router {
-                routing::reproject::<DATA, ROUTES, SELECT>(
-                    &self.plan,
-                    session,
-                    self.window.split_geometry(),
-                    &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
-                );
-                self.view.status.changed(true);
-                did_route_change = true;
-            }
-        }
-        let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
-        self.view.status.changed(false);
-        self.apply_window_commit(did_route_change, did_reset, opened_windows);
-        Verdict::Accepted
+        self.deliver_action_args(id, exact_plan::EventKind::Reorderdrop, &args, writes)
     }
 
     pub(super) fn prepare_drop(
@@ -98,7 +38,7 @@ where
         node: u32,
         generation: u32,
         p: exact_scene::ReorderDropPayload,
-    ) -> Option<(exact_core::SlotId, Value, Value, Value)> {
+    ) -> Option<(exact_core::SlotId, [Value; 3])> {
         let session = self.session.as_ref()?;
         let target_id = session.shown_target(&self.view.numbers, node, generation)?;
         session.handler(target_id, exact_plan::EventKind::Reorderdrop)?;
@@ -165,7 +105,7 @@ where
             .map_or(Value::NONE, |b| Value::some(Value::str(b)));
         let record_val =
             Value::record(vec![Value::str(&p.from_list_id), Value::str(&p.to_list_id)]);
-        Some((target_id, item_val, before_val, record_val))
+        Some((target_id, [item_val, before_val, record_val]))
     }
 
     fn find_unique_group_list(
@@ -204,6 +144,55 @@ where
             }
         }
         (count == 1).then_some(found?)
+    }
+
+    pub(super) fn is_list(&self, session: &Session<DATA, SELECT>, slot: SlotId) -> bool {
+        self.view
+            .sites
+            .site(session.core(), slot)
+            .is_some_and(|(_, site)| site.node_type == NodeType::List as u8)
+    }
+
+    pub fn list_anchor(&self, target: Target) -> Option<ListAnchor> {
+        let (s, mut slot) = self.shown_node(target.node, target.generation)?;
+        let mut path = Vec::new();
+        loop {
+            let row = s.reader().get(slot)?;
+            path.push(s.core().repeated_row(slot)?.key(0)?.clone());
+            let list = row.layout?.parent?;
+            if self.is_list(s, list) {
+                let item = carried_str(&row.properties, PropId::ListItemKey);
+                return Some(ListAnchor { list, path, item });
+            }
+            slot = list;
+        }
+    }
+
+    /// Answer with the current mount, or the list and a top to reveal if
+    /// the indexed row lies outside its window. Missing controls expire.
+    pub fn resolve_list_anchor(&self, anchor: &ListAnchor) -> Option<(Target, Option<f64>)> {
+        let s = self.session.as_ref()?;
+        let mut slot = anchor.list;
+        let mut reveal = None;
+        for key in anchor.path.iter().rev() {
+            let rows = s.core().collection(slot)?;
+            let matches = |&id: &SlotId| rows.row(id).and_then(|r| r.key(0)) == Some(key);
+            if let Some(child) = rows.iter().find(matches) {
+                slot = child;
+            } else if slot == anchor.list {
+                reveal = Some(s.list_item_top(slot, anchor.item.as_ref()?)?);
+                break;
+            } else {
+                return None;
+            }
+        }
+        let node = self.view.numbers.held(slot)?;
+        if !slot_live(&s.reader(), slot) || self.covers(slot, node) {
+            return None;
+        }
+        let revision = self.view.scene.snapshot().header.revision;
+        let mount = Target::new(revision, node, self.slot_generation(slot)?);
+        Some((mount, reveal))
     }
 }
 
@@ -468,147 +457,13 @@ pub(super) fn collect_reorder(
     }
 }
 
-#[cfg(all(test, exact_native))]
-mod tests {
-    use super::*;
-    use exact_engine_api::{Engine, Viewport};
-    use exact_scene::NativeEvent;
-
-    fn host() -> HostInputs {
-        crate::failure_tests::test_host(Viewport {
-            width: 390.0,
-            height: 600.0,
-            font: 16.0,
-        })
-    }
-
-    #[test]
-    fn reorder_drop_validates_payload_single_and_cross_list_in_core_engine() {
-        let src = r#"component App
-  state left = ["a", "b", "c"]
-  state right = ["d"]
-  state log = ""
-  action onDrop(item: string, before: option<string>, ev: ReorderEvent)
-    let b = match before { case some(v) => v, case none => "end" }
-    log = `${item}->${b}:${ev.from}->${ev.to}`
-  view
-    column
-      list id="left" testId="left" virtualized=true reorderGroup="board" reorderdrop=onDrop estimated-item-height=40 height=200
-        for row in left key=row
-          column height=40
-            box reorderFor="left" width=24 height=24
-            text row
-      list id="right" testId="right" virtualized=true reorderGroup="board" reorderdrop=onDrop estimated-item-height=40 height=200
-        for row in right key=row
-          column height=40
-            box reorderFor="right" width=24 height=24
-            text row
-      text log testId="log"
-"#;
-        let plan = alloc::rc::Rc::new(contract::compile(src).expect("compile"));
-        let mut engine = CoreEngine::new(&plan, 1, host()).expect("core engine");
-        assert!(engine.open("/").is_ok());
-        let rev = engine
-            .take_revision()
-            .expect("take_revision")
-            .expect("first rev");
-        assert_eq!(
-            engine.acknowledge(Acknowledgement::new(
-                1,
-                rev.header.revision,
-                rev.header.generation,
-            )),
-            Verdict::Accepted
-        );
-        // Verify Table::Reorder rows were projected for both lists, rows, and handles.
-        assert!(rev.reorders.iter().any(|r| r.role == 0 && r.index == 3));
-        assert!(rev.reorders.iter().any(|r| r.role == 0 && r.index == 1));
-        assert!(rev.reorders.iter().any(|r| r.role == 1));
-        assert!(rev.reorders.iter().any(|r| r.role == 2));
-
-        let mut snap = exact_scene::Snapshot::default();
-        snap.apply(&rev).unwrap();
-        let find = |e: &CoreEngine, s: &exact_scene::Snapshot, tid: &str| {
-            let mut found = None;
-            e.test_identifiers(None, |_, id, name| {
-                if name == tid {
-                    found = Some(id);
-                }
-            });
-            let id = found.expect(tid);
-            Target::new(s.header.revision, id, s.item(id).unwrap().node.generation)
-        };
-        let post_drop = |e: &mut CoreEngine, target: Target, value: &str| {
-            e.post(Event::Native {
-                target,
-                kind: NativeEvent::ReorderDrop,
-                request: 0,
-                value: value.into(),
-            })
-        };
-        let left_target = find(&engine, &snap, "left");
-
-        // Malformed payload -> AppRefused pre-queue.
-        assert_eq!(
-            post_drop(&mut engine, left_target, "{bad"),
-            Verdict::AppRefused
-        );
-        // Self-before -> AppRefused pre-queue.
-        assert_eq!(
-            post_drop(&mut engine, left_target, r#"["a","a","left","left"]"#),
-            Verdict::AppRefused
-        );
-        // No-op (a is already immediately before b) -> Dropped at commit.
-        assert_eq!(
-            post_drop(&mut engine, left_target, r#"["a","b","left","left"]"#),
-            Verdict::Queued
-        );
-        assert_eq!(engine.run(), Verdict::Dropped);
-
-        // Valid single-list reorder: move "c" before "a".
-        assert_eq!(
-            post_drop(&mut engine, left_target, r#"["c","a","left","left"]"#),
-            Verdict::Queued
-        );
-        assert_eq!(engine.run(), Verdict::Accepted);
-        let rev2 = engine.take_revision().unwrap().unwrap();
-        engine.acknowledge(Acknowledgement::new(
-            1,
-            rev2.header.revision,
-            rev2.header.generation,
-        ));
-        snap.apply(&rev2).unwrap();
-        let log_target = find(&engine, &snap, "log");
-        assert_eq!(
-            snap.tables()
-                .sides
-                .texts
-                .get(&u64::from(log_target.node))
-                .map(|(_, s)| s.as_str()),
-            Some("c->a:left->left")
-        );
-
-        // Valid cross-list move: move "b" from "left" to end of "right".
-        let right_target = find(&engine, &snap, "right");
-        assert_eq!(
-            post_drop(&mut engine, right_target, r#"["b",null,"left","right"]"#),
-            Verdict::Queued
-        );
-        assert_eq!(engine.run(), Verdict::Accepted);
-        let rev3 = engine.take_revision().unwrap().unwrap();
-        engine.acknowledge(Acknowledgement::new(
-            1,
-            rev3.header.revision,
-            rev3.header.generation,
-        ));
-        snap.apply(&rev3).unwrap();
-        assert_eq!(
-            snap.tables()
-                .sides
-                .texts
-                .get(&u64::from(log_target.node))
-                .map(|(_, s)| s.as_str()),
-            Some("b->end:left->right")
-        );
-    }
+/// The list owns the item key. Each descendant's collection key includes
+/// its declaration path and any nested occurrences (LLP 1172.002 E4).
+pub struct ListAnchor {
+    list: SlotId,
+    path: Vec<Scalar>,
+    item: Option<String>,
 }
+
+#[cfg(all(test, exact_native))]
+mod tests;

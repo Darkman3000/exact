@@ -278,6 +278,38 @@ fn a_template_literal_ends_on_its_own_line() {
 }
 
 #[test]
+fn a_template_expression_takes_no_line_comment() {
+    let text = |template: &str| {
+        let src = format!("component A:\n  state n = 4\n  view:\n    text `{template}`\n");
+        contract_syntax::parse_source(&src, 7)
+    };
+    for (template, start, end) in [
+        ("${n // 2}", 15, 19),
+        ("${// n}", 13, 17),
+        ("é ${n} ${`nested ${  n// 2  }`}", 34, 40),
+    ] {
+        let error = text(template).unwrap_err();
+        assert_eq!(error.id, "syntax-template-expr", "{template}: {error}");
+        assert_eq!(
+            error.span,
+            Span::at(4, start, end, 7),
+            "{template}: {error}"
+        );
+    }
+    // `//` in a string or in a template's own text is text.
+    for template in [
+        "${n / 2}",
+        "${n  }",
+        "${\"//\"}",
+        "${\"https://x.test/\"}",
+        "https://x.test/${n}",
+        "${`https://x.test/${n}`}",
+    ] {
+        text(template).unwrap_or_else(|e| panic!("{template}: {e}"));
+    }
+}
+
+#[test]
 fn if_when_and_their_explicit_else_need_non_empty_blocks() {
     let cases = [
         (
@@ -997,6 +1029,26 @@ fn unsupported_numeric_spellings_do_not_compile_as_decimal_prefixes() {
 }
 
 #[test]
+fn an_exact_2_stream_fixture_explains_how_to_run_independent_tests() {
+    let source = r#"answer stream "/events" with 200
+  event "first"
+test "independent":
+  expect no requests
+"#;
+    let err = parse(source).unwrap_err();
+    assert_eq!(err.span, Span::at(1, 8, 14, 0));
+    assert_eq!(
+        err.message,
+        "The Exact 2 `answer stream` fixture prevents this file from running. \
+         Hostless tests cannot script streams. \
+         Use `answer fetch` to answer separate requests one at a time. \
+         Run an independent test in its own file with `exact test FILE`. \
+         Declared event streams run on the web."
+    );
+    assert_eq!(err.id, "syntax-expected-step");
+}
+
+#[test]
 fn midi_bytes_keep_leading_zeroes() {
     parse(
         r#"test "MIDI"
@@ -1193,4 +1245,29 @@ fn paginated_resources_reject_conflicting_clauses_and_invalid_limits() {
             "syntax-resource-pages-next",
         );
     }
+}
+
+#[test]
+fn nested_list_sections_normalize_to_the_view_limit_on_a_default_stack() {
+    let nested = |pairs: usize| {
+        let mut source = String::from("component App:\n  view:\n");
+        for depth in 0..pairs {
+            let pad = " ".repeat(4 + 4 * depth);
+            source += &format!("{pad}list(height=200):\n{pad}  @rows:\n");
+        }
+        source + &" ".repeat(4 + 4 * pairs) + "text \"Leaf\"\n"
+    };
+    // 127 pairs and the leaf are 255 of the 256 view sites. Parse them on Rust's
+    // default 2 MiB thread stack, whatever `RUST_MIN_STACK` the test inherits.
+    let worker = std::thread::Builder::new().stack_size(2 << 20);
+    let parsed = worker.spawn(move || (parse(&nested(127)), parse(&nested(128))));
+    let (deepest, over) = parsed.unwrap().join().unwrap();
+    assert_eq!(over.unwrap_err().id, "syntax-view-depth");
+    let file = deepest.unwrap();
+    let (mut nodes, mut scrolls) = (&file.components[0].view, 0);
+    while let [Node::Element { tag, children, .. }] = nodes.as_slice() {
+        scrolls += usize::from(tag == "scroll");
+        nodes = children;
+    }
+    assert_eq!(scrolls, 127);
 }

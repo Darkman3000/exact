@@ -1,7 +1,15 @@
 use super::*;
 
+#[cfg(feature = "commands")]
+#[path = "pickers.rs"]
+mod pickers;
+
 #[path = "composition.rs"]
 mod composition;
+#[path = "row_program.rs"]
+mod row_program;
+#[path = "semantics.rs"]
+mod semantics;
 
 #[test]
 fn seeded_modal_suspend_keeps_the_page_and_retires_the_dialog() {
@@ -41,7 +49,7 @@ fn seeded_button_owns_its_swatch_and_leaves_the_canvas_clear() {
         &mut Vec::new(),
         &host.surface(),
         None,
-        Visits::default(),
+        &Visits::default(),
         false,
         &HashMap::new(),
         Pictures::default(),
@@ -108,7 +116,7 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
             &mut Vec::new(),
             &host.surface(),
             None,
-            Visits::default(),
+            &Visits::default(),
             false,
             &HashMap::new(),
             pictures,
@@ -142,7 +150,7 @@ fn seeded_departing_rows_leave_surviving_siblings_in_place() {
     children.connect_items_changed(move |_, at, removed, added| {
         record.borrow_mut().push((at, removed, added));
     });
-    let order = |widgets| HashMap::from([(fixed.clone(), widgets)]);
+    let order = |widgets| semantics::siblings(&fixed, widgets);
     native::restack(
         order(vec![first.clone(), next.clone(), last.clone()]),
         [&gone],
@@ -238,66 +246,6 @@ fn seeded_square_fill_skips_css_and_restores_shaped_faces() {
         assert_eq!(pixel, rgba.rotate_right(8), "corner {radius}, edge {edge}");
     }
     window.close();
-}
-
-#[gtk4::test]
-#[ignore = "requires a GTK display"]
-#[allow(deprecated)]
-fn seeded_pressable_owns_its_face_and_keyboard_focus() {
-    let (host, target) = counter();
-    let mut frames = replies(host, [Action::End]);
-    let c = frames[0]
-        .controls
-        .iter_mut()
-        .find(|c| c.target == target)
-        .unwrap();
-    let (tx, rx) = mpsc::channel();
-    let focus = std::cell::OnceCell::new();
-    for (kind, role, group, themed) in [
-        (Kind::Button, Role::Button, false, true),
-        (Kind::Pressable, Role::Link, false, true),
-        (Kind::Pressable, Role::Button, true, true),
-        (Kind::Pressable, Role::Button, false, false),
-        (Kind::Pressable, Role::Button, false, false),
-    ] {
-        c.kind = kind;
-        c.group = group;
-        c.role = role;
-        let mut control = Native::create(
-            c,
-            tx.clone(),
-            Rc::new(Cell::new(0)),
-            &focus,
-            #[cfg(feature = "providers")]
-            &views::Registry::default(),
-        )
-        .unwrap();
-        control.apply(c, 0, &mut Default::default());
-        let button = control.widget.downcast_ref::<Button>().unwrap();
-        assert_eq!(button.css_name().as_str() == "button", themed);
-        assert_eq!(button.has_frame(), kind == Kind::Button);
-        assert!(button.is_focusable() && button.can_target());
-        if !themed {
-            let ring = || {
-                let snapshot = gtk4::Snapshot::new();
-                snapshot.render_focus(&button.style_context(), 0., 0., 96., 32.);
-                snapshot.to_node().is_some()
-            };
-            assert!(!ring());
-            button.set_state_flags(
-                gtk4::StateFlags::FOCUSED | gtk4::StateFlags::FOCUS_VISIBLE,
-                false,
-            );
-            assert!(ring(), "missing keyboard focus indicator");
-            let provider = focus.get().expect("missing window focus style");
-            button.style_context().remove_provider(provider);
-            assert!(!ring(), "button has its own copy of the focus rule");
-        } else {
-            assert!(focus.get().is_none());
-        }
-        button.emit_clicked();
-        assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
-    }
 }
 
 #[gtk4::test]
@@ -639,6 +587,9 @@ fn seeded_data_commands_save_before_close_with_a_paint_pending() {
             // The edit staged another frame. Close can cancel its paint forever.
             Action::Command(save, None),
             Action::End,
+            // Releasing native focus can synchronously commit an input method candidate.
+            Action::Edit(field, 2, "After close".into()),
+            Action::Command(save, None),
         ],
         options,
     );
@@ -662,37 +613,50 @@ fn replies_with<const MOTION: bool>(
     actions: impl IntoIterator<Item = Action>,
     options: Options,
 ) -> Vec<Frame> {
+    worker_frames(options, actions, |channels| {
+        drive::<MOTION, _>(
+            host,
+            Interactions::default(),
+            HashMap::new(),
+            api::Images::default(),
+            16.,
+            Instant::now(),
+            channels,
+            #[cfg(feature = "signed-live")]
+            None,
+        )
+    })
+    .unwrap()
+}
+
+fn worker_frames(
+    options: Options,
+    actions: impl IntoIterator<Item = Action>,
+    run: impl FnOnce(Channels) -> Result<(), String>,
+) -> Result<Vec<Frame>, String> {
     let (input, events) = mpsc::channel();
     let (frames, mut sent) = unbounded();
     for action in actions {
         input.send(action).unwrap();
     }
-    drive::<MOTION>(
-        host,
-        Interactions::default(),
-        HashMap::new(),
-        api::Images::default(),
-        16.,
-        Instant::now(),
-        Channels {
-            drain_on_close: options.drain_on_close,
-            system: Default::default(),
-            entry: Default::default(),
-            #[cfg(feature = "commands")]
-            commands: options.commands.is_some(),
-            #[cfg(feature = "commands")]
-            port: None,
-            input,
-            events,
-            frames,
-        },
-    )
-    .unwrap();
+    run(Channels {
+        scale: 1,
+        drain_on_close: options.drain_on_close,
+        system: Default::default(),
+        entry: Default::default(),
+        #[cfg(feature = "commands")]
+        commands: options.commands.is_some(),
+        #[cfg(feature = "commands")]
+        port: None,
+        input,
+        events,
+        frames,
+    })?;
     let mut replies = Vec::new();
     while let Ok(frame) = sent.try_recv() {
-        replies.push(frame.unwrap());
+        replies.push(frame?);
     }
-    replies
+    Ok(replies)
 }
 
 #[test]
@@ -807,7 +771,7 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
             &mut fills,
             &surface,
             None,
-            Visits::default(),
+            &Visits::default(),
             false,
             &HashMap::new(),
             Pictures::default(),
@@ -985,7 +949,7 @@ fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
             &mut Vec::new(),
             &host.surface(),
             None,
-            Visits::default(),
+            &Visits::default(),
             false,
             &HashMap::new(),
             Pictures::default(),
@@ -993,10 +957,21 @@ fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
             &mut Receipt::default(),
         )
         .unwrap();
-        let mut rows = controls.iter().filter(|c| c.title.starts_with("Volume "));
-        let top = rows.next().unwrap().rect.y;
-        let last = rows.next_back().unwrap().rect;
-        let bottom = last.y + last.h;
+        let mut rows = controls
+            .iter()
+            .filter(|c| c.title.starts_with("Volume "))
+            .map(|button| {
+                let row = controls
+                    .iter()
+                    .find(|row| Some(row.target) == button.parent)
+                    .unwrap();
+                assert_eq!(row.role, Role::Listitem);
+                assert_eq!(row.parent.unwrap().node, list);
+                let y = row.rect.y + button.rect.y;
+                y..y + button.rect.h
+            });
+        let top = rows.next().unwrap().start;
+        let bottom = rows.next_back().unwrap().end;
         let control = controls
             .into_iter()
             .find(|c| c.target.node == list)
@@ -1223,7 +1198,7 @@ fn seeded_local_accent_resolves_in_the_readers_scheme_and_auto_stops_inheritance
         &mut Vec::new(),
         &host.surface(),
         None,
-        Visits::default(),
+        &Visits::default(),
         false,
         &HashMap::new(),
         Pictures {
@@ -1464,4 +1439,45 @@ fn seeded_interactive_motion_preserves_a_range_until_release() {
         .controls
         .iter()
         .any(|c| c.title == "Size 10, edits 1"));
+}
+
+#[test]
+fn seeded_virtual_list_reserves_the_mounted_control_pairs() {
+    for (mounted, slots) in [(6, 16), (45, 128), (64, 128), (65, 128), (usize::MAX, 128)] {
+        let mut controls = Vec::new();
+        reserve_list(&mut controls, mounted);
+        assert_eq!(controls.capacity(), slots);
+    }
+    let plan = contract::compile(
+        r#"component Books:
+  state selected = 0
+  action pick(n: number):
+    selected = n
+  view:
+    list virtualized=true estimated-item-height=44 width=340 height=3220 testId="list":
+      for item in range(500) key=item:
+        button `Volume ${item}` press=pick(item) height=44
+"#,
+    )
+    .unwrap();
+    let mut host: Host = Host::boot(plan, "/", (), (), (540, 3220)).unwrap();
+    host.frame().unwrap();
+    let (_, mut controls, _) = project::<false>(
+        &mut Vec::new(),
+        &host.surface(),
+        None,
+        &Visits::default(),
+        false,
+        &HashMap::new(),
+        Pictures::default(),
+        #[cfg(feature = "world-trial")]
+        &mut Receipt::default(),
+    )
+    .unwrap();
+    assert!(controls.len() > 129);
+    assert_eq!(controls.capacity(), controls.len().next_power_of_two());
+    assert!(controls.iter().any(|c| c.title == "Volume 0"));
+    let before = controls.capacity();
+    reserve_list(&mut controls, usize::MAX);
+    assert_eq!(controls.capacity(), before);
 }

@@ -79,6 +79,12 @@ fn snapshots_refuse_wrong_order_session_and_generation() {
         Snapshot { header, ..Snapshot::default() }.apply(r).is_ok()
     };
     let change = Revision { header, ..Revision::default() };
+    for schema in [220, 222, 223, 224].into_iter().chain(227..=240).chain(243..=286) {
+        // Keep the optional audio and hatch tables in the old reader too.
+        let schema = schema | (SCHEMA & !0xffff);
+        let old = Revision { header: Header { schema, ..header }, ..Revision::default() };
+        assert!(!follows(&old, (4, 2, 7)), "accepted obsolete native schema {schema}");
+    }
     assert!(follows(&change, (4, 2, 7)), "a change need not be its base plus one");
     assert!(!follows(&change, (5, 2, 7)));
     assert!(!follows(&change, (4, 1, 7)));
@@ -105,6 +111,17 @@ fn text(text: &str) -> Tables {
 
 fn ack(revision: u64) -> Acknowledgement {
     Acknowledgement { session: 1, generation: 1, revision }
+}
+
+#[test]
+fn an_unchanged_walk_needs_no_revision_number() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.revision = u64::MAX - 1;
+    producer.walked(text("held")).unwrap().unwrap();
+    producer.acknowledge(&ack(u64::MAX)).unwrap();
+    assert!(producer.walked(text("held")).unwrap().is_none());
+    assert!(producer.walked(text("changed")).unwrap_err().contains("sequence exhausted"));
+    assert!(producer.based());
 }
 
 /// Hold 1, take 2 and apply it, change twice, acknowledge 2: one change follows, against 2.
@@ -227,6 +244,10 @@ fn appkit_inherits_native_controls_and_adds_desktop_controls() {
     assert!(Role::Option.presented(Host::Appkit));
     assert!(Role::Menu.presented(Host::Appkit) && Role::Menu.presented(Host::Uikit));
     assert!(Role::Menuitem.presented(Host::Appkit) && Role::Menuitem.presented(Host::Uikit));
+    // Desktop landmarks and widgets AppKit presents and UIKit does not (Core-AAM 1.2's AX API).
+    for role in [Role::Navigation, Role::Complementary, Role::Search, Role::Toolbar, Role::Tree] {
+        assert!(role.presented(Host::Appkit) && !role.presented(Host::Uikit), "{role:?}");
+    }
     // Tiers match UIKit 1:1 (preventing Rust/Swift drift).
     for kind in [Kind::Box, Kind::Text, Kind::Button, Kind::Checkbox, Kind::Switch, Kind::Range] {
         assert_eq!(kind.tier(Host::Appkit, 0), kind.tier(Host::Uikit, 0));
@@ -357,6 +378,28 @@ fn projected_change(producer: &mut Producer, base: &mut Box<Tables>, value: &str
         )
         .unwrap()
         .unwrap()
+}
+
+#[test]
+fn an_unchanged_overlay_keeps_the_displayed_base_when_the_projection_changes() {
+    use alloc::borrow::Cow;
+    let mut producer = Producer::new(1, 1).unwrap();
+    let shown = text("shown");
+    let edited = text("edited");
+    let mut consumer = Snapshot::default();
+    let first = producer.walk_projection(None, Cow::Borrowed(&shown)).unwrap().unwrap();
+    consumer.apply(&first).unwrap();
+    producer.acknowledge(&ack(1)).unwrap();
+    assert!(producer.acknowledged_tables().is_none());
+
+    // Composition hides the edit. The caller now holds the edited projection.
+    assert!(producer.walk_projection(Some(&shown), Cow::Owned(shown.clone())).unwrap().is_none());
+    let change = producer.walk_projection(Some(&edited), Cow::Borrowed(&edited)).unwrap().unwrap();
+    assert_eq!(change.header.base, 1);
+    consumer.apply(&change).unwrap();
+    assert_eq!(consumer.tables(), edited);
+    producer.acknowledge(&ack(2)).unwrap();
+    assert!(producer.acknowledged_tables().is_none());
 }
 
 #[test]
@@ -575,6 +618,27 @@ fn motion_exka_wire_codec_roundtrips_and_rejects_malformed_payloads() {
     assert!(decode_base64_wire("not-valid-base64!").is_err());
 }
 
+#[cfg(exact_native)]
+#[test]
+fn changing_only_the_accent_updates_the_sparse_row() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut snapshot = Snapshot::default();
+    let mut screen = text("accent");
+    let paint = Paint { node: 1, background_light: 0x0088ffff, ..Paint::default() };
+    screen.sides.paints.insert(1, (paint, String::new()));
+    snapshot.apply(&producer.next(screen.clone()).unwrap().unwrap()).unwrap();
+    for (revision, styles) in [(1, 1 << 27), (2, (31 << 27) | (5 << 24))] {
+        producer.acknowledge(&ack(revision)).unwrap();
+        let row = BorderPattern::new(1, styles);
+        screen.sides.border_patterns.insert(1, (row, String::new()));
+        let change = producer.next(screen.clone()).unwrap().unwrap();
+        assert!(change.nodes.is_empty() && change.paints.is_empty());
+        assert_eq!(change.border_patterns, [row]);
+        snapshot.apply(&change).unwrap();
+        assert_eq!(snapshot.tables(), screen);
+    }
+}
+
 #[test]
 fn malformed_border_patterns_cannot_replace_a_valid_snapshot() {
     let mut producer = Producer::new(1, 1).unwrap();
@@ -708,7 +772,13 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     assert_eq!(pos("ScrollPolicy"), 65);
     assert_eq!(pos("ViewMargins"), 66);
     assert_eq!(pos("ControllerMargins"), 67);
-    assert_eq!(pos("ColourRoles"), 68);
+    assert_eq!(pos("ScrollPosition"), 68);
+    assert_eq!(pos("MarkdownRuns"), 69);
+    assert_eq!(pos("AudioPlayback"), 70);
+    assert_eq!(pos("Hatch"), 71);
+    assert_eq!(pos("ParagraphLinks"), 72);
+    assert_eq!(pos("ButtonFace"), 73);
+    assert_eq!(pos("ColourRoles"), 74);
     assert_eq!(tables[pos("KeyframeAnim")]["text_codec"].as_str(), Some("exka"));
 
     // The runtime catalogue includes the selected tables. The vectors header always
@@ -718,11 +788,21 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
     for (swift, paint, glyphs) in
         [(admission, cfg!(exact_vectors), cfg!(exact_tier2_text)), (vectors, true, false)]
     {
-        let mut number = 42;
-        for row in &tables[42..=pos("ControllerMargins")] {
+        // SceneArray repeats some cases and can hide a wrong SceneTable ID.
+        let (_, cases) = swift.split_once("enum SceneTable: UInt32 {").unwrap();
+        let (swift, _) = cases.split_once('}').unwrap();
+        let mut number = 0;
+        for row in &tables[..pos("ColourRoles")] {
             let name = row["name"].as_str().unwrap().to_ascii_lowercase();
             let prefix = format!("case `{name}` = ");
-            if (name == "vectorpaint" && !paint) || (name == "glyphlines" && !glyphs) {
+            let included = match name.as_str() {
+                "vectorpaint" => paint,
+                "glyphlines" => glyphs,
+                "audioplayback" => cfg!(exact_audio),
+                "hatch" => cfg!(exact_hatches),
+                _ => true,
+            };
+            if !included {
                 assert!(!swift.contains(&prefix), "{name}");
                 continue;
             }
@@ -730,6 +810,22 @@ fn motion_tables_append_after_glyph_lines_preserving_base_discriminants_across_c
             number += 1;
         }
     }
+}
+
+#[test]
+fn image_role_is_shared_but_the_trait_needs_artwork_or_the_accessibility_presenter() {
+    assert_eq!(Role::authored("unknown IMG heading"), Ok(Some(Role::Image)));
+    assert!(Role::Image.presented(Host::Uikit));
+    assert_eq!(Role::Image.presented(Host::Appkit), cfg!(any(exact_vectors, exact_canvas_images)));
+    assert!(exact_scene_images::Role::Image.presented(exact_scene_images::Host::Appkit));
+    assert!(!Role::Image.control() && !Role::Image.from_content());
+    assert_eq!(Role::SPELLINGS, exact_scene_images::Role::SPELLINGS);
+    let implicit = "case .`image`: return [.image]";
+    assert_eq!(SWIFT.contains(implicit), cfg!(exact_vectors));
+    assert!(exact_scene_images::SWIFT.contains(implicit));
+    assert!(exact_scene_images::VECTORS_SWIFT.contains(implicit));
+    assert!(ACCESSIBILITY_SWIFT
+        .contains("case .`image`: return SceneAccess(element: true, traits: [.image]"));
 }
 
 #[test]

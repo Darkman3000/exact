@@ -1,7 +1,7 @@
 use super::*;
 use crate::{child::Journal, replay, urls::Projection, Options};
 use exact_core_engine::{Compiled, CoreEngine};
-use exact_engine_api::Reply;
+use exact_engine_api::{Engine, Reply};
 use std::time::Instant;
 
 fn failure_law(seed: Option<Seed>) -> Result<(), String> {
@@ -105,8 +105,7 @@ fn app_failure_law(seed: Option<Seed>, dependent: bool) -> Result<(), String> {
         let claim = checks.claim(
             &walked,
             &|_, _| Err("the passing fixture needs no replay".into()),
-            &dir.0,
-            exact_session::built_carrier(),
+            TestApp::new(&dir.0, &exact_session::built_carrier()),
             &ctx,
             true,
         );
@@ -190,8 +189,13 @@ fn witness_work(seed: Option<Seed>) -> Result<(), String> {
             attempts.set(attempts.get() + 1);
             Err("the fixture refuses the prefix replay".into())
         };
-        let claim =
-            checks.claim(&walked, &prefix, &dir.0, exact_session::built_carrier(), &ctx, false);
+        let claim = checks.claim(
+            &walked,
+            &prefix,
+            TestApp::new(&dir.0, &exact_session::built_carrier()),
+            &ctx,
+            false,
+        );
         let actual = (checks.outcomes, checks.candidates.len() as u64, attempts.get());
         let expected = (5 * releases, 5 * releases, 5 * releases);
         println!(
@@ -227,8 +231,6 @@ fn seeded_a_second_replay_of_the_same_failure_witness_is_refused() {
 
 #[test]
 fn a_spent_commit_refusal_completes_the_http_probes() {
-    use exact_session::built_carrier;
-
     let dir = replay::Dir(replay::fresh().unwrap());
     let app = dir.0.join("app.contract");
     std::fs::write(&app, include_str!("../../tests/refused-reply.contract")).unwrap();
@@ -240,7 +242,12 @@ fn a_spent_commit_refusal_completes_the_http_probes() {
     let options = Options { depth: 1, budget: 1, ..Options::default() };
     let make = || CoreEngine::compiled(&compiled, crate::SESSION);
     let walked = walk::walk(&make, &mut World::new(None), &["/".into()], &ctx, &options).unwrap();
-    let results = walked.results.claim(&walked.walked, &dir.0, built_carrier(), &ctx, false);
+    let results = walked.results.claim(
+        &walked.walked,
+        TestApp::new(&dir.0, &exact_session::built_carrier()),
+        &ctx,
+        false,
+    );
     assert_eq!(
         (walked.requests.outcomes, walked.requests.gap.is_none(), results.verdict()),
         (5, true, "held"),
@@ -348,7 +355,7 @@ component Badge:
     engine.open("/").unwrap();
     let schema = crate::key::Schema::of(plan);
     let work = engine.take_work().pop().unwrap();
-    assert!(!crate::failure_view::failure_read(&mut engine, target, schema).unwrap());
+    assert!(!crate::failure_view::failure_read(&engine, target, schema).unwrap());
     assert_eq!(
         engine.deliver(
             &work.capability,
@@ -359,7 +366,7 @@ component Badge:
         ),
         exact_engine_api::Verdict::Accepted
     );
-    assert!(crate::failure_view::failure_read(&mut engine, target, schema).unwrap());
+    assert!(crate::failure_view::failure_read(&engine, target, schema).unwrap());
     assert_eq!(crate::failure_view::witness(plan, target).as_deref(), Some("failure"));
 }
 
@@ -406,7 +413,7 @@ component Badge:
         engine.open("/").unwrap();
         let schema = crate::key::Schema::of(plan);
         let work = engine.take_work().pop().unwrap();
-        assert!(!crate::failure_view::failure_read(&mut engine, target, schema).unwrap());
+        assert!(!crate::failure_view::failure_read(&engine, target, schema).unwrap());
         assert_eq!(
             engine.deliver(
                 &work.capability,
@@ -417,7 +424,7 @@ component Badge:
             ),
             exact_engine_api::Verdict::Accepted
         );
-        assert!(crate::failure_view::failure_read(&mut engine, target, schema).unwrap());
+        assert!(crate::failure_view::failure_read(&engine, target, schema).unwrap());
         assert_eq!(
             crate::failure_view::witness(plan, target).as_deref(),
             Some("failure"),
@@ -498,33 +505,25 @@ component App:
             counts.borrow_mut().push(callers);
             Ok(())
         };
-        let carrying = exact_session::built_carrier();
+        let carrier = exact_session::built_carrier();
+        let app = TestApp::new(&dir.0, &carrier);
         for (seeded, expected) in [(false, [0, 0]), (true, [count, 0])] {
             counts.borrow_mut().clear();
             let base = |path: &[walk::Input], panics| {
                 if seeded {
                     replay::replay_observed(
-                        &dir.0,
-                        carrying.clone(),
+                        app,
                         (path, panics),
-                        ("", &journal),
+                        &context,
                         (None, CompileMode::Development),
                         read,
                     )
                 } else {
-                    replay::replay(
-                        &dir.0,
-                        carrying.clone(),
-                        (path, panics),
-                        ("", &journal),
-                        None,
-                        read,
-                    )
+                    replay::replay(app, (path, panics), &context, None, read)
                 }
             };
-            let replayed = candidate
-                .reproduce_observed(&base, &dir.0, carrying.clone(), &context, candidate.kind, read)
-                .unwrap();
+            let replayed =
+                candidate.reproduce_observed(&base, app, &context, candidate.kind, read).unwrap();
             assert!(serde_json::to_value(replayed).unwrap()["test_contract"]
                 .as_str()
                 .unwrap()
@@ -540,18 +539,89 @@ component App:
 }
 
 #[test]
-fn verify_refuses_an_origin_collection_app_naming_the_tests_that_reach_its_writer() {
+fn verify_distinguishes_a_missing_data_crate_from_a_carrier_launch_failure() {
     let dir = replay::Dir(replay::fresh().unwrap());
-    let fixture =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/origin-notes");
-    for name in ["app.contract", "app.json"] {
-        std::fs::copy(fixture.join(name), dir.0.join(name)).unwrap();
-    }
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"type Item = { title: string }
+
+source loadItem() -> Item:
+  url "https://fixture.invalid/item"
+
+component App:
+  resource item = loadItem() as shape Item else empty(title="")
+  resource label = formatTitle(item.title) as shape string else empty()
+  view:
+    text label
+"#,
+    )
+    .unwrap();
+    let verify = |carrier| crate::verify(&dir.0, &Options::default(), carrier, None);
+    let refused = verify(exact_session::built_carrier());
+    let Err(crate::Refusal::NoApp(message)) = refused else {
+        panic!("expected an app refusal for the missing data crate, got {refused:?}");
+    };
+    let manifest = dir.0.join("data").join("Cargo.toml");
+    assert!(message.contains(manifest.to_string_lossy().as_ref()), "{message}");
+
+    let refused = verify(std::sync::Arc::new(|app| {
+        let missing = app.join("missing-carrier");
+        Ok(Box::new(move || std::process::Command::new(&missing)))
+    }));
+    let Err(crate::Refusal::Failed(message)) = refused else {
+        panic!("expected a carrier launch failure, got {refused:?}");
+    };
+    assert!(message.contains("the carrier did not start"), "{message}");
+}
+
+#[test]
+fn verify_reports_a_missing_clipboard_grant_as_an_app_error() {
+    let dir = replay::Dir(replay::fresh().unwrap());
+    std::fs::write(
+        dir.0.join("app.contract"),
+        "component App:\n  action copy:\n    copyText(\"A1\")\n  view:\n    button(\"Copy\", press=copy)\n",
+    )
+    .unwrap();
+    std::fs::write(dir.0.join("app.json"), r#"{"app":{"name":"Copy","id":"dev.example.copy"}}"#)
+        .unwrap();
     let refused = crate::verify(&dir.0, &Options::default(), exact_session::built_carrier(), None);
     let Err(crate::Refusal::NoApp(message)) = refused else {
-        panic!("an origin collection app is refused before the walk");
+        panic!("expected an app refusal for the missing grant, got {refused:?}");
     };
-    assert!(message.contains("lower-collection-port"), "{message}");
-    assert!(message.contains("exact test"), "{message}");
-    assert!(!dir.0.join(".exact/data").exists());
+    assert!(message.contains("clipboard.write"), "{message}");
+}
+
+#[test]
+fn verify_walks_isolated_origin_and_account_collections() {
+    for (fixture, test) in [
+        (
+            "../tests/fixtures/origin-notes",
+            "test \"notes\":\n  at \"/\"\n  expect tree has \"add\"\n",
+        ),
+        (
+            "../../apps/notes/release",
+            r#"test "signed in":
+  at "/"
+  answer call "exactAccount" with { "state": "signed-in", "subject": "fixture", "error": "" }
+  expect tree has "sign-out"
+"#,
+        ),
+    ] {
+        let dir = replay::Dir(replay::fresh().unwrap());
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
+        for name in ["app.contract", "app.json"] {
+            std::fs::copy(fixture.join(name), dir.0.join(name)).unwrap();
+        }
+        std::fs::write(dir.0.join("app.test.contract"), test).unwrap();
+        let receipt = crate::verify(
+            &dir.0,
+            &Options { depth: 1, ..Options::default() },
+            exact_session::built_carrier(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(receipt.properties()[0].verdict(), "held", "{receipt:?}");
+        assert!(receipt.world().iter().any(|line| line.contains("isolated")));
+        assert!(!dir.0.join(".exact/data").exists());
+    }
 }

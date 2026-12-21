@@ -28,10 +28,18 @@ pub enum Failure {
     Usage(Id, String),
     /// The machine lacks what the operation needs.
     Environment(String),
+    /// One failed check whose rerun command uses the caller's full invocation argv.
+    Check(String),
     /// The operation ran and what it checked failed.
     Findings(Vec<Diagnostic>),
     /// Several independent refusals from one plan's admission.
     Admission(Vec<Diagnostic>),
+    /// The prebuilt host cannot link this app's selected provider.
+    ResidentSwift {
+        provider: String,
+        bundle: String,
+        identifier: String,
+    },
     /// A defect in the tool or in the sources it builds.
     Internal(String),
     /// The compiler refused the app source for a resident product.
@@ -49,6 +57,11 @@ impl Failure {
         Failure::Environment(message.into())
     }
 
+    /// One failed check whose rerun repeats the original invocation arguments.
+    pub fn check(message: impl Into<String>) -> Self {
+        Failure::Check(message.into())
+    }
+
     /// One failed check, with the command that reruns it.
     pub fn finding(message: impl Into<String>, rerun: &[&str]) -> Self {
         Failure::Findings(vec![check_failed(message, rerun)])
@@ -57,7 +70,11 @@ impl Failure {
     pub fn compilation_refusals(errors: Vec<contract::CompileError>, rerun: &[&str]) -> Self {
         let findings = errors
             .into_iter()
-            .map(|error| check_failed(format!("app compilation refused: {error}"), rerun))
+            .map(|error| {
+                error.module_finding().unwrap_or_else(|| {
+                    check_failed(format!("app compilation refused: {error}"), rerun)
+                })
+            })
             .collect();
         Failure::Admission(findings)
     }
@@ -66,8 +83,10 @@ impl Failure {
         match self {
             Failure::Usage(..) => Class::Usage,
             Failure::Environment(_) => Class::Environment,
-            Failure::Findings(_) | Failure::Admission(_) => Class::Finding,
-            Failure::Internal(_) | Failure::Compile(_) => Class::Internal,
+            Failure::Check(_) | Failure::Findings(_) | Failure::Admission(_) => Class::Finding,
+            Failure::ResidentSwift { .. } | Failure::Internal(_) | Failure::Compile(_) => {
+                Class::Internal
+            }
         }
     }
 
@@ -98,8 +117,16 @@ impl Failure {
                 "The operation could not run on this machine.",
                 "Install what the message names and run the operation again",
             ),
+            Failure::Check(message) => record(
+                CHECK_FAILED,
+                message,
+                "This check does not qualify.",
+                "Repair what the check names and rerun it",
+            ),
             Failure::Findings(findings) | Failure::Admission(findings) => findings,
-            failure @ (Failure::Internal(_) | Failure::Compile(_)) => record(
+            failure @ (Failure::ResidentSwift { .. }
+            | Failure::Internal(_)
+            | Failure::Compile(_)) => record(
                 ids::CLI_INTERNAL,
                 failure.to_string(),
                 "The operation stopped on a defect in the tool or its sources.",
@@ -123,7 +150,12 @@ pub fn check_failed(message: impl Into<String>, rerun: &[&str]) -> Diagnostic {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Failure::Usage(_, m) | Failure::Environment(m) | Failure::Internal(m) => f.write_str(m),
+            Failure::Usage(_, m)
+            | Failure::Environment(m)
+            | Failure::Check(m)
+            | Failure::Internal(m) => f.write_str(m),
+            Failure::ResidentSwift { provider, .. } => write!(f,
+                "The prebuilt iOS development host cannot load app-owned Swift `{provider}`. Build a standalone simulator app."),
             Failure::Compile(error) => write!(f, "app compilation refused: {error:?}"),
             Failure::Findings(findings) | Failure::Admission(findings) => {
                 let separator = if matches!(self, Failure::Admission(_)) {

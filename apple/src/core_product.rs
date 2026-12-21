@@ -7,7 +7,7 @@ use alloc::{
     string::{String, ToString},
 };
 use exact_core_engine::HostInputs;
-use exact_core_plan::StyleColumn as Column;
+use exact_core_plan::{Admitted, PlanInput, StyleColumn as Column};
 use exact_engine_api::{Metrics, Platform, Viewport};
 use exact_scene::text::{AxisOffer, Measurement, StyledPlatform};
 
@@ -15,9 +15,45 @@ use exact_scene::text::{AxisOffer, Measurement, StyledPlatform};
 #[path = "mac_text.rs"]
 mod mac_text;
 
-/// The links the tool generated for this product's plan, or dynamic core links
-/// when building the stampable `dev-device` host (LLP 1242 D2.2) or world/non-product builds.
-#[cfg(all(exact_core_product, not(exact_apple_world), not(exact_core_dynamic)))]
+/// The catalogue shares this record across literal plans. The text stays in the plan.
+#[cfg(exact_text_root)]
+const LINKS: exact_core_plan::Links = {
+    use exact_core_plan::{Bodies, Decoder, Links, Product, TEXT_ROOT};
+    // A literal is read directly from the plan. No evaluator body is admissible.
+    Links {
+        product: Some(&Product {
+            flex: false,
+            grid: false,
+            buttons: false,
+            bound_edges: &[],
+        }),
+        property_mask: TEXT_ROOT,
+        decoder: Decoder::new(TEXT_ROOT, false),
+        body: Bodies {
+            admits: Some(|_| false),
+            lower: |_| Err("a literal text root cannot run a body".into()),
+        },
+        opcodes: |_| true,
+        layout: Some(exact_core_layout::driver_text_root),
+        clipboard: None,
+        style_column: None,
+        uikit_row_inset: None,
+        run: None,
+        styles: None,
+        routes: None,
+        regions: None,
+        clips: None,
+        data: None,
+        fetches: None,
+        theme: None,
+        columns: None,
+        native: None,
+    }
+};
+#[cfg(all(
+    exact_core_product,
+    not(any(exact_apple_world, exact_core_dynamic, exact_text_root))
+))]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
 #[cfg(all(
     exact_core_product,
@@ -35,8 +71,9 @@ const LINKS: exact_core_plan::Links =
 ))]
 const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN);
 #[cfg(any(not(exact_core_product), exact_apple_world))]
-pub(super) const LINKS: exact_core_plan::Links =
-    exact_core_link::dynamic_images(COLUMN).with_wakelock(cfg!(any(exact_wakelock, test)));
+pub(super) const LINKS: exact_core_plan::Links = exact_core_link::dynamic_images(COLUMN)
+    .with_wakelock(cfg!(any(exact_wakelock, test)))
+    .with_orientationlock(cfg!(test));
 
 /// The session's engine: the core, with what this plan's links select and nothing else.
 #[cfg(all(exact_core_product, not(exact_apple_world)))]
@@ -50,31 +87,177 @@ pub(super) type Interim = exact_core_engine::CoreEngine<
 pub(super) type Interim = exact_core_engine::CoreEngine;
 
 /// Keep per-app and stamped products on the same style metrics.
-pub(super) const COLUMN: Column = if cfg!(all(exact_button_metrics, not(exact_core_product))) {
+pub(super) const COLUMN: Column = if cfg!(all(
+    not(exact_core_product),
+    any(
+        exact_button_metrics,
+        all(exact_key_routes, not(target_os = "ios"))
+    )
+)) {
     // The portable worker harness requests the same UIKit admission as a device.
     Column::Ios
 } else {
     Column::Web
 };
 
-fn product(
-    plan: impl exact_core_plan::IntoPlan,
-    id: u64,
-    mut host: HostInputs,
-) -> Result<Interim, String> {
-    let links = LINKS.in_column(host.column);
-    if cfg!(target_os = "ios") {
-        host.column = Column::Ios;
+#[cfg(all(exact_core_product, not(exact_apple_world)))]
+type Admission = Admitted<{ LINKS.data.is_some() }, { LINKS.selection() }>;
+#[cfg(any(not(exact_core_product), exact_apple_world))]
+type Admission = Admitted<true, { u32::MAX }>;
+
+type AdmissionResult = Result<Admission, String>;
+
+#[cfg(all(exact_core_product, not(exact_core_no_std)))]
+pub(super) struct WindowProduct {
+    pub(super) app: std::sync::Arc<exact_core_engine::ExactApp>,
+    admission: std::sync::Mutex<Option<(Option<i32>, AdmissionResult)>>,
+}
+
+#[cfg(all(exact_core_product, not(exact_core_no_std)))]
+impl WindowProduct {
+    pub(super) fn new(input: PlanInput) -> Self {
+        Self {
+            app: exact_core_engine::ExactApp::new(input),
+            admission: Default::default(),
+        }
     }
-    let plan = plan.into_plan();
+
+    // AppKit workers can open sibling windows concurrently. The archive fixes
+    // the product, presenter and style column. Only UIKit's inset can vary.
+    fn admitted(
+        &self,
+        inset: Option<i32>,
+        inspect: impl FnOnce() -> AdmissionResult,
+    ) -> AdmissionResult {
+        let mut cached = self
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*cached {
+            Some((first, result)) if *first == inset => result.clone(),
+            Some(_) => {
+                drop(cached);
+                inspect()
+            }
+            None => {
+                let result = inspect();
+                *cached = Some((inset, result.clone()));
+                result
+            }
+        }
+    }
+
+    pub(super) fn window(
+        &self,
+        id: u64,
+        measure: impl Measurer,
+        viewport: Viewport,
+    ) -> Result<Interim, String> {
+        product(
+            self.app.plan_input(),
+            id,
+            measure,
+            viewport,
+            |input, links| self.admitted(links.uikit_row_inset, || Admission::new(input, links)),
+        )
+    }
+}
+
+#[cfg(all(test, exact_core_product, not(exact_core_no_std)))]
+#[path = "window_admission_tests.rs"]
+mod window_admission_tests;
+
+fn product(
+    plan: PlanInput,
+    id: u64,
+    measure: impl Measurer,
+    viewport: Viewport,
+    admit: impl FnOnce(PlanInput, exact_core_plan::Links) -> AdmissionResult,
+) -> Result<Interim, String> {
+    let links = LINKS.in_column(COLUMN);
+    let host = HostInputs {
+        viewport,
+        platform: measure.for_plan(plan.plan()),
+        column: if cfg!(target_os = "ios") {
+            Column::Ios
+        } else {
+            COLUMN
+        },
+    };
+    #[cfg(all(exact_grouped_rows, target_os = "ios"))]
+    let (links, card_floor) = {
+        let mut links = links;
+        let mut card_floor = None;
+        if cfg!(all(exact_core_product, not(exact_core_dynamic)))
+            || exact_core_plan::presentation::has_grouped_rows(plan.plan())
+        {
+            unsafe extern "C" {
+                fn exact_uikit_grouped_insets(row: *mut f32, floor: *mut f32) -> bool;
+            }
+            // The host resolves both immutable metrics before starting a layout worker.
+            let (mut inset, mut floor) = (0., 0.);
+            if unsafe { exact_uikit_grouped_insets(&mut inset, &mut floor) } {
+                card_floor = Some(floor);
+            }
+            links.uikit_row_inset = Some(
+                exact_core::layout_seam::point_units(inset)
+                    .map_err(|_| "invalid UIKit grouped row inset")?,
+            );
+        }
+        (links, card_floor)
+    };
+    #[cfg(exact_switch_control)]
+    let switches = cfg!(all(exact_core_product, not(exact_core_dynamic)))
+        || exact_core_plan::needs_switch(plan.plan());
     #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
-    let settings = !cfg!(exact_core_dynamic) || plan.root_settings_required();
-    let mut engine = Interim::product(plan, id, host, links)?;
+    let settings = !cfg!(exact_core_dynamic) || plan.plan().root_settings_required();
+    #[cfg(all(exact_core_product, not(exact_apple_world), exact_core_dynamic))]
+    let row_pairs = crate::plan_has_list(plan.plan());
+    #[cfg(all(exact_core_product, not(exact_apple_world), not(exact_core_dynamic)))]
+    let row_pairs = const { LINKS.selection() & exact_core_plan::WINDOWS != 0 };
+    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
+    let shared = plan.plan().clone();
+    #[cfg(all(
+        target_vendor = "apple",
+        not(exact_core_no_std),
+        any(test, exact_core_dynamic, exact_bundle_version)
+    ))]
+    let reads_version = exact_core_plan::host_facts::reads_bundle_version(plan.plan());
+    let mut engine = Interim::product_with(plan, id, host, links, admit)?;
+    #[cfg(all(
+        target_vendor = "apple",
+        not(exact_core_no_std),
+        any(test, exact_core_dynamic, exact_bundle_version)
+    ))]
+    if reads_version {
+        let info = core_foundation::bundle::CFBundle::main_bundle().info_dictionary();
+        engine.update_host_facts(|facts| set_bundle_version(&mut facts.delivery, &info));
+    }
     prepare_apple(&mut engine);
+    #[cfg(all(exact_grouped_rows, target_os = "ios"))]
+    if let Some(points) = card_floor {
+        engine.set_grouped_card_floor(points)?;
+    }
+    #[cfg(exact_switch_control)]
+    if switches {
+        unsafe extern "C" {
+            fn exact_uikit_switch_metrics(out: &mut Metrics);
+        }
+        let mut frame = Metrics::default();
+        // Switch products construct sessions on the main actor. Only the size enters layout.
+        unsafe { exact_uikit_switch_metrics(&mut frame) };
+        engine.set_switch_size(frame.width, frame.height)?;
+    }
     #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
     if settings {
         crate::settings::install(&mut engine);
     }
+    #[cfg(all(exact_core_product, not(exact_apple_world)))]
+    if row_pairs {
+        engine.set_row_pairs(Some(crate::default_row_pairs()));
+    }
+    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
+    crate::tier2_text::install(&mut engine, &shared);
     Ok(engine)
 }
 
@@ -83,145 +266,89 @@ fn product(
 struct Plain(Box<dyn Platform>);
 impl StyledPlatform for Plain {
     fn measure(&self, request: &Measurement<'_>) -> Metrics {
-        let text: String = request
-            .runs
-            .iter()
-            .map(|run| AsRef::<str>::as_ref(&run.text))
-            .collect();
         let width = match request.width {
             AxisOffer::Definite(width) => width,
             AxisOffer::MinContent => 0.,
             AxisOffer::MaxContent => f32::INFINITY,
         };
-        self.0
-            .measure(&text, request.runs[0].style.font_size, width)
+        let size = request.runs[0].style.font_size;
+        if let [run] = request.runs {
+            return self.0.measure(&run.text, size, width);
+        }
+        let text: String = request
+            .runs
+            .iter()
+            .map(|run| AsRef::<str>::as_ref(&run.text))
+            .collect();
+        self.0.measure(&text, size, width)
     }
 }
 
-#[cfg(all(exact_core_product, not(exact_apple_world)))]
-fn maybe_enable_row_pairs(engine: &mut Interim, plan: &exact_plan::Plan) {
-    #[cfg(not(exact_core_dynamic))]
-    {
-        let _ = plan;
-        if const { LINKS.selection() & exact_core_plan::WINDOWS != 0 } {
-            engine.set_row_pairs(Some(crate::default_row_pairs()));
-        }
-    }
-    #[cfg(exact_core_dynamic)]
-    {
-        if crate::plan_has_list(plan) {
-            engine.set_row_pairs(Some(crate::default_row_pairs()));
-        }
-    }
-}
-
-/// The core for the plan bytes the session was lent: it owns the plan it decodes.
-pub(super) fn engine(
+pub(super) fn decode<const TABLES: u128>(
     bytes: &[u8],
-    id: u64,
-    measure: Box<dyn Platform>,
-    viewport: Viewport,
-    column: Column,
-) -> Result<Interim, String> {
+    check_seek: bool,
+) -> Result<exact_core_plan::PlanInput, String> {
+    use exact_core_plan::PlanInput;
+    let input = match crate::bundled_plan(bytes) {
+        Some(bundle) => PlanInput::decode_mapped::<TABLES>(bundle),
+        None => PlanInput::decode_product::<TABLES, { LINKS.paged_code() }>(bytes),
+    }
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(exact_core_no_std))]
+    if check_seek && exact_core_plan::list_seek_required(input.plan()) {
+        return Err("missing links: seek; supply these capability links".into());
+    }
+    #[cfg(exact_core_no_std)]
+    let _ = check_seek;
+    Ok(input)
+}
+
+pub(super) const INSPECTION_TABLES: u128 = LINKS.inspection_tables::<{ LINKS.selection() }>();
+
+// Styled sessions inspect run tables even in a fixed product. Only styled
+// AppKit list windows cache CoreText answers for the loaded plan.
+pub(super) trait Measurer {
+    fn load(bytes: &[u8], check_seek: bool) -> Result<exact_core_plan::PlanInput, String> {
+        decode::<INSPECTION_TABLES>(bytes, check_seek)
+    }
+    fn for_plan(self, plan: &exact_plan::Plan) -> Box<dyn StyledPlatform>;
+}
+
+impl Measurer for Box<dyn Platform> {
     #[cfg(not(exact_core_dynamic))]
-    let plan = exact_plan::Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(bytes)
-        .map_err(|e| e.to_string())?;
-    #[cfg(exact_core_dynamic)]
-    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
-    let host = HostInputs {
-        viewport,
-        platform: Box::new(Plain(measure)),
-        column,
-    };
-    #[cfg(any(
-        all(exact_core_product, not(exact_apple_world)),
-        all(feature = "tier2-text", exact_tier2_text)
-    ))]
-    let has_plan = plan.clone();
-    let mut engine = product(plan, id, host)?;
-    #[cfg(all(exact_core_product, not(exact_apple_world)))]
-    maybe_enable_row_pairs(&mut engine, &has_plan);
-    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    crate::tier2_text::install(&mut engine, &has_plan);
-    Ok(engine)
+    fn load(bytes: &[u8], check_seek: bool) -> Result<exact_core_plan::PlanInput, String> {
+        decode::<{ LINKS.admitted_tables_mask() }>(bytes, check_seek)
+    }
+
+    fn for_plan(self, _: &exact_plan::Plan) -> Box<dyn StyledPlatform> {
+        Box::new(Plain(self))
+    }
 }
 
-/// Share `app.plan()` across multiple windows in one process (`LLP 1212.000` D1).
-#[cfg(all(exact_core_product, not(exact_core_no_std)))]
-pub(super) fn engine_in_app(
-    app: alloc::sync::Arc<exact_core_engine::ExactApp>,
-    id: u64,
-    measure: Box<dyn Platform>,
-    viewport: Viewport,
-    column: Column,
-) -> Result<Interim, String> {
-    let host = HostInputs {
-        viewport,
-        platform: Box::new(Plain(measure)),
-        column,
-    };
-    let mut engine = product(app.plan().clone(), id, host)?;
-    #[cfg(not(exact_apple_world))]
-    maybe_enable_row_pairs(&mut engine, app.plan());
-    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    crate::tier2_text::install(&mut engine, app.plan());
-    Ok(engine)
-}
-
-/// Share `app.plan()` across styled multi-window sessions (`LLP 1212.000` D1).
-#[cfg(all(exact_core_product, not(exact_core_no_std)))]
-pub(super) fn engine_styled_in_app(
-    app: alloc::sync::Arc<exact_core_engine::ExactApp>,
-    id: u64,
-    platform: Box<dyn StyledPlatform>,
-    viewport: Viewport,
-    column: Column,
-) -> Result<Interim, String> {
-    let host = HostInputs {
-        viewport,
-        #[cfg(exact_host_appkit)]
-        platform: mac_text::for_plan(platform, app.plan()),
-        #[cfg(not(exact_host_appkit))]
-        platform,
-        column,
-    };
-    let mut engine = product(app.plan().clone(), id, host)?;
-    #[cfg(not(exact_apple_world))]
-    maybe_enable_row_pairs(&mut engine, app.plan());
-    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    crate::tier2_text::install(&mut engine, app.plan());
-    Ok(engine)
-}
-
-/// The core for a styled session: passes the platform's styled measurer directly.
 #[cfg(not(exact_core_no_std))]
-pub(super) fn engine_styled(
+impl Measurer for Box<dyn StyledPlatform> {
+    fn for_plan(self, _plan: &exact_plan::Plan) -> Box<dyn StyledPlatform> {
+        #[cfg(exact_host_appkit)]
+        return mac_text::for_plan(self, _plan);
+        #[cfg(not(exact_host_appkit))]
+        self
+    }
+}
+
+pub(super) fn engine<M: Measurer>(
     bytes: &[u8],
     id: u64,
-    platform: Box<dyn StyledPlatform>,
+    measure: M,
     viewport: Viewport,
-    column: Column,
+    check_seek: bool,
 ) -> Result<Interim, String> {
-    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
-    let host = HostInputs {
+    product(
+        M::load(bytes, check_seek)?,
+        id,
+        measure,
         viewport,
-        #[cfg(exact_host_appkit)]
-        platform: mac_text::for_plan(platform, &plan),
-        #[cfg(not(exact_host_appkit))]
-        platform,
-        column,
-    };
-    #[cfg(any(
-        all(exact_core_product, not(exact_apple_world)),
-        all(feature = "tier2-text", exact_tier2_text)
-    ))]
-    let has_plan = plan.clone();
-    let mut engine = product(plan, id, host)?;
-    #[cfg(all(exact_core_product, not(exact_apple_world)))]
-    maybe_enable_row_pairs(&mut engine, &has_plan);
-    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
-    crate::tier2_text::install(&mut engine, &has_plan);
-    Ok(engine)
+        Admission::new,
+    )
 }
 
 #[cfg(exact_host_appkit)]
@@ -260,9 +387,36 @@ fn wall_clock(
     Ok((epoch, offset))
 }
 
-#[cfg(any(all(exact_wall_clock, target_vendor = "apple"), all(test, unix)))]
+#[cfg(any(
+    all(exact_wall_clock, target_vendor = "apple"),
+    all(target_os = "macos", not(exact_core_product)),
+    all(test, unix)
+))]
 #[path = "clock_place.rs"]
 pub(super) mod clock_place;
+
+#[cfg(all(
+    target_vendor = "apple",
+    not(exact_core_no_std),
+    any(test, exact_core_dynamic, exact_bundle_version)
+))]
+fn set_bundle_version(
+    delivery: &mut exact_core_plan::host_facts::DeliveryFacts,
+    info: &core_foundation::dictionary::CFDictionary<
+        core_foundation::string::CFString,
+        core_foundation::base::CFType,
+    >,
+) {
+    use core_foundation::string::CFString;
+    let read = |key: &str| {
+        info.find(CFString::new(key))
+            .and_then(|value| value.downcast::<CFString>())
+            .map(|text| text.to_string())
+            .unwrap_or_default()
+    };
+    delivery.version = read("CFBundleShortVersionString");
+    delivery.build_number = read("CFBundleVersion");
+}
 
 fn prepare_apple(engine: &mut Interim) {
     #[cfg(any(exact_wall_clock, all(test, unix)))]
@@ -275,3 +429,22 @@ fn prepare_apple(engine: &mut Interim) {
         engine.set_window_focus(false);
     }
 }
+
+/// # Safety
+/// The caller exclusively owns this live standalone session for the turn.
+#[cfg(all(any(exact_wall_clock, all(test, unix)), not(exact_apple_canvas)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c_void) -> bool {
+    let session = &mut *raw.cast::<crate::Session>();
+    let settle = session.settler();
+    let result = session.engine().and_then(|loaded| {
+        loaded.engine.refresh_wall_clock()?;
+        settle(loaded);
+        Ok(())
+    });
+    session.record(result)
+}
+
+#[cfg(all(test, target_vendor = "apple", not(exact_core_no_std)))]
+#[path = "bundle_version_tests.rs"]
+mod bundle_version_tests;

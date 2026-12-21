@@ -18,6 +18,7 @@ import { registerScrollbarLayoutTests } from './scrollbar-layout.mjs';
 import { registerDocsRouteTests } from './docs-routes.mjs';
 import { registerVersioningTests } from './versioning.mjs';
 import { registerWebMcpTests } from './webmcp.mjs';
+import { registerLandingArtTests } from './landing-art.mjs';
 
 const STATE_PREFIX = 'dev.exact.docs:';
 const dist = resolve(import.meta.dir, '../dist');
@@ -82,6 +83,7 @@ async function visit(page, path, interactive = true) {
 async function withPage(options, run) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options });
   context.setDefaultTimeout(15000);
+  await context.route('https://api.github.com/repos/expo/exact', route => route.fulfill({ json: { stargazers_count: 1234 } }));
   try { await run(await context.newPage()); } finally { await context.close(); }
 }
 
@@ -126,19 +128,20 @@ test('the document scrolls the article under the fixed sidebar, a page opened fr
 test('Back to a page opened at a fragment returns to where it was left', () => withPage({}, async page => {
   await visit(page, '/docs/start-site#routes-with-parameters');
   await headingInView(page);
-  await page.evaluate(async () => {
-    scrollTo(0, 650);
-    for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
-  });
+  const fragmentY = await page.evaluate(() => scrollY);
+  await page.getByTestId('h-add-pages').evaluate(heading => heading.scrollIntoView());
+  await headingInView(page, 'h-add-pages');
+  const leftAt = await page.evaluate(() => scrollY);
+  expect(leftAt).toBeGreaterThan(0);
+  expect(leftAt).toBeLessThan(fragmentY);
   await page.getByTestId('nav-startHere').click();
   await page.waitForURL('**/docs/start');
   await page.getByTestId('crumb-current').filter({ hasText: 'Run your first Exact app' }).waitFor();
   await page.goBack();
-  await page.waitForFunction(() => location.pathname === '/docs/start-site' && location.hash === '#routes-with-parameters' && scrollY === 650);
-  expect(await page.evaluate(async () => {
-    for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame);
-    return scrollY;
-  })).toBe(650);
+  await page.waitForURL('**/docs/start-site#routes-with-parameters');
+  await page.waitForSelector('html[data-boot-ms]');
+  await page.evaluate(() => document.fonts.ready);
+  expect(await page.evaluate(() => scrollY)).toBe(leftAt);
 }));
 
 for (const interactive of [true, false]) test(`at a phone's width a fragment opens its heading below the top bar ${interactive ? 'after activation' : 'without JavaScript'}`, () => withPage({ viewport: { width: 390, height: 844 }, javaScriptEnabled: interactive }, async page => {
@@ -476,6 +479,10 @@ test('copying delivers the agent prompt and the current article after navigation
     });
   });
   await visit(page, '/docs/agents');
+  const body = page.getByTestId('agent-prompt-text');
+  expect(await body.isVisible()).toBe(false);
+  await page.getByTestId('agent-prompt-toggle').click();
+  expect(await body.isVisible()).toBe(true);
   await page.getByTestId('agent-prompt-copy').click();
   await page.waitForFunction(() => window.clipboardWrites.length === 1);
   const prompt = await page.evaluate(() => window.clipboardWrites[0]);
@@ -487,6 +494,7 @@ test('copying delivers the agent prompt and the current article after navigation
   await page.getByTestId('copy-markdown').click();
   await page.waitForFunction(() => window.clipboardWrites.length === 2);
   expect(await page.evaluate(() => window.clipboardWrites[1])).toContain('# Agent resources');
+  expect(await page.getByTestId('copy-markdown').innerText()).toBe('Copied');
 
   await page.getByTestId('nav-startHereSite').click();
   await page.waitForSelector('html[data-boot-ms]');
@@ -498,6 +506,30 @@ test('copying delivers the agent prompt and the current article after navigation
   expect(markdown).toContain('# Build a website');
   expect(markdown).toContain('## Routes with parameters');
   expect(markdown).not.toContain('# Agent resources');
+}));
+
+test('copying a prompt again restarts its confirmation and restores the label', () => withPage({}, async page => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async text => { window.copiedText = text; } },
+    });
+  });
+  await page.clock.install({ time: 0 });
+  await visit(page, '/docs/agents');
+  await page.clock.pauseAt(60000);
+  const prompt = page.getByTestId('agent-prompt-copy');
+  const link = page.getByTestId('copy-link');
+  await link.click();
+  expect(await page.evaluate(() => window.copiedText)).toBe(page.url());
+  expect(await link.innerText()).toBe('Copied');
+  await prompt.click();
+  expect(await link.innerText()).toBe('Copy link');
+  await page.clock.runFor(1500);
+  await prompt.click();
+  await page.clock.runFor(1799);
+  expect(await prompt.innerText()).toBe('Copied');
+  await page.clock.runFor(1);
+  expect(await prompt.innerText()).toBe('Copy prompt');
 }));
 
 const headTags = page => page.evaluate(() => [...document.head.children].filter(tag => tag.localName !== 'style').map(tag => tag.outerHTML).sort());
@@ -691,6 +723,9 @@ test('the home page copies the start prompt, and the whole setup prompt from its
   await setup.getByTestId('copy').click();
   await page.waitForFunction(previous => window.copiedText !== previous, guide);
   expect(await page.evaluate(() => window.copiedText)).toBe(setupPrompt);
+  await setup.getByTestId('setup-more').click();
+  expect(await setup.getByTestId('setup-prompt-full').isVisible()).toBe(true);
+  expect(await setup.getByTestId('setup-more').innerText()).toBe('Show less');
 }));
 
 registerAgentPillTests({ visit, withPage });
@@ -725,6 +760,17 @@ registerDocsRouteTests({ visit, withPage, visitWithTools, headingInView, headTag
 test('Open in AI uses the public page or its repository source', () => withPage({}, async page => {
   await visit(page, '/docs/start-site');
   await page.getByTestId('actions').click();
+  const choices = page.getByTestId('actions-menu').locator('[data-testid^="open-"]');
+  expect(await choices.evaluateAll(items => items.map(item => item.dataset.testid).sort())).toEqual([
+    'open-chatgpt',
+    'open-claude',
+    'open-claude-code',
+    'open-codex',
+    'open-cursor',
+    'open-grok',
+    'open-meta',
+    'open-t3',
+  ]);
   const href = await page.getByTestId('open-chatgpt').getAttribute('href');
   const prompt = new URL(href).searchParams.get('q');
   if (site.origin) expect(prompt).toContain(site.origin + '/docs/start-site.md');
@@ -773,6 +819,31 @@ test('search groups hits by section, each page with its description or matching 
   expect(await page.getByTestId('search-hit-3-page').innerText()).toContain('run exact <verb> --game');
 }));
 
+test('search suggests guides and agent resources until the first letter', () => withPage({}, async page => {
+  await page.clock.install({ time: 0 });
+  await visit(page, '/docs');
+  await page.getByTestId('search-open').click();
+  await page.getByTestId('search-hit-suggested-startHere').waitFor();
+  const hits = page.getByTestId('search-hits');
+  expect(await hits.textContent()).toContain('Get started');
+  const paths = await hits.getByRole('option').evaluateAll(links => links.map(a => a.pathname));
+  const guide = paths.indexOf('/docs/learn/contract-for-humans');
+  expect(paths.slice(guide, guide + 3)).toEqual(['/docs/learn/contract-for-humans', '/docs/packages', '/docs/learn/testing']);
+  expect(await hits.getByText('For AI agents', { exact: true }).isVisible()).toBe(true);
+  expect(paths.at(-1)).toBe('/docs/agents');
+  expect(await page.getByTestId('search-dialog').innerText()).toContain('Search by');
+  await page.clock.pauseAt(60000);
+  const input = page.getByTestId('search-input');
+  await input.fill('a');
+  await input.press('Enter');
+  expect(await page.getByTestId('search-dialog').isVisible()).toBe(true);
+  expect(await page.getByTestId('search-hint').isVisible()).toBe(true);
+  expect(await page.getByRole('option').count()).toBe(0);
+  expect(await input.getAttribute('aria-expanded')).toBe('false');
+  await input.press('Escape');
+  await page.getByTestId('search-hit-suggested-startHere').waitFor();
+}));
+
 test('Enter on a search hit, and a click on one, open its page and leave Search closed', () => withPage({}, async page => {
   await visit(page, '/docs/start-site');
   const searchOpen = () => page.evaluate(() => document.getElementById('search').open);
@@ -807,7 +878,11 @@ test("a page offers its tools to a browser's agent, and each tool answers a call
     path: '/docs/start-site', title: 'Build a website', modificationDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     headings: expect.arrayContaining([{ level: 2, text: 'Routes with parameters' }]) });
   expect((await call('get_site_overview', {})).value).toBe(readFileSync(resolve(dist, 'llms.txt'), 'utf8'));
-  expect(JSON.parse((await call('list_sections', { area: '', section: '' })).value).map(area => area.area)).toEqual(['home', 'learn', 'reference']);
+  expect(JSON.parse((await call('list_sections', { area: '', section: '' })).value)).toEqual([
+    { area: 'home', sections: ['Get started', 'For AI agents'] },
+    { area: 'learn', sections: ['Core', 'Platforms', 'Modules', 'Games', 'Examples', 'Delivery'] },
+    { area: 'reference', sections: ['CLI & config', 'Language & UI', 'Web & games'] },
+  ]);
   expect(JSON.parse((await call('list_sections', { area: 'home', section: 'Get started' })).value)[0]).toEqual({
     section: 'Get started', title: 'Run your first Exact app', path: '/docs/start' });
   expect(await call('get_page_markdown', { path: '/no-such-page', section: '' })).toMatchObject({ outcome: 'failed', message: expect.stringContaining('No page is at /no-such-page') });
@@ -1061,7 +1136,39 @@ for (const [from, label, path, title] of [
   }));
 }
 
-for (const path of ['/', '/docs', '/docs/start-site', '/dev-components']) {
+registerLandingArtTests({ visit, withPage });
+
+test('landing page links and copy control have no underline at rest or hover and show a keyboard focus ring', () => withPage({ reducedMotion: 'reduce' }, async page => {
+  await visit(page, '/');
+  const controls = page.locator('#landing-header a[href], #landing-actions a[href], #landing-actions button');
+  expect(await controls.evaluateAll(items => items.map(item => item.getAttribute('href') ?? item.innerText))).toEqual([
+    'https://github.com/expo/exact', '/docs', 'https://github.com/expo/exact/stargazers', '/docs', 'Try it',
+  ]);
+  for (const link of await controls.all()) {
+    const label = await link.innerText();
+    const read = () => link.evaluate(async a => {
+      await Promise.all(a.getAnimations().map(animation => animation.finished));
+      const style = getComputedStyle(a);
+      return {
+        decoration: style.textDecorationLine,
+        focusVisible: a.matches(':focus-visible'),
+        outline: style.outlineStyle === 'none' ? null : [style.outline, style.outlineOffset],
+      };
+    });
+    const rest = await read();
+    expect(rest, label).toMatchObject({ decoration: 'none', outline: null });
+    await link.hover();
+    expect(await read(), label).toEqual(rest);
+    await page.mouse.move(0, 0);
+    await link.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    expect(await read(), label).toEqual({
+      ...rest, focusVisible: true, outline: ['2px solid rgb(120, 131, 144)', '4px'],
+    });
+  }
+}));
+
+for (const path of ['/docs', '/docs/start-site', '/dev-components']) {
   test(`no chrome link on ${path} takes the accent colour or an underline on hover`, () => withPage({}, async page => {
     await visit(page, path);
     const devtools = await page.context().newCDPSession(page);

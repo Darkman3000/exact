@@ -10,7 +10,11 @@ use std::{
 
 pub(super) enum Archive {
     Collect(Collection),
-    Loaded(Obj<dyn MTLBinaryArchive>, RefCell<Restored>),
+    Loaded(
+        Obj<dyn MTLBinaryArchive>,
+        RefCell<Restored>,
+        MTLPipelineOption,
+    ),
 }
 
 /// What a loaded archive keeps beside the native object.
@@ -70,33 +74,28 @@ impl Origin {
 
     /// As `discard`, running `checked` between the check and the removal.
     fn discard_after(&self, checked: impl FnOnce()) -> Result<(), String> {
-        let fix = || format!("fix: delete {}", self.path.display());
+        let err = |verb, e| {
+            format!(
+                "{verb} unserializable Metal archive: {e}; fix: delete {}",
+                self.path.display()
+            )
+        };
         let _held = match hold(&self.path) {
             Ok(held) => held,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                return Err(format!("lock unserializable Metal archive: {e}; {}", fix()));
-            }
+            Err(e) => return Err(err("lock", e)),
         };
         let current = match fs::metadata(&self.path) {
             Ok(current) => current,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                return Err(format!(
-                    "inspect unserializable Metal archive: {e}; {}",
-                    fix()
-                ));
-            }
+            Err(e) => return Err(err("inspect", e)),
         };
         if (current.dev(), current.ino()) != (self.dev, self.ino) {
             return Ok(());
         }
         checked();
         match fs::remove_file(&self.path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
-                "remove unserializable Metal archive: {e}; {}",
-                fix()
-            )),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(err("remove", e)),
             _ => Ok(()),
         }
     }
@@ -268,12 +267,14 @@ fn key_for(
     families: u16,
     artifacts: impl Iterator<Item = [u8; 32]>,
 ) -> [u8; 32] {
-    let mut record = MAGIC.to_vec();
-    record.extend(sha256(build));
-    record.extend(sha256(gpu.as_bytes()));
-    record.extend(families.to_le_bytes());
+    let (lower, _) = artifacts.size_hint();
+    let mut record = Vec::with_capacity(MAGIC.len() + 66 + lower.saturating_mul(32));
+    record.extend_from_slice(MAGIC);
+    record.extend_from_slice(&sha256(build));
+    record.extend_from_slice(&sha256(gpu.as_bytes()));
+    record.extend_from_slice(&families.to_le_bytes());
     for seal in artifacts {
-        record.extend(seal);
+        record.extend_from_slice(&seal);
     }
     sha256(&record)
 }
@@ -301,10 +302,12 @@ impl Drop for Scratch {
 }
 
 fn envelope(key: [u8; 32], data: Vec<u8>) -> Vec<u8> {
-    let mut bytes = MAGIC.to_vec();
-    bytes.extend(key);
-    bytes.extend(data);
-    bytes.extend(sha256(&bytes));
+    let mut bytes = Vec::with_capacity(MAGIC.len() + key.len() + data.len() + 32);
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&key);
+    bytes.extend_from_slice(&data);
+    let seal = sha256(&bytes);
+    bytes.extend_from_slice(&seal);
     bytes
 }
 
@@ -328,10 +331,9 @@ fn load(
         Err(e) => return Err(format!("read Metal archive: {e}")),
     };
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|e| format!("read Metal archive: {e}"))?;
     let read = file
-        .metadata()
+        .read_to_end(&mut bytes)
+        .and_then(|_| file.metadata())
         .map_err(|e| format!("read Metal archive: {e}"))?;
     let Some(data) = payload(&bytes, key) else {
         return Ok(None);
@@ -442,17 +444,25 @@ impl MetalDevice {
         ))
     }
 
+    /// Use a previous run as a cache. Metal builds missing pipelines from the
+    /// registered libraries. A true result only means the archive loaded.
+    pub fn install_pipeline_cache(&mut self, path: &Path) -> Result<bool, String> {
+        self.install_archive(Some(path), MTLPipelineOption::empty(), open)
+    }
+
+    /// Require each pipeline to hit a loaded archive for warm launch measurement.
     /// Returns true for a compatible loaded archive, false when collecting new descriptors.
     pub fn install_binary_archive(&mut self, path: Option<&Path>) -> Result<bool, String> {
-        self.install_archive(path, |raw, file| open(raw, Some(file)))
+        self.install_archive(path, MTLPipelineOption::FailOnBinaryArchiveMiss, open)
     }
 
     fn install_archive(
         &mut self,
         path: Option<&Path>,
+        options: MTLPipelineOption,
         open_cached: impl FnOnce(
             &ProtocolObject<dyn MTLDevice>,
-            &Path,
+            Option<&Path>,
         ) -> Result<Obj<dyn MTLBinaryArchive>, String>,
     ) -> Result<bool, String> {
         let archive = ffi::native("install binary archive", || -> Result<Archive, String> {
@@ -467,9 +477,9 @@ impl MetalDevice {
                     );
                 }
                 if let Some((raw, restored)) = load(path, self.archive_key()?, |file| {
-                    open_cached(&self.raw, file)
+                    open_cached(&self.raw, Some(file))
                 })? {
-                    return Ok(Archive::Loaded(raw, RefCell::new(restored)));
+                    return Ok(Archive::Loaded(raw, RefCell::new(restored), options));
                 }
             }
             Ok(Archive::Collect(Collection::default()))
@@ -487,7 +497,7 @@ impl MetalDevice {
         ffi::native("save binary archive", || {
             let key = self.archive_key()?;
             match self.archive.as_ref().ok_or("no binary archive installed")? {
-                Archive::Loaded(raw, restored) => {
+                Archive::Loaded(raw, restored, _) => {
                     let mut restored = restored.borrow_mut();
                     if restored
                         .saved
@@ -540,13 +550,9 @@ pub(super) fn pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     desc: &MTLRenderPipelineDescriptor,
 ) -> Result<Obj<dyn MTLRenderPipelineState>, Retained<NSError>> {
-    if let Some(Archive::Loaded(raw, ..)) = archive {
+    if let Some(Archive::Loaded(raw, _, options)) = archive {
         desc.setBinaryArchives(Some(&NSArray::from_slice(&[&**raw])));
-        device.newRenderPipelineStateWithDescriptor_options_reflection_error(
-            desc,
-            MTLPipelineOption::FailOnBinaryArchiveMiss,
-            None,
-        )
+        device.newRenderPipelineStateWithDescriptor_options_reflection_error(desc, *options, None)
     } else {
         device.newRenderPipelineStateWithDescriptor_error(desc)
     }

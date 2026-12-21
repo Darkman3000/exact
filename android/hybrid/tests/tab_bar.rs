@@ -1,5 +1,103 @@
-//! Hostless integration tests for native `UITabBarController` + `navigationTabAccessory`
-//! projection (`LLP 1059`, `LLP 1212`).
+//! Android choice indicators and tab bar projection (LLP 1059, LLP 1212).
+
+#[cfg(exact_native)]
+mod wire;
+
+#[cfg(exact_native)]
+#[test]
+fn choice_paint_tracks_the_displayed_state() {
+    use exact_android::{FixedMeasure, Session};
+    use exact_engine_api::{SafeAreaInsets, Viewport};
+
+    let plan = contract::compile(
+        r##"
+component Choices:
+  state large = false
+  state second = false
+  action pick(value: bool):
+    large = value
+  action switchTab(value: bool):
+    second = value
+  view:
+    column:
+      row(role="radiogroup", aria-label="Size", gap=8, flex-wrap="wrap"):
+        button("Small", role="radio", aria-checked=!large, press=pick(false), testId="small")
+        button("Large", role="radio", aria-checked=large, press=pick(true), testId="large")
+      row(role="tablist"):
+        button("Home", role="tab", aria-selected=!second, press=switchTab(false), testId="home")
+        button("Search", role="tab", aria-selected=second, press=switchTab(true), testId="search")
+      button("Custom", role="radio", aria-checked=large, appearance="none", testId="custom")
+      button("Custom tab", role="tab", aria-selected=second, appearance="none", testId="custom-tab")
+"##,
+    )
+    .unwrap();
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session = Session::boot(
+        &plan.encode(),
+        1,
+        viewport,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let [small, large, home, search, custom, custom_tab] =
+        ["small", "large", "home", "search", "custom", "custom-tab"]
+            .map(|name| scene.by_test_id(name).unwrap());
+    let check = |scene: &wire::Mirror, radio, tab| {
+        for id in [small, large, custom] {
+            let node = &scene.nodes[&id];
+            assert_eq!(node.background >> 24 != 0, id == radio, "{}", node.test_id);
+        }
+        for id in [home, search, custom_tab] {
+            let node = &scene.nodes[&id];
+            assert_eq!(
+                node.border_widths[2] > 0. && node.border_colors[2] >> 24 != 0,
+                id == tab,
+                "{}",
+                node.test_id
+            );
+        }
+    };
+    check(&scene, small, home);
+    for (id, radio, tab) in [
+        (large, large, home),
+        (search, large, search),
+        (small, small, search),
+    ] {
+        assert!(session.press(
+            scene.revision,
+            id,
+            scene.nodes[&id].generation,
+            scene.revision
+        ));
+        let change = scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert!(!change.whole);
+        check(&scene, radio, tab);
+    }
+    #[cfg(exact_dynamic_colours)]
+    {
+        use exact_android::dynamic_colours::{
+            MaterialRole, DYNAMIC_PALETTE_WORDS, DYNAMIC_ROLE_COUNT,
+        };
+        let mut palette = [0; DYNAMIC_PALETTE_WORDS];
+        let fill = 0xff344455u32;
+        let ink = 0xff99aabbu32;
+        palette[DYNAMIC_ROLE_COUNT + MaterialRole::SecondaryContainer as usize] = fill as i32;
+        palette[DYNAMIC_ROLE_COUNT + MaterialRole::Primary as usize] = ink as i32;
+        assert!(session.set_dark(true));
+        assert!(session.set_dynamic_palette(&palette).unwrap());
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        check(&scene, small, search);
+        assert_eq!(scene.nodes[&small].background, fill);
+        assert_eq!(scene.nodes[&search].border_colors[2], ink);
+    }
+}
 
 #[cfg(all(exact_native, exact_canvas_images, exact_dynamic_colours))]
 mod tab_bar_tests {
@@ -24,6 +122,7 @@ component App:
   state badge = 2
   state miniVisible = true
   derive current = top(nav)
+  derive minimize = miniVisible ? (badge == 2 ? "on-scroll-down" : "on-scroll-up") : "never"
   action pick(name: string):
     nav = select(nav, name)
   action openDetail:
@@ -53,7 +152,7 @@ component App:
           text "Active Workout 12:34"
           button press=toggleMini testId="mini-close":
             text "StopMini"
-      row role="tablist" testId="tabs" display=(current.name == "detail" ? "none" : "flex") height=56:
+      row role="tablist" tab-bar-minimize=minimize testId="tabs" display=(current.name == "detail" ? "none" : "flex") height=56:
         button role="tab" aria-controls="panel-workout" aria-selected=(nav.tab == "workout") press=pick("workout") testId="tab-workout" flex=1:
           image "symbol:home" width=22 height=22
           text "Workout"
@@ -112,6 +211,17 @@ component App:
     }
 
     #[test]
+    fn unknown_tab_bar_minimize_behavior_is_rejected() {
+        let source = NATIVE_TABS_APP.replace(
+            "tab-bar-minimize=minimize",
+            r#"tab-bar-minimize="sometimes""#,
+        );
+        let error = contract::compile(&source).err().expect("invalid behavior");
+        assert_eq!(error.id, "lower-attr-value", "{error}");
+        assert!(error.message.contains("tab-bar-minimize"), "{error}");
+    }
+
+    #[test]
     fn root_symbol_tablist_projects_tab_bar_items_badge_search_hidden_and_dynamic_accessory() {
         let plan = contract::compile(NATIVE_TABS_APP).expect("compile native tabs app");
         assert!(exact_core_link::plan_uses_native_tab_bar(&plan));
@@ -124,10 +234,12 @@ component App:
             FixedMeasure,
         )
         .unwrap();
-        let _ = session.take_and_acknowledge_delta().unwrap();
+        let mut scene = crate::wire::Mirror::default();
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
 
         let bar =
             portable_tab_bar(&session).expect("root symbol tablist must publish Table::TabBar");
+        assert_eq!(bar.minimize, 2);
         assert_eq!(bar.item_count, 3);
         assert_eq!(bar.selected_index, 0);
         assert_eq!(bar.hidden, 0);
@@ -170,9 +282,13 @@ component App:
         // Pressing the second tab control switches selected_index to 1.
         let tab1_node = items[0].0.node;
         let tab2_node = items[1].0.node;
+        assert!(scene.nodes[&tab1_node].border_widths[2] > 0.);
+        assert_eq!(scene.nodes[&tab2_node].border_widths[2], 0.);
         let tab2_gen = session.snapshot().item(tab2_node).unwrap().node.generation;
         assert!(session.press(session.snapshot().header.revision, tab2_node, tab2_gen, 10));
-        let _ = session.take_and_acknowledge_delta().unwrap();
+        scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert_eq!(scene.nodes[&tab1_node].border_widths[2], 0.);
+        assert!(scene.nodes[&tab2_node].border_widths[2] > 0.);
         let bar2 = portable_tab_bar(&session).expect("tab bar after tab switch");
         assert_eq!(bar2.selected_index, 1);
 
@@ -180,7 +296,9 @@ component App:
         let (bump_id, bump_gen) = find_by_text(&session, "BumpBadge");
         assert!(session.press(session.snapshot().header.revision, bump_id, bump_gen, 20));
         let _ = session.take_and_acknowledge_delta().unwrap();
-        assert_eq!(portable_tab_bar(&session).unwrap().selected_index, 1);
+        let bar = portable_tab_bar(&session).unwrap();
+        assert_eq!(bar.selected_index, 1);
+        assert_eq!(bar.minimize, 3);
         let (_, spec_after) = session
             .snapshot()
             .row::<exact_scene::TabBarItem>(tab2_node)
@@ -197,6 +315,7 @@ component App:
         ));
         let _ = session.take_and_acknowledge_delta().unwrap();
         let bar3 = portable_tab_bar(&session).expect("tab bar after accessory unmount");
+        assert_eq!(bar3.minimize, 1);
         assert_eq!(
             bar3.accessory, 0,
             "unmounted navigationTabAccessory must clear TabBar.accessory"
@@ -346,7 +465,7 @@ component App:
             for e in t.stack key=e.id:
               column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0:
                 text e.name
-      row role="tablist" appearance="none" height=50:
+      row role="tablist" appearance="none" tab-bar-minimize="on-scroll-down" height=50:
         button role="tab" aria-controls="panel-first" aria-selected=(nav.tab == "first") press=pick("first"):
           image "symbol:home"
           text "First"
@@ -410,6 +529,7 @@ component App:
         .unwrap();
         let _ = session.take_and_acknowledge_delta().unwrap();
         let bar = portable_tab_bar(&session).expect("tab bar projects");
+        assert_eq!(bar.minimize, 0);
         assert_eq!(bar.hidden, 1, "display: none ancestor marks tab bar hidden");
         assert_eq!(
             bar.accessory, 0,
@@ -428,5 +548,63 @@ component App:
             "symbol must not be corrupted by NUL in title"
         );
         assert_eq!(badge, "", "badge must stay empty when title contains NUL");
+    }
+
+    #[test]
+    fn a_tab_without_text_is_untitled_and_named_by_its_label() {
+        let plan = contract::compile(
+            r##"
+routes nav:
+  tab home "/"
+  tab me "/me"
+component App:
+  state profile = "Profile"
+  action rename:
+    profile = "Account"
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%" display="flex" flex-direction="column":
+      column flex=1 min-height=0 position="relative":
+        for t in nav.tabs key=t.name:
+          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
+            for e in t.stack key=e.id:
+              column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0:
+                button press=rename:
+                  text "Rename"
+      row role="tablist" height=50:
+        button role="tab" aria-label="Home" aria-controls="panel-home" aria-selected=(nav.tab == "home") press=pick("home"):
+          image "symbol:home"
+          text "Home"
+        button role="tab" aria-label=profile aria-controls="panel-me" aria-selected=(nav.tab == "me") press=pick("me"):
+          image "symbol:person"
+"##,
+        )
+        .unwrap();
+        assert!(exact_core_link::plan_uses_native_tab_bar(&plan));
+        let mut session = Session::boot(
+            &plan.encode(),
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        session.take_and_acknowledge_delta().unwrap();
+        let bar = portable_tab_bar(&session).expect("tab bar projects");
+        let children = &session.snapshot().item(bar.node).unwrap().children;
+        fn tab(s: &Session, id: u32) -> (&str, bool) {
+            let (item, spec) = s.snapshot().row::<exact_scene::TabBarItem>(id).unwrap();
+            (decode_tab_spec(spec).0, item.flags & (1 << 3) != 0)
+        }
+        assert_eq!(children.len(), 2);
+        let me = children[1];
+        assert_eq!(tab(&session, children[0]), ("Home", false));
+        assert_eq!(tab(&session, me), ("Profile", true));
+
+        let (id, generation) = find_by_text(&session, "Rename");
+        assert!(session.press(session.snapshot().header.revision, id, generation, 10));
+        session.take_and_acknowledge_delta().unwrap();
+        assert_eq!(tab(&session, me), ("Account", true));
     }
 }

@@ -1,8 +1,15 @@
 //! Bounded mail workload for the production AppKit presenter (LLP 1252).
 pub(super) mod clipboard;
+mod dialog;
 mod load;
 mod network;
+mod placement;
+mod probe;
+mod retained;
+mod selection;
 mod store;
+mod video;
+mod zoom;
 
 use super::*;
 use exact_engine_api::Reply;
@@ -244,7 +251,7 @@ fn exercise_scroll_actions(worker: bool) {
   action paged(x: number, y: number, e: ScrollEvent)
     page = `${x}:${y}:${e.scrollLeft}:${e.scrollWidth}:${e.clientWidth}`
   view
-    column width="100%" height="100%" keydown=step
+    column width="100%" height="100%" keydown=step background-color="blue"
       text `${starts}:${count}:${moves}:${position}` testId="status"
       list id="inbox" virtualized=true listStyle="none" width=320 height=200 flex-shrink=0 box-sizing="border-box" padding-top=inset padding-bottom=(inset == 0 ? 0 : 72 - inset) scroll-padding-top=12 scroll-padding-bottom=28 estimated-item-height=40 testId="rows" reach-margin="40px" reachstart=started reachend=more(10) scroll=moved("row")
         for i in range(count + older) key=`r${i - older}`
@@ -261,6 +268,7 @@ fn exercise_scroll_actions(worker: bool) {
         text position testId="reading"
       text page testId="page"
       scroll id="strip" width=240 height=60 border-radius=12 overflow-x="auto" overflow-y="hidden" scroll=paged testId="strip" scroll-padding-right=20
+        background-color=(page == "-" ? "light-dark(#ff0000, #00ff00)" : "transparent")
         row width=720 height=40 flex-shrink=0
           text "Pages" width=540
           column id="page-end" scroll-margin-right=8 width=40 height=40
@@ -275,6 +283,10 @@ fn exercise_scroll_actions(worker: bool) {
         button "Missing" press=seek("absent", 2) testId="missing"
         button "Reveal" press=reveal testId="reveal"
         button "Nudge" press=nudge testId="nudge"
+      scroll width=240 height=40 flex-shrink=0 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(stage == 1 ? "column" : "row") scroll=paged testId="inset-strip"
+        background-color=(stage == 0 ? "rgba(255, 0, 0, 0.5)" : "transparent") border-radius=(stage == 0 ? 8 : 0)
+        -exact-scroll-content-inset="10px 84px 10px 16px"
+        column width=220 height=40 flex-shrink=0
       button "Change targets" press=advance testId="advance"
       text `${stage}` testId="stage"
       scroll width=200 height=40 overflow-x="auto" overflow-y="hidden" scroll-snap-type=(stage == 3 ? "x proximity" : "x mandatory") testId="pages"
@@ -291,6 +303,8 @@ fn exercise_scroll_actions(worker: bool) {
           column width=(stage == 0 ? 180 : 190) height=40
           column width=(stage == 3 ? 370 : 200) height=40 scroll-margin-left=3 scroll-margin-right=(stage == 2 ? 7 : 2) scroll-snap-align="start"
       scroll width=40 height=60 flex-shrink=0 scroll-snap-type=(stage == 3 ? "y proximity" : "y mandatory") scroll-padding-top="10%" scroll-padding-bottom=2 testId="chapters"
+        -exact-scroll-content-inset="-6px 0px -2px"
+        -exact-scroll-indicator-adjustment="none"
         column width=40 height=320 flex-shrink=0
           column height=140
           column height=20 scroll-margin-top=3 scroll-margin-bottom=-1 scroll-snap-align=(stage == 0 ? "start" : stage == 1 ? "center" : "end")
@@ -375,27 +389,6 @@ fn exercise_list_navigation(worker: bool) {
 }
 
 #[test]
-#[ignore = "plays and retires bundled video in a worker list"]
-fn list_video_on_appkit() {
-    exercise_list_video(true);
-}
-
-#[test]
-#[ignore = "plays and retires bundled video with the worker disabled"]
-fn list_video_on_main() {
-    exercise_list_video(false);
-}
-
-fn exercise_list_video(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Video",
-        include_str!("video.contract"),
-        include_str!("VideoWindow.swift"),
-    );
-}
-
-#[test]
 #[ignore = "exercises focus, blur and native field editing on the worker"]
 fn list_fields_on_appkit() {
     exercise_fields(true);
@@ -429,6 +422,45 @@ fn exercise_search(worker: bool) {
 }
 
 #[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_main() {
+    exercise_inspector(false);
+}
+
+#[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_worker() {
+    exercise_inspector(true);
+}
+
+fn exercise_inspector(worker: bool) {
+    // A hierarchy reader selects a different resize path from a plain window.
+    let source = include_str!("inspector.contract");
+    let plain = source
+        .lines()
+        .filter(|line| !line.contains("exactNativeChain(") && !line.contains("firstTop(chain)"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let padded = source.replace(
+        r#"list id="info-list" padding-bottom=(spacing == 2 ? 84 : 0)"#,
+        r#"list id="info-list" padding-bottom="min(20px, var(--exact-safe-area-inset-bottom, 0px))""#,
+    );
+    for (contract, chain, pays) in [
+        (source, true, false),
+        (plain.as_str(), false, false),
+        (padded.as_str(), true, true),
+    ] {
+        let window = include_str!("InspectorWindow.swift");
+        exercise_list_fixture(
+            worker,
+            "Inspector",
+            contract,
+            &format!("private let checksChain = {chain}\nprivate let padded = {pays}\n{window}"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "compares nested sheets with the immediate presenter and document"]
 fn nested_sheet_chain() {
     for worker in [false, true] {
@@ -437,6 +469,50 @@ fn nested_sheet_chain() {
             "SheetChain",
             include_str!("sheet-chain.contract"),
             include_str!("SheetChain.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "compares a viewport-only resource with a fixed-size AppKit content view"]
+fn viewport_edges_without_fit_or_style_reads() {
+    let source = r#"type Viewport = { safeAreaTop: number, safeAreaRight: number, safeAreaBottom: number, safeAreaLeft: number }
+component App:
+  resource vp = exactViewport() as shape Viewport
+  state rows = range(80)
+  view:
+    column:
+      text `${vp.safeAreaTop},${vp.safeAreaRight},${vp.safeAreaBottom},${vp.safeAreaLeft}` testId="edges"
+      list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40:
+        for i in rows key=`r${i}`:
+          row height=40:
+            text `Message ${i}`
+"#;
+    let nested = source.replace(
+        "testId=\"edges\"",
+        "testId=\"edges\" viewport-fit=\"cover\"",
+    );
+    for worker in [false, true] {
+        for document in [source, nested.as_str()] {
+            exercise_list_fixture(
+                worker,
+                "ViewportEdges",
+                document,
+                include_str!("ViewportEdges.swift"),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "compares zoomed list clearance with the AppKit window on both delivery paths"]
+fn zoomed_navigation_scroll() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "ZoomScroll",
+            include_str!("zoom-scroll.contract"),
+            include_str!("ZoomScroll.swift"),
         );
     }
 }
@@ -453,7 +529,8 @@ fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case n
 fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
 fn relationTop(c: Chain, kind: string) -> number = match entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0) { case some(e) => raw(e), case none => -2 }
 fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
-type ScrollReading = { adjustedContentInset: Insets }
+type ScrollReading = { adjustedContentInset: Insets, frameLayoutGuide: Rect, contentLayoutGuide: Rect }
+fn describeRect(r: Rect) -> string = `${round(r.x)},${round(r.y)},${round(r.width)},${round(r.height)}`
 type ScrollBox = { scroll: ScrollReading? }
 fn describe(e: Insets) -> string = `${e.top},${e.right},${e.bottom},${e.left}`
 type Box = { available: bool, generation: number, frame: Rect? }
@@ -479,7 +556,7 @@ component App
       column id="sa-mac-content" height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content"
       column id="sa-mac-screen" height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
       text `${round(heightOf(content))},${round(heightOf(screen))}` testId="readout"
-      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))}` testId="native"
+      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))},${round(relationTop(chain, "root"))}` testId="native"
       column height="env(safe-area-inset-top)" testId="view"
       column width=100 height=80 scale=0.5 translate="10% 25%"
         column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
@@ -488,6 +565,8 @@ component App
       button "Toggle" press=toggle testId="toggle"
       button "Adjust" press=adjust testId="adjust"
       text (match port.scroll { case some(s) => describe(s.adjustedContentInset), case none => "absent" }) testId="adjusted"
+      text (match port.scroll { case some(s) => describeRect(s.frameLayoutGuide), case none => "absent" }) testId="frame-guide"
+      text (match port.scroll { case some(s) => describeRect(s.contentLayoutGuide), case none => "absent" }) testId="content-guide"
       list id="measured" virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40 testId="port"
         -exact-scroll-content-inset=(margins ? "12px 4px 14px 6px" : "unset")
         -exact-scroll-indicator-adjustment=(margins ? "none" : "unset")
@@ -716,6 +795,27 @@ fn list_shaped_text_on_appkit() {
     );
 }
 
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the worker"]
+fn authored_positions_on_worker() {
+    authored_positions(true);
+}
+
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the captured session"]
+fn authored_positions_on_main() {
+    authored_positions(false);
+}
+
+fn authored_positions(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "Positions",
+        include_str!("positions.contract"),
+        include_str!("PositionsWindow.swift"),
+    );
+}
+
 fn exercise_list_fixture(
     worker: bool,
     case: &str,
@@ -723,6 +823,7 @@ fn exercise_list_fixture(
     fixture: &str,
 ) -> tempfile::TempDir {
     let name = format!("List{case}");
+    let compact_toolbar = worker && matches!(case, "Search" | "Regions");
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
     fs::write(dir.join("app.contract"), contract).unwrap();
@@ -734,15 +835,16 @@ fn exercise_list_fixture(
         )
         .unwrap();
     }
-    if case == "Video" {
+    if case.starts_with("Video") {
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
     }
     fs::write(
         dir.join("app.json"),
         serde_json::json!({
+            "data": if case == "Collection" { vec!["markdown-links"] } else { vec![] },
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
-            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":case == "Search" && worker}}}
+            "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":compact_toolbar}}}
         })
         .to_string(),
     )
@@ -812,18 +914,7 @@ fn exercise_mail(ibex: bool) {
         ),
         visible,
     );
-    // Each step depends on the preceding local turn, including the app reply to Tab.
-    let probe = run_with_probe_and_script(
-        &out.join("MailBench.app/Contents/MacOS/MailBench"),
-        &home.path().join("script.json"),
-        Some("key:Tab:48;key:j:38;key:s:1;range:batch:50"),
-    );
-    assert_eq!(probe["script"]["missed"], serde_json::json!([]));
-    assert_eq!(probe["script"]["steps"], 4);
-    let texts = probe["texts"].as_array().unwrap();
-    for text in ["Updates", "Thread 50001", "later unread 50"] {
-        assert!(texts.iter().any(|value| value == text), "missing {text}");
-    }
+    probe::check_script(&out, home.path());
     let bytes = fs::read(home.path().join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     fs::write(
@@ -1084,7 +1175,12 @@ fn exercise_collection_sides(worker: bool) {
 keyframes appear:
   from opacity=0
 keyframes vanish:
-  to opacity=0
+  to opacity=0 translate="0% 50%"
+keyframes spin:
+  from rotate="0deg"
+  to rotate="360deg"
+keyframes rise:
+  from opacity=0 translate="10px 8px"
 
 routes nav:
   home "/" split width=280 minWidth=800:
@@ -1141,14 +1237,16 @@ component Cards:
     view display="grid" grid-template-columns=`repeat(auto-fill, minmax(${min}px, 1fr))` gap=14 justify-items="center":
       view position="relative" width="100%" max-width=320 aspect-ratio=1 background-color="blue" testId="first":
         view position="absolute" inset=0 scale=(step == 0 ? 0.5 : step == 1 ? 1 : step == 2 ? -0.5 : 0) transform-origin="0 0" transition=(still ? "none" : "scale 350ms ease") testId="cover" background-color="green":
-          button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="orange"
+          button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="red"
       button "Toggle" press=toggle width="100%" max-width=320 aspect-ratio=1 background-color="red" testId="second"
       button "Reverse" press=reverse width="100%" max-width=320 aspect-ratio=1 background-color="green" testId="third"
       view width=(wide ? 240 : 120) height=100 background-color="blue" testId="pivot" box-shadow="0 2px 6px rgba(0, 0, 0, 0.12), 0 1px 3px black" scale=(step == 1 ? 1 : 0.5) opacity=(step == 1 ? 1 : 0.25) transform-origin="100% 100%" transition=(still ? "none" : "scale 350ms ease, opacity 350ms ease")
       view width=80 height=40 background-color="red" testId="slide" scale=(step == 1 ? 1 : 0.5) translate=(step == 1 ? "60px 0px" : "0px 0px") transition=(still ? "none" : "scale 350ms ease, translate 700ms linear")
       view width=60 height=40 testId="color" background-color=(step == 1 ? "blue" : "red") transition=(still ? "none" : "background-color 350ms linear")
       view width=64 height=80 testId="shade" background-color="white" background-image=(step == 1 ? "none" : "linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 50%)")
-      text (step == 1 ? "Two lakes" : "One mountain") width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
+      text (step == 1 ? "Two lakes" : visible ? "One [mountain](https://example.org/cafe\u0301)" : "One [mountain](https://example.org/caf\u00e9)")
+        markup="markdown" data-markdown-links=(swapped ? "false" : "true")
+        width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
       text "A long line followed by several more words" width=80 height=64 user-select="text" line-clamp=1 text-overflow="ellipsis" pointer-events="none" testId="clamped-reader"
       button "Stop" press=stop testId="stop"
       button "Resize" press=resize testId="resize"
@@ -1166,10 +1264,14 @@ component Cards:
         if visible:
           view position="absolute" left=5 top=3 width=90 height=40 background-color="green" opacity=0.8 testId="badge":
             animation=(still ? "none" : "appear 200ms ease both")
-            -exact-exit-animation=(still ? "none" : "vanish 350ms ease both")
+            -exact-exit-animation=(still ? "none" : "vanish 350ms ease both, spin 350ms linear, spin 350ms ease")
             view position="absolute" top=0 right=0 width=30 height=14 background-color="red" testId="stripe"
             button "Remove" press=fade testId="removeBadge" width=40 height=35
+      view width=76 height=76 backgroundMaterial=(visible ? "glass" : "none") border-radius=24 testId="medal"
       button "Fade" testId="fade" press=fade
+      view width=20 height=20 background-color="red" testId="spinner"
+        animation=(visible ? "spin 800ms linear infinite" : "spin 800ms linear infinite, spin 400ms linear infinite")
+      view width=80 height=30 background-color="blue" testId="toast" translate="10px 0px" animation="rise 200ms ease-out both"
       row width=160 height=55:
         for name in (swapped ? ["lake", "park"] : ["park", "lake"]) key=name:
           view testId=name width=(wide ? 75 : 60) height=(wide ? 50 : 40) background-color="blue"

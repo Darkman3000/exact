@@ -1,5 +1,5 @@
 use exact_js_ts_build::{
-    build_with_default_tools, build_with_source_map, compile_to_ibc, BuildMode, BuildRequest,
+    native_product, native_product_with_map, BuildMode, BuildRequest, PublicEnv,
 };
 use serde::Deserialize;
 use std::io;
@@ -10,6 +10,10 @@ struct Request {
     app_dir: PathBuf,
     contract_dts: String,
     sources: Vec<String>,
+    #[serde(default)]
+    settings: std::collections::BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    contract_reads: Vec<String>,
     dep_root: Option<PathBuf>,
     dev: bool,
     skip_typecheck: bool,
@@ -39,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         BuildMode::Release
     };
-    let build = BuildRequest {
+    let req = BuildRequest {
         app_dir: &request.app_dir,
         entry_file: "app.ts",
         contract_dts: &request.contract_dts,
@@ -48,20 +52,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         grants: Default::default(),
         mode,
     };
+    let env = PublicEnv::for_app(request.settings, request.contract_reads);
     let result = if request.source_map {
-        build_with_source_map(&build)
+        native_product_with_map(&req, &env).map(|(product, map)| (product, Some(map)))
     } else {
-        build_with_default_tools(&build).map(|built| (built, None))
+        native_product(&req, &env, false).map(|product| (product, None))
     }
-    .and_then(|(built, source_map)| {
-        let ibc = compile_to_ibc(&built)?;
-        let manifest = match &source_map {
-            Some(map) => built.symbol_manifest(&ibc, map)?,
-            None => built.manifest_json,
-        };
-        let mut parts = vec![built.bundle_mjs.to_string(), manifest, encode_hex(&ibc)];
-        parts.extend(source_map);
-        Ok(parts)
+    .map(|((bundle, manifest, ibc), map)| {
+        let mut parts = vec![bundle, manifest, encode_hex(&ibc)];
+        parts.extend(map);
+        parts
     });
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())

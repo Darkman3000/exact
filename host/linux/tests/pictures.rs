@@ -1,6 +1,8 @@
 //! Pictures an app gives for the scene's images (LLP 1231 D9).
 mod support;
-use exact_linux::{Host, Key, Picture};
+use exact_linux::frame::{Clip, Grid, SQUARE};
+use exact_linux::paint::{paint_native, Native, Surface};
+use exact_linux::{Frame, Host, Key, Picture, Rect};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -62,26 +64,14 @@ fn an_image_shows_the_picture_given_for_its_source() {
     drawn.borrow_mut().next = Some(picture([
         BLACK, GREY, CLEAR, BLACK, GREY, BLACK, BLACK, CLEAR,
     ]));
-    let row = |host: &mut Host, y: i32| [0, 1, 2, 3, 4, 5, 6, 7].map(|x| at(host, x, y));
+    let mut row = |y| [0, 1, 2, 3, 4, 5, 6, 7].map(|x| at(&mut host, x, y));
     let (black, grey, white) = (0x00_0000, 0x80_8080, 0xff_ffff);
-    assert_eq!(
-        row(&mut host, 0),
-        [black, black, grey, grey, white, white, black, black]
-    );
-    assert_eq!(
-        row(&mut host, 1),
-        row(&mut host, 0),
-        "each pixel covers two rows"
-    );
-    assert_eq!(
-        row(&mut host, 3),
-        [grey, grey, black, black, black, black, white, white]
-    );
-    assert_eq!(
-        at(&mut host, 8, 0),
-        white,
-        "and nothing outside the image's box"
-    );
+    let top = [black, black, grey, grey, white, white, black, black];
+    let bottom = [grey, grey, black, black, black, black, white, white];
+    assert_eq!(row(0), top);
+    assert_eq!(row(1), top, "each pixel covers two rows");
+    assert_eq!(row(3), bottom);
+    assert_eq!(at(&mut host, 8, 0), white, "outside the image");
 }
 
 #[test]
@@ -95,11 +85,13 @@ fn the_same_picture_fits_each_box_and_stays_inside_it() {
       image "scope" width=8 height=6 object-fit="scale-down" aria-label="Scale down"
       image "scope" width=2 height=4 object-fit="none" aria-label="None"
       image "scope" width=2 height=1 object-fit="scale-down" aria-label="Shrink"
+      column width=3 height=4 overflow="hidden"
+        image "scope" width=4 height=4 object-fit="cover" border-radius=2 aria-label="Round"
+      image "scope" width=4 height=4 border="1px solid red" border-radius=3 aria-label="Framed"
 "#,
     );
-    drawn.borrow_mut().next = Some(picture([
-        GREY, BLACK, BLACK, GREY, GREY, BLACK, BLACK, GREY,
-    ]));
+    let stripes = [GREY, BLACK, BLACK, GREY, GREY, BLACK, BLACK, GREY];
+    drawn.borrow_mut().next = Some(picture(stripes));
     let (black, grey, white) = (0x00_0000, 0x80_8080, 0xff_ffff);
     host.settle().unwrap();
     let frame = host.frame().unwrap();
@@ -112,6 +104,75 @@ fn the_same_picture_fits_each_box_and_stays_inside_it() {
     assert_eq!(row(12), [white; 4]);
     assert_eq!(row(13), [black, black, white, white]);
     assert_eq!(row(16), [grey, black, white, white]);
+    assert_eq!(row(17), [white, black, black, white]);
+    assert_eq!(row(18), [black, black, black, white]);
+    assert_eq!(row(23), [0xff0000, grey, black, black]);
+}
+
+#[test]
+fn seeded_scaled_picture_meets_its_border_inside_a_rounded_parent() {
+    struct Scaled;
+    impl Native for Scaled {
+        fn grid(&self) -> Grid {
+            Grid::new((4, 4), (5, 5))
+        }
+    }
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    column width=6 height=8 border-radius=3 overflow="hidden"
+      image "scope" width=8 height=6 border="1px solid red" border-radius=2 aria-label="Scope"
+"#,
+    );
+    drawn.borrow_mut().next = Some(picture([BLACK; 8]));
+    host.settle().unwrap();
+    let frame = paint_native(&host.view(), Surface::default(), &mut Scaled).frame;
+    let row = |y| [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|x| frame.pixel(x, y).unwrap() & 0x00ff_ffff);
+    let (red, black, white) = (0xff_0000, 0, 0xff_ffff);
+    // At 125% the outer radius rounds to three pixels and the left border to one.
+    assert_eq!(
+        row(1),
+        [white, red, black, black, black, black, black, white, white]
+    );
+    assert_eq!(
+        row(2),
+        [red, black, black, black, black, black, black, black, white]
+    );
+}
+
+#[test]
+fn wide_border_and_picture_stay_inside_the_outer_curve() {
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    image "scope" width=2 height=10 border-right="8px solid red" border-radius=5 aria-label="Scope"
+"#,
+    );
+    drawn.borrow_mut().next = Some(picture([BLACK; 8]));
+    host.settle().unwrap();
+    let frame = host.frame().unwrap();
+    let row = |y| [0, 1, 2, 3].map(|x| frame.pixel(x, y).unwrap() & 0x00ff_ffff);
+    let (red, black, white) = (0xff_0000, 0, 0xff_ffff);
+    assert_eq!(row(0), [white, white, white, red]);
+    assert_eq!(row(4), [black, black, red, red]);
+}
+
+#[test]
+fn picture_alpha_combines_with_each_box_and_its_parent() {
+    let (mut host, drawn) = boot(
+        r#"component App
+  view
+    column
+      image "ink" width=4 height=2 opacity=0 aria-label="Hidden"
+      column opacity=0.5
+        image "ink" width=4 height=2 aria-label="Half"
+        image "ink" width=4 height=2 opacity=0.5 aria-label="Quarter"
+      image "ink" width=4 height=2 aria-label="Full"
+"#,
+    );
+    drawn.borrow_mut().next = Some(picture([0x0000_0080; 8]));
+    let pixels = [0, 2, 4, 6].map(|y| at(&mut host, 0, y));
+    assert_eq!(pixels, [0xff_ffff, 0xbf_bfbf, 0xdf_dfdf, 0x7f_7f7f]);
 }
 
 #[test]
@@ -154,11 +215,7 @@ fn a_picture_goes_with_its_image() {
     host.frame().unwrap();
     let asked = drawn.borrow().asked.len();
     host.settle().unwrap();
-    assert_eq!(
-        drawn.borrow().asked.len(),
-        asked,
-        "the app is not asked for an image that is gone"
-    );
+    assert_eq!(drawn.borrow().asked.len(), asked, "no requests after hide");
 }
 
 /// The image was eight by four: a picture one pixel different must show, so a painter
@@ -167,25 +224,15 @@ fn a_picture_goes_with_its_image() {
 fn seeded_a_picture_one_pixel_different_is_seen() {
     let (mut host, drawn) = boot(PAGE);
     drawn.borrow_mut().next = Some(picture([BLACK; 8]));
-    let first = {
-        at(&mut host, 0, 0);
-        host.frame().unwrap().clone()
-    };
-    drawn.borrow_mut().next = Some(picture([
-        BLACK, BLACK, BLACK, BLACK, BLACK, BLACK, BLACK, GREY,
-    ]));
     host.settle().unwrap();
-    let second = host.frame().unwrap().clone();
-    let differ = first
-        .pixels
-        .iter()
-        .zip(&second.pixels)
-        .filter(|(a, b)| a != b)
-        .count();
-    assert_eq!(
-        differ, 4,
-        "the one picture pixel, two by two on the display"
-    );
+    let first = host.frame().unwrap().pixels.clone();
+    let mut next = [BLACK; 8];
+    next[7] = GREY;
+    drawn.borrow_mut().next = Some(picture(next));
+    host.settle().unwrap();
+    let second = &host.frame().unwrap().pixels;
+    let changed = first.iter().zip(second).filter(|(a, b)| a != b).count();
+    assert_eq!(changed, 4, "one picture pixel covers two rows and columns");
 }
 
 #[test]
@@ -214,4 +261,31 @@ fn current_color_follows_each_image_through_a_change_of_ink() {
     host.key(Key::Named("x")).unwrap();
     assert_eq!(at(&mut host, 0, 0), 0x80_8080);
     assert_eq!(ink(&host), [Some([0x0000_ffff; 2]), pair, None]);
+}
+
+#[test]
+fn clipped_picture_keeps_its_source_coordinates() {
+    let image = picture([
+        BLACK, GREY, CLEAR, 0xff000080, GREY, CLEAR, BLACK, 0x008800ff,
+    ]);
+    let area = Rect::snap(1., 1., 9., 6.);
+    let clip = Clip {
+        rect: area,
+        round: Some((area, [(3, 3); 4])),
+    };
+    let mut actual = Frame::new(11, 8, 0xffffffff);
+    let mut expected = actual.clone();
+    actual.pixels.truncate(1);
+    actual.picture(&image, Rect::snap(10., 0., 12., 8.), clip);
+    assert_eq!(
+        actual.pixels.len(),
+        1,
+        "a hidden picture keeps the solid ground"
+    );
+    actual.picture(&image, Rect::snap(-2., 0., 12., 8.), clip);
+    for (i, colour) in image.pixels.into_iter().enumerate() {
+        let cell = Rect::snap((i % 4 * 3) as f32 - 2., (i / 4 * 4) as f32, 3., 4.);
+        expected.fill(cell, SQUARE, clip, colour);
+    }
+    assert_eq!(actual, expected);
 }

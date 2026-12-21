@@ -1,5 +1,7 @@
 import UIKit
 
+@inline(__always) private func layoutTextMaterial<T: UIView>(_: T) {}
+
 /// Multiline input shares controlled values and composition with UITextField (LLP 1245.000 S2).
 @MainActor
 class SceneTextArea: UITextView, TextInputView {
@@ -47,6 +49,7 @@ class SceneTextArea: UITextView, TextInputView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    layoutTextMaterial(self as UITextView)
     let inset = textContainerInset
     let availW = max(0, bounds.width - inset.left - inset.right)
     let size = placeholderLabel.sizeThatFits(
@@ -138,11 +141,13 @@ extension SessionView: UITextViewDelegate {
   func textViewDidChange(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     area.syncPlaceholderVisibility()
+    revealInputCaret(area)
     if listensToFieldEdits() { textInputDidEdit(area) }
   }
   func textViewDidChangeSelection(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }
     textInputDidChangeSelection(area)
+    textAreaSelections.observe(area)
   }
   func textViewDidEndEditing(_ textView: UITextView) {
     guard let area = textView as? SceneTextArea else { return }

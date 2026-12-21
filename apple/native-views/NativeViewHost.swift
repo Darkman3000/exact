@@ -8,55 +8,11 @@ import QuartzCore
 #endif
 
 #if canImport(UIKit)
-  // UIKit looks through an explicit automation list in order. A full-size
-  // native subtree listed first can hide the button the window actually hits.
+  func isNativeViewContainer(_ view: UIView) -> Bool { view is SceneNativeViewContainer }
+
   @MainActor
-  func nativeViewAutomation(_ publisher: UIView, _ elements: [Any], candidates: [Any]) -> [Any] {
-    guard let window = publisher.window else { return elements }
-    let native = candidates.compactMap { $0 as? SceneNativeViewContainer }
-    guard !native.isEmpty else { return elements }
-    // UIKit may traverse either the surface or the button through an identified
-    // group. Keep one path to each and preserve the order of all surface groups.
-    let exposed = Set(elements.compactMap { ($0 as? UIView).map(ObjectIdentifier.init) })
-    func entry(for view: UIView) -> UIView? {
-      var current: UIView? = view
-      while let node = current, !exposed.contains(ObjectIdentifier(node)) {
-        current = node.superview
-      }
-      return current
-    }
-    var surfaces: [UIView] = []
-    var owners = Set<ObjectIdentifier>()
-    for surface in native {
-      guard surface.window === window, !surface.isHidden, !surface.accessibilityElementsHidden,
-        let owner = entry(for: surface)
-      else { continue }
-      surfaces.append(surface)
-      owners.insert(ObjectIdentifier(owner))
-    }
-    guard !surfaces.isEmpty else { return elements }
-    var overlays = Set<ObjectIdentifier>()
-    for case let control as UIControl in candidates where control.window === window {
-      guard let branch = entry(for: control), !owners.contains(ObjectIdentifier(branch)),
-        !overlays.contains(ObjectIdentifier(branch))
-      else { continue }
-      let center = CGPoint(x: control.bounds.midX, y: control.bounds.midY)
-      let point = control.convert(center, to: window)
-      guard
-        surfaces.contains(where: {
-          !$0.isDescendant(of: branch) && !branch.isDescendant(of: $0)
-            && $0.bounds.contains($0.convert(point, from: window))
-        }), let hit = window.hitTest(point, with: nil), hit.isDescendant(of: control)
-      else { continue }
-      overlays.insert(ObjectIdentifier(branch))
-    }
-    guard !overlays.isEmpty else { return elements }
-    // The route’s full-window identifier can also obscure the control.
-    func overlay(_ entry: Any) -> Bool {
-      guard let view = entry as? UIView else { return false }
-      return overlays.contains(ObjectIdentifier(view))
-    }
-    return elements.filter(overlay) + elements.filter { !overlay($0) }
+  func nativeAutomationSurfaces(_ entries: [Any]) -> [UIView] {
+    entries.compactMap { $0 as? SceneNativeViewContainer }
   }
 #endif
 
@@ -66,6 +22,9 @@ final class SceneNativeViewContainer: ExactNativeView {
   private let mount = NativeMount()
   var nonce: UInt64 { mount.nonce }
   var instance: ExactNativeInstance? { mount.instance }
+  #if !os(macOS)
+    func setAccessoryAdopted(_ adopted: Bool) { mount.setAccessoryAdopted(adopted, on: self) }
+  #endif
   private var measurementNonce: UInt64 = 0
   private var pendingSize: CGSize?
   private var lastIntrinsicSize = CGSize.zero
@@ -86,6 +45,12 @@ final class SceneNativeViewContainer: ExactNativeView {
   }
 
   #if canImport(UIKit)
+    // Only the mounted view can claim a touch. Leave the rest to siblings below.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = super.hitTest(point, with: event)
+      return hit === self ? nil : hit
+    }
+
     override func layoutSubviews() {
       super.layoutSubviews()
       fitChild()
@@ -125,6 +90,18 @@ final class SceneNativeViewContainer: ExactNativeView {
     #if os(macOS)
       if sessionView.firstFrameTime == nil {
         deferMount = { sessionView.deferNativeView(self, nodeId) }
+      } else if !accepted, instance == nil, let parent = superview,
+        let snapshot = sessionView.snapshot
+      {
+        // A replacement child sees its viewport as soon as it enters the window.
+        let (target, rect, origin, grid) = sessionView.placement(nodeId, in: snapshot)
+        let snapped = grid.snapRect(rect, origin: origin, in: target)
+        let transform: ExactSceneTransform? = snapshot.row(nodeId, .transform)
+        if parent !== target || transform != nil || frameRotation != 0 || frame != snapped
+          || bounds != CGRect(origin: .zero, size: snapped.size)
+        {
+          removeFromSuperview()
+        }
       }
     #endif
     try mount.configure(
@@ -159,7 +136,7 @@ final class SceneNativeViewContainer: ExactNativeView {
     pendingSize = size
     guard !scheduled else { return }
     let mine = nonce
-    DispatchQueue.main.async { [weak self, weak owner] in
+    queueNativeViewTurn(AppModuleHost.attached(to: owner)) { [weak self, weak owner] in
       guard let self, self.nonce == mine, let latest = self.pendingSize else { return }
       self.pendingSize = nil
       guard latest != self.lastIntrinsicSize, let owner, owner.views[id] === self else { return }
@@ -244,6 +221,12 @@ extension SessionView {
     try container.configure(nodeId: id, payload: payload, sessionView: self, accepted: accepted)
   }
 
+  #if os(macOS)
+    var nativeViewWorkPending: Bool {
+      (AppModuleHost.attached(to: self)?.queuedViewTurns ?? 0) > 0
+    }
+  #endif
+
   #if canImport(UIKit)
     func deliverNativeViewEvent(nodeId: UInt32, kind: SceneNativeEvent, value: String) {
       guard let snapshot, let target = snapshot.nativeTarget(nodeId) else { return }
@@ -269,3 +252,30 @@ extension SessionView {
     AppModuleHost.detach(from: self)
   }
 }
+
+#if canImport(UIKit)
+  // Adding, reparenting, or removing either a native view container or an ordinary
+  // scroll view can change whether a route has a lone native root scroll candidate.
+  @MainActor func affectsNativeRootScroll(_ session: SessionView, _ view: UIView) -> Bool {
+    view is SceneNativeViewContainer || view is UIScrollView
+  }
+
+  // A lone native list directly under a route with no competing scroll view is
+  // the screen's scroll view. Leave mixed or ambiguous layouts to UIKit or navigationScroll.
+  @MainActor func nativeRootScrollView(_ session: SessionView, _ root: UIView?) -> UIScrollView? {
+    if let container = root as? SceneNativeViewContainer {
+      return container.instance?.view as? UIScrollView
+    }
+    if root is UIScrollView { return nil }
+    var candidate: UIScrollView?
+    for view in root?.subviews ?? [] {
+      if view is UIScrollView { return nil }
+      guard let container = view as? SceneNativeViewContainer,
+        let scroll = container.instance?.view as? UIScrollView
+      else { continue }
+      if candidate != nil { return nil }
+      candidate = scroll
+    }
+    return candidate
+  }
+#endif

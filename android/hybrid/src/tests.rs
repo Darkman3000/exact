@@ -8,6 +8,17 @@ use exact_scene::flag;
 #[cfg(all(exact_native, exact_scene_admission))]
 use exact_scene::Material;
 
+impl Session {
+    pub(crate) fn encode_delta(
+        &mut self,
+        rev: &exact_scene::Revision,
+        renewed: &[u32],
+        force_whole: bool,
+    ) {
+        self.encode_delta_with_ids(rev, renewed, &[], force_whole);
+    }
+}
+
 fn find_scroll(snap: &Snapshot, id: u32) -> Option<u32> {
     let item = snap.item(id)?;
     if item.node.flags & flag::SCROLLS != 0 {
@@ -19,6 +30,30 @@ fn find_scroll(snap: &Snapshot, id: u32) -> Option<u32> {
         }
     }
     None
+}
+
+#[test]
+fn short_java_strings_borrow_only_the_encoded_prefix() {
+    let mut scratch = [0xffff; 64];
+    for text in [
+        "",
+        "coffee",
+        "10000,10000",
+        "ab\0🚀",
+        &"é".repeat(32),
+        &"a".repeat(64),
+    ] {
+        let units = fields::java_units(text, &mut scratch);
+        assert!(matches!(units, std::borrow::Cow::Borrowed(_)), "{text:?}");
+        assert_eq!(fields::decode_utf16_strict(&units).as_deref(), Some(text));
+    }
+    for text in ["a".repeat(65), "🚀".repeat(40)] {
+        let units = fields::java_units(&text, &mut scratch);
+        assert_eq!(
+            fields::decode_utf16_strict(&units).as_deref(),
+            Some(text.as_str())
+        );
+    }
 }
 
 #[test]
@@ -263,9 +298,14 @@ component App
             skip_str(&removed_delta, &mut at);
             let has_hints = removed_delta[at];
             at += 1;
-            if has_hints != 0 {
-                at += 8;
-            }
+            at += match has_hints {
+                0 => 0,
+                1 | 2 => 8,
+                3 | 7 => 24,
+                4 | 5 => 16,
+                6 => 32,
+                _ => 0,
+            };
         }
     }
     let glass = exact_core_plan::vocab::material("glass").expect("glass vocab");
@@ -312,17 +352,15 @@ component App
         .find_map(|root| find_pressable(session.snapshot(), root))
         .expect("pressable button");
     let rev = session.snapshot().header.revision;
-    let identifiers = session.test_id_cursor;
+    assert!(!session.dynamic_test_ids);
+    let label = b"count-label";
     assert!(session.press(rev, btn.0, btn.1, 10));
     let compact = session
         .take_and_acknowledge_delta()
         .expect("compact delta")
         .to_vec();
     assert_eq!(compact[12], 0, "incremental delta");
-    assert_eq!(
-        session.test_id_cursor, identifiers,
-        "a delta that writes no identifier reads none"
-    );
+    assert!(!compact.windows(label.len()).any(|bytes| bytes == label));
 
     session.seed_force_full_delta = true;
     let rev2 = session.snapshot().header.revision;
@@ -331,7 +369,7 @@ component App
         .take_and_acknowledge_delta()
         .expect("seeded full delta")
         .to_vec();
-    assert_ne!(session.test_id_cursor, identifiers);
+    assert!(full.windows(label.len()).any(|bytes| bytes == label));
     assert!(
         compact.len() < full.len(),
         "compact bitmask delta ({}) must be smaller than seeded full delta ({})",

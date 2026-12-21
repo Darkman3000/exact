@@ -1,6 +1,6 @@
 use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
-use exact_plan::BindingsId;
-use exact_plan::Plan;
+use exact_plan::{BindingsId, EventKind::Scrolldragstart, Plan};
+use std::{collections::BTreeSet, fmt::Write};
 
 /// Emit product-scoped links for a target native archive whose `exact_native` /
 /// `exact_scene_admission` cfgs are known at build time (independent of the host tool's cfgs).
@@ -46,107 +46,56 @@ pub(super) struct NativeTarget {
     pub host: AdmissionHost,
 }
 
-/// Select UIKit presentation policies without changing admission for other native hosts.
-pub fn emit_uikit(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    emit_uikit_with_sites(
-        p,
-        with_images,
-        tier2,
-        native,
-        scene_admission,
-        false,
-        &mut Vec::new(),
-    )
+// Both Apple archives use literal colours. Development builds select the
+// same presenters as release builds and supply their own expression bodies.
+macro_rules! apple_emitter {
+    ($name:ident, $host:ident, $development:literal) => {
+        pub fn $name(
+            p: &Plan,
+            with_images: bool,
+            tier2: bool,
+            native: bool,
+            scene_admission: bool,
+        ) -> Result<String, String> {
+            let target = Some(NativeTarget {
+                scene_admission: native.then_some(scene_admission),
+                host: AdmissionHost::$host,
+            });
+            emit_for(p, false, with_images, tier2, target, true, $development).map(|(src, _)| src)
+        }
+    };
 }
 
-/// Use the same admission and feature selection with development expression bodies.
-pub fn emit_uikit_development(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    emit_uikit_with_sites(
-        p,
-        with_images,
-        tier2,
-        native,
-        scene_admission,
-        true,
-        &mut Vec::new(),
-    )
-}
+apple_emitter!(emit_uikit, UIKit, false);
+apple_emitter!(emit_uikit_development, UIKit, true);
+apple_emitter!(emit_appkit, AppKit, false);
+apple_emitter!(emit_appkit_development, AppKit, true);
 
-/// Emit the selected archive links and identify paint bindings that lack a reader.
-pub fn emit_uikit_with_sites(
+/// Return the generated links and their property mask for archive selection.
+pub fn emit_apple_with_sites(
     p: &Plan,
     with_images: bool,
     tier2: bool,
-    native: bool,
-    scene_admission: bool,
+    host: AdmissionHost,
+    scene_admission: Option<bool>,
     development: bool,
     paint_gaps: &mut Vec<BindingsId>,
-) -> Result<String, String> {
-    let target = Some(NativeTarget {
-        scene_admission: native.then_some(scene_admission),
-        host: AdmissionHost::UIKit,
-    });
+) -> Result<(String, u32), String> {
     paint_gaps.clear();
     emit_for_with_sites(
         p,
         false,
         with_images,
         tier2,
-        target,
+        Some(NativeTarget {
+            scene_admission,
+            host,
+        }),
         true,
         development,
         paint_gaps,
     )
-    .map(|(src, _)| src)
-}
-
-/// Emit links with the command vocabulary and literal colours of the Mac archive.
-pub fn emit_appkit(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    appkit(p, with_images, tier2, native, scene_admission, false)
-}
-
-/// Use the same admission and feature selection with development expression bodies.
-pub fn emit_appkit_development(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    appkit(p, with_images, tier2, native, scene_admission, true)
-}
-
-fn appkit(
-    p: &Plan,
-    with_images: bool,
-    tier2: bool,
-    native: bool,
-    scene_admission: bool,
-    development: bool,
-) -> Result<String, String> {
-    let target = Some(NativeTarget {
-        scene_admission: native.then_some(scene_admission),
-        host: AdmissionHost::AppKit,
-    });
-    emit_for(p, false, with_images, tier2, target, true, development).map(|(src, _)| src)
+    .map(|(src, _, mask)| (src, mask))
 }
 
 /// Android supplies its native selection via the tool's own build configuration.
@@ -154,14 +103,25 @@ pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<St
     super::emit_current(p, images, tier2, true)
 }
 
+/// Select the reader for replacement plans before compiling the product.
+pub fn enable_plan_updates(links: &mut String) {
+    use exact_plan::code_links::header;
+    if links.starts_with(header(false)) {
+        links.replace_range(..header(false).len(), header(true));
+    } else {
+        assert!(links.starts_with(header(true)), "regenerate the core links");
+    }
+}
+
 pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<String, String> {
-    use std::fmt::Write;
-    let mut out = String::from("exact_core_plan::Links {\n");
-    let mut bodies = std::collections::BTreeSet::new();
+    let mut out = String::from(exact_plan::code_links::header(
+        development || p.needs_code_paging(),
+    ));
+    let mut bodies = BTreeSet::new();
     if session {
         p.each_code(&mut |row| {
             if row.len > 0 {
-                bodies.insert(p.code(row));
+                bodies.insert(p.code_at(row));
             }
         });
     }
@@ -169,49 +129,98 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
     // Validate the same code as a release, then resolve it from the current plan on boot.
     if session && development {
         for bytes in bodies {
-            exact_core_eval::lower(bytes)?;
+            exact_core_eval::lower(&bytes)?;
         }
-        out.push_str(
-            "    body: exact_core_eval::lower,\n    opcodes: exact_core_eval::supports,\n",
-        );
-    } else {
-        const MAX_BODY_PATTERNS: usize = 256;
-        const MAX_PATTERN_BYTES: usize = 256;
-        // Thousands of overlapping patterns exhaust rustc's pattern checker.
-        let indexed = bodies.len() > MAX_BODY_PATTERNS;
-        out.push_str(if indexed {
-            "    body: |wire| {\n        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
-        } else {
-            "    body: |wire| match wire {\n"
-        });
-        for bytes in bodies {
-            if indexed {
-                write!(out, "            (b\"{}\", ", bytes.escape_ascii()).unwrap();
-            } else if bytes.len() > MAX_PATTERN_BYTES {
-                // Slice patterns recurse once per byte. Compare long bodies in a guard.
-                let wire = bytes.escape_ascii();
-                write!(out, "        _ if wire == b\"{wire}\" => Ok((").unwrap();
-            } else {
-                write!(out, "        {bytes:?} => Ok((").unwrap();
-            }
-            exact_core_eval::write_linked_body(bytes, &mut out)?;
-            out.push_str(if indexed { "),\n" } else { ").to_vec()),\n" });
-        }
-        out.push_str(if indexed {
-            r#"        ];
-        match BODIES.binary_search_by(|(bytes, _)| (*bytes).cmp(wire)) {
-            Ok(i) => Ok(BODIES[i].1.to_vec()),
-            Err(_) => Err("unlinked Contract body; regenerate the evaluator links".into()),
-        }
-    },
-"#
-        } else {
-            "        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n"
-        });
-        // A product's bodies are its admission of instructions.
-        out.push_str("    opcodes: |_| true,\n");
+        out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: None, lower: exact_core_eval::lower },\n    opcodes: exact_core_eval::supports,\n");
+        return Ok(out);
     }
+    if bodies.len() > 4_096 || bodies.iter().map(|b| b.len()).sum::<usize>() > 262_144 {
+        capped_bodies(&mut out, bodies)?;
+    } else {
+        static_bodies(&mut out, bodies)?;
+        out.push_str("    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }\n");
+        out.push_str(BODY_LINK);
+        out.push_str("        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }\n");
+    }
+    out.push_str("        Err(\"unlinked Contract body; regenerate the evaluator links\".into())\n    } },\n    opcodes: |_| true,\n");
     Ok(out)
+}
+
+const BODY_LINK: &str = "exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n";
+
+fn static_bodies(
+    out: &mut String,
+    bodies: BTreeSet<exact_plan::CodeSlice<'_>>,
+) -> Result<(), String> {
+    // Thousands of overlapping patterns exhaust rustc's pattern checker.
+    let indexed = bodies.len() > 256;
+    out.push_str("    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n");
+    out.push_str(if indexed {
+        "        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
+    } else {
+        "        match wire {\n"
+    });
+    for bytes in bodies {
+        if indexed {
+            write!(out, "            (b\"{}\", ", bytes.escape_ascii()).unwrap();
+        } else if bytes.len() > 256 {
+            // Slice patterns recurse once per byte. Compare long bodies in a guard.
+            write!(
+                out,
+                "        _ if wire == b\"{}\" => Some(",
+                bytes.escape_ascii()
+            )
+            .unwrap();
+        } else {
+            write!(out, "        {bytes:?} => Some(").unwrap();
+        }
+        exact_core_eval::write_linked_body(&bytes, out)?;
+        out.push_str("),\n");
+    }
+    out.push_str(if indexed {
+        r#"        ];
+        BODIES.binary_search_by(|(bytes, _)| (*bytes).cmp(wire)).ok().map(|i| BODIES[i].1)
+    }
+"#
+    } else {
+        "        _ => None,\n        }\n    }\n"
+    });
+    Ok(())
+}
+
+/// Large products keep one reference per handler instead of one per instruction.
+/// Check membership before decoding so even a valid foreign operand is refused.
+fn capped_bodies(
+    out: &mut String,
+    bodies: BTreeSet<exact_plan::CodeSlice<'_>>,
+) -> Result<(), String> {
+    let mut handlers = BTreeSet::new();
+    for bytes in &bodies {
+        exact_core_eval::resolve_symbols(bytes, |op, call, name| {
+            handlers.insert((op as u8, call.map(|f| f as u8), name));
+        })?;
+    }
+    let exact_core::vm::bodies::Index {
+        directory,
+        data,
+        hashed,
+    } = exact_core::vm::bodies::encode(&bodies)?;
+    writeln!(out, "    fn admits_body(wire: &[u8]) -> bool {{\n        exact_core::vm::bodies::contains::<{hashed}>(&{directory:?}, b\"{}\", wire)\n    }}", data.escape_ascii()).unwrap();
+    out.push_str(BODY_LINK);
+    out.push_str(
+        r#"        if admits_body(wire) {
+            return exact_core_eval::lower_linked(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {
+"#,
+    );
+    for (op, call, name) in handlers {
+        writeln!(
+            out,
+            "                ({op}, {call:?}) => Some(exact_core_eval::{name}),"
+        )
+        .unwrap();
+    }
+    out.push_str("                _ => None,\n            });\n        }\n");
+    Ok(())
 }
 
 pub(super) fn clipboard_admission_link(plan: &Plan) -> &'static str {
@@ -261,28 +270,42 @@ pub fn app_clipboard_writer(plan: &Plan, manifest: &std::path::Path) -> Result<b
     if !exact_core_plan::clipboard_writer_required(plan) {
         return Ok(false);
     }
-    let data = match std::fs::read(manifest) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", manifest.display()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
-        Err(e) => return Err(format!("{}: {e}", manifest.display())),
-    };
-    clipboard_writer(plan, &data)
+    clipboard_writer(plan, &app_manifest(manifest)?)
+}
+
+pub(super) fn app_manifest(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Value::Null),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 /// Inspect and require support under iOS literal-colour admission (`StyleColumn::Ios`,
 /// `allow_roles = false`, `role_paint = false`) so macOS build hosts reject plans that an
 /// iOS archive would refuse at runtime (`P13`).
 pub fn admit_ios(plan: &Plan, with_images: bool) -> Result<Admission, String> {
-    let mut links = DYNAMIC_LITERAL_COLOURS.in_column(StyleColumn::Ios);
+    let mut links = DYNAMIC_LITERAL_COLOURS;
     if with_images {
         links.property_mask |= exact_core_plan::IMAGES;
     }
-    let admission = links
-        .with_clipboard_writer(exact_core_plan::clipboard_writer_required(plan))
-        .with_wakelock(exact_core_plan::wakelock_required(plan))
-        .admit_on(AdmissionHost::UIKit, plan, |_, _| {})?;
+    admit_uikit(plan, links)
+}
+
+/// The account archive opens its engine with the account door's sources (LLP 1172.026.006 §8).
+pub fn admit_ios_account(plan: &Plan) -> Result<Admission, String> {
+    let mut links = DYNAMIC_LITERAL_COLOURS;
+    links.data = Some(&super::development::ACCOUNT_SOURCES);
+    if super::plan_uses_images(plan) {
+        links.property_mask |= exact_core_plan::IMAGES;
+    }
+    admit_uikit(plan, links)
+}
+
+fn admit_uikit(plan: &Plan, links: super::Links) -> Result<Admission, String> {
+    let mut links = links.in_column(StyleColumn::Ios);
+    links.property_mask |= provider_mask(AdmissionHost::UIKit, plan);
+    let admission = links.admit_on(AdmissionHost::UIKit, plan, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     Ok(admission)
 }
@@ -306,6 +329,22 @@ pub(super) fn emit_for(
         development,
         &mut Vec::new(),
     )
+    .map(|(src, data, _)| (src, data))
+}
+
+pub(super) fn supports_open_paint(
+    host: AdmissionHost,
+    id: exact_kernel_style::StyleId,
+    field: Option<exact_core_plan::paint::PaintField>,
+) -> bool {
+    use exact_core_plan::paint::PaintField as F;
+    field.is_some_and(F::supports_open_scalar)
+        || host == AdmissionHost::AppKit
+            && (id == exact_kernel_style::StyleId::PlaceholderColor
+                || matches!(
+                    field,
+                    Some(F::Fill | F::Stroke | F::CaretColor | F::ColorScheme)
+                ))
 }
 
 pub const UIKIT_PAINT_REPAIR: &str = r#"Choose supported literal values in every branch. For example, use color-scheme=(scheme == "dark" ? "dark" : "light")."#;
@@ -324,51 +363,179 @@ pub(super) fn paint_refusal(p: &Plan, gaps: &[BindingsId]) -> String {
     )
 }
 
-/// Check that the selected native target can present every admitted style and control.
-pub(super) fn require_presenters(
-    p: &Plan,
-    native_target: Option<NativeTarget>,
-) -> Result<(), String> {
-    let scene = native_target.and_then(|target| target.scene_admission);
-    if scene.is_none() && exact_core_plan::uses_text_selection(p) {
-        return Err("selectable paragraphs require a native Apple text presenter".into());
-    }
-    if scene.is_none() && super::plan_uses_gradient(p) {
-        return Err("linear backgrounds require a native LinearGradient presenter".into());
-    }
-    // The metric column alone cannot supply a transform presenter.
-    let host = native_target.map(|t| t.host);
-    let presents_rotation = match host {
-        Some(AdmissionHost::UIKit | AdmissionHost::AppKit) => scene.is_some(),
-        Some(AdmissionHost::AndroidCanvas) => true,
-        _ => false,
-    };
-    if !presents_rotation
-        && p.bindings
-            .iter()
-            .any(|b| exact_core_plan::presentation::rotates(&b))
-    {
-        return Err("Select the native UIKit transform presenter, use a literal z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
-    }
-    if scene.is_none() && host != Some(AdmissionHost::UIKit) {
-        if super::plan_uses_refresh(p) {
-            return Err(
-                "pull-to-refresh (`refresh=` / `refreshing=`) requires a native Table::Refresh presenter"
-                    .into(),
-            );
-        }
-        if super::plan_uses_press_feedback(p) {
-            return Err(
-                "press feedback (`-exact-press-opacity` / `:active` press styles) requires a native target with `Table::PressFeedback`; fix: target iOS or remove press-feedback styles"
-                    .into(),
-            );
-        }
-        if super::plan_uses_animations(p) {
-            return Err(
-                "CSS keyframe animations (`animation` / `-exact-exit-animation`) require a native target with `Table::KeyframeAnim`; fix: target iOS or remove animation declarations"
-                    .into(),
-            );
-        }
-    }
-    Ok(())
+pub struct AndroidPresenterRefusal {
+    pub key: String,
+    pub message: String,
+    pub repair: String,
+    pub sites: BTreeSet<exact_core_plan::AdmissionSite>,
 }
+
+/// Check the commands at compile time and again with the linked Android presenters.
+pub fn check_android_commands(
+    plan: &Plan,
+    fields: bool,
+    reveals: bool,
+) -> Result<(), &'static str> {
+    let mut check = Ok(());
+    exact_core_plan::any_command(plan, |name, arity| {
+        check = match (name, arity) {
+            ("focus", 1) | ("blur", 0 | 1) if fields => Ok(()),
+            ("focus" | "blur", _) => {
+                Err("Use focus(id), blur() or blur(id) with --cfg exact_field_commands")
+            }
+            ("scrollIntoView", 4 | 7) if reveals => Ok(()),
+            ("scrollIntoView", _) => {
+                Err("Use element or keyed scrollIntoView with --cfg exact_list_reveals")
+            }
+            _ => Ok(()),
+        };
+        check.is_err()
+    });
+    check
+}
+
+const REFRESH_REPAIR: &str =
+    "Remove `refresh` and `refreshing`. Use a button to run the refresh action.";
+
+/// Android check and the APK linker must reject the same missing presenters.
+pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
+    use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
+    use exact_kernel_style::StyleId;
+    use exact_motion::{Property, Transitions};
+    use std::collections::BTreeMap;
+
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Gap {
+        Transition(Property),
+        OpenTransition,
+        BorderPattern,
+        Range,
+        PullToRefresh,
+    }
+
+    let mut gaps = BTreeMap::<Gap, BTreeSet<_>>::new();
+    let mut record = |gap, site| gaps.entry(gap).or_default().insert(site);
+    for node in exact_core_plan::range_inputs(p) {
+        record(Gap::Range, AdmissionSite::Node(node));
+    }
+    for site in super::refresh_sites(p) {
+        record(Gap::PullToRefresh, site);
+    }
+    // The canvas receives final translations, rotations and opacity, and the width and colour of each edge.
+    for (index, b) in p.bindings.iter().enumerate() {
+        if b.kind != exact_plan::BindingKind::Style {
+            continue;
+        }
+        let site = AdmissionSite::Binding(BindingsId(index as u32));
+        if b.id == StyleId::Transition as u16 {
+            let known = binding_closed_values(p, &b, |value| {
+                let rows = Transitions::parse(transition_text(&value)?).ok()?;
+                for property in [Property::Translate, Property::Opacity, Property::Rotate] {
+                    if rows.matching(property).is_some_and(|row| row.starts()) {
+                        record(Gap::Transition(property), site);
+                    }
+                }
+                Some(())
+            });
+            if known.is_none() {
+                record(Gap::OpenTransition, site);
+            }
+        } else if super::predicates::border_pattern(p, &b) {
+            record(Gap::BorderPattern, site);
+        }
+    }
+    gaps.into_iter().map(|(gap, sites)| {
+        let (key, message, repair) = match gap {
+            Gap::Transition(property) => {
+                let name = property.name();
+                (
+                    format!("host.android.transition.{name}"),
+                    format!("Android cannot animate `{name}` with `transition`."),
+                    format!("Omit `transition` for an immediate `{name}` change. For a scale animation, keep only the `scale` entry."),
+                )
+            }
+            Gap::OpenTransition => (
+                "host.android.transition".into(),
+                "Android cannot check every property in this transition.".into(),
+                "Use a literal scale transition or omit `transition`.".into(),
+            ),
+            Gap::BorderPattern => (
+                "host.android.border-pattern".into(),
+                "Android draws dashed and dotted borders as solid lines.".into(),
+                "Use `solid` for the border style or `none` to hide the border.".into(),
+            ),
+            Gap::Range => (
+                "input.range".into(),
+                "Android cannot display or adjust `input type=\"range\"`.".into(),
+                "Use buttons to set the value or change it by one step.".into(),
+            ),
+            Gap::PullToRefresh => (
+                "host.android.pull-to-refresh".into(),
+                "Android has no pull-to-refresh control for a `scroll` or `list`.".into(),
+                REFRESH_REPAIR.into(),
+            ),
+        };
+        AndroidPresenterRefusal { key, message, repair, sites }
+    })
+}
+
+/// Check that the selected native target can present every admitted style and control.
+pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Result<(), String> {
+    use exact_core_plan::presentation::rotates;
+
+    let scene = target.and_then(|t| t.scene_admission).is_some();
+    let host = target.map(|t| t.host.presenter());
+    // The Apple metric column alone does not select a scene presenter.
+    let apple_scene = scene && matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
+    let reason = if !scene && p.handlers.iter().any(|h| h.event == Scrolldragstart) {
+        "scrolldragstart requires the native UIKit scroll delegate"
+    } else if !scene && exact_core_plan::uses_text_selection(p) {
+        "selectable paragraphs require a native Apple text presenter"
+    } else if host == Some(AdmissionHost::AndroidCanvas) {
+        if let Some(issue) = android_presenter_refusals(p).next() {
+            return Err(format!("{} {}", issue.message, issue.repair));
+        }
+        return check_android_commands(p, true, true).map_err(String::from);
+    } else if !apple_scene && super::plan_uses_gradient(p) {
+        "linear backgrounds require a native LinearGradient presenter"
+    } else if !apple_scene && p.bindings.iter().any(|b| rotates(&b)) {
+        "Select the native UIKit transform presenter, use a z rotation on AppKit or an Android canvas leaf, or remove `rotate`."
+    } else if scene || host == Some(AdmissionHost::UIKit) {
+        return Ok(());
+    } else if super::plan_uses_refresh(p) {
+        return Err(format!(
+            "pull-to-refresh requires a native Table::Refresh presenter. {REFRESH_REPAIR}"
+        ));
+    } else if super::plan_uses_press_feedback(p) {
+        "press feedback (`-exact-press-opacity` / `:active` press styles) requires a native target with `Table::PressFeedback`; fix: target iOS or remove press-feedback styles"
+    } else if super::plan_uses_animations(p) {
+        "CSS keyframe animations (`animation` / `-exact-exit-animation`) require a native target with `Table::KeyframeAnim`; fix: target iOS or remove animation declarations"
+    } else {
+        return Ok(());
+    };
+    Err(reason.into())
+}
+
+/// Admission and the generated product must agree on which host readers are present.
+pub(super) fn provider_mask(host: AdmissionHost, plan: &Plan) -> u32 {
+    use exact_core_plan as core;
+    use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
+    let mut mask = 0;
+    if !matches!(host, UIKit | AppKit | AndroidCanvas) {
+        return 0;
+    }
+    if core::clipboard_writer_required(plan) {
+        mask |= core::CLIPBOARD_WRITER;
+    }
+    if core::wakelock_required(plan) {
+        mask |= core::WAKELOCK;
+    }
+    if host == UIKit && core::orientationlock_required(plan) {
+        mask |= core::ORIENTATIONLOCK;
+    }
+    mask
+}
+
+#[cfg(test)]
+#[path = "native_tests.rs"]
+mod tests;

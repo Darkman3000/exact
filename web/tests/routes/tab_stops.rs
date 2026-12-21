@@ -18,6 +18,10 @@ fn tab_stop_publications() {
         ("routed", ROUTED.into()),
         ("routed-history", include_str!("history.contract").into()),
         ("local-live", LIVE.into()),
+        (
+            "local-recovery",
+            include_str!("focus-recovery.contract").into(),
+        ),
         ("local-late", LATE.into()),
         ("local-static", standalone(8)),
         ("local-static-large", standalone(64)),
@@ -31,6 +35,7 @@ fn tab_stop_publications() {
         ("local-mixed-keys", authored(true)),
         ("local-fragment", standalone(8)),
         ("local-fragment-live", LIVE.into()),
+        ("local-fragment-recovery", REMOVABLE.into()),
         ("local-fragment-second", standalone(8)),
     ] {
         std::fs::write(app.join("app.contract"), source).unwrap();
@@ -46,7 +51,9 @@ fn tab_stop_publications() {
                     out: Path::new(&output).join(kind).join(mode),
                     development,
                     fragment: match kind {
-                        "local-fragment" | "local-fragment-live" => Some("mount".into()),
+                        "local-fragment" | "local-fragment-live" | "local-fragment-recovery" => {
+                            Some("mount".into())
+                        }
                         "local-fragment-second" => Some("second".into()),
                         _ => None,
                     },
@@ -103,6 +110,17 @@ const LIVE: &str = r#"component App
       text lastKey testId="last-key"
 "#;
 
+const REMOVABLE: &str = r#"component App:
+  state visible = true
+  action remove:
+    visible = false
+  view:
+    row role="tablist":
+      if visible:
+        button "First" role="tab" press=remove testId="first"
+      button "Last" role="tab" testId="last"
+"#;
+
 const PLAIN: &str = r#"component App
   view
     button role="button"
@@ -150,7 +168,7 @@ fn standalone(count: usize) -> String {
     source.push_str(
         r#"      button testId="after"
         text "After"
-      dialog testId="dialog"
+      dialog aria-label="Late views" testId="dialog"
         button testId="close"
           text "Close"
         row role="tablist" aria-label="Late views"

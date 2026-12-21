@@ -64,7 +64,7 @@ mod url_tests;
 impl Session {
     /// Apply one window sample and return the padding used by the native view.
     /// The IME and system bars overlap at the bottom rather than stacking.
-    #[cfg(any(test, target_os = "android"))]
+    #[cfg(any(test, target_os = "android", exact_android_open_url))]
     pub(crate) fn resize_window(
         &mut self,
         window: Viewport,
@@ -203,8 +203,11 @@ impl Session {
             rooted,
             initial_url,
             saved_nav,
-            kept,
-            ibc,
+            crate::BootInputs {
+                kept,
+                ibc,
+                ..Default::default()
+            },
             viewport,
             insets,
             measure,
@@ -241,8 +244,7 @@ impl Session {
             rooted,
             initial_url,
             saved_nav,
-            None,
-            None,
+            Default::default(),
             viewport,
             insets,
             measure,
@@ -262,8 +264,7 @@ impl Session {
         rooted: bool,
         initial_url: &str,
         saved_nav: Option<&[u8]>,
-        kept: Option<&[u8]>,
-        ibc: Option<Vec<u8>>,
+        inputs: crate::BootInputs<'_>,
         viewport: Viewport,
         insets: SafeAreaInsets,
         measure: M,
@@ -280,10 +281,15 @@ impl Session {
             wake,
         )
         .map_err(|r| format!("the session refused the plan: {r}"))?;
+        let crate::BootInputs { kept, ibc, .. } = inputs;
+        #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+        let wall_clock = crate::wall_clock::launch_facts(&mut engine, inputs.wall_clock);
         #[cfg(any(test, exact_root_settings))]
         if let Some(settings) = &app.settings {
             engine.set_root_settings(settings.clone());
         }
+        #[cfg(exact_material_type)]
+        engine.stage_window_font(inputs.material);
         before_open(&mut engine)?;
         #[cfg(feature = "ibex-carrier")]
         let carrier = crate::core_engine::open_ibc_carrier(&engine, ibc)?;
@@ -316,13 +322,33 @@ impl Session {
         if let Some(bytes) = saved_nav.filter(|b| !b.is_empty()) {
             let _ = engine.restore_nav_snapshot(bytes);
         }
-        let mut session = Self::from_engine(engine);
+        let mut session = Self::from_engine(
+            engine,
+            #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+            wall_clock,
+        );
         #[cfg(feature = "ibex-carrier")]
         {
             session.ibex = carrier;
         }
         session.pump_loader(0);
         Ok(session)
+    }
+
+    /// Drain the owner for changed subscriptions and report any refusal.
+    #[cfg(any(exact_page, not(exact_core_product)))]
+    pub fn set_window_visibility(
+        &mut self,
+        focused: bool,
+        hidden: bool,
+        loader_now_ms: u64,
+    ) -> bool {
+        match self.engine.set_window_visibility(focused, hidden) {
+            Ok(true) => self.pump_loader(loader_now_ms),
+            Ok(false) => return false,
+            Err(error) => self.error = format!("window visibility refused: {error:?}"),
+        }
+        true
     }
 
     /// Navigate this window to `url` on its single-writer owner thread and pump loader state.
@@ -513,48 +539,8 @@ mod tests {
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
     }
 
-    const ANDROID_MULTI_WINDOW_APP: &str = r#"
-routes nav
-  home "/" Home
-    secret "/secret" Secret window=reuse
-      when signedIn else redirect login
-  login "/login" Login
-  notfound NotFound
-
-component App
-  state signedIn = true
-  action signOut
-    signedIn = false
-    nav = reset(nav, "/login")
-  provide
-    signOut = signOut
-  view
-    main width="100%" height="100%"
-      outlet
-
-component Home
-  inject
-    signOut: action
-  view
-    column
-      text "Home"
-      button press=signOut testId="sign-out"
-        text "Sign Out"
-
-component Secret
-  view
-    text "Protected Secret"
-
-component Login
-  view
-    text "Please Sign In"
-
-component NotFound
-  props
-    url: string
-  view
-    text url
-"#;
+    pub(super) const ANDROID_MULTI_WINDOW_APP: &str =
+        include_str!("../tests/fixtures/multi-window/app.contract");
 
     const ANDROID_SPLIT_APP: &str = r#"
 routes nav

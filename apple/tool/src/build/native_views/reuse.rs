@@ -3,9 +3,15 @@ use crate::{run, run_swift, strings, swift_module_cache, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use exact_native_cache::swift::core_slot;
+
 pub(in crate::build) fn cache_flags(out: &Path) -> Result<Vec<String>> {
-    let mut command = Vec::new();
     let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
+    Ok(swift_cache_options(out, &help))
+}
+
+pub fn swift_cache_options(out: &Path, help: &str) -> Vec<String> {
+    let mut command = Vec::new();
     let flags = [
         "-explicit-module-build",
         "-cache-compile-job",
@@ -20,7 +26,7 @@ pub(in crate::build) fn cache_flags(out: &Path) -> Result<Vec<String>> {
         command.push(swift_module_cache(out).join("cas").display().to_string());
         command.extend(["-pch-output-dir".into(), out.display().to_string()]);
     }
-    Ok(command)
+    command
 }
 
 /// Give each optional SDK its own import path. A later build may deselect
@@ -51,12 +57,8 @@ pub fn clock_object(out: &Path, args: &[String]) -> Result<PathBuf> {
             "-fcas-path",
             "-Xclang",
         ]));
-        command.push(
-            swift_module_cache(out)
-                .join("clang-cas")
-                .display()
-                .to_string(),
-        );
+        let cache = swift_module_cache(out).join("clang-cas");
+        command.push(cache.display().to_string());
     }
     command.extend(["-o".to_owned(), path.display().to_string()]);
     run("xcrun", &command)?;
@@ -106,11 +108,8 @@ fn host_command(
     }
     command.extend(sources.iter().map(|s| s.display().to_string()));
     let path = out.join("ExactHost.o");
-    command.extend([
-        "-emit-object".into(),
-        "-o".into(),
-        path.display().to_string(),
-    ]);
+    command.extend(strings(&["-emit-object", "-o"]));
+    command.push(path.display().to_string());
     if !command.iter().any(|arg| arg == "-cache-compile-job") {
         command.extend(cache_flags(out)?);
     }

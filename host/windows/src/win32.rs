@@ -18,7 +18,37 @@ use windows_sys::{
     },
 };
 
+#[cfg(feature = "post-attention")]
+pub(crate) mod attention;
+#[cfg(feature = "before-unload")]
+mod closing;
+mod keys;
+#[cfg(feature = "shortcut-menu")]
+mod menu;
+#[cfg(feature = "shortcut-menu")]
+pub(crate) mod shortcut;
+
+#[cfg(feature = "fields")]
+pub(crate) mod entry;
+#[cfg(feature = "system-theme")]
+mod theme;
+
 const STOPPED: u32 = WM_APP + 1;
+const CAPTION: u32 = WM_APP + 4;
+#[cfg(feature = "post-attention")]
+const ATTENTION: u32 = WM_APP + 10;
+#[cfg(feature = "copy-text")]
+const WRITE: u32 = WM_APP + 2;
+#[cfg(feature = "copy-text")]
+pub(crate) mod copies;
+#[cfg(feature = "folder-drop")]
+mod incoming;
+#[cfg(feature = "player")]
+pub(super) mod playback;
+#[cfg(feature = "text-export")]
+pub(crate) mod save;
+#[cfg(feature = "player")]
+mod transport;
 const INITIAL: (i32, i32) = (640, 480);
 
 fn error(operation: &str) -> String {
@@ -34,14 +64,19 @@ mod retained;
 
 #[cfg(feature = "warp")]
 mod alarm;
-#[cfg(feature = "warp")]
+#[cfg(feature = "fields")]
+mod input;
+#[cfg(all(feature = "warp", not(feature = "fields")))]
 use alarm::{channel, Receiver, Sender};
-#[cfg(not(feature = "warp"))]
+#[cfg(feature = "fields")]
+use input::{Receiver, Sender};
+#[cfg(not(any(feature = "warp", feature = "fields")))]
 use mpsc::{sync_channel as channel, Receiver, SyncSender as Sender};
 
-struct App {
+struct App<C: crate::Sources> {
+    calls: C,
     program: Program,
-    animation: Option<Animation>,
+    animation: Option<Animation<C>>,
 }
 
 pub fn run(plan: Plan) -> Result<(), String> {
@@ -53,6 +88,19 @@ pub fn run_program(program: Program) -> Result<(), String> {
     let program = program.with_directwrite();
     launch(App {
         program,
+        calls: (),
+        animation: None,
+    })
+}
+
+/// Launch the plan built into a product with the provider for this window.
+pub fn run_with_calls<C: crate::Sources>(plan: Plan, calls: C) -> Result<(), String> {
+    let program = Program::checked(plan, "/", &calls)?;
+    #[cfg(feature = "directwrite")]
+    let program = program.with_directwrite();
+    launch(App {
+        program,
+        calls,
         animation: None,
     })
 }
@@ -61,11 +109,12 @@ pub fn run_program(program: Program) -> Result<(), String> {
 pub fn run_animated(plan: Plan, animation: Animation) -> Result<(), String> {
     launch(App {
         program: Program::admit(plan, "/")?,
+        calls: (),
         animation: Some(animation),
     })
 }
 
-fn launch(app: App) -> Result<(), String> {
+fn launch<C: crate::Sources>(app: App<C>) -> Result<(), String> {
     let style = if cfg!(feature = "warp") {
         WS_EX_NOREDIRECTIONBITMAP
     } else {
@@ -87,12 +136,24 @@ pub unsafe fn with_window(
     window(proc, 0, pump)
 }
 
-unsafe fn window(
-    proc: WNDPROC,
-    style: WINDOW_EX_STYLE,
-    pump: impl FnOnce(HWND) -> Result<(), String>,
-) -> Result<(), String> {
-    let result = OleInitialize(null());
+#[cfg(feature = "file-picker")]
+/// Keep the UI thread initialized from the startup dialog through window exit.
+pub fn run_desktop(title: &str, launch: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+    let result = apartment().and_then(|_ui| launch());
+    result.inspect_err(|error| unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(error.as_str()),
+            &HSTRING::from(title),
+            MB_ICONERROR,
+        );
+    })
+}
+
+fn apartment() -> Result<impl Drop, String> {
+    let result = unsafe { OleInitialize(null()) };
     if result < 0 {
         return Err(format!("OleInitialize failed ({result:#x})"));
     }
@@ -102,7 +163,15 @@ unsafe fn window(
             unsafe { OleUninitialize() }
         }
     }
-    let _apartment = Apartment;
+    Ok(Apartment)
+}
+
+unsafe fn window(
+    proc: WNDPROC,
+    style: WINDOW_EX_STYLE,
+    pump: impl FnOnce(HWND) -> Result<(), String>,
+) -> Result<(), String> {
+    let _apartment = apartment()?;
     if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_null() {
         return Err(error("SetThreadDpiAwarenessContext"));
     }
@@ -147,7 +216,20 @@ unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
     Ok((rect.right as u32, rect.bottom as u32))
 }
 
+#[cfg(feature = "slider")]
+pub(super) type Drag = std::sync::Arc<std::sync::Mutex<Option<i32>>>;
+
 struct Port {
+    #[cfg(feature = "slider")]
+    drag: std::cell::RefCell<Drag>,
+    #[cfg(feature = "before-unload")]
+    guard: Option<closing::Guard>,
+    #[cfg(feature = "folder-drop")]
+    folders: Option<incoming::Folders>,
+    #[cfg(feature = "player")]
+    media_keys: bool,
+    #[cfg(feature = "fields")]
+    child: std::cell::OnceCell<crate::field::Control>,
     hwnd: HWND,
     targets: Targets,
     tx: Sender<Message>,
@@ -156,6 +238,14 @@ struct Port {
 impl Drop for Port {
     fn drop(&mut self) {
         unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) };
+        #[cfg(feature = "fields")]
+        if let Some(control) = self.child.get() {
+            unsafe {
+                SetWindowLongPtrW(control.hwnd.0, GWLP_USERDATA, 0);
+                DestroyWindow(control.hwnd.0);
+                UnregisterClassW(w!("ExactField"), GetModuleHandleW(null()));
+            }
+        }
     }
 }
 
@@ -188,13 +278,57 @@ unsafe fn initial_size(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
-unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
+unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String> {
     let dpi = GetDpiForWindow(hwnd);
     let size = client_size(hwnd)?;
     let handle = hwnd as usize;
-    let targets = Targets::default();
+    let targets = Targets {
+        #[cfg(feature = "player")]
+        playback: app
+            .calls
+            .media()
+            .filter(|_| C::SYSTEM_PLAYBACK && C::MEDIA_KEYS)
+            .map(|files| {
+                std::sync::Arc::new(
+                    playback::Status::new(
+                        C::SYSTEM_TRACKS,
+                        match files {
+                            crate::MediaFiles::Snapshots(items) => items.len(),
+                            crate::MediaFiles::Selected(items) => items.len(),
+                        },
+                    )
+                    .into(),
+                )
+            }),
+        caption: app.program.caption.then(Default::default),
+        #[cfg(feature = "post-attention")]
+        attention: C::POST_ATTENTION.is_some().then(Default::default),
+        ..Default::default()
+    };
+    #[cfg(feature = "player")]
+    if C::TEXT_EXPORT {
+        targets.copies.lock().unwrap().playlist = app.calls.playlist_names().cloned();
+    }
+    #[cfg(not(feature = "fields"))]
     let (tx, rx) = channel(256);
+    #[cfg(feature = "fields")]
+    let (tx, rx) = input::channel(256, |event: &Message| {
+        matches!(&event.field, Some(crate::field::Event::Edit(edit))
+            if !edit.composing && edit.inserted.len() <= 4)
+    });
+    #[cfg(feature = "before-unload")]
+    let (guard, decisions) = closing::pair(app.program.guarded);
     let port = Box::new(Port {
+        #[cfg(feature = "slider")]
+        drag: Default::default(),
+        #[cfg(feature = "before-unload")]
+        guard,
+        #[cfg(feature = "folder-drop")]
+        folders: C::OPEN_FOLDER.map(incoming::Folders::new),
+        #[cfg(feature = "player")]
+        media_keys: C::MEDIA_KEYS && app.calls.media().is_some(),
+        #[cfg(feature = "fields")]
+        child: Default::default(),
         hwnd,
         targets: targets.clone(),
         tx,
@@ -204,16 +338,43 @@ unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
     if GetLastError() != 0 {
         return Err(error("SetWindowLongPtrW"));
     }
+    #[cfg(feature = "folder-drop")]
+    if port.folders.is_some() {
+        windows::Win32::UI::Shell::DragAcceptFiles(windows::Win32::Foundation::HWND(hwnd), true);
+    }
+    // A late answer must not keep the input channel connected after close.
+    let notify = cfg!(feature = "system-theme")
+        || !C::NAMES.is_empty()
+        || !app.program.app.plan().fetches.is_empty();
+    #[cfg(feature = "player")]
+    let notify = notify || app.calls.media().is_some();
+    let notifier = notify.then(|| std::sync::Arc::new(port.tx.clone()));
+    let sender = notifier.as_ref().map(std::sync::Arc::downgrade);
+    #[cfg(feature = "system-theme")]
+    let _theme = theme::watch(hwnd, targets.clone(), sender.clone().unwrap());
     ShowWindow(hwnd, SW_SHOWNORMAL);
     let worker = thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(move || {
-            let result =
-                std::panic::catch_unwind(move || engine(handle, app, size, dpi, targets, rx));
+            let result = std::panic::catch_unwind(move || {
+                engine(
+                    handle,
+                    app,
+                    size,
+                    dpi,
+                    targets,
+                    rx,
+                    sender,
+                    #[cfg(feature = "before-unload")]
+                    decisions,
+                )
+            });
             PostMessageW(handle as HWND, STOPPED, 0, 0);
             result.map_err(|_| "engine panicked".to_string())?
         })
         .map_err(|e| format!("engine thread: {e}"))?;
+    #[cfg(feature = "player")]
+    let mut panel = None;
     let mut msg = MSG::default();
     let status = loop {
         match GetMessageW(&mut msg, null_mut(), 0, 0) {
@@ -221,12 +382,27 @@ unsafe fn pump(hwnd: HWND, app: App) -> Result<(), String> {
             0 if msg.wParam == 0 => break Ok(()),
             0 if msg.wParam == 2 => break Err("Windows input queue exceeded 256 messages".into()),
             0 => break Err("window procedure failed".into()),
+            #[cfg(feature = "player")]
+            _ if msg.hwnd == hwnd && msg.message == transport::UPDATE => {
+                transport::update(&mut panel, &port);
+            }
             _ => {
+                #[cfg(feature = "fields")]
+                if C::SINGLE_INPUT {
+                    match port.field_key(&msg) {
+                        Ok(true) => continue,
+                        Ok(false) => (),
+                        Err(e) => break Err(e.to_string()),
+                    }
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
     };
+    #[cfg(feature = "player")]
+    drop(panel);
+    drop(notifier);
     drop(port);
     worker.join().map_err(|_| "worker failed")??;
     status
@@ -249,11 +425,129 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     if sender.is_null() {
         return DefWindowProcW(hwnd, message, wparam, lparam);
     }
+    #[cfg(feature = "post-attention")]
+    if hwnd == (*sender).hwnd
+        && matches!(
+            message,
+            ATTENTION | WM_SIZE | WM_CLOSE | WM_ENDSESSION | WM_NCDESTROY
+        )
+    {
+        if let Some(slot) = (*sender).targets.attention.clone() {
+            let start = message == ATTENTION;
+            let act = if start {
+                let skip = IsIconic(hwnd) == 0 || GetForegroundWindow() == hwnd;
+                slot.lock().unwrap().take(skip)
+            } else {
+                slot.lock()
+                    .unwrap()
+                    .resize(message == WM_SIZE && wparam == SIZE_MINIMIZED as usize)
+            };
+            if act {
+                FlashWindowEx(&FLASHWINFO {
+                    cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                    hwnd,
+                    dwFlags: if start { FLASHW_TRAY } else { FLASHW_STOP },
+                    uCount: 1,
+                    dwTimeout: 0,
+                });
+            }
+        }
+        if message == ATTENTION {
+            return 0;
+        }
+    }
+    #[cfg(feature = "before-unload")]
+    if hwnd == (*sender).hwnd && closing::handle(&*sender, message) {
+        return 0;
+    }
+    #[cfg(feature = "folder-drop")]
+    if message == WM_DROPFILES {
+        incoming::receive(hwnd, wparam, (*sender).folders.as_ref());
+        return 0;
+    }
+    if message == CAPTION {
+        if let Some(slot) = &(*sender).targets.caption {
+            let title = slot.lock().unwrap().take();
+            if let Some(title) = title {
+                if SetWindowTextW(hwnd, title.as_ptr()) == 0 {
+                    PostQuitMessage(1);
+                }
+            }
+        }
+        return 0;
+    }
+    #[cfg(feature = "fields")]
+    if let Some(result) = (*sender).field_message(hwnd, message, wparam, lparam) {
+        return result.unwrap_or_else(|e| {
+            eprintln!("Windows input failed: {e}");
+            PostQuitMessage(1);
+            0
+        });
+    }
     let tx = (*sender).tx.clone();
     let targets = (*sender).targets.clone();
+    #[cfg(feature = "player")]
+    if matches!(message, WM_SIZE | WM_CLOSE) || message == WM_ENDSESSION && wparam != 0 {
+        transport::minimize(
+            &*sender,
+            message == WM_SIZE && wparam == SIZE_MINIMIZED as usize,
+        );
+    }
+    #[cfg(feature = "copy-text")]
+    let foreground =
+        || GetForegroundWindow() == hwnd && GetFocus() == hwnd && IsWindowVisible(hwnd) != 0;
+    #[cfg(feature = "shortcut-menu")]
+    if message == shortcut::SHOW {
+        if let Some(mut event) = shortcut::show(hwnd, &targets) {
+            #[cfg(feature = "copy-text")]
+            if foreground() {
+                event.press = Some(targets.copies.lock().unwrap().interval());
+            }
+            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+                PostQuitMessage(2);
+            }
+        }
+        return 0;
+    }
+    #[cfg(feature = "copy-text")]
+    match message {
+        WM_KILLFOCUS | WM_CANCELMODE | WM_CLOSE | WM_ENDSESSION => {
+            let mut pending = targets.copies.lock().unwrap();
+            pending.cancel();
+            #[cfg(feature = "text-export")]
+            if message == WM_CLOSE || message == WM_ENDSESSION && wparam != 0 {
+                pending.closed = true;
+            }
+        }
+        #[cfg(feature = "text-export")]
+        save::PICK | save::FAILED => {
+            save::handle(&*sender, message, foreground());
+            return 0;
+        }
+        WRITE => {
+            let text = targets.copies.lock().unwrap().take();
+            if let Some(text) = text.filter(|_| foreground()) {
+                let owner = windows::Win32::Foundation::HWND(hwnd);
+                if let Err(error) = crate::clipboard::write(owner, std::iter::once(text.as_str())) {
+                    eprintln!("Windows could not copy text: {error}");
+                }
+            }
+            return 0;
+        }
+        _ => {}
+    }
     let post = |input| {
+        let event = targets.capture(input);
+        #[cfg(feature = "copy-text")]
+        let event = {
+            let mut event = event;
+            if matches!(input, Input::Up(..) | Input::Stroke(_, _, false)) && foreground() {
+                event.press = Some(targets.copies.lock().unwrap().interval());
+            }
+            event
+        };
         // Losing an up or cancel can leave a different control armed.
-        if let Err(TrySendError::Full(_)) = tx.try_send(targets.capture(input)) {
+        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
             PostQuitMessage(2);
         }
     };
@@ -262,6 +556,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     match message {
         WM_CLOSE => post(Input::Close),
         WM_QUERYENDSESSION => return 1,
+        #[cfg(feature = "before-unload")]
+        WM_ENDSESSION if wparam != 0 && (*sender).guard.is_some() => PostQuitMessage(0),
         WM_ENDSESSION if wparam != 0 => post(Input::Close),
         STOPPED => PostQuitMessage(0),
         WM_NCDESTROY => {
@@ -302,8 +598,23 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             }
         }
         WM_LBUTTONDOWN => {
+            #[cfg(feature = "slider")]
+            (*sender).drag.take();
             post(Input::Down(x, y));
             SetCapture(hwnd);
+        }
+        #[cfg(feature = "slider")]
+        WM_MOUSEMOVE if GetCapture() == hwnd => {
+            // One replaceable sample per capture. A release carries its own final position.
+            let drag = (*sender).drag.borrow().clone();
+            let mut sample = drag.lock().unwrap();
+            if sample.replace(x).is_none() {
+                let mut event = targets.capture(Input::Drag(x));
+                event.drag = Some(drag.clone());
+                if tx.try_send(event).is_err() {
+                    *sample = None;
+                }
+            }
         }
         WM_LBUTTONUP => {
             post(Input::Up(x, y));
@@ -314,6 +625,21 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         WM_CAPTURECHANGED | WM_KILLFOCUS | WM_CANCELMODE => {
             post(Input::Cancel);
             return DefWindowProcW(hwnd, message, wparam, lparam);
+        }
+        WM_CONTEXTMENU if wparam == hwnd as usize => {
+            if (x, y) == (-1, -1) {
+                post(Input::Context(None));
+            } else {
+                let mut point = POINT { x, y };
+                let mut client = RECT::default();
+                if ScreenToClient(hwnd, &mut point) == 0
+                    || GetClientRect(hwnd, &mut client) == 0
+                    || PtInRect(&client, point) == 0
+                {
+                    return DefWindowProcW(hwnd, message, wparam, lparam);
+                }
+                post(Input::Context(Some((point.x, point.y))));
+            }
         }
         WM_MOUSEWHEEL => {
             let mut point = POINT { x, y };
@@ -326,6 +652,25 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 ));
             }
         }
+        #[cfg(feature = "player")]
+        WM_APPCOMMAND if (*sender).media_keys => {
+            let Some(key) = playback::media_key(lparam) else {
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            };
+            if matches!(key, "MediaTrackNext" | "MediaTrackPrevious")
+                && targets
+                    .playback
+                    .as_ref()
+                    .is_some_and(|slot| slot.lock().unwrap().navigation().strong_count() != 0)
+            {
+                return 1;
+            }
+            let event = targets.capture(Input::Stroke(key, Held::default(), false));
+            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+                PostQuitMessage(2);
+            }
+            return 1;
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let held = Held {
                 shift: GetKeyState(VK_SHIFT as i32) < 0,
@@ -333,25 +678,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 alt: GetKeyState(VK_MENU as i32) < 0,
                 meta: GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0,
             };
-            let name = match wparam as u16 {
-                VK_LEFT if held.alt => "BrowserBack",
-                _ if message == WM_SYSKEYDOWN => {
-                    return DefWindowProcW(hwnd, message, wparam, lparam)
-                }
-                VK_LEFT => "ArrowLeft",
-                VK_RIGHT => "ArrowRight",
-                VK_UP => "ArrowUp",
-                VK_DOWN => "ArrowDown",
-                VK_TAB => "Tab",
-                VK_RETURN => "Enter",
-                VK_ESCAPE => "Escape",
-                VK_SPACE => " ",
-                VK_HOME => "Home",
-                VK_END => "End",
-                VK_NEXT => "PageDown",
-                VK_PRIOR => "PageUp",
-                VK_BROWSER_BACK => "BrowserBack",
-                _ => return DefWindowProcW(hwnd, message, wparam, lparam),
+            let Some(name) = keys::name(message, wparam as u16, held) else {
+                return DefWindowProcW(hwnd, message, wparam, lparam);
             };
             post(Input::Stroke(name, held, lparam & (1 << 30) != 0));
         }
@@ -360,19 +688,65 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     0
 }
 
-fn engine(
+fn engine<C: crate::Sources>(
     handle: usize,
-    mut app: App,
+    mut app: App<C>,
     size: (u32, u32),
     dpi: u32,
     targets: Targets,
     rx: Receiver<Message>,
+    sender: Option<std::sync::Weak<Sender<Message>>>,
+    #[cfg(feature = "before-unload")] decisions: Option<closing::Decisions>,
 ) -> Result<(), String> {
-    let mut display = Display::start(&app.program, size, dpi, targets.clone(), || {})?;
+    #[cfg(feature = "player")]
+    let audio = app.calls.media();
+    let window = targets.clone();
+    let wake = move || {
+        if let Some(tx) = sender.as_ref().and_then(std::sync::Weak::upgrade) {
+            // A full channel already has a turn waiting to drain the mailbox.
+            let _ = tx.try_send(window.capture(Input::Tick));
+        }
+    };
+    let mut display = Display::start(
+        &app.program,
+        app.calls,
+        size,
+        dpi,
+        targets.clone(),
+        wake.clone(),
+    )?;
     #[cfg(feature = "quads")]
     if app.animation.is_none() {
         app.animation = Animation::from_contract(&mut display.host);
     }
+    #[cfg(feature = "copy-text")]
+    let press = {
+        let current = std::rc::Rc::new(std::cell::Cell::new(None));
+        #[cfg(feature = "text-export")]
+        if C::TEXT_EXPORT {
+            let turn = current.clone();
+            let copies = targets.copies.clone();
+            display.host.on_text_export(move |name, text| {
+                copies
+                    .lock()
+                    .unwrap()
+                    .offer(turn.get(), name, text, || unsafe {
+                        PostMessageW(handle as HWND, save::PICK, 0, 0) != 0
+                    });
+            });
+        }
+        let turn = current.clone();
+        let copies = targets.copies.clone();
+        display.host.on_copy(move |text| {
+            let queued = copies.lock().unwrap().queue(turn.get(), text, || unsafe {
+                PostMessageW(handle as HWND, WRITE, 0, 0) != 0
+            });
+            if !queued {
+                eprintln!("Windows declined a stale, invalid or excess clipboard write");
+            }
+        });
+        current
+    };
     let start = Instant::now();
     let now = move || start.elapsed().as_secs_f64() * 1000.0;
     display.host.lend_clock(Box::new(now))?;
@@ -385,6 +759,26 @@ fn engine(
     let (frames, incoming) = mpsc::sync_channel::<(Frame, Vec<Quad>, (u32, u32), TextLayer)>(0);
     let (results, done) = mpsc::sync_channel(0);
     thread::scope(|scope| {
+        #[cfg(feature = "player")]
+        let playback = audio.map(|files| {
+            let slot = targets.playback.clone();
+            let publish = move |paused| transport::publish(handle, slot.as_deref(), paused);
+            let playback = playback::Playback::start(
+                scope,
+                files,
+                C::MEDIA_TIME,
+                C::MEDIA_SEEK,
+                wake,
+                publish,
+            );
+            if C::MEDIA_SEEK {
+                display.host.on_media_seek(playback.seeker());
+            }
+            if C::VIDEO {
+                display.host.pictures_with(playback.pictures());
+            }
+            playback
+        });
         scope.spawn(move || {
             let aware =
                 unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -419,7 +813,28 @@ fn engine(
         let mut input = targets.capture(Input::Tick);
         let mut pending = None;
         let mut minimized = false;
+        #[cfg(feature = "post-attention")]
+        let mut minimized_at = 0;
+        let mut caption = String::new();
         loop {
+            #[cfg(feature = "slider")]
+            if let Some(drag) = input.drag.take() {
+                if let Some(x) = drag.lock().unwrap().take() {
+                    input.input = Input::Drag(x);
+                }
+            }
+            #[cfg(feature = "text-export")]
+            if let Some(job) = input.save.take() {
+                job.write(handle, &targets)?;
+            }
+            #[cfg(feature = "system-theme")]
+            display
+                .host
+                .set_dark(targets.dark.load(std::sync::atomic::Ordering::Acquire));
+            #[cfg(feature = "post-attention")]
+            if matches!(input.input, Input::Size(..) | Input::Resize(..)) {
+                minimized_at = input.minimized_at;
+            }
             match input.input {
                 Input::Size(w, h) | Input::Resize((w, h), _) => minimized = w == 0 || h == 0,
                 _ => (),
@@ -427,6 +842,12 @@ fn engine(
             if app.animation.is_none() {
                 input = display.sample(input, &mut pending, || rx.try_recv().ok())?;
             }
+            #[cfg(feature = "copy-text")]
+            press.set(input.press);
+            #[cfg(feature = "shortcut-menu")]
+            let request = shortcut::receive(&mut display, &mut input)?;
+            #[cfg(feature = "before-unload")]
+            let requested = matches!(input.input, Input::Close);
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
                 display.composed_text(input, animation, &show)?
@@ -435,8 +856,84 @@ fn engine(
                     show(frame, Vec::new(), pixels, TextLayer::default()).map(|(f, _)| f)
                 })?
             };
+            #[cfg(feature = "copy-text")]
+            press.set(None);
             if !running {
+                #[cfg(feature = "before-unload")]
+                if let Some(decisions) = &decisions {
+                    if !closing::commit(handle, decisions, &display)? {
+                        display.host.take_close();
+                        input = targets.capture(Input::Tick);
+                        continue;
+                    }
+                }
                 break;
+            }
+            #[cfg(feature = "post-attention")]
+            if let Some(slot) = &targets.attention {
+                if display.host.take_post_attention()
+                    && minimized
+                    && slot.lock().unwrap().request(minimized_at)
+                {
+                    if unsafe { PostMessageW(handle as HWND, ATTENTION, 0, 0) } == 0 {
+                        slot.lock().unwrap().take(true);
+                    }
+                }
+            }
+            if let Some(slot) = &targets.caption {
+                let title = display
+                    .host
+                    .title()
+                    .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains('\0'))
+                    .unwrap_or("Exact");
+                if title != caption {
+                    title.clone_into(&mut caption);
+                    let wide = title.encode_utf16().chain([0]).collect();
+                    let notify = slot.lock().unwrap().replace(wide).is_none();
+                    if notify && unsafe { PostMessageW(handle as HWND, CAPTION, 0, 0) } == 0 {
+                        return Err(error("posting the window title"));
+                    }
+                }
+            }
+            #[cfg(feature = "fields")]
+            if C::SINGLE_INPUT && !minimized {
+                entry::publish(handle, &mut display)?;
+            }
+            #[cfg(feature = "before-unload")]
+            if requested {
+                closing::notify(handle)?;
+            }
+            #[cfg(feature = "shortcut-menu")]
+            if let Some(at) = request {
+                shortcut::queue(handle, &display, at)?;
+            }
+            #[cfg(feature = "player")]
+            if let Some(player) = &playback {
+                let companion = display.host.companion();
+                let mut tracks = companion.audio.values();
+                let track = tracks.next();
+                if tracks.next().is_some() {
+                    return Err("Windows supports one active media element.".into());
+                }
+                let video = C::VIDEO
+                    && track.is_some_and(|t| {
+                        companion
+                            .nodes
+                            .get(&t.node)
+                            .is_some_and(|meta| meta.semantic_tag.as_deref() != Some("audio"))
+                    });
+                // A clock repaint changes the revision stamped on queued controls.
+                if C::MEDIA_TIME && pending.is_none() {
+                    pending = rx.try_recv().ok();
+                }
+                let idle = C::MEDIA_TIME && pending.is_none() && !display.host.pointer_pressed();
+                let volume = track.and_then(|t| companion.audio_volume.get(&t.node).copied());
+                if let (Some(track), Some(event)) =
+                    (track, player.update(track, volume, video, minimized, idle))
+                {
+                    display.host.audio_event(&track.clone(), event)?;
+                    pending.get_or_insert_with(|| targets.capture(Input::Tick));
+                }
             }
             let clock = start.elapsed();
             let deadline = display

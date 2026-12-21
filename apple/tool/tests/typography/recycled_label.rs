@@ -8,7 +8,8 @@
 //! bounded `simctl` invocations and verifies that:
 //! 1. `poolRemovedView` -> `takePooledView` clears `attributedText`, `text`, `applied`,
 //!    `layer.cornerRadius`, and `layer.masksToBounds`, so reusing a pooled label for plain text
-//!    drops any prior `NSParagraphStyle` lineHeight/baselineOffset.
+//!    drops any prior `NSParagraphStyle` lineHeight/baselineOffset. Pooled labels return to
+//!    the default colour. Paired labels take the incoming colour without redundant writes.
 //! 2. `detachRecycledViews` (row recycling) resets attributed text, typography cache, and rounded
 //!    layer clipping while preserving `inSelfDrawingControl` for a mounted button child label AND
 //!    preserving `TypographyLabel.hadTracking` so `needsTypographyDraw` keeps view identity on
@@ -20,7 +21,7 @@
 //! 4. `SceneButton` and `LinkTextControl` attributed -> plain transitions and button recycling
 //!    drop stale `NSAttributedString` lineHeight/baselineOffset/underline.
 //! 5. Paired W1 negative controls (omitting `resetRecycledLabel`, omitting `attributedText = nil`
-//!    separately for `PlainTypographyLabel` and `TypographyLabel`,
+//!    separately for `PlainTypographyLabel` and `TypographyLabel`, reading before clearing,
 //!    omitting `clearAttributedForTypography` before `textAlignment`, and omitting
 //!    `clearAttributedWithoutKernScan` before `lineBreakMode`) MUST each fail independently.
 
@@ -97,6 +98,13 @@ enum SceneKernelFontStyle: UInt32 { case normal = 0, italic = 1 }
 enum SceneKernelFontVariantNumeric: UInt32 { case normal = 0, tabularnums = 1 }
 enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4, select = 5 }
 enum SceneTable: UInt32 { case textcolour = 1, slop = 2, href = 3, textstyle = 4, fieldinsets = 5 }
+enum SceneFlag {
+  static let disabled: UInt32 = 1 << 1
+  static let layoutRtl: UInt32 = 1 << 6
+}
+func sceneButtonFace(_ session: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {
+  session.faces[id]
+}
 struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
 enum SceneNativeEvent: UInt32 { case navigate = 1 }
 
@@ -114,6 +122,7 @@ struct ExactSceneTextStyle {
   var whitespace: UInt32 = 0
   var slant: UInt32 = 0
   var numeric: UInt32 = 0
+  var family: UInt32 = 0
 }
 
 struct ExactSceneTextColour { var light: UInt32 = 0; var dark: UInt32 = 0 }
@@ -144,7 +153,10 @@ final class Revision {
 final class Snapshot {
   let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
   deinit { raw.deallocate() }
+  var colours: [UInt32: ExactSceneTextColour] = [:]
   var texts: [UInt32: String] = [:]
+  var faces: [UInt32: ButtonFaceOverride] = [:]
+  var slops: [UInt32: ExactSceneSlop] = [:]
   var styles: [UInt32: ExactSceneTextStyle] = [:]
   var insets: [UInt32: ExactSceneFieldInsets] = [:]
   var subtrees: [UInt32: [UInt32]] = [:]
@@ -162,6 +174,8 @@ final class Snapshot {
   }
   func nativeTarget(_ id: UInt32) -> NativeTarget? { nil }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    if table == .textcolour { return colours[id] as? T }
+    if table == .slop { return slops[id] as? T }
     if table == .fieldinsets { return insets[id] as? T }
     if table == .textstyle { return styles[id] as? T }
     return nil
@@ -190,6 +204,8 @@ func textDecoration(_ dec: UInt32) -> [NSAttributedString.Key: Any] {
 func drawsItsOwnText(_ view: UIView) -> Bool { view is UIButton }
 
 typealias PlatformLabel = TypographyLabel
+typealias SceneControlBase = UIControl
+typealias SceneButtonBase = UIButton
 final class SessionView: UIView {
   var recyclePool: AnyObject?
   var typographyCache: AnyObject?
@@ -199,14 +215,21 @@ final class SessionView: UIView {
 
   func platformFont(_ id: UInt32) -> UIFont { UIFont.systemFont(ofSize: 14) }
   func packedControlColour(_ light: UInt32, _ dark: UInt32) -> UIColor { .label }
+  func controlFace(_ id: UInt32) { buttonFace(id) }
   func worked(_ name: String, _ id: UInt32) {}
   func refuse(_ msg: String) {}
   func notifyExternalHrefCompleted(_ dest: String, _ opened: Bool) {}
   func nativeInput(_ target: NativeTarget, _ event: SceneNativeEvent, value: String) {}
+  func labelInk(_ ink: ExactSceneTextColour?) -> UIColor {
+    guard let ink else { return .label }
+    return ink.light == 1 ? .systemBlue : .systemRed
+  }
   func isPoolableView(_ vt: UIView.Type) -> Bool {
     vt == PlainTypographyLabel.self
   }
   func canPoolLayer(_ layer: CALayer) -> Bool { true }
+  func viewShapeFlags() -> UInt32 { 0 }
+  var barOwnedReadout: UIView?
   func rowRecycleShapeFlags() -> UInt32 { 0 }
   func resetRecycledAccess(_ id: UInt32, _ view: UIView) {}
   func resetRecycledHover(_ view: UIView) {}
@@ -228,8 +251,32 @@ func clearAttributedForTypography(_ view: SessionView, _ label: UILabel) {
 }
 
 @MainActor @inline(__always)
+func chromeOwnsReadoutView(_ view: SessionView, _ id: UInt32, _ child: UIView) -> Bool {
+  view.barOwnedReadout === child
+}
+
+@MainActor @inline(__always)
 func resetRecycledLabel(_ view: SessionView, _ child: UIView) {
   view.resetRecycledTypography(child)
+}
+
+@MainActor func paragraphOwner(_ host: SessionView, _ id: UInt32) -> Bool {
+  host.snapshot?.subtrees[id] != nil
+}
+
+final class RecycleProbeLabel: PlainTypographyLabel {
+  var colourWrites = 0
+  override var textColor: UIColor! {
+    didSet { colourWrites += 1 }
+  }
+  var reads = 0
+  override var attributedText: NSAttributedString? {
+    get {
+      reads += 1
+      return super.attributedText
+    }
+    set { super.attributedText = newValue }
+  }
 }
 
 @main
@@ -317,6 +364,43 @@ struct RecycledLabelMain {
     snap.styles[8] = ExactSceneTextStyle(
       line_height: 36, line_height_set: 1, clamp: 1, overflow: 1)
     snap.texts[8] = "Clamped Default Tall"
+
+    if shouldRun("ink") {
+      let label = RecycleProbeLabel()
+      label.textColor = .systemBlue
+      host.views[100] = label
+      func reuse(_ id: UInt32, _ expected: UIColor, _ writes: Int) {
+        label.colourWrites = 0
+        let detached = host.detachRecycledViews([(old: id - 1, new: id)])
+        host.adoptRecycledViews(detached)
+        check(host.views[id] === label, "expected the paired label")
+        check(label.textColor == expected, "wrong recycled colour at \(id)")
+        check(label.colourWrites == writes, "unexpected colour writes at \(id)")
+      }
+      snap.colours[101] = ExactSceneTextColour(light: 1)
+      reuse(101, .systemBlue, 0)
+      snap.colours[102] = ExactSceneTextColour(light: 2)
+      reuse(102, .systemRed, 1)
+      reuse(103, .label, 1)
+      snap.colours[104] = ExactSceneTextColour(light: 1)
+      snap.subtrees[104] = [105]
+      reuse(104, .label, 0)
+      let pooled = PlainTypographyLabel()
+      pooled.textColor = .systemBlue
+      check(host.poolRemovedView(100, pooled), "expected a poolable label")
+      check(pooled.textColor == .label, "pooled label must lose its colour")
+    }
+
+    if shouldRun("reset") {
+      let label = RecycleProbeLabel()
+      host.applyLabel(label, 5)
+      label.reads = 0
+      host.resetRecycledTypography(label)
+      check(label.reads == 0, "recycling must not request an attributed copy of plain text")
+      check(label.text == nil && label.attributedText == nil, "recycled text must be empty")
+      host.applyLabel(label, 5)
+      check(label.text == "Plain Default", "same title must be restored after recycling")
+    }
 
     // --- Case 1: PlainTypographyLabel attributed -> attributed(align change) -> pool -> plain ---
     if shouldRun("pool") {
@@ -451,46 +535,52 @@ struct RecycledLabelMain {
       )
     }
 
-    // --- Case 6: SceneButton titleLabel and LinkTextControl.label attributed -> plain ---
+    // --- Case 6: SceneButton configuration recycle and LinkTextControl.label attributed -> plain ---
     if shouldRun("button_and_link") {
       let btn = SceneButton(type: .system)
       btn.frame = CGRect(x: 0, y: 0, width: 160, height: 40)
       host.views[50] = btn
       snap.subtrees[50] = [50, 6]
       host.buttonFace(50)
-      if let tl = btn.titleLabel {
-        let p = tl.attributedText?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
-        check((p?.maximumLineHeight ?? 0) == 36, "button setup must style titleLabel with 36pt lineHeight")
-      }
+      btn.layoutIfNeeded()
+      check(
+        btn.configuration != nil && btn.titleLabel?.attributedText?.attribute(.underlineStyle, at: 0, effectiveRange: nil) != nil,
+        "button setup must configure title with authored decoration"
+      )
       host.resetRecycledButton(btn)
+      check(btn.configuration == nil && btn.faceSignature == nil, "recycling kept configured face or signature")
       snap.subtrees[50] = [50, 51]
       snap.texts[51] = "Plain Button"
       host.buttonFace(50)
+      btn.layoutIfNeeded()
       if let tl = btn.titleLabel {
         check(tl.text == "Plain Button", "reused SceneButton must display new plain title, got \(tl.text ?? "nil")")
         checkNoStaleAttributes(tl, context: "recycled SceneButton.titleLabel")
       }
 
       do {
-        var face = UIButton.Configuration.filled()
-        if #available(iOS 26.0, *) { face = .prominentGlass() }
-        face.title = "Plain Button"
-        btn.tintColor = .systemIndigo
-        btn.configuration = face
-        btn.layoutIfNeeded()
-        let title = btn.titleLabel!.attributedText
-        let ink = btn.titleLabel!.textColor
+        snap.faces[50] = ButtonFaceOverride(style: 4)
+        snap.slops[50] = ExactSceneSlop(top: 4, left: 6, bottom: 4, right: 6)
         host.buttonFace(50)
-        check(btn.titleLabel!.attributedText == title && btn.titleLabel!.textColor == ink,
-              "a plain title write replaced the configured button label")
-        face.title = "Next"
-        btn.configuration = face
         btn.layoutIfNeeded()
-        check(btn.titleLabel?.text == "Next", "a configuration change kept the old caption")
+        check(btn.configuration?.title == "Plain Button", "styled button missed title")
+        check(
+          btn.slop == UIEdgeInsets(top: -4, left: -6, bottom: -4, right: -6),
+          "configured buttons must update hit slop"
+        )
+        btn.configuration?.imagePlacement = .top
+        host.buttonFace(50)
+        check(
+          btn.configuration?.imagePlacement == .top,
+          "unchanged buttonFace must not replace live configuration"
+        )
         host.resetRecycledButton(btn)
         check(btn.configuration == nil, "recycling kept a configured face")
+        snap.faces.removeValue(forKey: 50)
+        snap.slops.removeValue(forKey: 50)
         host.buttonFace(50)
-        check(btn.titleLabel?.text == "Plain Button", "a plain button kept the configured title")
+        btn.layoutIfNeeded()
+        check(btn.titleLabel?.text == "Plain Button", "a plain button kept the old styled face")
       }
 
       let link = LinkTextControl(frame: CGRect(x: 0, y: 0, width: 160, height: 24))
@@ -546,6 +636,42 @@ struct RecycledLabelMain {
       }
     }
 
+    if shouldRun("readout_recycle") {
+      // Two equal-shape old/new pairs where one old label is bar-owned.
+      // Only the non-bar pair may enter the recycle plan; releasing bar ownership admits both.
+      let barLabel = UILabel()
+      let plainLabel = UILabel()
+      host.views[90] = barLabel
+      host.views[91] = plainLabel
+      host.barOwnedReadout = barLabel
+      snap.nodesMap[90] = ExactSceneNode(node: 90, generation: 1, kind: 2, tier: 2)
+      snap.nodesMap[91] = ExactSceneNode(node: 91, generation: 1, kind: 2, tier: 2)
+      let rev = Revision()
+      rev.header = ExactSceneHeader(whole: 0)
+      rev.nodes = [
+        ExactSceneNode(node: 92, generation: 2, kind: 2, tier: 2),
+        ExactSceneNode(node: 93, generation: 2, kind: 2, tier: 2),
+      ]
+      rev.replaces = [
+        ExactSceneReplace(from: 90, node: 92),
+        ExactSceneReplace(from: 91, node: 93),
+      ]
+      let plan = host.prepareRowRecycle(snap, rev, [90, 91])
+      check(
+        plan.count == 1 && plan[0].old == 91 && plan[0].new == 93,
+        "bar-owned readout must be excluded from paired row recycle plan (got \(plan))")
+      let detached = host.detachRecycledViews(plan)
+      check(
+        detached.count == 1 && host.views[90] === barLabel,
+        "detaching recycled rows must leave bar-owned readout view untouched")
+      host.views[91] = plainLabel
+      host.barOwnedReadout = nil
+      let openPlan = host.prepareRowRecycle(snap, rev, [90, 91])
+      check(
+        openPlan.count == 2,
+        "releasing bar ownership must allow both equal-shape pairs to recycle")
+    }
+
     print("RECYCLED_LABEL_PASSED")
     exit(0)
   }
@@ -560,7 +686,8 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     let typo_src = fs::read_to_string(swift_dir.join("Typography.swift")).unwrap();
     let text_style_src = fs::read_to_string(swift_dir.join("TextStyle.swift")).unwrap();
     let button_src = format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
+        fs::read_to_string(repo_root().join("apple/glass/ButtonConfiguration.swift")).unwrap(),
         fs::read_to_string(swift_dir.join("ButtonCaption.swift")).unwrap(),
         fs::read_to_string(swift_dir.join("Button.swift")).unwrap()
     );
@@ -574,7 +701,13 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     let href_path = tmp.path().join("Href.swift");
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("recycled_label");
-    let defines = ["TYPOGRAPHY", "TEXT_STYLES", "BUTTON", "NATIVE_HINTS"];
+    let defines = [
+        "TYPOGRAPHY",
+        "TEXT_STYLES",
+        "BUTTON",
+        "NATIVE_HINTS",
+        "APPEARANCE",
+    ];
 
     fs::write(&recycle_path, &recycle_src).unwrap();
     fs::write(&typo_path, &typo_src).unwrap();
@@ -582,18 +715,32 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     fs::write(&button_path, &button_src).unwrap();
     fs::write(&href_path, &href_src).unwrap();
     fs::write(&harness_path, RECYCLED_LABEL_HARNESS).unwrap();
-    compile_swift(
-        &[
-            &recycle_path,
-            &typo_path,
-            &text_style_path,
-            &button_path,
-            &href_path,
-            &harness_path,
-        ],
-        &defines,
-        &bin,
+    let compile_recycle = |source: &Path, out: &Path| {
+        compile_swift(
+            &[
+                source,
+                &typo_path,
+                &text_style_path,
+                &button_path,
+                &href_path,
+                &harness_path,
+            ],
+            &defines,
+            out,
+        );
+    };
+    compile_recycle(&recycle_path, &bin);
+
+    // Dropping the colour comparison would rewrite the same UIKit content on every scroll.
+    let colour_seed = recycle_src.replace(
+        "if label.textColor != colour { label.textColor = colour }",
+        "label.textColor = colour",
     );
+    assert_ne!(colour_seed, recycle_src);
+    let colour_path = tmp.path().join("RowRecycleColour.swift");
+    let colour_bin = tmp.path().join("recycled_label_colour");
+    fs::write(&colour_path, colour_seed).unwrap();
+    compile_recycle(&colour_path, &colour_bin);
 
     // W1 seed 1: omitting `resetRecycledLabel(self, view)` in RowRecycle.swift MUST fail pool.
     let recycle_seed_src = recycle_src.replacen("    resetRecycledLabel(self, view)\n", "", 1);
@@ -601,18 +748,7 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     let recycle_seed_path = tmp.path().join("RowRecycleSeed.swift");
     let recycle_seed_bin = tmp.path().join("recycled_label_recycle_seed");
     fs::write(&recycle_seed_path, &recycle_seed_src).unwrap();
-    compile_swift(
-        &[
-            &recycle_seed_path,
-            &typo_path,
-            &text_style_path,
-            &button_path,
-            &href_path,
-            &harness_path,
-        ],
-        &defines,
-        &recycle_seed_bin,
-    );
+    compile_recycle(&recycle_seed_path, &recycle_seed_bin);
 
     // The two labels share a setter. Skip the reset for each class independently.
     let reset = "      if label.attributedText != nil { label.attributedText = nil }\n";
@@ -700,22 +836,78 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
         &mode_seed_bin,
     );
 
-    let plain = button_src.replace("guard button.configuration == nil else { return }", "");
-    assert_ne!(plain, button_src);
-    fs::write(&button_path, plain).unwrap();
-    let plain_bin = tmp.path().join("recycled_label_plain_title");
+    let reset = "    label.attributedText = nil\n";
+    assert_eq!(typo_src.matches(reset).count(), 1);
+    let read_first = typo_src.replace(
+        reset,
+        "    if label.attributedText != nil { label.attributedText = nil }\n",
+    );
+    let read_path = tmp.path().join("TypographyReadFirst.swift");
+    fs::write(&read_path, read_first).unwrap();
+    let read_bin = tmp.path().join("recycled_label_read_first");
     compile_swift(
         &[
             &recycle_path,
-            &typo_path,
+            &read_path,
             &text_style_path,
             &button_path,
             &href_path,
             &harness_path,
         ],
         &defines,
+        &read_bin,
+    );
+
+    let plain = button_src.replacen(
+        "if button.configuration != nil, button.faceSignature == signature { return }",
+        "if false { return }",
+        1,
+    );
+    assert_ne!(plain, button_src);
+    let plain_path = tmp.path().join("ButtonPlainSeed.swift");
+    fs::write(&plain_path, plain).unwrap();
+    let plain_bin = tmp.path().join("recycled_label_plain_title");
+    compile_swift(
+        &[
+            &recycle_path,
+            &typo_path,
+            &text_style_path,
+            &plain_path,
+            &href_path,
+            &harness_path,
+        ],
+        &defines,
         &plain_bin,
     );
+
+    // W1 seed 6: omitting button.faceSignature = nil on recycle MUST fail button_and_link.
+    let button_seed_src = button_src.replacen("button.faceSignature = nil", "", 1);
+    assert_ne!(button_seed_src, button_src);
+    let button_seed_path = tmp.path().join("ButtonSeed.swift");
+    let button_seed_bin = tmp.path().join("recycled_label_button_seed");
+    fs::write(&button_seed_path, &button_seed_src).unwrap();
+    compile_swift(
+        &[
+            &recycle_path,
+            &typo_path,
+            &text_style_path,
+            &button_seed_path,
+            &href_path,
+            &harness_path,
+        ],
+        &defines,
+        &button_seed_bin,
+    );
+
+    // W1 seed 7: removing the RowRecycle.swift bar-owned readout guard MUST fail readout_recycle.
+    let readout_guard_old =
+        "!(views[old].map { chromeOwnsReadoutView(self, old, $0) || hasActiveHatch(self, $0) }\n          ?? false),";
+    assert_eq!(recycle_src.matches(readout_guard_old).count(), 1);
+    let readout_seed_src = recycle_src.replacen(readout_guard_old, "true,", 1);
+    let readout_seed_path = tmp.path().join("RowRecycleReadoutSeed.swift");
+    let readout_seed_bin = tmp.path().join("recycled_label_readout_seed");
+    fs::write(&readout_seed_path, &readout_seed_src).unwrap();
+    compile_recycle(&readout_seed_path, &readout_seed_bin);
 
     let sim = Simulator::fresh_named("recycled-label").expect("owned simulator");
     let run = |path: &Path, extra_args: &[&str]| -> exact_apple_tool::Result<String> {
@@ -728,6 +920,22 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     assert!(
         stdout.contains("RECYCLED_LABEL_PASSED"),
         "missing pass sentinel in stdout:\n{stdout}"
+    );
+
+    let colour_err = run(&colour_bin, &["--only=ink"])
+        .expect_err("writing an unchanged label colour on reuse must fail")
+        .to_string();
+    assert!(
+        colour_err.contains("unexpected colour writes at 101"),
+        "unexpected colour error: {colour_err}"
+    );
+
+    let read_err = run(&read_bin, &["--only=reset"])
+        .expect_err("reading attributedText before resetting plain text must fail")
+        .to_string();
+    assert!(
+        read_err.contains("recycling must not request an attributed copy"),
+        "unexpected reset error: {read_err}"
     );
 
     let recycle_err = run(&recycle_seed_bin, &["--only=pool"])
@@ -763,10 +971,10 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     );
 
     let plain_err = run(&plain_bin, &["--only=button_and_link"])
-        .expect_err("a legacy title write must disturb the configured label")
+        .expect_err("dropping signature idempotency must disturb the live configuration")
         .to_string();
     assert!(
-        plain_err.contains("replaced the configured button label"),
+        plain_err.contains("unchanged buttonFace must not replace live configuration"),
         "unexpected title seed error: {plain_err}"
     );
 
@@ -776,5 +984,20 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     assert!(
         mode_err.contains("stale NSParagraphStyle lineHeight retained"),
         "unexpected mode seed error: {mode_err}"
+    );
+
+    let button_err = run(&button_seed_bin, &["--only=button_and_link"])
+        .expect_err("W1 Button.swift recycle seed MUST fail")
+        .to_string();
+    assert!(
+        button_err.contains("recycling kept configured face or signature"),
+        "unexpected button seed error: {button_err}"
+    );
+    let readout_err = run(&readout_seed_bin, &["--only=readout_recycle"])
+        .expect_err("W1 readout-recycle guard seed MUST fail")
+        .to_string();
+    assert!(
+        readout_err.contains("bar-owned readout must be excluded from paired row recycle plan"),
+        "unexpected readout recycle seed error: {readout_err}"
     );
 }

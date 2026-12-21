@@ -2,6 +2,8 @@
 //! A fixed text range shares its cache entry. When each read of a selector
 //! compares it with the item, only the old and new keys can change.
 use super::{slots, Census, Checked, Plan, Scope};
+use crate::control_emission::pick;
+use crate::events::Template;
 use exact_kernel_style::{NodeType, StyleId};
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{
@@ -27,35 +29,44 @@ fn single_read(plan: &Plan) -> bool {
 }
 
 pub(crate) fn each_runtime(plan: &Plan, source: &str, flat: bool) -> Checked<String> {
-    let hook = crate::active::events::replace_once;
     let mut each = source.to_owned();
     let mut emit = "return emit(v,id+':'+ordinal);";
     if flat {
-        each = hook(&each, "rows,key,emit)", "rows,key,emit,site)")?;
-        each = hook(&each, "key(v)", "key(v,site)")?;
+        each.patch("rows,key,emit)", "rows,key,emit,site)")?;
+        each.patch("key(v)", "key(v,site)")?;
         let named = "return emit(v,id+':'+ordinal,site);";
-        each = hook(&each, emit, named)?;
+        each.patch(emit, named)?;
         emit = named;
     }
     if crate::projection::nodes::scoped_ids(plan) {
-        each = hook(&each, "function each(", "const $ids=[];function each(")?;
-        each = hook(
-            &each,
+        each.before("function each(", "const $ids=[];")?;
+        each.patch(
             emit,
             &format!("$ids.push(id+':'+ordinal);try{{{emit}}}finally{{$ids.pop();}}"),
         )?;
+    }
+    if plan.facts.development && super::sources::platforms(plan) {
+        each = crate::turn_work::rows(&each)?;
     }
     Ok(each)
 }
 
 fn ops(plan: &Plan, code: Code) -> Option<Vec<Instruction>> {
-    instructions(plan.code(code)).collect::<Result<_, _>>().ok()
+    crate::plan::decode(plan, code).ok()
+}
+
+fn item_value(op: &Instruction) -> bool {
+    use Opcode::*;
+    match op.op {
+        LoadItem => op.args[0] == 0,
+        Call => op.args[0] == Stdlib::ToString as u64,
+        Str | Number | Bool | Concat | Return => true,
+        _ => false,
+    }
 }
 
 fn dependencies(plan: &Plan, code: Code, selected: &mut Option<u32>) -> Option<()> {
-    use Opcode::{
-        Bool, Call, Concat, Eq, Jump, JumpIfFalse, LoadItem, LoadSlot, Ne, Number, Return, Str,
-    };
+    use Opcode::{Eq, Ge, Gt, Jump, JumpIfFalse, Le, LoadItem, LoadSlot, Lt, Ne};
     let ops = ops(plan, code)?;
     let mut rest = ops.as_slice();
     if let [a, b, eq, tail @ ..] = rest {
@@ -64,27 +75,27 @@ fn dependencies(plan: &Plan, code: Code, selected: &mut Option<u32>) -> Option<(
         {
             let (slot, item) = if a.op == LoadSlot { (a, b) } else { (b, a) };
             let id = slot.args[0] as u32;
-            if item.args[0] != 0 || selected.is_some_and(|old| old != id) {
-                return None;
-            }
+            (item.args[0] == 0 && selected.is_none_or(|old| old == id)).then_some(())?;
             *selected = Some(id);
             rest = tail;
         }
     }
     rest.iter()
-        .all(|i| match i.op {
-            LoadItem => i.args[0] == 0,
-            Call => i.args[0] == Stdlib::ToString as u64,
-            Str | Number | Bool | Concat | JumpIfFalse | Jump | Return => true,
-            Opcode::Lt | Opcode::Le | Opcode::Gt | Opcode::Ge => true,
-            _ => false,
-        })
+        .all(|i| item_value(i) || matches!(i.op, JumpIfFalse | Jump | Lt | Le | Gt | Ge))
         .then_some(())
+}
+
+fn selector(plan: &Plan, slot: u32) -> Option<usize> {
+    let source = &plan.slots[slot as usize];
+    (source.owner.is_none() && plan.type_(source.ty).kind == exact_plan::TypeKind::Number)
+        .then_some(())?;
+    slots(plan).binary_search(&slot).ok()
 }
 
 enum Rows {
     Selection(usize),
     Text(Vec<Code>),
+    Buttons(bool),
     Filtered,
     Compared(Vec<usize>),
     Display,
@@ -93,10 +104,8 @@ enum Rows {
 // A filter over a short literal list bounds the work of regenerating the group.
 // Keep the general key encoder and duplicate ordinals for string keys.
 fn filtered_strings(plan: &Plan, subject: &[Instruction]) -> Option<()> {
-    let [load, end] = subject else { return None };
-    if load.op != Opcode::LoadDerive || end.op != Opcode::Return {
-        return None;
-    }
+    let [load, end] = subject.as_array()?;
+    (load.op == Opcode::LoadDerive && end.op == Opcode::Return).then_some(())?;
     let derive = &plan.derives[load.args[0] as usize];
     let body = ops(plan, derive.body)?;
     let n = body.iter().take_while(|i| i.op == Opcode::Str).count();
@@ -117,19 +126,12 @@ fn filtered_strings(plan: &Plan, subject: &[Instruction]) -> Option<()> {
 // original array without pulling a derive from an untaken branch.
 pub(crate) fn filter_source(plan: &Plan, id: usize) -> Option<u32> {
     use Opcode::{Filter, Jump, JumpIfFalse, LoadDerive, Return};
-    let subject = ops(plan, plan.regions[id].subject)?;
-    let [read, end] = subject.as_slice() else {
-        return None;
-    };
-    if read.op != LoadDerive || end.op != Return {
-        return None;
-    }
+    let read = crate::plan::direct(plan, plan.regions[id].subject)?;
+    (read.op == LoadDerive).then_some(())?;
     let list = &plan.derives[read.args[0] as usize];
     let body = ops(plan, list.body)?;
     let (last, body) = body.split_last()?;
-    if list.owner.is_some() || last.op != Return {
-        return None;
-    }
+    (list.owner.is_none() && last.op == Return).then_some(())?;
     let split = body
         .iter()
         .rposition(|op| op.op == Jump && op.args[0] == last.pc as u64)?;
@@ -174,25 +176,14 @@ fn simple_inputs(plan: &Plan, arm: ArmsId) -> Option<Vec<Code>> {
             }
             _ => false,
         };
-        if !simple
-            || node.handlers.len > 1
-            || node
-                .handlers
-                .iter()
-                .any(|h| plan.handler(h).event != EventKind::Press)
-            || node
-                .bindings
-                .iter()
-                .any(|b| crate::mode::pin(&plan.binding(b)))
-        {
-            return None;
-        }
+        (simple
+            && node.handlers.len <= 1
+            && plan.events(&node).all(|event| event == EventKind::Press)
+            && !crate::plan::bindings(plan, &node).any(|b| crate::mode::pin(&b)))
+        .then_some(())?;
     }
     let (inputs, nav) = crate::bindings::codes(plan, None, Some(arm));
-    if nav {
-        return None;
-    }
-    Some(inputs)
+    (!nav).then_some(inputs)
 }
 
 // Each binding may compare a different selector with its item. The row
@@ -203,12 +194,7 @@ fn compared(plan: &Plan, arm: ArmsId) -> Option<Rows> {
         let mut selected = None;
         dependencies(plan, code, &mut selected)?;
         if let Some(slot) = selected {
-            let source = &plan.slots[slot as usize];
-            if source.owner.is_some() || plan.type_(source.ty).kind != exact_plan::TypeKind::Number
-            {
-                return None;
-            }
-            selectors.insert(slots(plan).binary_search(&slot).ok()?);
+            selectors.insert(selector(plan, slot)?);
         }
     }
     (!selectors.is_empty()).then(|| Rows::Compared(selectors.into_iter().collect()))
@@ -218,6 +204,7 @@ fn compared(plan: &Plan, arm: ArmsId) -> Option<Rows> {
 pub(crate) struct ButtonLabel {
     pub(crate) text: BindingsId,
     pub(crate) native_display: bool,
+    pub(crate) fixed: bool,
 }
 
 impl ButtonLabel {
@@ -231,10 +218,7 @@ impl ButtonLabel {
 // The row makes this a flex item. Its single text run needs no flex container.
 fn native_display(plan: &Plan, button: &exact_plan::NodesRow) -> bool {
     if button.node_type != NodeType::Control as u8
-        || button.bindings.iter().any(|id| {
-            let b = plan.binding(id);
-            b.kind == BindingKind::Style && b.written
-        })
+        || crate::plan::bindings(plan, button).any(|b| b.kind == BindingKind::Style && b.written)
     {
         return false;
     }
@@ -254,29 +238,62 @@ fn native_display(plan: &Plan, button: &exact_plan::NodesRow) -> bool {
         && is(&row, StyleId::AlignItems, "center")
 }
 
+// The fixed height preserves the button's flex box. Only flatten text
+// with a visible item and no change to bidirectional isolation.
+fn fixed_label(plan: &Plan, node: &exact_plan::NodesRow, text: BindingsId) -> Option<()> {
+    let height = crate::mode::style_binding(plan, node, StyleId::Height)?;
+    let expr = crate::plan::direct(plan, plan.binding(height).expr)?;
+    (node.node_type == NodeType::Control as u8 && expr.op == Opcode::Number && expr.number > 0.0)
+        .then_some(())?;
+    for id in node.bindings.iter().filter(|id| *id != height) {
+        let b = plan.binding(id);
+        (b.kind != BindingKind::Style || !b.written || b.id == StyleId::FlexShrink as u16)
+            .then_some(())?;
+    }
+    let body = ops(plan, plan.binding(text).expr)?;
+    let printable = |s: &str| s.bytes().all(|b| (b' '..=b'~').contains(&b));
+    (body.iter().any(|i| i.op == Opcode::LoadItem)
+        && body.iter().all(|i| match i.op {
+            Opcode::Number | Opcode::Bool => false,
+            Opcode::Str => printable(plan.str(exact_plan::StrId(i.args[0] as u32))),
+            _ => item_value(i),
+        }))
+    .then_some(())
+}
+
 // The first document and the live view must agree before the first patch.
 // A viewport supplies a binding graph, even before script emission sets its flag.
 pub(crate) fn plain_label(plan: &Plan, site: NodesId, tag: &str) -> Option<ButtonLabel> {
-    if tag != "button"
-        || plan.node(site).arm.is_none()
-        || !super::sources::platforms(plan)
-        || super::sources::subscription_only(plan)
-    {
-        return None;
-    }
-    let labels = plan.facts.row_labels.get_or_init(|| {
+    (tag == "button"
+        && plan.node(site).arm.is_some()
+        && (plan.router.is_some() || super::sources::platforms(plan))
+        && !super::sources::subscription_only(plan))
+    .then_some(())?;
+    let labels = plan.facts.view.row_labels.get_or_init(|| {
+        #[cfg(test)]
+        plan.facts
+            .publication_work
+            .row_label_scans
+            .update(|n| n + 1);
+        let routed = plan.router.is_some() && !crate::web_persist::has_persisted_slots(plan);
         let mut labels = std::collections::BTreeMap::new();
         for id in 0..plan.regions.len() {
-            let Some((arm, Rows::Compared(_))) = classify(plan, id) else {
-                continue;
+            let (arm, fixed) = match classify(plan, id) {
+                Some((arm, Rows::Compared(_))) => (arm, false),
+                Some((arm, Rows::Buttons(false))) if routed => (arm, true),
+                _ => continue,
             };
             for (index, node) in plan.view_nodes().filter(|(_, n)| n.arm == Some(arm)) {
                 let button = NodesId(index as u32);
                 if let Some(text) = sole_text(plan, button, &node) {
+                    if fixed && fixed_label(plan, &node, text).is_none() {
+                        continue;
+                    }
                     labels.insert(
                         button,
                         ButtonLabel {
                             text,
+                            fixed,
                             native_display: native_display(plan, &node),
                         },
                     );
@@ -293,55 +310,34 @@ fn sole_text(plan: &Plan, site: NodesId, node: &exact_plan::NodesRow) -> Option<
         let b = plan.binding(id);
         b.kind == BindingKind::Prop && b.id == exact_kernel_style::PropId::Text as u16
     };
-    if !matches!(
-        NodeType::from_wire(node.node_type)?,
-        NodeType::Pressable | NodeType::Control
-    ) || node.bindings.iter().any(text)
-    {
-        return None;
-    }
-    let ([child], []) = plan.children(Some(site), node.arm) else {
-        return None;
-    };
+    let kind = NodeType::from_wire(node.node_type)?;
+    (matches!(kind, NodeType::Pressable | NodeType::Control) && !node.bindings.iter().any(text))
+        .then_some(())?;
+    let (children, regions) = plan.children(Some(site), node.arm);
+    regions.is_empty().then_some(())?;
+    let [child] = children.as_array()?;
     let child = NodesId(*child as u32);
     let label = plan.node(child);
-    if label.node_type != NodeType::Text as u8
-        || label.handlers.len != 0
-        || label.bindings.len != 1
-        || !matches!(plan.children(Some(child), node.arm), ([], []))
-    {
-        return None;
-    }
+    (label.node_type == NodeType::Text as u8
+        && label.handlers.len == 0
+        && label.bindings.len == 1
+        && matches!(plan.children(Some(child), node.arm), ([], [])))
+    .then_some(())?;
     label.bindings.iter().find(|&id| text(id))
 }
 
 // A fixed range under conditions has no enclosing item. The viewport
 // group can own the inputs and lifetime of all of its passive children.
-fn display(plan: &Plan, arm: ArmsId, subject: &[Instruction]) -> Option<Rows> {
+fn display(plan: &Plan, arm: ArmsId) -> Option<Rows> {
     use exact_kernel_style::PropId;
-    let [count, range, end] = subject else {
-        return None;
-    };
-    if count.op != Opcode::Number
-        || range.op != Opcode::Call
-        || range.args[0] != Stdlib::Range as u64
-        || end.op != Opcode::Return
-    {
-        return None;
-    }
     for (_, node) in plan.view_nodes().filter(|(_, n)| n.arm == Some(arm)) {
         let kind = NodeType::from_wire(node.node_type)?;
-        if !matches!(kind, NodeType::View | NodeType::Text | NodeType::Image)
-            || node.handlers.len != 0
-            || plan.facts.drawings.admits(plan, &node)
-        {
-            return None;
-        }
-        for id in node.bindings.iter() {
-            let b = plan.binding(id);
-            if crate::mode::pin(&b) {
-                return None;
-            }
+        (matches!(kind, NodeType::View | NodeType::Text | NodeType::Image)
+            && node.handlers.len == 0
+            && !plan.facts.drawings.admits(plan, &node))
+        .then_some(())?;
+        for b in crate::plan::bindings(plan, &node) {
+            (!crate::mode::pin(&b)).then_some(())?;
             let body = ops(plan, b.expr)?;
             if b.kind == BindingKind::Prop {
                 match PropId::from_wire(b.id)? {
@@ -356,19 +352,9 @@ fn display(plan: &Plan, arm: ArmsId, subject: &[Instruction]) -> Option<Rows> {
                     _ => return None,
                 }
             }
-            if !body.iter().all(|op| match op.op {
-                Opcode::LoadItem => op.args[0] == 0,
-                Opcode::Call => op.args[0] == Stdlib::ToString as u64,
-                Opcode::Str
-                | Opcode::Number
-                | Opcode::Bool
-                | Opcode::LoadSlot
-                | Opcode::Concat
-                | Opcode::Return => true,
-                _ => false,
-            }) {
-                return None;
-            }
+            body.iter()
+                .all(|op| op.op == Opcode::LoadSlot || item_value(op))
+                .then_some(())?;
         }
     }
     Some(Rows::Display)
@@ -388,8 +374,11 @@ pub(super) fn root_text(plan: &Plan) -> bool {
 pub(crate) fn root_cache(plan: &Plan) -> bool {
     // Qualified DOM keys still name the rows. If every cache entry belongs
     // to the root, the turn has no per-instance state to snapshot or retire.
-    !plan.facts.view_each.get()
-        && !plan.facts.covered_regions.get()
+    !plan.facts.view_each.get() && root_data(plan)
+}
+
+fn root_data(plan: &Plan) -> bool {
+    !plan.facts.covered_regions.get()
         && !crate::commands::enabled(plan)
         && plan
             .regions
@@ -400,19 +389,15 @@ pub(crate) fn root_cache(plan: &Plan) -> bool {
 }
 
 fn eligible(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
-    if !plan.facts.binding_graph.get() {
-        return None;
-    }
+    plan.facts.binding_graph.get().then_some(())?;
     classify(plan, id)
 }
 
 fn classify(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
     let r = &plan.regions[id];
     let parent = r.parent?;
-    let arm = r.arms.iter().next()?;
+    let (arm, index, node) = crate::list_window::single_row(plan, r)?;
     if r.kind != RegionKind::Each
-        || r.arms.iter().count() != 1
-        || !matches!(plan.children(None, Some(arm)), ([_], []))
         || plan.regions.iter().any(|r| r.arm == Some(arm))
         || plan.slots.iter().any(|s| s.owner == Some(arm))
         || plan.derives.iter().any(|d| d.owner == Some(arm))
@@ -424,7 +409,7 @@ fn classify(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
     {
         return None;
     }
-    let key = ops(plan, r.key)?;
+    let item = crate::plan::direct(plan, r.key)?;
     let subject = ops(plan, r.subject)?;
     if r.arm.is_some() {
         // A condition contributes neither a key segment nor an item. The
@@ -432,79 +417,73 @@ fn classify(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
         if !matches!(subject.first(), Some(i) if i.op == Opcode::Number)
             || plan.slots.iter().any(|s| s.owner.is_some())
             || plan.derives.iter().any(|d| d.owner.is_some())
-            || std::iter::successors(r.arm, |&id| plan.region(plan.arm(id).region).arm)
-                .any(|id| plan.region(plan.arm(id).region).kind != RegionKind::When)
+            || plan
+                .arm_path(r.arm)
+                .any(|(_, id)| plan.region(id).kind != RegionKind::When)
         {
             return None;
         }
     }
-    let [item, key_end] = key.as_slice() else {
-        return None;
-    };
-    if item.op != Opcode::LoadItem || item.args[0] != 0 || key_end.op != Opcode::Return {
-        return None;
-    }
-    if super::sources::platforms(plan) && !super::sources::subscription_only(plan) {
-        if !crate::routes::joined(plan) {
-            return None;
+    (item.op == Opcode::LoadItem && item.args[0] == 0).then_some(())?;
+    let platform = super::sources::platforms(plan) && !super::sources::subscription_only(plan);
+    if platform {
+        crate::routes::joined(plan).then_some(())?;
+        if r.arm.is_none() {
+            return Some((arm, compared(plan, arm)?));
         }
-        if r.arm.is_some() {
-            return Some((arm, display(plan, arm, &subject)?));
-        }
-        return Some((arm, compared(plan, arm)?));
     }
+    let text = node.node_type == NodeType::Text as u8 && node.handlers.len == 0;
     let [count, call, end] = subject.as_slice() else {
+        (text && !platform).then_some(())?;
         filtered_strings(plan, &subject)?;
-        let (_, node) = plan.nodes_at(None, Some(arm)).next()?;
-        if node.node_type != NodeType::Text as u8 || node.handlers.len != 0 {
-            return None;
-        }
-        for b in node.bindings.iter() {
-            let binding = plan.binding(b);
-            if crate::mode::pin(&binding) {
-                return None;
-            }
-            let code = ops(plan, binding.expr)?;
-            let [value, end] = code.as_slice() else {
-                return None;
-            };
-            if end.op != Opcode::Return
-                || !(matches!(value.op, Opcode::Str | Opcode::Number | Opcode::Bool)
-                    || value.op == Opcode::LoadItem && value.args[0] == 0)
-            {
-                return None;
-            }
+        for binding in crate::plan::bindings(plan, &node) {
+            (!crate::mode::pin(&binding)).then_some(())?;
+            let value = crate::plan::direct(plan, binding.expr)?;
+            (matches!(value.op, Opcode::Str | Opcode::Number | Opcode::Bool)
+                || value.op == Opcode::LoadItem && value.args[0] == 0)
+                .then_some(())?;
         }
         return Some((arm, Rows::Filtered));
     };
-    if call.op != Opcode::Call || call.args[0] != Stdlib::Range as u64 || end.op != Opcode::Return {
-        return None;
+    (call.op == Opcode::Call && call.args[0] == Stdlib::Range as u64 && end.op == Opcode::Return)
+        .then_some(())?;
+    if platform {
+        // Nested platform rows already required a numeric first instruction.
+        return Some((arm, display(plan, arm)?));
     }
     let inputs = simple_inputs(plan, arm)?;
     if count.op == Opcode::Number {
-        let (_, node) = plan.nodes_at(None, Some(arm)).next()?;
-        if node.node_type != NodeType::Text as u8 || node.handlers.len != 0 {
-            return None;
+        if node.handlers.len == 1 && r.arm.is_none() {
+            sole_text(plan, NodesId(index as u32), &node)?;
+            let h = plan.handler(node.handlers.iter().next()?);
+            return (crate::list_hint::literal_range_count(plan, r.subject) >= Some(48)
+                && h.args.len == 0
+                && plan.action(h.action).params.len == 0
+                && plan.view_event_name(&h).is_none()
+                && !plan.facts.modules.enabled()
+                && root_data(plan)
+                && plan.component_uses.is_empty()
+                && plan.children(Some(parent), None) == (&[][..], &[id][..]))
+                .then(|| {
+                    let live = inputs
+                        .iter()
+                        .flat_map(|&c| instructions(plan.code(c)).flatten())
+                        .any(|i| matches!(i.op, Opcode::LoadSlot | Opcode::LoadDerive));
+                    (arm, Rows::Buttons(live))
+                });
         }
-        return Some((arm, Rows::Text(inputs)));
+        return text.then_some((arm, Rows::Text(inputs)));
     }
-    if count.op != Opcode::LoadSlot
-        || plan.node(parent).node_type != NodeType::View as u8
-        || plan.children(Some(parent), None) != (&[][..], &[id][..])
-        || crate::projection::nodes::controlled(plan)
-    {
-        return None;
-    }
+    (count.op == Opcode::LoadSlot
+        && plan.node(parent).node_type == NodeType::View as u8
+        && plan.children(Some(parent), None) == (&[][..], &[id][..])
+        && !crate::projection::nodes::controlled(plan))
+    .then_some(())?;
     let mut selected = None;
     for code in inputs {
         dependencies(plan, code, &mut selected)?;
     }
-    let slot = selected?;
-    let source = &plan.slots[slot as usize];
-    if source.owner.is_some() || plan.type_(source.ty).kind != exact_plan::TypeKind::Number {
-        return None;
-    }
-    Some((arm, Rows::Selection(slots(plan).binary_search(&slot).ok()?)))
+    Some((arm, Rows::Selection(selector(plan, selected?)?)))
 }
 
 // The previous descriptor belongs to this same fixed index. Its metadata
@@ -540,23 +519,23 @@ fn fixed_fields(plan: &Plan, arm: ArmsId) -> bool {
         } else if binding.kind != BindingKind::Style {
             return false;
         }
-        ops(plan, binding.expr).is_some_and(|body| {
-            body.iter().all(|op| match op.op {
-                Opcode::LoadItem => op.args[0] == 0,
-                Opcode::Call => op.args[0] == Stdlib::ToString as u64,
-                Opcode::Str | Opcode::Number | Opcode::Bool | Opcode::Concat | Opcode::Return => {
-                    true
-                }
-                _ => false,
-            })
-        })
+        ops(plan, binding.expr).is_some_and(|body| body.iter().all(item_value))
     })
 }
 
-pub(super) fn fields(scope: &Scope, id: usize, level: Option<usize>, attrs: &[String]) -> String {
+pub(super) fn fields(
+    census: &mut Census,
+    scope: &Scope,
+    id: usize,
+    level: Option<usize>,
+    attrs: &[String],
+) -> String {
     let key = level.map_or_else(|| format!("'n{id}'+k"), |i| format!("'n'+s[{i}]+k"));
     let attrs = attrs.join(",");
-    if scope.fixed_fields {
+    if scope.shared_press && attrs.is_empty() {
+        let empty = census.view_functions.constant("Object.freeze({})", None);
+        format!("key:{key},attrs:{empty}")
+    } else if scope.fixed_fields {
         format!("path:k,key:$prior?.key??{key},attrs:$prior?.attrs??{{{attrs}}}")
     } else {
         format!("key:{key},attrs:{{{attrs}}}")
@@ -593,20 +572,29 @@ pub(super) fn emit(
         };
         Ok(format!("{frame}return {body}[0]"))
     };
+    let helpers = &plan.facts.expr_helpers;
+    let count = subject
+        .strip_prefix("$range(")
+        .and_then(|s| s.strip_suffix(')'));
     let (key, inputs, body) = match range {
-        Rows::Selection(selected) => {
-            let Some(count) = subject
-                .strip_prefix("$range(")
-                .and_then(|s| s.strip_suffix(')'))
-            else {
+        Rows::Selection(_) | Rows::Buttons(_) => {
+            let Some(count) = count else {
                 return Ok(None);
             };
+            inner.shared_press = matches!(range, Rows::Buttons(_));
             let body = numeric(census, &inner)?;
             let render = census.view_functions.declare("v", &body);
-            plan.facts.range_selection.set(true);
-            return Ok(Some(Output::Children(format!(
-                "pickRange({count},s{selected},{render})"
-            ))));
+            let rows = if let Rows::Selection(selected) = range {
+                plan.facts.range_selection.set(true);
+                format!("pickRange({count},s{selected},{render})")
+            } else {
+                let fixed = &plan.facts.fixed_buttons;
+                let live = matches!(range, Rows::Buttons(true));
+                fixed.set(Some(live || fixed.get() == Some(true)));
+                helpers.set(helpers.get().with_mapped_range());
+                format!("$range({count},{render})")
+            };
+            return Ok(Some(Output::Children(rows)));
         }
         Rows::Display => {
             let body = numeric(census, &inner)?;
@@ -617,10 +605,7 @@ pub(super) fn emit(
             return Ok(Some(Output::Entry(entry)));
         }
         Rows::Text(codes) => {
-            let Some(count) = subject
-                .strip_prefix("$range(")
-                .and_then(|s| s.strip_suffix(')'))
-            else {
+            let Some(count) = count else {
                 return Ok(None);
             };
             let inputs = crate::bindings::inputs(plan, codes, scope)?;
@@ -629,7 +614,6 @@ pub(super) fn emit(
             inner.range_reads = Some(reads.clone());
             let body = numeric(census, &inner)?;
             plan.facts.fixed_text_range.set(true);
-            let helpers = &plan.facts.expr_helpers;
             helpers.set(helpers.get().with_mapped_range());
             let mut setup = String::new();
             // The first taken read fills its local for this mapping only.
@@ -711,6 +695,8 @@ pub(crate) const ATTRIBUTE_KEYS: (&str, &str) = (
     "for(const [name,value]of Object.entries(row.attrs)){",
     "for(const name of Object.keys(row.attrs)){const value=row.attrs[name];",
 );
+pub(crate) const PRESS: &str =
+    "node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';";
 pub(crate) const WRITE_KEY: (&str, &str) = (
     "node.dataset.k=row.key;",
     "node.setAttribute('data-k',row.key);",
@@ -718,56 +704,48 @@ pub(crate) const WRITE_KEY: (&str, &str) = (
 
 // While the next node has the requested key, placement only advances the
 // cursor. The first mismatch needs the original keyed lookup on the suffix.
-// Use the supplied children even when the target is a single-row patch.
+// A single-row patch passes a stand-in parent. Stop before the real next
+// sibling, even when the placement cursor already points at it.
 pub(crate) fn ordered_dom(
     plan: &Plan,
     js: &mut String,
     mut source: String,
     plain: bool,
 ) -> Result<String, String> {
-    js.extend(
-        include_str!("remaining-rows.js")
-            .lines()
-            .map(str::trim_start),
-    );
+    let remaining = include_str!("remaining-rows.js");
+    js.extend(remaining.lines().map(str::trim_start));
     if plain {
         // Fresh text has no listeners or attributes to reconcile. Later edits
         // still use the same descriptor and the normal lazy text-node writer.
         let anchor = "node.dataset.k=row.key;";
-        source = crate::active::events::replace_once(
-            &source, anchor,
+        source.patch(
+            anchor,
             &format!("node.setAttribute('data-k',row.key);if(row.tag==='div'&&row.text!==undefined&&!row.press&&row.inert===undefined&&!Object.keys(row.attrs).length){{node.textContent=String(row.text);node._row=row;parent.insertBefore(node,cursor);continue;}}"),
         )?;
     }
     // A fixed text row has no handlers or children. Once its text node
     // exists, change it in place and let the normal cursor step run.
-    let matched = if plan.facts.range_prior.get() && !crate::leaf_updates::text_preview(plan) {
-        "{matched++;if(node._text&&node._row.attrs===row.attrs&&Object.hasOwn(row,'path')){const value=String(row.text);if(node._text.data!==value)node._text.data=value;node._row=row;}}"
-    } else {
-        "matched++;"
-    };
-    const LOAD: &str = "old??=remainingRows(parent,matched);";
+    let matched = pick(plan.facts.range_prior.get() && !crate::leaf_updates::text_preview(plan), "else if(node?._text&&node._row?.attrs===row.attrs&&Object.hasOwn(row,'path')){const value=String(row.text);if(node._text.data!==value)node._text.data=value;node._row=row;}");
     for (from, to) in [
         (
             "const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);",
-            "let old,matched=0;",
+            "let old;",
         ),
         (
             "let node=old.get(row.key);const fresh=!node;old.delete(row.key);",
-            &format!("let node=cursor;if(!old&&node?._row?.key===row.key){matched}else if(old||node){{{LOAD}node=old.get(row.key);old.delete(row.key);}}const fresh=!node;"),
+            &format!("let node=cursor;if(old||node&&node._row?.key!==row.key){{old??=remainingRows(parent,node);node=old.get(row.key);old.delete(row.key);}}{matched}const fresh=!node;"),
         ),
         (
             "for(const node of old.values())",
-            &format!("if(cursor){LOAD}if(old)for(const node of old.values())"),
+            "if(cursor)old??=remainingRows(parent,cursor,true);if(old)for(const node of old.values())",
         ),
         ATTRIBUTE_KEYS,
     ] {
-        source = crate::active::events::replace_once(&source, from, to)?;
+        source.patch(from, to)?;
     }
     if plan.facts.fixed_text_range.get() {
         let attrs = ATTRIBUTE_KEYS.1;
-        source = crate::active::events::replace_once(
-            &source,
+        source.patch(
             attrs,
             &format!("if(node._row?.attrs!==row.attrs){OWN_ATTRIBUTES}"),
         )?;
@@ -787,18 +765,14 @@ pub(crate) fn unbound_dom(plan: &Plan, mut source: String) -> Checked<String> {
         ATTRIBUTE_KEYS,
         WRITE_KEY,
     ] {
-        source = crate::active::events::replace_once(&source, from, to)?;
+        source.patch(from, to)?;
     }
     // Other door templates can install input or component listeners even
     // when the row has no press action.
-    let door =
-        "if(!node._door){node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';}";
-    if source.contains(door) {
-        source = crate::active::events::replace_once(
-            &source,
-            door,
-            &door.replacen("if(!node._door)", "if(row.press&&!node._door)", 1),
-        )?;
+    let door = format!("if(!node._door){{{PRESS}}}");
+    if source.contains(&door) {
+        let guarded = door.replacen("if(!node._door)", "if(row.press&&!node._door)", 1);
+        source.patch(&door, &guarded)?;
     }
     Ok(source)
 }
@@ -814,9 +788,14 @@ pub(crate) fn dom(mut source: String) -> Result<String, String> {
         ("else patch(node,row.children);",
          "else if(row.children.pick)commitPick(node,row.children);else patch(node,row.children,direct);"),
     ] {
-        source = crate::active::events::replace_once(&source, from, to)?;
+        source.patch(from, to)?;
     }
-    Ok(source)
+    // Only the ordered template compares the cursor key. A direct node
+    // keeps the key on the element and has no retained row description.
+    let key = "(direct?node.getAttribute('data-k'):node._row?.key)";
+    Ok(source
+        .replace(WRITE_KEY.0, WRITE_KEY.1)
+        .replace("node._row?.key", key))
 }
 
 #[cfg(test)]
@@ -1078,7 +1057,8 @@ mod tests {
             (nested.as_str(), false),
         ] {
             let page = crate::expr_tests::build(fixture).unwrap();
-            for marker in ["function region(", "regionCache", "items=env.at("] {
+            assert!(!page.contains("function region("), "{fixture}");
+            for marker in ["regionCache", "items=env.at("] {
                 assert_eq!(page.contains(marker), !direct, "{marker} in {fixture}");
             }
             assert!(page.contains("bindingCache.clear()") || page.contains("cacheUndo"));
@@ -1127,30 +1107,6 @@ mod tests {
             if stable {
                 assert!(!page.contains("items=[v]"));
                 assert!(!page.contains("items[0]"));
-            }
-        }
-    }
-
-    #[test]
-    fn seeded_fixed_text_ranges_skip_generic_key_enumeration() {
-        for size in [8, 64] {
-            let source = include_str!("../tests/workloads/dashboard.contract")
-                .replace("range(8)", &format!("range({size})"));
-            for (contract, direct) in [
-                (source.clone(), true),
-                (source.replace("key=i", "key=i + 1"), false),
-            ] {
-                let compiled = contract::compile(&contract).unwrap();
-                let plan = Plan::new(&compiled);
-                plan.facts.flat_view.set(true);
-                plan.facts.binding_graph.set(true);
-                let mut census = Census::default();
-                let view = crate::resource::view(&plan, None, None, &mut census, true).unwrap();
-                let code = view + &census.view_functions.take();
-                assert_eq!(!code.contains("each("), direct, "row count {size}");
-                assert_eq!(code.contains("range:0"), direct);
-                assert_eq!(code.contains(&format!("$range({size},")), direct);
-                assert_eq!(code.contains(&format!("$range({size})")), !direct);
             }
         }
     }

@@ -3,6 +3,11 @@ import UIKit
 #if CANVAS_FIELD_EVENTS
   let exact_session_press = exact_canvas_post_press
   let exact_session_text = exact_canvas_post_text
+  let exact_session_native = exact_canvas_post_native
+  let exact_session_run_shown = exact_canvas_run_native
+  let exact_session_shown_identity = exact_canvas_shown_identity
+  let exact_shown_identity_same = exact_canvas_shown_identity_same
+  let exact_shown_identity_release = exact_canvas_shown_identity_release
 #endif
 
 private final class CanvasWake {
@@ -59,16 +64,7 @@ extension SessionView {
     _ = exact_canvas_appearance(made, traitCollection.userInterfaceStyle == .dark)
     #if DEVELOPMENT
       do {
-        guard let sites = Bundle.main.url(forResource: "hello", withExtension: "sites") else {
-          throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1)
-        }
-        let table = try Data(contentsOf: sites)
-        let accepted = table.withUnsafeBytes {
-          exact_session_development_sites(made, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
-        }
-        if !accepted {
-          throw NSError(domain: stringBytes { exact_session_error(made, $0) }, code: 1)
-        }
+        try Self.installDevelopmentSites(made)
       } catch {
         exact_session_free(made)
         throw error

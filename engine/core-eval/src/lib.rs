@@ -2,21 +2,12 @@
 #![cfg_attr(exact_core_no_std, no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
+#[cfg(not(exact_core_no_std))]
+use core::primitive::f64 as float;
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
+use libm as float;
+
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec::Vec};
 mod bounds;
 pub use bounds::Size as ValueSize;
 mod callback;
@@ -25,8 +16,10 @@ pub use row_number::{row_number, RowNumber};
 pub mod calls;
 mod expressions;
 pub mod native_props;
-mod record;
-pub use record::untyped;
+/// Write records positionally, integers below 10^15 in magnitude as integers
+/// and other finite numbers as their shortest decimal. Escape only quotes,
+/// backslashes and control bytes in strings.
+pub use exact_plan::value::untyped_json as untyped;
 /// The `en-US` and localized formatters, owned by `exact-core-eval`.
 #[allow(dead_code)]
 pub mod format;
@@ -41,7 +34,7 @@ pub fn format_number(n: f64) -> String {
     exact_num::push_js(n, &mut s);
     s
 }
-use exact_plan::{bytes::Reader, Opcode, Operand, Plan, SlotsId, Value};
+use exact_plan::{bytes::Reader, ActionsId, Opcode, Operand, Plan, SlotsId, Stdlib, StrId, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestionSite {
@@ -273,6 +266,7 @@ impl Trap {
                     None => detail,
                 }
             }
+            Self::IterationLimit { .. } => format!("{self:?}{}", self.bound()),
             Self::RangeCount { pc, .. } => {
                 format!("range requires a finite, nonnegative whole count at byte {pc}")
             }
@@ -412,15 +406,19 @@ pub trait Scope {
     fn send(
         &mut self,
         _index: usize,
-        _source: exact_plan::StrId,
+        _source: StrId,
         _args: Vec<Value>,
         pc: usize,
     ) -> Result<(), Trap> {
         Err(Trap::Malformed { pc })
     }
-    fn command(
+    fn command(&mut self, _name: StrId, _args: Vec<Value>, pc: usize) -> Result<(), Trap> {
+        Err(Trap::Malformed { pc })
+    }
+    /// Only an action scope can call a component binding (LLP 1243.002 D1).
+    fn call_action_prop(
         &mut self,
-        _name: exact_plan::StrId,
+        _prop: ActionsId,
         _args: Vec<Value>,
         pc: usize,
     ) -> Result<(), Trap> {
@@ -428,6 +426,15 @@ pub trait Scope {
     }
     /// Journal a refused intent; the caller keeps it only when its turn commits.
     fn refuse(&mut self, _intent: &str, _message: &str) {}
+    /// Whole renders may isolate each static site's reads from its siblings.
+    fn siblings(
+        &mut self,
+    ) -> Option<(
+        &mut exact_core::keyed::tree::Siblings<Value>,
+        &mut alloc::collections::BTreeSet<usize>,
+    )> {
+        None
+    }
     /// The cells this scope's reads are recorded in, for a scope that records them; a
     /// nested scope answers with its outer scope's.
     fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
@@ -505,20 +512,26 @@ impl Step {
         self.run = read;
     }
 }
+
 pub struct Frame<'a> {
     steps: &'a [Step],
-    callbacks: Vec<callback::Callback>,
-    locals: Vec<Value>,
     pub plan: &'a Plan,
     pub scope: &'a mut dyn Scope,
     stack: Vec<Value>,
-    next: usize,
+    locals: Vec<Value>,
+    callbacks: Vec<callback::Callback>,
     fuel: &'a mut Fuel,
+    next: usize,
+    callback_end: usize,
+    stack_base: usize,
+    locals_base: usize,
+    callback_base: usize,
     depth: usize,
     cut: u16,
-    result: Option<Value>,
+    done: bool,
 }
 impl<'a> Frame<'a> {
+    #[inline]
     fn new(
         steps: &'a [Step],
         plan: &'a Plan,
@@ -527,19 +540,22 @@ impl<'a> Frame<'a> {
     ) -> Self {
         Self {
             steps,
-            callbacks: Vec::new(),
-            locals: Vec::new(),
             plan,
             scope,
             stack: Vec::new(),
-            next: 0,
+            locals: Vec::new(),
+            callbacks: Vec::new(),
             fuel,
+            next: 0,
+            callback_end: usize::MAX,
+            stack_base: 0,
+            locals_base: 0,
+            callback_base: 0,
             depth: 0,
             cut: 0,
-            result: None,
+            done: false,
         }
     }
-
     fn wire(&self, index: usize) -> u32 {
         self.steps.get(index).map_or_else(
             || self.steps.last().map_or(0, |s| s.pc as u32 + 1),
@@ -547,13 +563,44 @@ impl<'a> Frame<'a> {
         )
     }
     /// A table operand of a plan that may not be the one the body came from.
+    #[inline]
     fn index(&self, s: &Step, len: usize) -> Result<u32, Trap> {
         (s.operand < len as u64)
             .then_some(s.operand as u32)
             .ok_or(Trap::Malformed { pc: s.pc })
     }
+    #[inline]
+    fn arguments(&self, count: usize) -> Option<usize> {
+        self.stack
+            .len()
+            .checked_sub(count)
+            .filter(|&at| at >= self.stack_base)
+    }
+    /// Send, command and action prop instructions store the arity in the low 16 bits.
+    fn intent_args(&mut self, s: &Step) -> Result<Vec<Value>, Trap> {
+        if self.depth != 0 {
+            return Err(Trap::Malformed { pc: s.pc });
+        }
+        let start = self
+            .arguments(s.operand as u16 as usize)
+            .ok_or(Trap::StackUnderflow { pc: s.pc })?;
+        Ok(self.stack.split_off(start))
+    }
+    #[inline]
     fn pop(&mut self, pc: usize) -> Result<Value, Trap> {
-        self.stack.pop().ok_or_else(|| Trap::StackUnderflow { pc })
+        if self.stack.len() == self.stack_base {
+            return Err(Trap::StackUnderflow { pc });
+        }
+        self.stack.pop().ok_or(Trap::StackUnderflow { pc })
+    }
+    #[inline]
+    fn top_mut(&mut self, pc: usize) -> Result<&mut Value, Trap> {
+        self.stack[self.stack_base..]
+            .last_mut()
+            .ok_or(Trap::StackUnderflow { pc })
+    }
+    fn active_callback(&self) -> Option<&callback::Callback> {
+        self.callbacks[self.callback_base..].last()
     }
 }
 
@@ -574,8 +621,8 @@ impl Scratch {
     ) -> Result<Value, Trap> {
         let mut fuel = Fuel::default();
         let mut frame = Frame {
-            locals: core::mem::take(&mut self.locals),
             stack: core::mem::take(&mut self.stack),
+            locals: core::mem::take(&mut self.locals),
             ..Frame::new(steps, plan, scope, &mut fuel)
         };
         let result = execute(&mut frame)?;
@@ -588,7 +635,7 @@ impl Scratch {
 }
 
 pub fn run(steps: &[Step], plan: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
-    evaluate(steps, plan, scope, &mut Fuel::default(), 0, 0)
+    run_at_depth(steps, plan, scope, 0)
 }
 
 /// Evaluate `steps` at an explicit call depth (used by compiled-once component prop
@@ -599,7 +646,13 @@ pub fn run_at_depth(
     scope: &mut dyn Scope,
     depth: usize,
 ) -> Result<Value, Trap> {
-    evaluate(steps, plan, scope, &mut Fuel::default(), depth, 0)
+    let mut fuel = Fuel::default();
+    let mut f = Frame {
+        stack: Vec::with_capacity(steps.len().min(16)),
+        depth,
+        ..Frame::new(steps, plan, scope, &mut fuel)
+    };
+    execute(&mut f)
 }
 
 /// Evaluate an expression unit with pre-populated outer locals (used for marked write arguments).
@@ -633,17 +686,7 @@ where
 {
     let mut fuel = Fuel::default();
     let mut f = Frame::new(steps, plan, scope, &mut fuel);
-    loop {
-        if let Some(c) = f.callbacks.last() {
-            if f.next == c.end {
-                let pc = f.wire(c.end) as usize;
-                (c.resume)(&mut f, pc)?;
-                continue;
-            }
-        }
-        let Some(step) = steps.get(f.next) else {
-            return Err(Trap::NoResult);
-        };
+    execute_with(&mut f, |f, step| {
         if f.callbacks.is_empty() {
             if let Ok(index) = markers.binary_search(&(step.pc as u32)) {
                 let binds_id = code.get(step.pc + 1) == Some(&(Opcode::BindLocal as u8));
@@ -651,57 +694,49 @@ where
                 if binds_id {
                     let key = made.ok_or(Trap::Malformed { pc: step.pc })?;
                     f.stack.push(key);
-                    f.next += 1;
-                    continue;
+                    return Ok(());
                 }
             }
         }
-        f.next += 1;
-        (step.run)(&mut f, step)?;
-        if let Some(result) = f.result.take() {
-            return Ok(result);
-        }
-    }
+        (step.run)(f, step)
+    })
 }
+
 #[derive(Default)]
 struct Fuel {
     lists: usize,
     calls: usize,
 }
-fn evaluate(
-    steps: &[Step],
-    plan: &Plan,
-    scope: &mut dyn Scope,
-    fuel: &mut Fuel,
-    depth: usize,
-    cut: u16,
-) -> Result<Value, Trap> {
-    let mut f = Frame {
-        stack: Vec::with_capacity(16),
-        depth,
-        cut,
-        ..Frame::new(steps, plan, scope, fuel)
-    };
-    execute(&mut f)
+
+#[inline(never)]
+fn resume_callback(f: &mut Frame<'_>) -> Result<(), Trap> {
+    let c = f.active_callback().ok_or(Trap::NoResult)?;
+    (c.resume)(f, f.wire(c.end) as usize)
 }
 
 fn execute(f: &mut Frame<'_>) -> Result<Value, Trap> {
+    execute_with(f, |f, step| (step.run)(f, step))
+}
+
+fn execute_with(
+    f: &mut Frame<'_>,
+    mut dispatch: impl FnMut(&mut Frame<'_>, &Step) -> Result<(), Trap>,
+) -> Result<Value, Trap> {
+    let steps = f.steps;
     loop {
-        if let Some(c) = f.callbacks.last() {
-            if f.next == c.end {
-                let pc = f.wire(c.end) as usize;
-                (c.resume)(f, pc)?;
-                continue;
-            }
+        if f.next == f.callback_end {
+            resume_callback(f)?;
+            continue;
         }
-        let Some(step) = f.steps.get(f.next) else {
-            return Err(Trap::NoResult);
+        let Some(step) = steps.get(f.next) else {
+            return if f.done {
+                Ok(f.pop(0).unwrap_or(Value::Unit))
+            } else {
+                Err(Trap::NoResult)
+            };
         };
         f.next += 1;
-        (step.run)(f, step)?;
-        if let Some(result) = f.result.take() {
-            return Ok(result);
-        }
+        dispatch(f, step)?;
     }
 }
 
@@ -735,45 +770,101 @@ pub mod op {
     }
     pub fn load_derive(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let derive = f.index(s, f.plan.derives.len())?;
-        let value = if let Some(row) = f.plan.unsettled_body(derive) {
-            if let Some(prop_val) = f.scope.component_prop(f.plan, derive, s.pc, f.depth)? {
-                f.stack.push(prop_val);
-                return Ok(());
+        let value = derive_value(f, derive, s.pc)?;
+        f.stack.push(value);
+        Ok(())
+    }
+
+    /// A standalone load shares the bytecode evaluator's lexical cut and call limits.
+    pub fn direct_derive(
+        plan: &Plan,
+        scope: &mut dyn Scope,
+        id: u32,
+        depth: usize,
+    ) -> Result<Value, Trap> {
+        let mut fuel = Fuel::default();
+        if id as usize >= plan.derives.len() {
+            return Err(Trap::Malformed { pc: 0 });
+        }
+        let mut frame = Frame::new(&[], plan, scope, &mut fuel);
+        frame.depth = depth;
+        derive_value(&mut frame, id, 0)
+    }
+
+    fn derive_value(f: &mut Frame<'_>, derive: u32, pc: usize) -> Result<Value, Trap> {
+        if let Some(row) = f.plan.unsettled_body(derive) {
+            if let Some(prop_val) = f.scope.component_prop(f.plan, derive, pc, f.depth)? {
+                return Ok(prop_val);
             }
             let region = row.owner.map(|id| f.plan.arm(id).region.0);
             let cut = f
                 .scope
                 .cut(region)
                 .filter(|cut| *cut >= f.cut)
-                .ok_or(Trap::BadScope { pc: s.pc, depth: 0 })?;
+                .ok_or(Trap::BadScope { pc, depth: 0 })?;
             if f.depth >= 64 {
-                return Err(Trap::CallDepth { pc: s.pc });
+                return Err(Trap::CallDepth { pc });
             }
             f.fuel.calls += 1;
             if f.fuel.calls > 65_536 {
-                return Err(Trap::CallLimit { pc: s.pc });
+                return Err(Trap::CallLimit { pc });
             }
-            let body = f
-                .scope
-                .executable(derive)
-                .ok_or(Trap::Malformed { pc: s.pc })?;
-            evaluate(&body, f.plan, f.scope, f.fuel, f.depth + 1, cut)?
+            let body = f.scope.executable(derive).ok_or(Trap::Malformed { pc })?;
+            // A derive starts above the caller's values and suspended callbacks.
+            // A trap discards the entire evaluation, including the borrowed storage.
+            let mut child = Frame {
+                stack_base: f.stack.len(),
+                locals_base: f.locals.len(),
+                callback_base: f.callbacks.len(),
+                stack: core::mem::take(&mut f.stack),
+                locals: core::mem::take(&mut f.locals),
+                callbacks: core::mem::take(&mut f.callbacks),
+                depth: f.depth + 1,
+                cut,
+                ..Frame::new(&body, f.plan, f.scope, f.fuel)
+            };
+            let result = execute(&mut child)?;
+            child.stack.truncate(child.stack_base);
+            child.locals.truncate(child.locals_base);
+            f.stack = child.stack;
+            f.locals = child.locals;
+            f.callbacks = child.callbacks;
+            Ok(result)
         } else {
-            f.scope.derive(derive, s.pc)?
-        };
-        f.stack.push(value);
-        Ok(())
+            f.scope.derive(derive, pc)
+        }
     }
+    // Keep one independently linkable step for each part a product reads or requests.
+    macro_rules! data_steps {
+        ($($name:ident => $operation:ident($arg:expr)),+ $(,)?) => {
+            $(
+                pub fn $name(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+                    $operation(f, s, $arg)
+                }
+            )+
+        };
+    }
+    data_steps! {
+        load_resource => resource(ResourcePart::Value),
+        pending_resource => resource(ResourcePart::Pending),
+        failed_resource => resource(ResourcePart::Failed),
+        current_resource => resource(ResourcePart::Current),
+        has_more_resource => resource(ResourcePart::HasMore),
+        capped_resource => resource(ResourcePart::Capped),
+        pending_more_resource => resource(ResourcePart::PendingMore),
+        failed_more_resource => resource(ResourcePart::FailedMore),
+        failure_more_resource => resource(ResourcePart::FailureMore),
+        refresh => demand(Demand::Refresh),
+        more => demand(Demand::More),
+        retry => demand(Demand::Retry),
+        pending_mutation => mutation(false),
+        failed_mutation => mutation(true),
+    }
+
     fn resource(f: &mut Frame<'_>, s: &Step, part: ResourcePart) -> Result<(), Trap> {
         let index = f.index(s, f.plan.resources.len())?;
         f.stack.push(f.scope.resource(index, part, s.pc)?);
         Ok(())
-    }
-    pub fn load_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Value)
-    }
-    pub fn pending_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Pending)
     }
     pub fn failure_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let index = f.index(s, f.plan.resources.len())?;
@@ -781,48 +872,12 @@ pub mod op {
             .push(f.scope.resource_failure(index as usize, s.pc)?);
         Ok(())
     }
-    pub fn failed_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Failed)
-    }
-    pub fn current_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Current)
-    }
-    pub fn has_more_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::HasMore)
-    }
-    pub fn capped_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::Capped)
-    }
-    pub fn pending_more_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::PendingMore)
-    }
-    pub fn failed_more_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::FailedMore)
-    }
-    pub fn failure_more_resource(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        resource(f, s, ResourcePart::FailureMore)
-    }
-    pub fn refresh(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        demand(f, s, Demand::Refresh)
-    }
-    pub fn more(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        demand(f, s, Demand::More)
-    }
-    pub fn retry(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        demand(f, s, Demand::Retry)
-    }
     fn demand(f: &mut Frame<'_>, s: &Step, demand: Demand) -> Result<(), Trap> {
         let index = f.index(s, f.plan.resources.len())?;
         if f.depth != 0 {
             return Err(Trap::Malformed { pc: s.pc });
         }
         f.scope.demand(index as usize, demand, s.pc)
-    }
-    pub fn pending_mutation(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        mutation(f, s, false)
-    }
-    pub fn failed_mutation(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        mutation(f, s, true)
     }
     pub fn failure_mutation(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let index = f.index(s, f.plan.mutations.len())?;
@@ -838,35 +893,28 @@ pub mod op {
     }
     pub fn send(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let index = (s.operand >> 40) as usize;
-        let source = exact_plan::StrId(((s.operand >> 16) & 0xff_ffff) as u32);
-        let arity = (s.operand as u16) as usize;
-        if f.depth != 0
-            || index >= f.plan.mutations.len()
-            || source.0 as usize >= f.plan.strings.len()
-        {
+        let source = StrId(((s.operand >> 16) & 0xff_ffff) as u32);
+        if index >= f.plan.mutations.len() || source.0 as usize >= f.plan.strings.len() {
             return Err(Trap::Malformed { pc: s.pc });
         }
-        let start = f
-            .stack
-            .len()
-            .checked_sub(arity)
-            .ok_or(Trap::StackUnderflow { pc: s.pc })?;
-        let args = f.stack.split_off(start);
+        let args = f.intent_args(s)?;
         f.scope.send(index, source, args, s.pc)
     }
     pub fn command(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        let name = exact_plan::StrId((s.operand >> 16) as u32);
-        let arity = (s.operand & 0xffff) as usize;
-        if f.depth != 0 || name.0 as usize >= f.plan.strings.len() {
+        let name = StrId((s.operand >> 16) as u32);
+        if name.0 as usize >= f.plan.strings.len() {
             return Err(Trap::Malformed { pc: s.pc });
         }
-        let start = f
-            .stack
-            .len()
-            .checked_sub(arity)
-            .ok_or(Trap::StackUnderflow { pc: s.pc })?;
-        let args = f.stack.split_off(start);
+        let args = f.intent_args(s)?;
         f.scope.command(name, args, s.pc)
+    }
+    pub fn call_action_prop(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
+        let prop = ActionsId((s.operand >> 16) as u32);
+        if f.plan.component_action_prop(prop).is_none() {
+            return Err(Trap::Malformed { pc: s.pc });
+        }
+        let args = f.intent_args(s)?;
+        f.scope.call_action_prop(prop, args, s.pc)
     }
     pub fn store_slot(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let slot = f.index(s, f.plan.slots.len())?;
@@ -881,26 +929,25 @@ pub mod op {
             .checked_mul(2)
             .ok_or(Trap::StackUnderflow { pc: s.pc })?;
         let start = f
-            .stack
-            .len()
-            .checked_sub(count)
+            .arguments(count)
             .ok_or(Trap::StackUnderflow { pc: s.pc })?;
-        let pairs = f.stack.split_off(start);
-        let json = native_props::serialize(&pairs).ok_or(Trap::TypeMismatch {
+        let json = native_props::serialize(&f.stack[start..]).ok_or(Trap::TypeMismatch {
             pc: s.pc,
             op: Opcode::NativeProps,
         })?;
         if json.len() > exact_plan::strings::MAX_STRING {
             return Err(Trap::StringTooLong { pc: s.pc });
         }
+        f.stack.truncate(start);
         f.stack.push(Value::str(&json));
         Ok(())
     }
     pub fn finish(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
-        if !f.callbacks.is_empty() {
+        if f.callbacks.len() != f.callback_base {
             return Err(Trap::Malformed { pc: s.pc });
         }
-        f.result = Some(f.stack.pop().unwrap_or(Value::Unit));
+        f.done = true;
+        f.next = f.steps.len();
         Ok(())
     }
 }
@@ -939,6 +986,7 @@ handlers! {
     Jump => jump, JumpIfFalse => conditional, LoadItem => item, LoadBound => bound, LoadIndex => index, LoadParam => param,
     BindLocal => bind, LoadLocal => local, DropLocal => drop_local, Map => map, Filter => filter,
     Record => record, List => list, NativeProps => native_props, Some => some, None => none,
+    CallActionProp => call_action_prop,
 }
 
 /// Decode one validated wire instruction using the format's operand table.
@@ -958,23 +1006,22 @@ pub fn instruction(r: &mut Reader<'_>) -> Result<(Opcode, [u64; 3]), Trap> {
     Ok((op, args))
 }
 
-fn resolve(bytes: &[u8], mut symbol: impl FnMut(&'static str)) -> Result<Vec<Step>, String> {
+fn resolve(
+    bytes: &[u8],
+    mut handler: impl FnMut(Opcode, Option<Stdlib>) -> Result<Handler, String>,
+) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::new();
+    let mut steps = Vec::with_capacity(exact_plan::bytecode::instructions(bytes).count());
     let mut jumps = Vec::new();
     while !r.is_empty() {
         let pc = r.position();
         let (op, args) = instruction(&mut r).map_err(|e| format!("{e:?}"))?;
-        let ((run, name), operand) = if op == Opcode::Call {
-            let roster =
-                exact_plan::Stdlib::from_wire(args[0] as u8).ok_or("invalid roster operand")?;
-            (
-                calls::resolve_call(roster).ok_or_else(|| format!("stdlib.{}", roster.name()))?,
-                roster.arity() as u64,
-            )
+        let call = if op == Opcode::Call {
+            Some(Stdlib::from_wire(args[0] as u8).ok_or("invalid roster operand")?)
         } else {
-            (select(op).ok_or_else(|| format!("opcode.{op:?}"))?, args[0])
+            None
         };
+        let run = handler(op, call)?;
         if matches!(
             op,
             Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
@@ -987,10 +1034,9 @@ fn resolve(bytes: &[u8], mut symbol: impl FnMut(&'static str)) -> Result<Vec<Ste
                 (args[0] << 40) | (args[1] << 16) | args[2]
             }
             Opcode::Send => return Err("send.operand-range".into()),
-            Opcode::Command => (args[0] << 16) | (args[1] & 0xffff),
-            _ => operand,
+            Opcode::Command | Opcode::CallActionProp => (args[0] << 16) | (args[1] & 0xffff),
+            _ => call.map_or(args[0], |f| f.arity() as u64),
         };
-        symbol(name);
         steps.push(Step { run, pc, operand });
     }
     for index in jumps {
@@ -1010,18 +1056,42 @@ fn resolve(bytes: &[u8], mut symbol: impl FnMut(&'static str)) -> Result<Vec<Ste
     Ok(steps)
 }
 
+/// Resolve with the compiler's full tables, reporting the symbol for each step.
+pub fn resolve_symbols(
+    bytes: &[u8],
+    mut symbol: impl FnMut(Opcode, Option<Stdlib>, &'static str),
+) -> Result<Vec<Step>, String> {
+    resolve(bytes, |op, call| {
+        let (run, name) = match call {
+            Some(f) => calls::resolve_call(f).ok_or_else(|| format!("stdlib.{}", f.name()))?,
+            None => select(op).ok_or_else(|| format!("opcode.{op:?}"))?,
+        };
+        symbol(op, call, name);
+        Ok(run)
+    })
+}
+
 /// Dynamic loading for the hostless plan adapter.
 pub fn lower(bytes: &[u8]) -> Result<Vec<Step>, String> {
-    let mut steps = resolve(bytes, |_| {})?;
-    steps.shrink_to_fit();
-    Ok(steps)
+    resolve_symbols(bytes, |_, _, _| {})
+}
+
+/// Lower a matched product body with only its plan's opcode and standard call handlers.
+pub fn lower_linked(
+    bytes: &[u8],
+    lookup: impl Fn(Opcode, Option<Stdlib>) -> Option<Handler>,
+) -> Result<Vec<Step>, String> {
+    resolve(bytes, |op, call| {
+        lookup(op, call)
+            .ok_or_else(|| "unlinked instruction; regenerate the evaluator links".into())
+    })
 }
 
 /// Append the selected steps to the product source without linking the resolver.
 pub fn write_linked_body(bytes: &[u8], source: &mut String) -> Result<(), String> {
     use core::fmt::Write;
     let mut names = Vec::new();
-    let steps = resolve(bytes, |name| names.push(name))?;
+    let steps = resolve_symbols(bytes, |_, _, name| names.push(name))?;
     source.push_str("&[\n");
     for (step, name) in steps.iter().zip(names) {
         writeln!(

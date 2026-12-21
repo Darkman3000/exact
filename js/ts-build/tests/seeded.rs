@@ -109,6 +109,58 @@ fn seeded_unmapped_code_between_dependency_lines_stays_strict() {
 }
 
 #[test]
+fn seeded_generated_helper_diagnostic() {
+    let helper =
+        "var __export = (target, all) => {\n  for (var name in all) target.add(all[name]);\n};\n";
+    let inputs = ["app.ts"];
+    let admit = |source| {
+        let map = simple_sourcemap(&inputs, &[source; 3]);
+        admit_bundle_with_origins(helper, &map, &inputs, Default::default()).unwrap_err()
+    };
+    let err = admit(None);
+    assert!(err.location.is_none());
+    assert!(!err.message.contains("Map.get"), "{err}");
+    assert!(
+        err.message
+            .contains("generated helper `__export` at bundle line 2"),
+        "{err}"
+    );
+    let authored = admit(Some(0));
+    assert!(
+        authored.message.contains("in app at app.ts:1:1"),
+        "{authored}"
+    );
+}
+
+#[test]
+fn seeded_crypto_binding_across_origins() {
+    let inputs = ["node_modules/pkg/index.mjs", "app.ts"];
+    let map = simple_sourcemap(&inputs, &[Some(0), Some(0), Some(1), None]);
+    let admit = |src: &str| admit_bundle_with_origins(src, &map, &inputs, Default::default());
+    let bundle = |dep: &str, arg: &str| {
+        format!(
+            "function read(crypto) {{ return crypto.value; }}\n{dep}\n\
+         function run() {{ return read({arg}); }}\nexport {{ run }};\n"
+        )
+    };
+    let data = bundle("var crypto = { value: 7 };", "crypto");
+    assert_eq!(admit(&data).unwrap().0, data);
+    let alias = data.replace("export { run }", "export { run, read as crypto }");
+    assert_eq!(admit(&alias).unwrap().0, alias);
+
+    let err = admit(&bundle("", "crypto")).unwrap_err();
+    assert!(err.message.contains("`crypto` in app"), "{err}");
+    let trapped = bundle("function id() { return crypto.randomUUID(); }", "{}");
+    let (rewritten, _, _) = admit(&trapped).unwrap();
+    assert!(rewritten.contains("may not read `crypto.randomUUID`"));
+    let err = admit(&bundle("var id = crypto.randomUUID();", "{}")).unwrap_err();
+    assert!(
+        err.message.contains("`crypto.randomUUID` in package `pkg`"),
+        "{err}"
+    );
+}
+
+#[test]
 fn seeded_malformed_source_map_refuses() {
     let valid = simple_sourcemap(&["app.ts"], &[Some(0)]);
     let line = "AA+/////HA"; // source line u32::MAX, zero-based
@@ -171,7 +223,7 @@ fn seeded_cross_origin_exports_preserve_only_resolved_browser_names() {
         assert!(err.message.contains("bundle line 4"), "{err}");
         let dep = bundle.replace("return 1;", &format!("return {name};"));
         let (rewritten, _, _) = admit(&dep).unwrap();
-        assert!(rewritten.contains(&format!("ExactForbiddenGlobalError(\"{name}\")")));
+        assert!(rewritten.contains(&format!("may not read `{name}`")));
     }
 }
 
@@ -198,7 +250,7 @@ fn seeded_origin_attribution_separates_app_and_node_modules() {
     )
     .expect("node_modules in-function window rewrites to lazy trap");
     assert!(!uses_intl);
-    assert!(admitted.contains("ExactForbiddenGlobalError(\"window\")"));
+    assert!(admitted.contains("may not read `window`"));
     assert!(check_forbidden_globals(&admitted).is_ok());
 
     // Seeded mutation 1: top-level window in node_modules is still build-refused (LLP 1192 D3).
@@ -466,6 +518,137 @@ fn fixture_tools(dir: &Path) -> Tools {
         fs::write(path, name.repeat(4097)).unwrap();
     }
     Tools::resolve_in(dir).unwrap()
+}
+
+#[test]
+fn seeded_native_bundle_limit_precedes_dependency_admission() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(app.path().join("app.ts"), "export function run() {}").unwrap();
+    let tools = fixture_tools(app.path());
+    let req = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "",
+        expected_sources: &["run".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Development {
+            skip_typecheck: true,
+        },
+    };
+    let dep = "node_modules/@test/client/browser.js";
+    let build = |raw: &str| {
+        build_with_output(&tools, &req, &|cmd| {
+            if cmd.get_args().any(|arg| arg == "--bundle") {
+                let stage = cmd.get_current_dir().unwrap();
+                fs::create_dir_all(stage.join("node_modules/@test/client"))?;
+                for path in [dep, "a.js", "z.js"] {
+                    fs::write(stage.join(path), "")?;
+                }
+                fs::write(stage.join("app.bundle.mjs"), raw)?;
+                fs::write(
+                    stage.join("app.bundle.mjs.map"),
+                    simple_sourcemap(&[dep], &[Some(0)]),
+                )?;
+                let meta = serde_json::json!({
+                    "inputs": {"app.ts": {}, (dep): {}, "a.js": {}, "z.js": {}},
+                    "outputs": {
+                        "app.bundle.mjs": {"imports": [], "exports": ["run"], "inputs": {
+                            "app.ts": {"bytesInOutput": 1},
+                            "z.js": {"bytesInOutput": 20},
+                            "a.js": {"bytesInOutput": 20},
+                            (dep): {"bytesInOutput": raw.len() - 41}
+                        }},
+                        "app.bundle.mjs.map": {}
+                    }
+                });
+                fs::write(stage.join("meta.json"), meta.to_string())?;
+            }
+            Ok(Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"1.0.0\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        })
+    };
+    let limit = exact_js_ibex_compile::max_bundle_source_bytes();
+    let probe = "const ua = navigator.userAgent.toLowerCase().trim();";
+    let large = format!(
+        "{probe}\nfunction run() {{ return ua; }}\nexport {{ run }};\n/*{}*/",
+        "x".repeat(limit)
+    );
+    let err = build(&large).unwrap_err();
+    assert_eq!(err.code(), "contract-ts-bytecode", "{err}");
+    assert!(
+        err.message.contains(&format!("{} bytes", large.len())),
+        "{err}"
+    );
+    assert!(
+        err.message
+            .contains(&format!("max_source_bytes limit of {limit} bytes")),
+        "{err}"
+    );
+    assert!(
+        err.message.contains(&format!(
+            "{dep} ({} bytes), a.js (20 bytes), z.js (20 bytes)",
+            large.len() - 41
+        )),
+        "{err}"
+    );
+    assert!(!err.message.contains("app.ts (1 byte") && !err.message.contains("navigator"));
+
+    let err = build(probe).unwrap_err();
+    assert_eq!(err.code(), "contract-ts-admission");
+    assert!(
+        err.message
+            .contains("`navigator` in package `@test/client`"),
+        "{err}"
+    );
+    assert_eq!(err.location.unwrap().file, Path::new(dep));
+
+    let source = |body: &str| {
+        let code = format!("function run() {{ {body} }}\nexport {{ run }};\n");
+        let padding = "x".repeat(limit - code.len() - 4);
+        format!("{code}/*{padding}*/")
+    };
+    let raw = source("return 1;");
+    let exact = build(&raw.replace("{ run }", "{\n  run\n}")).unwrap();
+    assert_eq!(exact.bundle_mjs.len(), limit);
+    let err = build(&(raw + "\n")).unwrap_err();
+    assert_eq!(err.code(), "contract-ts-bytecode", "{err}");
+    let err = build(&source("return navigator;")).unwrap_err();
+    assert_eq!(err.code(), "contract-ts-bytecode", "{err}");
+    assert!(err.message.contains(dep), "{err}");
+}
+
+#[test]
+fn seeded_sqlite_grant_stops_native_and_standalone_builds() {
+    let source = r#"export const grants = "sqlite.open app:/data/probe.db";
+export function probe() { return "ready"; }"#;
+    let app = tempfile::tempdir().unwrap();
+    fs::write(app.path().join("app.ts"), source).unwrap();
+    let tool_dir = tempfile::tempdir().unwrap();
+    let tools = fixture_tools(tool_dir.path());
+    let request = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "",
+        expected_sources: &["probe".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let error = build_with_output(&tools, &request, &|_| {
+        panic!("ran a tool before checking grants")
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), "contract-ts-grants");
+    assert!(error.message.contains("sqlite.open"));
+    let standalone = exact_js_ibex_compile::compile_app_entry(source).unwrap_err();
+    assert!(
+        standalone.to_string().contains(&error.message),
+        "{standalone}"
+    );
 }
 
 #[test]

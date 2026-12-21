@@ -190,12 +190,24 @@ fn seeded_store_package_must_be_the_apps_own_library() {
     )
     .unwrap();
     fs::write(app.join("store.rs"), "").unwrap();
+    let check = || admit_plan(&plan, app, false);
+    for rust in [
+        r#"{"module":["journal-data"]}"#,
+        r#"[{"package":"journal-data"}]"#,
+        r#"{"module":{"package":"journal-data"}},"rust":null"#,
+    ] {
+        fs::write(
+            app.join("app.json"),
+            format!(r#"{{"host":{{"macos":{{"store":true}}}},"rust":{rust}}}"#),
+        )
+        .unwrap();
+        check().expect("only a string at /rust/module/package selects a library");
+    }
     fs::write(
         app.join("app.json"),
         r#"{"host":{"macos":{"store":true}},"rust":{"module":{"package":"journal-data"}}}"#,
     )
     .unwrap();
-    let check = || admit_plan(&plan, app, false);
     assert!(check().unwrap_err()[0].message.contains("Cargo.toml"));
     let manifest = app.join("Cargo.toml");
     fs::write(
@@ -290,6 +302,8 @@ fn local_packages_deliver_a_typed_event_and_answer_a_call() {
         exact_macos::build::build_or_stamp_dev_host_generation(app.path(), &cache, Some(generation))
     };
     let first = build(1).unwrap();
+    let decision = || fs::read(cache.join("host-decision.json")).unwrap();
+    let original = decision();
     let receipt = |product: &exact_macos::MacosProduct| {
         fs::read(product.bundle.join("Contents/Resources/ExactModules.json")).unwrap()
     };
@@ -302,12 +316,23 @@ fn local_packages_deliver_a_typed_event_and_answer_a_call() {
     fs::write(&provider, "not valid Swift").unwrap();
     let refusal = build(2).unwrap_err();
     assert!(refusal.contains("LocalOther"), "{refusal}");
+    assert_eq!(decision(), original);
     fs::write(&provider, source.replace("visible", "updated")).unwrap();
     let edited = build(3).unwrap();
     assert!(fs::read(&object).unwrap() == host);
     assert!(receipt(&edited) != receipt(&first));
     verify_view(app.path(), &edited, None, "updated");
     verify_view(app.path(), &first, None, "visible");
+    let report = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+    let before = report(&original);
+    let after = report(&decision());
+    assert_eq!(before["native_cache"]["scope"], "shared");
+    assert_eq!(
+        before["native_cache"]["core_slot"].as_str().unwrap().len(),
+        64
+    );
+    assert_eq!(after["native_cache"], before["native_cache"]);
+    assert_eq!(after["plan"], edited.plan_digest);
 }
 
 #[cfg(target_os = "macos")]
