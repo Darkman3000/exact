@@ -132,7 +132,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   };
 
   let active = null;
-  const documentPage = document.querySelector('meta[name="exact-page"]')?.content;
+  const documentPage = [...document.querySelectorAll('meta[name="exact-page"]')].at(-1)?.content;
   let kept = null; // { genInfo, carried }
   let hold;
   let closed = false;
@@ -247,7 +247,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   function watchInput(bridge) {
     const controller = new AbortController();
     window.addEventListener('resize', resized, { signal: controller.signal });
-    for (const event of ['transitionend', 'animationend']) authorCanvas.addEventListener(event, resized, { signal: controller.signal });
+    for (const event of ['focusin', 'focusout', 'transitionend', 'animationend']) authorCanvas.addEventListener(event, resized, { signal: controller.signal });
     function ratioChanged() {
       const query = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
       query.addEventListener('change', ratioChanged, { once: true, signal: controller.signal });

@@ -130,7 +130,7 @@ try {
       assert(await waiting.locator('canvas').count() > 0, 'an incomplete page needs the fallback canvas');
       await waiting.waitForFunction(() => window.__exactReload);
       assert.equal(await waiting.title(), '');
-      const repaired = '<!doctype html><title>Ready</title><body style="margin:0"><canvas style="width:100%;height:200px"></canvas>';
+      const repaired = '<!doctype html><meta name="exact-page" content="custom"><title>Ready</title><body style="margin:0"><canvas style="width:100%;height:200px"></canvas>';
       startup.setPage(new Map([[htmlFile, repaired], ['web/app.mjs', '']]), 'ready');
       startup.broadcast('generation', {
         gen: 1, pageDigest: 'ready', wasmUrl: '/gen/1/fixture.wasm', schemaUrl: '/gen/1/schema.mjs',
@@ -862,6 +862,25 @@ try {
   });
   assert.deepEqual(framed[0], ['3', '20px', '10px', 600, 320]);
   assert.deepEqual(framed[1], framed[0]);
+  const layers = await hud.evaluate(async () => {
+    const input = document.querySelector('canvas');
+    input.tabIndex = 0;
+    input.blur();
+    document.getElementById('game-css').textContent = [
+      'canvas { background:black; position:relative; z-index:1 }',
+      '#player-surface { z-index:0 }',
+      'body:focus-within #player-surface, body:focus-within canvas { z-index:2 }',
+    ].join(' ');
+    input.classList.toggle('playing');
+    await new Promise(done => requestAnimationFrame(done));
+    const levels = () => [...document.querySelectorAll('canvas')].map(c => getComputedStyle(c).zIndex);
+    const start = levels();
+    input.focus();
+    const play = levels();
+    input.blur();
+    return [start, play, levels()];
+  });
+  assert.deepEqual(layers, [['0', '0'], ['2', '2'], ['0', '0']]);
   await hud.evaluate(() => {
     window.__exactReload.close();
     document.getElementById('game-css').remove();
