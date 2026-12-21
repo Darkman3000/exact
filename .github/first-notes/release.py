@@ -34,7 +34,9 @@ def release(case):
     args = "bun exact.mjs ios --no-install --release --rebuild --json".split()
     result = json.loads(run(d / "release", args))
     assert (result["target"], result["trust"], result["signing"]) == ("ios-simulator", "production", "ad-hoc")
-    assert "installed" not in result and inputs() == fixture
+    assert "installed" not in result, result
+    current = inputs()
+    assert current == fixture, [name for name in fixture if current[name] != fixture[name]]
     app = Path(result["path"]).resolve(strict=True)
     assert app.suffix == ".app" and app.is_relative_to(Path(os.environ["EXACT_APPLE_OUTPUT"]).resolve())
     product = inspect(d, app)

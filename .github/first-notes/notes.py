@@ -38,6 +38,9 @@ def run(folder, cmd, cwd=APP):
 def create():
     assert not APP.exists(), APP
     run(OUT / "scaffold", ["bun", "scripts/exact.mjs", "new", APP], Path.cwd())
+    declare = "import { namePlatform } from './scripts/app-shells.mjs'; console.log(namePlatform(process.argv[1], 'ios'));"
+    run(OUT / "name-ios", ["bun", "-e", declare, str(APP)], Path.cwd())
+    (OUT / "name-ios/app.json").write_bytes((APP / "app.json").read_bytes())
     for name in ["app.ts", "app.test.contract"]:
         dest = APP / name
         assert dest.is_file()
