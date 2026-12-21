@@ -727,6 +727,13 @@ fn check_timer_refusal(app: &super::diagnostics::App, source: &str, read: &str) 
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains(&err.message), "{warnings:?}");
     assert!(warnings[0].starts_with(&format!("app.contract:{}:", err.span)));
+
+    // Preview removes a different state. Locate the refused input by name.
+    let before = source.replacen("  view:", "  state task = true\n  view:", 1);
+    let edit = (path, before, source.to_owned());
+    let preview = contract::CompileSession::new().migration_task_warnings(&app.0, [edit]);
+    let at = format!("app.contract:{}:{}:", err.span.line + 1, err.span.col);
+    assert!(preview[0].starts_with(&at), "{preview:?}");
 }
 
 #[test]
