@@ -206,7 +206,7 @@ pub(super) fn select_opt_in_hosts(
         date_picker: selection::DatePickers::select(plan, canvas, reloadable),
         radio_segments: reloadable || selection::radio_segments(plan),
         material: host(
-            exact_core_link::plan_uses_material(plan),
+            (dynamic_core && !own.module_host) || exact_core_link::plan_uses_material(plan),
             "native glass/materials",
         )?,
         uses_transform: selection::uses_box_transforms(plan),

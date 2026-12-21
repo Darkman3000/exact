@@ -98,6 +98,7 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
             host_bytes: exec_bytes.len() as u64,
             core_admission_digest: (engine == "core")
                 .then(|| exact_apple_stamp::manifest_impact::CORE_ADMISSION_DIGEST.to_string()),
+            materials: false,
             scroll_policy: false,
             view_margins: false,
             system_bars: false,
@@ -305,6 +306,61 @@ fn plan_grants_include_only_reachable_clipboard_writes() {
         let plan = contract::compile(&source).unwrap();
         let grants = exact_apple_stamp::plist::derive_plan_grants(&plan);
         assert_eq!(grants.contains("clipboard.write"), required);
+    }
+}
+
+#[test]
+fn stock_materials_require_a_linked_device_reader() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"com.example.glass","name":"Glass"}}),
+    );
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        for legacy in [false, true] {
+            let mut data = serde_json::to_value(HostPackManifest::default_for(sdk)).unwrap();
+            if legacy {
+                data["hosts"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("materials");
+            }
+            let manifest = serde_json::from_value(data).unwrap();
+            for material in [
+                r#""none""#,
+                r#""glass""#,
+                r#"(on ? "glass-clear" : "none")"#,
+            ] {
+                fs::write(app.path().join("app.contract"), format!(
+                    "component App\n  state on = false\n  view\n    column backgroundMaterial={material}\n      text \"Row\"\n"
+                )).unwrap();
+                let result = classify(&ClassifyRequest {
+                    app_dir: app.path(),
+                    overrides: Default::default(),
+                    sdk,
+                    host_target: Target::LinuxX64,
+                    host_env: HostEnvironment::default(),
+                    development_host: Some(DevelopmentHost {
+                        manifest: &manifest,
+                        part_pin: None,
+                    }),
+                })
+                .unwrap();
+                let blocked = sdk == SdkTarget::Device && legacy && material != r#""none""#;
+                assert_eq!(
+                    result.stampable, !blocked,
+                    "{sdk:?} {material} {:?}",
+                    result.native_reasons
+                );
+                assert_eq!(
+                    result
+                        .native_reasons
+                        .iter()
+                        .any(|r| r.kind == "material_unsupported"),
+                    blocked
+                );
+            }
+        }
     }
 }
 

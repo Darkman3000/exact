@@ -857,7 +857,10 @@ fn classify_plan(
     if exact_core_plan::needs_button_metrics(plan) {
         contract_reason(reasons, "button_metrics_required", "A literal -exact-control-size needs a per-app archive with the button metrics for this plan.");
     }
-    if exact_core_link::plan_uses_material(plan) && !linked("exact/material", "material") {
+    if !template.materials
+        && !linked("exact/material", "material")
+        && exact_core_link::plan_uses_material(plan)
+    {
         contract_reason(
             reasons,
             "material_unsupported",
