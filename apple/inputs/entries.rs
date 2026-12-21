@@ -10,6 +10,11 @@ use exact_engine_api::Deadlines;
 #[cfg(any(not(target_os = "ios"), exact_apple_canvas, feature = "plain-scroll"))]
 use {exact_engine_api::Event, exact_scene::Target, std::ffi::c_void};
 
+#[cfg(not(exact_apple_canvas))]
+pub(crate) fn valid_scroll(offset: f64, maximum: f64) -> bool {
+    offset.is_finite() && maximum.is_finite() && maximum >= 0.
+}
+
 /// # Safety
 /// Session is live and exclusive; target is readable. Posts the offset a scroll view shows
 /// along its main axis, aimed at the node as presented, and runs its turn. The caller
@@ -26,11 +31,13 @@ pub unsafe extern "C" fn exact_session_scrolled(
     maximum: f64,
     completed: bool,
 ) -> bool {
-    #[cfg(all(feature = "plain-scroll", not(exact_apple_canvas)))]
-    if !offset.is_finite() || !maximum.is_finite() || maximum < 0. {
-        return false;
-    }
     let s = &mut *raw.cast::<Session>();
+    #[cfg(all(feature = "plain-scroll", not(exact_apple_canvas)))]
+    if !valid_scroll(offset, maximum) {
+        return s.record(Err(
+            "report a finite scroll offset and a finite, nonnegative maximum".into(),
+        ));
+    }
     let (record, value) = exact_engine_api::scroll_observation(
         session,
         publication_generation,
