@@ -1,76 +1,81 @@
-name: Compare the same cold tests on main
-on:
+name: Find the cost of unused window sizes
+'on':
   push:
-    branches: [checks/take-either-window-first-056e3a]
-    paths: [.github/workflows/document-checks.yml, '.github/document-checks/**']
+    branches:
+    - checks/take-either-window-first-056e3a
 permissions: {}
 jobs:
-  gate:
+  sizes:
     if: github.repository == 'expo/exact'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 190
-    name: ${{ matrix.check }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    name: Unused settings · ${{ matrix.arm }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      EXACT_FEEDBACK: '0'
+      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
+      ARM: ${{ matrix.arm }}
+    steps:
+    - name: Verify the product tree
+      run: |
+        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+        git fetch -q origin "$GITHUB_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+        d="$RUNNER_TEMP/document-checks"
+        mkdir "$RUNNER_TEMP/results" "$d"
+        git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
+        git fetch -q origin "$TOOLS"
+        test "$(git rev-parse FETCH_HEAD)" = "$TOOLS"
+        git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
+        git log -1 --format="%H %T" "$GITHUB_SHA" >"$RUNNER_TEMP/results/recipe"
+        product=$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["both"][0])' "$d/plain.json")
+        git fetch -q origin "$product"
+        test "$(git rev-parse FETCH_HEAD)" = "$product"
+        git checkout -q --detach c6a0392d3c55890bb5bd5e8c8be4b02de2e187ca
+
+        (
+          cd "$d"
+          shasum -a 256 -c <<'CHECK'
+        19eedfab12338592fda86438e6543d76b2e252d03df46ee330a07947175436a9  release.py
+        4dd81748cec5dbc59891a8879c091be8a4f0c2d530de340a1cb87894e8fcab14  link-maps.py
+        53462faccfe8e1df1b182191a6bd62ce82957ce61990f90618c87f459f789249  ts-tools.sh
+        53585b571f83a3eca3deb7f025315eb0ab55b604dee87ce0d74bd29752aa6426  plain.json
+        CHECK
+        )
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      with:
+        bun-version: 1.4.5
+        no-cache: 'true'
+    - name: Prepare Exact's tools
+      id: tools
+      run: |
+        rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+          --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+        bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
+        cargo fetch --locked
+        { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
+    - name: Build Shelf with its old manifest
+      run: python3 -Bu "$RUNNER_TEMP/document-checks/link-maps.py" "$ARM"
+    - name: Keep the signed app and link map
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: symbols-${{ matrix.arm }}
+        compression-level: '0'
+        path: ${{ runner.temp }}/results
+        retention-days: '5'
+        if-no-files-found: error
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
-        include:
-          - check: settings
-            order: main change
-            base: c6a0392d3c55890bb5bd5e8c8be4b02de2e187ca
-            base_tree: e6398305660ce10576aea8d695251f7694586ee0
-            product: ee56014d9bc3bbb3c59e56175f9d6a0e9e221c12
-            product_tree: 057d4d8fae80e0153373eee0d36bb3aea349b99c
-          - check: dock
-            order: change main
-            base: c6a0392d3c55890bb5bd5e8c8be4b02de2e187ca
-            base_tree: e6398305660ce10576aea8d695251f7694586ee0
-            product: d606669362e202c4387e0b0c64641d04f36b70c1
-            product_tree: d9d1b8716b90ba12afe82721a00804105f3464c1
-    env:
-      ORDER: ${{ matrix.order }}
-      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
-      PRODUCT: ${{ matrix.product }}
-      PRODUCT_TREE: ${{ matrix.product_tree }}
-      BASE: ${{ matrix.base }}
-      BASE_TREE: ${{ matrix.base_tree }}
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - name: Read the pinned recipe
-        run: |
-          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-          git fetch -q origin "$GITHUB_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          mkdir "$RUNNER_TEMP/receipts"
-          git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
-          git show FETCH_HEAD:.github/document-checks/compare-tests.py >"$RUNNER_TEMP/compare.py"
-          echo "294724e755c7d425aa1670a3cbfe300a052c4ecc15f8a03abb9457753add759e  $RUNNER_TEMP/compare.py" | sha256sum -c
-          git fetch -q origin "$HARNESS"
-          test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
-          git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
-          git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
-          sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.5
-          no-cache: true
-      - name: Prepare the Linux build tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
-            spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
-            --component clippy --component rustfmt --component llvm-tools \
-            --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
-          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;27.1.12297006" </dev/null
-      - name: Run both versions with fresh caches
-        run: python3 -I "$RUNNER_TEMP/compare.py"
-      - name: Keep each verdict
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ matrix.check }}-and-main
-          path: ${{ runner.temp }}/receipts
-          if-no-files-found: error
-          retention-days: 5
+        arm:
+        - stock
+        - settings
