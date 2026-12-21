@@ -195,11 +195,14 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     // Mirror inline settings. Shared canvas rules must stay live between layout changes.
     for (const key of [
       'zIndex', 'transform', 'transformOrigin', 'scale', 'rotate', 'translate',
-      'opacity', 'filter', 'clipPath', 'visibility', 'imageRendering', 'borderRadius',
+      'opacity', 'filter', 'clipPath', 'visibility', 'imageRendering', 'borderRadius', 'border', 'padding',
     ]) view.canvas.style[key] = authorCanvas.style[key];
-    // A rule for the author's ID can override a shared rule that hides every canvas.
-    const visibility = getComputedStyle(authorCanvas).visibility;
-    if (getComputedStyle(view.canvas).visibility !== visibility) view.canvas.style.visibility = visibility;
+    // ID rules can otherwise leave the picture hidden or behind the input canvas.
+    const source = getComputedStyle(authorCanvas);
+    const picture = getComputedStyle(view.canvas);
+    for (const key of ['visibility', 'zIndex']) {
+      if (source[key] !== picture[key]) view.canvas.style[key] = source[key];
+    }
     const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
@@ -313,7 +316,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     canvas.dataset.exactReloadGen = String(gen);
     Object.assign(canvas.style, {
       position: 'absolute', pointerEvents: 'none', visibility: 'hidden',
-      margin: '0', padding: '0', borderWidth: '0',
+      margin: '0', boxSizing: 'border-box',
       minWidth: '0', minHeight: '0', maxWidth: 'none', maxHeight: 'none',
     });
     wrapper.appendChild(canvas);

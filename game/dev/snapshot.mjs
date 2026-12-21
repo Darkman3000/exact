@@ -158,6 +158,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
       record(name, bytes, undefined, assets);
     }
     pageDigest = assets.digest('hex');
+    hash.update(pageDigest);
   }
   const digest = hash.digest('hex');
   if (expected && digest !== expected) throw new Error('game inputs changed during the build; write generated files under OUT_DIR or target');

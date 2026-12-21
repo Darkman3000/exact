@@ -847,6 +847,21 @@ try {
     const widths = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect().width));
     assert.deepEqual(widths, [320 * scale, 320 * scale]);
   }
+  // Static grid children still participate in stacking. A frame belongs outside the picture.
+  const framed = await hud.evaluate(async () => {
+    document.getElementById('game-css').textContent = [
+      'canvas { box-sizing:border-box; border:20px solid white; padding:10px }',
+      '#player-surface { background:black; z-index:3 }',
+    ].join(' ');
+    document.querySelector('canvas').style.transform = '';
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    return [...document.querySelectorAll('canvas')].map(c => {
+      const css = getComputedStyle(c);
+      return [css.zIndex, css.borderLeftWidth, css.paddingTop, c.clientWidth, c.clientHeight];
+    });
+  });
+  assert.deepEqual(framed[0], ['3', '20px', '10px', 600, 320]);
+  assert.deepEqual(framed[1], framed[0]);
   await hud.evaluate(() => {
     window.__exactReload.close();
     document.getElementById('game-css').remove();

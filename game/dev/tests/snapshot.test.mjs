@@ -101,6 +101,7 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     const exposed = captureSnapshot(game, snap, { ...html, ...options });
     expect(implicit.page).toEqual(exposed.page);
     expect(implicit.pageDigest).not.toBe(exposed.pageDigest);
+    expect(implicit.digest).not.toBe(exposed.digest);
     expect(page.get('web/Index.html').toString()).toBe('course');
     if (existsSync(join(game.dir, 'web/index.html'))) expect(page.get('web/index.html')?.toString()).toBe('course');
     else expect(page.has('web/index.html')).toBe(false);
