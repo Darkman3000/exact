@@ -242,13 +242,16 @@ pub(super) struct TaskScan {
 }
 
 /// Collect owners whose timers must move to the root, including nested slot fills.
-/// Remove child requests from this migration copy so they cannot stop the walk.
+/// Placement depends on regions and slots. Omit requests and input bindings
+/// from this migration copy so their expansion limits cannot hide a use.
 pub fn misplaced_task_owners(file: &mut File) -> BTreeSet<String> {
     let mut scan = TaskScan::default();
     if file.components.iter().skip(1).all(|c| c.tasks.is_empty()) {
         return scan.owners;
     }
     for child in file.components.iter_mut().skip(1) {
+        child.props.clear();
+        child.injects.clear();
         child.mutations.clear();
         child.resources.clear();
     }
