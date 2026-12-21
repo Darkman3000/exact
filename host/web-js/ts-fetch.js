@@ -68,25 +68,25 @@ function fetchInCall(input, options) {
         return Promise.reject(new TypeError('exactStreamOpen: only an HTTP event or byte stream takes exactStreamOpen'));
     }
   }
-  let protocols, file;
+  let protocols, file, streaming;
   try {
+    streaming = options?.exactStream !== undefined;
     const prefetch = options?.exactPrefetch;
     if (prefetch !== undefined && prefetch !== true && prefetch !== false) throw new TypeError('exactPrefetch is true or false');
-    if (prefetch && (activeCall()?.mutation || options.exactStream !== undefined || options.exactIndependentHttp !== undefined || bodyFrom !== undefined || options.exactBodyTo !== undefined || !/^https?:/i.test(input instanceof Request ? input.url : String(input)))) throw new TypeError('exactPrefetch requires a plain HTTP read');
+    if (prefetch && (activeCall()?.mutation || streaming || options.exactIndependentHttp !== undefined || bodyFrom !== undefined || options.exactBodyTo !== undefined || !/^https?:/i.test(input instanceof Request ? input.url : String(input)))) throw new TypeError('exactPrefetch requires a plain HTTP read');
     const name = options?.exactPreload;
     if (name !== undefined && (typeof name !== 'string' || !/^[a-z][a-z0-9-]*$/.test(name))) throw new TypeError('exactPreload must match ^[a-z][a-z0-9-]*$');
     const offered = options?.exactProtocols;
     if (offered !== undefined)
-      protocols = socketProtocols(offered, options.exactStream !== undefined && /^wss?:/i.test(input instanceof Request ? input.url : String(input)));
-    if (options && options.exactStream === undefined) {
+      protocols = socketProtocols(offered, streaming && /^wss?:/i.test(input instanceof Request ? input.url : String(input)));
+    if (options && !streaming) {
       const to = options.exactBodyTo;
       if (bodyFrom !== undefined || to !== undefined) file = fileOptions(input, options, kept, to);
     }
   } catch (e) { return Promise.reject(e); }
   const request = { bodyFrom, protocols, kept, file: !!file };
   // A stream counts its own work. A render cannot open a file, so has no file work to count.
-  if (options?.exactStream !== undefined || globalThis.__exactRender && file)
-    return fetchNow(input, file ?? options, request);
+  if (streaming || globalThis.__exactRender && file) return fetchNow(input, file ?? options, request);
   // An upload or a download to a file is never held (Request::is_held).
   const kind = held && !file ? 'held' : 'plain';
   const call = answerOwner(), owner = answering.call ?? currentContext();
