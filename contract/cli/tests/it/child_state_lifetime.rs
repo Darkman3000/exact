@@ -707,8 +707,23 @@ component Clock(seed: number):
     assert_eq!(err.id, "syntax-child-request-state", "{err}");
 }
 
+fn check_timer_refusal(app: &super::diagnostics::App, source: &str, reads: &[&str]) {
+    let err = contract::compile(source).unwrap_err();
+    assert_eq!(err.id, "syntax-child-request-state", "{err}");
+    assert!(err.message.contains(reads[0]), "{err}");
+    let path = app.write("app.contract", source);
+    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+    assert_eq!(warnings.len(), reads.len(), "{warnings:?}");
+    for read in reads {
+        let message = err.message.replace(reads[0], read);
+        let expected = format!("app.contract:{}: warning [{}] {message}", err.span, err.id);
+        assert!(warnings.contains(&expected), "{warnings:?}");
+    }
+}
+
 #[test]
 fn a_childs_task_cannot_use_an_enclosing_arms_state() {
+    let app = super::diagnostics::App::new("timer-inputs");
     let src = r#"component App:
   view:
     column:
@@ -716,9 +731,14 @@ fn a_childs_task_cannot_use_an_enclosing_arms_state() {
         Outer()
 component Outer:
   state s = 10
+  state t = 11
   view:
     let initial = s
-    Clock(step=s, seed=initial)
+    let other = t
+    column:
+      Clock(step=s, seed=initial)
+      Clock(step=t, seed=other)
+      Clock(step=s, seed=initial)
 component Clock(step: number, seed: number):
   state n = 0
   action tick:
@@ -736,14 +756,13 @@ component Clock(step: number, seed: number):
         ("state n = 0", "state n = step"),
         ("state n = 0", "state n = seed"),
     ] {
-        let err = contract::compile(&src.replace(from, to)).err().expect(to);
-        assert_eq!(err.id, "syntax-child-request-state", "{to}: {err}");
-        assert!(err.message.contains("`s`"), "{to}: {err}");
+        check_timer_refusal(&app, &src.replace(from, to), &["`s`", "`t`"]);
     }
 }
 
 #[test]
 fn a_childs_task_checks_reads_and_writes_through_action_props() {
+    let app = super::diagnostics::App::new("timer-actions");
     let src = r#"component App:
   view:
     column:
@@ -766,11 +785,7 @@ component Clock(onTick: action):
     text("clock")
 "#;
     for body in ["count = 1", "let old = count"] {
-        let err = contract::compile(&src.replace("count = 1", body))
-            .err()
-            .expect("the timer cannot reach count in the outer arm");
-        assert_eq!(err.id, "syntax-child-request-state", "{err}");
-        assert!(err.message.contains("`count`"), "{err}");
+        check_timer_refusal(&app, &src.replace("count = 1", body), &["`count`"]);
     }
     let valid = src
         .replace("if true:\n        Outer()", "Outer()")
