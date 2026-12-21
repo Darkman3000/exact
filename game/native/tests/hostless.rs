@@ -289,7 +289,7 @@ fn grouped_inspect_refuses_ambiguous_targets_and_input_past_the_latest_capture()
     refused(run(&kept, &command), "persistent");
     assert!(!store.exists());
     let script = scratch("later.script");
-    std::fs::write(&script, "1 key KeyD down\n2 key KeyD up\n").unwrap();
+    std::fs::write(&script, "1 key KeyD down\n2 key KeyD up\n3 key KeyD down\n").unwrap();
     let options = drift(DriftArgs::default());
     let check = |mut command: exact_game_native::Command| {
         command.screenshot = None;
@@ -301,11 +301,14 @@ fn grouped_inspect_refuses_ambiguous_targets_and_input_past_the_latest_capture()
         "script tick 2 is past the latest shot at 1; fix: move the latest shot to the last script event or remove the later events"
     );
     check(command).unwrap();
-    assert_eq!(
-        check(held(1)).unwrap_err(),
-        "script tick 2 is past the run's end at 1; fix: raise --ticks"
-    );
-    check(held(2)).unwrap();
+    // The fix names the length that reaches the last event, not the first late one.
+    for (ticks, at) in [(1, 2), (2, 3)] {
+        assert_eq!(
+            check(held(ticks)).unwrap_err(),
+            format!("script tick {at} is past the run's end at {ticks}; fix: raise --ticks to 3")
+        );
+    }
+    check(held(3)).unwrap();
 }
 
 #[cfg(debug_assertions)]

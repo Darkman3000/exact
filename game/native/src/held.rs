@@ -511,7 +511,8 @@ pub(crate) fn run_on_by<G: Game>(
         // An earlier shot leaves the remaining events for the shots after it.
         if let Some((at, _)) = lines.next_if(|_| stop == end) {
             return Err(format!(
-                "script tick {at} is past the run's end at {end}; fix: raise --ticks"
+                "script tick {at} is past the run's end at {end}; fix: raise --ticks to {}",
+                lines.by_ref().last().map_or(at, |(last, _)| last) - start
             ));
         }
         let (picture, render_workload) = draw(&mut world, 1.0, true, frames)?;
