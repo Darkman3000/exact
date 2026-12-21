@@ -1,0 +1,760 @@
+--- a/Camera.swift
++++ b/Camera.swift
+@@ -16,8 +16,8 @@
+ }
+
+ struct Source: Encodable {
+-  let onlyBundle: String
+-  let pid: pid_t
++  let capture: String
++  let processes: [String: pid_t]
+   let displayID: CGDirectDisplayID
+   let filterRect: CGRect
+   let pointsToPixels: Float
+@@ -111,7 +111,8 @@
+   }
+
+   @MainActor static func film<T>(
+-    _ app: NSRunningApplication, into folder: URL, visit: @MainActor () async throws -> T
++    _ app: NSRunningApplication, with other: NSRunningApplication? = nil, into folder: URL,
++    visit: @MainActor () async throws -> T
+   ) async throws -> T {
+     try require(CGPreflightScreenCaptureAccess() && app.bundleIdentifier == "org.example.shelf", "cannot film Shelf")
+     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+@@ -120,7 +121,14 @@
+     let screen = try one(NSScreen.screens, "screen")
+     let display = try one(content.displays.filter { $0.displayID == CGMainDisplayID() }, "display")
+
+-    let filter = SCContentFilter(display: display, including: [shelf], exceptingWindows: [])
++    var apps = [shelf]
++    if let other {
++      let matches = content.applications.filter { $0.processID == other.processIdentifier }
++      let hello = try one(matches, "Hello")
++      try require(hello.bundleIdentifier == "com.exact.hello", "cannot film this app")
++      apps.append(hello)
++    }
++    let filter = SCContentFilter(display: display, including: apps, exceptingWindows: [])
+     filter.includeMenuBar = false
+     let scale = screen.backingScaleFactor
+     let options = SCStreamConfiguration()
+@@ -138,10 +146,13 @@
+     var timebase = mach_timebase_info_data_t()
+     try require(mach_timebase_info(&timebase) == KERN_SUCCESS, "no screen clock")
+     try emit(Source(
+-      onlyBundle: shelf.bundleIdentifier, pid: shelf.processID, displayID: display.displayID,
+-      filterRect: filter.contentRect, pointsToPixels: filter.pointPixelScale,
+-      pixels: [options.width, options.height], timebase: [timebase.numer, timebase.denom],
+-      nominalHz: screen.maximumFramesPerSecond))
++        capture: other == nil ? "opening" : "switch",
++        processes: Dictionary(
++          uniqueKeysWithValues: apps.map { ($0.bundleIdentifier, $0.processID) }),
++        displayID: display.displayID,
++        filterRect: filter.contentRect, pointsToPixels: filter.pointPixelScale,
++        pixels: [options.width, options.height], timebase: [timebase.numer, timebase.denom],
++        nominalHz: screen.maximumFramesPerSecond))
+     let camera = try Camera(folder: folder, width: options.width, height: options.height)
+     let stream = SCStream(filter: filter, configuration: options, delegate: camera)
+     try stream.addStreamOutput(camera, type: .screen, sampleHandlerQueue: camera.queue)
+--- a/Menus.swift
++++ b/Menus.swift
+@@ -187,8 +187,8 @@
+ }
+
+ @MainActor
+-func leaveRoomToResize(_ window: AXUIElement) throws {
+-  var corner = CGPoint(x: 40, y: 40)
++func move(_ window: AXUIElement, to point: CGPoint) throws {
++  var corner = point
+   guard let pos = AXValueCreate(.cgPoint, &corner),
+     AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, pos) == .success
+   else { throw Failure(message: "cannot position the window") }
+--- a/Open.swift
++++ b/Open.swift
+@@ -79,10 +79,6 @@
+       }
+       let config = NSWorkspace.OpenConfiguration()
+       config.addsToRecentItems = false
+-      config.createsNewApplicationInstance = current == nil
+-      if current == nil {
+-        config.arguments = ["-ApplePersistenceIgnoreState", "YES"]
+-      }
+       if let file {
+         NSWorkspace.shared.open([file], withApplicationAt: bundle, configuration: config, completionHandler: finish)
+       } else {
+@@ -232,24 +228,40 @@
+       if args[4] == "sequence" {
+         try await openInOrder(shelf, hello, file, policy)
+       } else {
+-        let app = try await shelf.open(nil)
+-        let visit = Windows(shelf: shelf, app: app, file: file, policy: policy,
+-          namedSizes: ["settings", "both"].contains(args[5]))
+-        do {
++        @MainActor func launch<T>(_ use: @MainActor (Windows) async throws -> T) async throws -> T {
++          let app = try await shelf.open(nil)
++          let visit = Windows(
++            shelf: shelf, app: app, file: file, policy: policy,
++            namedSizes: ["settings", "both"].contains(args[5]))
++          let result: T
++          do { result = try await use(visit) } catch {
++            try await shelf.quit(app)
++            throw error
++          }
++          try await shelf.quit(app)
++          return result
++        }
++
++        let (pid, original) = try await launch { visit in
+           let output = URL(fileURLWithPath: args[6], isDirectory: true)
+           try emit(["shelfBeganNS": shelf.began])
+           try await visit.statusPopover(main: args[4] == "main")
+           let first = try await visit.recordFirstChoice(main: args[4] == "main", in: output)
+           switch args[4] {
+-          case "sizes": try await visit.sizes(hello, first: first)
+-          case "files": try await visit.fileAndSettings()
++          case "sizes": try await visit.sizes(hello, first: first, in: output)
++          case "files": try await visit.fileAndSettings(hello)
+           default: try await visit.mainWindow(hello, initial: first)
+           }
+-        } catch {
+-          try await shelf.quit(app)
+-          throw error
++          return (visit.pid, first)
+         }
+-        try await shelf.quit(app)
++        if args[4] == "sizes" {
++          try await launch { visit in
++            try require(pid != visit.pid, "expected a new process")
++            try await visit.noWindows("statusAfterRelaunch")
++            let again = try await visit.openSettings("settingsAfterRelaunch")
++            try require(again.rect().size == original.rect().size, "relaunch lost the opening size")
++          }
++        }
+       }
+     }
+     try emit(["finished": true])
+--- a/Switcher.swift
++++ b/Switcher.swift
+@@ -27,8 +27,18 @@
+   }
+ }
+
++private struct Focus: Encodable, Sendable {
++  let ns: UInt64
++  let app: String
++}
++
+ private struct Switch: Encodable {
++  let activations: [Focus]
++  let at: String
+   let tabs: Int
++  let pressedNS: [UInt64]
++  let commandUpNS: UInt64
++  let resultNS: UInt64
+   let newDockSurfaces: Int
+   let shelf: [ForShelf]
+   let returnedTo: String
+@@ -37,9 +47,10 @@
+ // Always enter from our own frontmost app. Keep Command down as a user
+ // would while finding Shelf, and release it even if an observation fails.
+ @MainActor
+-private func commandTab(_ tabs: Int, from front: NSRunningApplication,
+-  lookingFor shelf: NSRunningApplication) async throws -> String
+-{
++private func commandTab(
++  _ tabs: Int, at step: String, from front: NSRunningApplication,
++  lookingFor shelf: NSRunningApplication
++) async throws -> NSRunningApplication {
+   func key(_ code: Int, down: Bool, command: Bool) throws -> CGEvent {
+     guard let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down)
+     else { throw Failure(message: "cannot make a key event") }
+@@ -55,16 +66,26 @@
+   let lift = try key(kVK_Tab, down: false, command: true)
+   try require(CGPreflightPostEventAccess() && NSWorkspace.shared.frontmostApplication == front, "wrong front app")
+
++  func ns() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
++  let changes = Activations()
++  let stop = changes.watch(shelf.processIdentifier, front.processIdentifier)
++  defer { stop() }
++  var presses = [UInt64]()
++  var released: UInt64 = 0
+   let surfaces: Int
+   let showingUs: [ForShelf]
+   do {
+-    defer { post(up) }
++    defer {
++      post(up)
++      released = ns()
++    }
+     post(down)
+     for _ in 0..<tabs {
+       try await Task.sleep(for: .milliseconds(300))
+       try stillInSwitcher(from: front, with: dock)
+       defer { post(lift) }
+       post(next)
++      presses.append(ns())
+       try await Task.sleep(for: .milliseconds(90))
+     }
+     try await Task.sleep(for: .milliseconds(400))
+@@ -72,44 +93,173 @@
+     showingUs = try accessibleElements(pid).filter { Control($0).names.contains("Shelf") }.map(ForShelf.init)
+   }
+   try await Task.sleep(for: .milliseconds(600))
+-  let result = NSWorkspace.shared.frontmostApplication
++  guard let result = NSWorkspace.shared.frontmostApplication
++  else { throw Failure(message: "no active app after Cmd+Tab") }
+   let found = result == shelf ? "shelf" : result == front ? "hello" : "other"
+-  try emit(Switch(tabs: tabs, newDockSurfaces: surfaces, shelf: showingUs, returnedTo: found))
++  try emit(
++    Switch(
++      activations: changes.log, at: step, tabs: tabs, pressedNS: presses, commandUpNS: released,
++      resultNS: ns(), newDockSurfaces: surfaces, shelf: showingUs, returnedTo: found))
+   try require(surfaces > 0, "did not see the switcher")
+-  return found
++  try require(
++    result == shelf || !changes.log.contains { $0.app == "shelf" }, "briefly activated Shelf")
++  return result
++}
++
++enum Document {
++  case shown(Int), minimized(Int), closed
++
++  var open: Bool {
++    if case .closed = self { return false }
++    return true
++  }
++
++  func matches(_ frames: [Frame]) -> Bool {
++    let ids = frames.map(\.number)
++    switch self {
++    case .shown(let id): return ids == [id]
++    case .minimized(let id): return ids.isEmpty || ids == [id]
++    case .closed: return ids.isEmpty
++    }
++  }
++}
++
++@MainActor
++private final class Activations {
++  var log = [Focus]()
++
++  func watch(_ shelf: pid_t, _ hello: pid_t) -> () -> Void {
++    let center = NSWorkspace.shared.notificationCenter
++    let token = center.addObserver(
++      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
++    ) { event in
++      let ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
++      let id = (event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
++        .processIdentifier
++      let destination = id == shelf ? "shelf" : id == hello ? "hello" : "other"
++      MainActor.assumeIsolated { self.log.append(Focus(ns: ns, app: destination)) }
++    }
++    return { center.removeObserver(token) }
++  }
+ }
+
+ extension Windows {
+-  func findShelf(inSwitcherFrom hello: Visit) async throws {
++  // Leave the Settings heading visible so the reader can see which form is behind Hello.
++  private func coverFormat(_ hello: Visit, with other: NSRunningApplication) async throws {
++    let form = try bounds(window(containing: settings, in: pid))
++    let labels = try accessibleElements(pid).filter {
++      let item = Control($0)
++      return item.role == kAXStaticTextRole && settings(item)
++    }
++    let label = try bounds(one(labels, "File format label"))
++    let mark = CGPoint(x: label.midX, y: label.midY)
++    try require(!label.isEmpty && form.contains(mark), "cannot locate the form")
++
++    let id = other.processIdentifier
++    let windows = try accessibleElements(id).filter {
++      Control($0).subrole == kAXStandardWindowSubrole
++    }
++    let panel = try one(windows, "Hello window")
++    try require(owner(panel) == id && other.isActive, "expected Hello in front")
++    try move(panel, to: CGPoint(x: floor(label.minX - 16), y: floor(label.minY - 6)))
++    try await hello.settled("cover", other, "regular") {
++      guard $0.active, $0.windows.count == 1, let rect = try? $0.windows[0].rect() else {
++        return false
++      }
++      return rect.minY > form.minY && rect.contains(mark)
++    }
++    try emit(["coveredFormat": [form, label, bounds(panel)]])
++  }
++
++  private func closeBehind(
++    _ other: NSRunningApplication, step: String, close: @MainActor () throws -> Void
++  ) async throws {
++    let changes = Activations()
++    let stop = changes.watch(pid, other.processIdentifier)
++    defer { stop() }
++
++    try require(other.isActive, "start in Hello")
++    try close()
++    try await noWindows(step)
++    let switches = changes.log.filter { $0.app != "hello" }.count
++    try emit(["activeOnClose": changes.log])
++    try emit(["appSwitchesOnClose": switches])
++    try require(switches == 0 && other.isActive, "closing a background window took focus")
++  }
++
++  func findShelf(
++    from hello: Visit, at step: String, with document: Document,
++    film: URL? = nil, closeBehindHello: (@MainActor () throws -> Void)? = nil
++  ) async throws {
+     let other = try await hello.open(nil)
+     do {
+-      try await hello.measure(.hello, other, "regular")
+-      let count = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.count
+-      try require((2...10).contains(count), "unexpected switcher size")
+-      for tab in 1...(count + 1) {
+-        if !other.isActive {
+-          _ = try await hello.open(nil, in: other)
+-          try await hello.settled("resumeHello", other, "regular") { $0.windows.count == 1 && $0.active }
++      @MainActor func focusHello(_ stage: String) async throws {
++        if stage != "start" { _ = try await hello.open(nil, in: other) }
++        try await hello.settled(stage + "/" + step, other, "regular") {
++          $0.windows.count == 1 && $0.active
+         }
+-        let found = try await commandTab(tab, from: other, lookingFor: app)
+-        if found == "shelf" || (found == "hello" && tab > 1) {
+-          let ours = found == "shelf"
+-          try require(ours == (policy == "regular"), "unexpected Shelf membership in the switcher")
+-          if ours {
+-            _ = try await hello.open(nil, in: other)
+-            try await hello.settled("warmHello", other, "regular") { $0.windows.count == 1 && $0.active }
+-            let warm = try await commandTab(1, from: other, lookingFor: app)
+-            try require(warm == "shelf", "missed the most recent regular app")
++      }
++      try await focusHello("start")
++      if let closeBehindHello {
++        try require(!document.open, "expected a last close")
++        try await closeBehind(other, step: "close/" + step, close: closeBehindHello)
++      }
++
++      @MainActor func regular() -> Set<pid_t> {
++        Set(
++          NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
++            .map(\.processIdentifier))
++      }
++      let apps = regular()
++      let currentPolicy = document.open ? policy : "accessory"
++      let member = currentPolicy == "regular"
++      try require(apps.contains(pid) == member && (2...10).contains(apps.count), "switcher apps")
++
++      @MainActor func traverse() async throws -> Set<pid_t> {
++        var visited = Set<pid_t>()
++        for tab in 1...apps.count {
++          if tab > 1 { try await focusHello("resume") }
++          let found = try await commandTab(tab, at: step, from: other, lookingFor: app)
++          let id = found.processIdentifier
++          try require(apps.contains(id) && visited.insert(id).inserted, "missed a switcher app")
++          if found == app {
++            try require(member, "Cmd+Tab found Shelf with no document")
++            return visited
+           }
+-          try await shelf.settled("commandTab", app, policy) { $0.windows.count == 1 && $0.active == ours }
+-          try await hello.quit(other)
+-          return
++          if found == other {
++            try require(visited == apps && !member, "wrapped before visiting every app")
++            return visited
++          }
+         }
+-      }
+-      throw Failure(message: "did not see the switcher wrap")
++        throw Failure(message: "did not return to Shelf or wrap to Hello")
++      }
++      let visited = try await traverse()
++      try require(apps == regular(), "app list changed in switcher")
++      try emit(["switcherVisit": [step: visited.count, "regular": apps.count]])
++
++      // Record a second trip so capture controls cannot affect the membership check.
++      @MainActor func again() async throws {
++        let tabs = member ? 1 : apps.count
++        let found = try await commandTab(tabs, at: "again/" + step, from: other, lookingFor: app)
++        try require(found == (member ? app : other), "Cmd+Tab changed on repeat")
++      }
++      if member || film != nil {
++        try await focusHello("repeat")
++        if let film {
++          try await coverFormat(hello, with: other)
++          try FileManager.default.createDirectory(at: film, withIntermediateDirectories: false)
++          try await Camera.film(app, with: other, into: film, visit: again)
++        } else {
++          try await again()
++        }
++      }
++      try await shelf.settled(step, app, currentPolicy) {
++        document.matches($0.windows) && $0.active == member
++      }
+     } catch {
+       if !other.isTerminated { try await hello.quit(other) }
+       throw error
+     }
+-  }
+-}
++    try await hello.quit(other)
++  }
++}
+--- a/Windows.swift
++++ b/Windows.swift
+@@ -114,7 +114,7 @@
+     let w = try window(containing: settings, in: pid)
+     try await click(w, titleBar: true)
+     try await shelf.settled("readyToResize", app, policy) { $0.windows.count == 1 && $0.active }
+-    try leaveRoomToResize(w)
++    try move(w, to: CGPoint(x: 40, y: 40))
+     var frame = try await oneSettingsWindow("positioned")
+     for (label, edge, delta) in [
+       ("wider", Edge.right, CGFloat(80)), ("taller", .bottom, 20),
+@@ -137,14 +137,17 @@
+     _ = try await shelf.settled(step, app, "accessory") { $0.windows.isEmpty }
+   }
+
+-  func tabBack(from hello: Visit) async throws {
++  func tabBack(from hello: Visit, film: URL? = nil) async throws {
+     let w = try window(containing: { settings($0) || $0.names.contains("Shelf width") }, in: pid)
+     try await click(w, titleBar: true)
+-    try await shelf.settled("clickedOurWindow", app, policy) { $0.windows.count == 1 && $0.active }
+-    try await findShelf(inSwitcherFrom: hello)
+-  }
+-
+-  func fileAndSettings() async throws {
++    let shown = try await shelf.settled("clickedOurWindow", app, policy) {
++      $0.windows.count == 1 && $0.active
++    }
++    let win = try one(shown.windows, "front window")
++    try await findShelf(from: hello, at: "commandTab", with: .shown(win.number), film: film)
++  }
++
++  func fileAndSettings(_ hello: Visit) async throws {
+     let settingsWindow = try window(containing: settings, in: pid)
+     _ = try await shelf.open(file, in: app)
+     let two = try await shelf.settled(
+@@ -169,10 +172,12 @@
+     try await shelf.settled("fileMinimized", app, policy) {
+       $0.windows.isEmpty && attribute(doc, kAXMinimizedAttribute) as? Bool == true
+     }
++    try await findShelf(from: hello, at: "tabToMinimizedFile", with: .minimized(number))
+     try ask(doc, toMinimize: false)
+     try await shelf.settled("fileRestored", app, policy, file, verify: showsFile, visible: sameFile)
+     try titleBarButton(kAXCloseButtonAttribute, of: doc, in: pid)
+     try await noWindows("lastFileClosed")
++    try await findShelf(from: hello, at: "tabAfterFileClosed", with: .closed)
+     _ = try await shelf.open(file, in: app)
+     try await shelf.settled("fileReopened", app, policy, file, verify: showsFile) {
+       $0.windows.count == 1 && $0.windows[0].titleMatchesFile == true
+@@ -196,11 +201,13 @@
+     try await shelf.settled("primaryMinimized", app, policy) {
+       $0.windows.isEmpty && attribute(primary, kAXMinimizedAttribute) as? Bool == true
+     }
++    try await findShelf(from: hello, at: "tabToMinimizedMain", with: .minimized(initial.number))
+     let next = try await focusPrimary("focusMinimizedWindow")
+     try require(next.number == initial.number, "focus made a different window")
+     try await tabBack(from: hello)
+     try titleBarButton(kAXCloseButtonAttribute, of: primary, in: pid)
+     try await noWindows("primaryClosed")
++    try await findShelf(from: hello, at: "tabAfterMainClosed", with: .closed)
+   }
+
+   func statusPopover(main: Bool) async throws {
+@@ -212,7 +219,7 @@
+     }) { $0.windows.isEmpty }
+   }
+
+-  func sizes(_ hello: Visit, first: Frame) async throws {
++  func sizes(_ hello: Visit, first: Frame, in output: URL) async throws {
+     let rect = try first.rect()
+     func fullSize(_ height: CGFloat) -> CGSize {
+       NSWindow.frameRect(
+@@ -236,6 +243,19 @@
+     try await noWindows("settingsClosed")
+     let again = try await openSettings("settingsReopened")
+     try require(again.rect() == mine.rect(), "Settings lost its saved frame")
+-    try await tabBack(from: hello)
++    try await tabBack(from: hello, film: output.appendingPathComponent("switch"))
++    let form = try window(containing: settings, in: pid)
++    try await findShelf(from: hello, at: "tabAfterSettingsClosed", with: .closed) {
++      try titleBarButton(kAXCloseButtonAttribute, of: form, in: pid)
++    }
++
++    let main = try await focusPrimary("mainAfterSettings")
++    try emit(["openedSettingsThenMain": [rect, main.rect()]])
++    if !namedSizes {
++      try require(rect.size == main.rect().size, "Settings did not inherit the main size")
++    }
++    let primary = try window(containing: { $0.names.contains("Shelf width") }, in: pid)
++    try titleBarButton(kAXCloseButtonAttribute, of: primary, in: pid)
++    try await noWindows("bothClosed")
+   }
+ }
+--- a/open.py
++++ b/open.py
+@@ -23,10 +23,9 @@
+     source = json.loads((HERE / "release-pins.json").read_bytes())
+-    receipt = {"archives": {}, "apps": {}}
+-    for name in ("Shelf", "Hello"):
+-        arm = arms[name]
+-        expected = source["artifacts"][arm]
+-        original = (release / ("releases-" + arm + ".zip")).read_bytes()
+-        assert len(original) == expected["bytes"] and sha(original) == expected["sha256"]
+-        receipt["archives"][arm] = expected
+-        with zipfile.ZipFile(io.BytesIO(original)) as artifact:
++    expected = source["archive"]
++    original = (release / "releases.zip").read_bytes()
++    assert len(original) == expected["bytes"] and sha(original) == expected["sha256"]
++    receipt = {"archive": expected, "apps": {}}
++    with zipfile.ZipFile(io.BytesIO(original)) as artifact:
++        for name in ("Shelf", "Hello"):
++            arm = arms[name]
+             folder = f"{arm}/{name}/"
+@@ -46,2 +45,6 @@
+                     assert stat.S_ISREG(entry.external_attr >> 16)
++                    assert dest.resolve() == dest and not dest.is_symlink()
++                    if dest.exists():
++                        assert dest.read_bytes() == z.read(entry)
++                        continue
+                     dest.parent.mkdir(parents=True, exist_ok=True)
+@@ -62,15 +65,39 @@
+
+-def with_switcher(steps, events, in_dock):
+-    visits = [(e["tabs"], e["returnedTo"]) for e in events if "returnedTo" in e]
+-    if "commandTab" not in steps:
+-        assert not visits
+-        return steps
+-    if in_dock:
+-        assert visits.pop() == (1, "shelf")
+-    assert visits and visits[-1] == (len(visits), "shelf" if in_dock else "hello")
+-    assert visits[:-1] == [(n, "other") for n in range(1, len(visits))]
+-    i = steps.index("commandTab")
+-    resumed = ["resumeHello"] * (len(visits) - 1)
+-    warm = ["warmHello"] if in_dock else []
+-    return steps[:i] + resumed + warm + steps[i:]
++def with_switcher(mode, steps, events, in_dock):
++    trips = [e for e in events if "returnedTo" in e]
++    counts = [e["switcherVisit"] for e in events if "switcherVisit" in e]
++    end = 0
++    for trip in trips:
++        times = [end, *trip["pressedNS"], trip["commandUpNS"], trip["resultNS"]]
++        assert times == sorted(set(times)) and len(times) == trip["tabs"] + 3
++        assert trip["newDockSurfaces"] > 0
++        end = times[-1]
++
++    expected = []
++    checkpoints = []
++    for step in steps:
++        if step.startswith("tab") or step == "commandTab":
++            checkpoints.append("start/" + step)
++            if step == "tabAfterSettingsClosed":
++                assert [e["appSwitchesOnClose"] for e in events if "appSwitchesOnClose" in e] == [0]
++                checkpoints.append("close/" + step)
++
++            count = counts.pop(0)
++            tabs, apps = count[step], count["regular"]
++            member = in_dock and not step.endswith("Closed")
++            assert 1 <= tabs < apps if member else tabs == apps
++            target = "shelf" if member else "hello"
++            expected.extend((step, n, "other") for n in range(1, tabs))
++            checkpoints.extend(["resume/" + step] * (tabs - 1))
++            expected.append((step, tabs, target))
++
++            filmed = mode == "sizes" and step == "commandTab"
++            if member or filmed:
++                expected.append(("again/" + step, 1 if member else apps, target))
++                checkpoints.append("repeat/" + step)
++            if filmed:
++                checkpoints.append("cover")
++        checkpoints.append(step)
++    assert not counts and expected == [(e["at"], e["tabs"], e["returnedTo"]) for e in trips]
++    return checkpoints
+
+@@ -107,3 +134,3 @@
+         try:
+-            code = process.wait(timeout=150)
++            code = process.wait(timeout=240)
+         except subprocess.TimeoutExpired:
+@@ -143,3 +170,7 @@
+     text = b"Last train at six.\n"
+-    train.write_bytes(text)
++    assert not train.is_symlink()
++    if train.exists():
++        assert train.read_bytes() == text
++    else:
++        train.write_bytes(text)
+     policy = "regular" if shelf_arm in ("dock", "both") else "accessory"
+@@ -154,3 +185,3 @@
+     expected = json.loads((HERE / "scenes.json").read_bytes())[case]
+-    expected = with_switcher(expected, events, policy == "regular")
++    expected = with_switcher(mode, expected, events, policy == "regular")
+     actual = [e["settled"] for e in events if "settled" in e]
+@@ -159,3 +190,5 @@
+     if mode in ("sizes", "files", "main"):
+-        receipt["film"] = {f: sha((results/f).read_bytes()) for f in ("draw.ndjson", "bands.bin")}
++        folders = [results, results / "switch"] if mode == "sizes" else [results]
++        clips = [folder / f for folder in folders for f in ("draw.ndjson", "bands.bin")]
++        receipt["film"] = {str(f.relative_to(results)): sha(f.read_bytes()) for f in clips}
+     (results / "finished.json").write_text(json.dumps({"states": sha(log.read_bytes()), **receipt}))
+--- a/scenes.json
++++ b/scenes.json
+@@ -26,8 +26,12 @@
+     "settingsClosed",
+     "settingsReopened",
+     "clickedOurWindow",
+-    "hello",
+-    "commandTab"
++    "commandTab",
++    "tabAfterSettingsClosed",
++    "mainAfterSettings",
++    "bothClosed",
++    "statusAfterRelaunch",
++    "settingsAfterRelaunch"
+   ],
+   "beforeSizes": [
+     "beforeTray",
+@@ -38,8 +42,12 @@
+     "settingsClosed",
+     "settingsReopened",
+     "clickedOurWindow",
+-    "hello",
+-    "commandTab"
++    "commandTab",
++    "tabAfterSettingsClosed",
++    "mainAfterSettings",
++    "bothClosed",
++    "statusAfterRelaunch",
++    "settingsAfterRelaunch"
+   ],
+   "files": [
+     "beforeTray",
+@@ -51,8 +59,10 @@
+     "sameSettingsInFront",
+     "fileAfterSettingsClosed",
+     "fileMinimized",
++    "tabToMinimizedFile",
+     "fileRestored",
+     "lastFileClosed",
++    "tabAfterFileClosed",
+     "fileReopened",
+     "backToStatus"
+   ],
+@@ -62,10 +72,11 @@
+     "drawingMain",
+     "openByFocus",
+     "primaryMinimized",
++    "tabToMinimizedMain",
+     "focusMinimizedWindow",
+     "clickedOurWindow",
+-    "hello",
+     "commandTab",
+-    "primaryClosed"
++    "primaryClosed",
++    "tabAfterMainClosed"
+   ]
+ }
+--- a/monitor/Screen.swift
++++ b/monitor/Screen.swift
+@@ -47,6 +47,21 @@
+   }
+ }
+
++@MainActor
++private func freshProfile(_ id: String) -> Bool {
++  let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
++    "Library", isDirectory: true)
++  let paths = [
++    "Application Support/" + id, "Containers/" + id, "Preferences/" + id + ".plist",
++    "Saved Application State/" + id + ".savedState",
++  ]
++  let defaults = UserDefaults.standard.persistentDomain(forName: id) ?? [:]
++  return defaults.isEmpty
++    && paths.allSatisfy {
++      !FileManager.default.fileExists(atPath: library.appendingPathComponent($0).path)
++    }
++}
++
+ @main
+ private enum ScreenProbe {
+   @MainActor static func main() throws {
+@@ -56,6 +71,12 @@
+         ($0, NSRunningApplication.runningApplications(withBundleIdentifier: $0).count)
+       })
+     let args = Array(CommandLine.arguments.dropFirst())
++    if args == ["pristine"] {
++      let fresh = apps.map { id, count in (id, count == 0 && freshProfile(id)) }
++      let data = try JSONEncoder().encode(Dictionary(uniqueKeysWithValues: fresh))
++      FileHandle.standardOutput.write(data + Data([0x0a]))
++      return
++    }
+     if args.first == "to" && apps.values.contains(where: { $0 > 0 }) {
+       throw Failure(message: "a test app is still open")
+     }
+--- a/visit-both.py
++++ b/visit-both.py
+@@ -9,18 +9,19 @@
+ def dump(path,v):
+     with path.open("x") as f:json.dump(v,f,indent=2)
+
+-def plan(arms):
+-    cases=[("hello","stock")]
+-    for arm in arms:
+-        modes=["sizes","files","main"] if arm!="common" else ["sizes","files"]
+-        cases.extend((mode,arm) for mode in modes)
+-    return [*cases,("hello","stock")]
++def plan(arm):
++    if arm not in ("settings", "stock", "dock", "both"):
++        raise ValueError(arm)
+
+-passes=[
+-    ("laptop",(1024,768),plan(["stock","dock","both","settings"])),
+-    ("desktop",(1600,1200),plan(["settings","both","dock","stock","common"])),
+-    ("return",(1024,768),[("sizes","both"),("sizes","stock")]),
+-]
++    def cases(*modes):
++        return [(mode, arm) for mode in modes]
++
++    return [
++        ("desktop", (1600, 1200), cases("sizes", "files", "main")),
++        ("laptop", (1024, 768), cases("sizes")),
++        ("return", (1600, 1200), cases("sizes")),
++    ]
++
+
+ def screen(*args):
+     raw=sp.check_output([kit/"screen",*map(str,args)],timeout=8)
+@@ -64,9 +65,17 @@
+ def visit(out,apps,archives,mode,arm):
+     command=[sys.executable,"-I",kit/"open.py",mode,arm,"stock",archives,kit/"observe",out]
+     with (out/"log").open("xb") as log:
+-        sp.run(command,cwd=apps,stdout=log,stderr=sp.STDOUT,timeout=200,check=True)
++        sp.run(command,cwd=apps,stdout=log,stderr=sp.STDOUT,timeout=300,check=True)
+
+-def compare(results,work,archives):
++def compare(arm, results, work, archives):
++    passes = plan(arm)
++    fresh = screen("pristine")
++    dump(results / "first-user.json", fresh)
++    if fresh != {"org.example.shelf": True, "com.exact.hello": True}:
++        raise RuntimeError("expected a fresh profile and no running test app")
++
++    apps = work / "Books"
++    apps.mkdir(mode=0o700)
+     errors={}
+     original=ready(empty)
+     dump(results/"initial.json",original)
+@@ -85,9 +94,8 @@
+                     for i,(mode,arm) in enumerate(cases):
+                         key=f"{i:02}-{mode}-{arm}"
+                         print(name,key,flush=True)
+-                        out,apps=p/key,work/name/key
++                        out = p / key
+                         out.mkdir()
+-                        apps.mkdir(parents=True)
+                         dump(out/"before.json",settled)
+                         try:
+                             visit(out,apps,archives,mode,arm)
+@@ -109,4 +117,4 @@
+     if errors:raise SystemExit("failed "+", ".join(errors))
+
+ if __name__=="__main__":
+-    compare(*[Path(p).resolve(strict=True) for p in sys.argv[1:]])
++    compare(sys.argv[1], *[Path(p).resolve(strict=True) for p in sys.argv[2:]])
