@@ -817,11 +817,9 @@ impl Ctx<'_> {
         // One timer can need a different repair for each caller's state.
         let message = message.into();
         let migration = matches!(self.mode, Expansion::Migration(_));
-        if !self
-            .errors
-            .iter()
-            .any(|e| e.id == id && e.span == span && (!migration || e.message == message))
-        {
+        let repeated =
+            |e: &SyntaxError| e.id == id && e.span == span && (!migration || e.message == message);
+        if !self.errors.iter().any(repeated) {
             self.errors.push(SyntaxError { id, message, span });
         }
     }
