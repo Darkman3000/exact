@@ -78,9 +78,25 @@ pub fn literal_string(plan: &Plan, expr: exact_plan::Code) -> Option<&str> {
     crate::direct(&body, Opcode::Str).map(|id| plan.str(StrId(id)))
 }
 
+/// Core opens a new window for these targets on every host that has windows.
+pub fn new_window_target(target: &str) -> bool {
+    target.eq_ignore_ascii_case("_blank") || target.starts_with("_exact_")
+}
+
+/// Whether an AppKit link can open a window.
+pub fn plan_uses_window_links(plan: &Plan) -> bool {
+    window_links(plan, true)
+}
+
+/// Whether a tap on a UIKit link can request a scene. Named targets navigate in place
+/// there, and an enclosing `navigate` handler takes the tap before the link's target.
+pub fn plan_uses_scene_links(plan: &Plan) -> bool {
+    window_links(plan, false)
+}
+
 // Only internal links send Navigate to Core. A computed href or target can
 // start opening windows after launch, so only rule out known literals here.
-pub fn plan_uses_window_links(plan: &Plan) -> bool {
+fn window_links(plan: &Plan, appkit: bool) -> bool {
     plan.nodes.iter().any(|node| {
         let mut internal = false;
         let mut target = None;
@@ -94,15 +110,24 @@ pub fn plan_uses_window_links(plan: &Plan) -> bool {
                     .is_none_or(|url| url.starts_with('/') && !url.starts_with("//"));
             } else if binding.id == PropId::Target as u16 {
                 target = Some(literal_string(plan, binding.expr).is_none_or(|value| {
-                    value.eq_ignore_ascii_case("_blank")
-                        || value.starts_with("_exact_")
-                        || appkit_window_name(value)
+                    new_window_target(value) || appkit && appkit_window_name(value)
                 }));
-            } else if binding.id == PropId::AccessibilityKeyShortcuts as u16 {
+            } else if appkit && binding.id == PropId::AccessibilityKeyShortcuts as u16 {
                 settings = literal_string(plan, binding.expr).is_none_or(appkit_settings_shortcut);
             }
         }
-        internal && target.unwrap_or(settings)
+        internal && target.unwrap_or(settings) && (appkit || !navigate_handled(plan, node))
+    })
+}
+
+fn navigate_handled(plan: &Plan, node: NodesRow) -> bool {
+    core::iter::successors(Some(node), |n| {
+        crate::sites::enclosing_row(plan, n).map(|id| plan.node(id))
+    })
+    .any(|n| {
+        n.handlers
+            .iter()
+            .any(|h| plan.handler(h).event == EventKind::Navigate)
     })
 }
 
