@@ -154,8 +154,26 @@ final class Track: UIViewController, UIScrollViewDelegate {
   func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { note("settled", scrollView) }
 }
 
+/// Select the same zero-inset layout the app uses. The other option puts
+/// the activation point in the first line, without moving any text.
+final class Note: UITextView {
+  private var firstLine: Bool { UserDefaults.standard.bool(forKey: "first-line") }
+  var originalPoint: CGPoint { super.accessibilityActivationPoint }
+
+  override var accessibilityActivationPoint: CGPoint {
+    get {
+      if !firstLine { return originalPoint }
+      let caret = caretRect(for: beginningOfDocument).intersection(bounds)
+      guard !caret.isEmpty else { return originalPoint }
+      let screen = UIAccessibility.convertToScreenCoordinates(caret, in: self)
+      return CGPoint(x: screen.midX, y: screen.midY)
+    }
+    set { super.accessibilityActivationPoint = newValue }
+  }
+}
+
 final class Composer: UIViewController, UITextViewDelegate {
-  let note = UITextView(frame: .zero)
+  let note = Note(frame: .zero)
   let item = UILabel()
   let draft = UILabel()
 
@@ -166,6 +184,10 @@ final class Composer: UIViewController, UITextViewDelegate {
     title.text = "New note"
     note.accessibilityLabel = "Note"
     note.accessibilityIdentifier = "note"
+    if UserDefaults.standard.bool(forKey: "zero-inset") {
+      note.textContainerInset = .zero
+      note.textContainer.lineFragmentPadding = 0
+    }
     note.delegate = self
     note.font = UIFont.preferredFont(forTextStyle: .body)
     let add = UIButton(configuration: .plain())
@@ -270,6 +292,14 @@ private final class TouchWindow: SampleWindow {
       r["editable"] = t.isEditable
       r["selectable"] = t.isSelectable
       r["mayFocus"] = t.canBecomeFirstResponder
+      if fit {
+        r["textInset"] = insets(t.textContainerInset)
+        r["linePadding"] = t.textContainer.lineFragmentPadding
+        let caret = t.caretRect(for: t.beginningOfDocument)
+        if !caret.isInfinite && !caret.isNull { r["start"] = rect(caret) }
+        r["activation"] = pt(t.accessibilityActivationPoint)
+        r["originalActivation"] = (t as? Note).map { pt($0.originalPoint) }
+      }
       r["selection"] = NSStringFromRange(t.selectedRange)
     }
     if let c = v as? UIControl {
