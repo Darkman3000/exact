@@ -338,16 +338,30 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
-    // Under a row or panel no descendant can lift a timer. At equal
-    // depth only a new slot fill can change which declarations we see.
     if let Expansion::Migration(seen) = &mut ctx.mode {
-        let (site, caller) = if c.slot && !children.is_empty() {
-            (*span, ctx.instance)
-        } else {
-            (c.span, 0)
-        };
-        if ctx.gates.contains(&None) && !seen.insert((site, caller, ctx.depth, ctx.site_depth)) {
-            return None;
+        if ctx.gates.contains(&None) {
+            // A row blocks every timer below it. Trace a forwarded default
+            // slot to its source before comparing uses at the same depth.
+            let mut nodes = children.as_slice();
+            let mut outer = ctx.fill.as_deref();
+            while let ([Node::Children { .. }], Some(fill)) = (nodes, outer) {
+                nodes = &fill.nodes;
+                outer = fill.outer.as_deref();
+            }
+            // Mixed and named fills still need the original caller.
+            let fill = if Node::walk(nodes).any(|n| {
+                matches!(
+                    n,
+                    Node::Children { .. } | Node::Slot { .. } | Node::Section { .. }
+                )
+            }) {
+                Some((*span, ctx.instance))
+            } else {
+                nodes.first().map(|node| (node.span(), 0))
+            };
+            if !seen.insert((c.span, fill, ctx.depth, ctx.site_depth)) {
+                return None;
+            }
         }
     }
     // Check depth before renaming with the caller's frames still live.

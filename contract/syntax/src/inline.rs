@@ -254,7 +254,7 @@ enum Expansion {
     Full,
     Typed,
     Pruned,
-    Migration(BTreeSet<(crate::Span, u32, u32, usize)>),
+    Migration(BTreeSet<(crate::Span, Option<(crate::Span, u32)>, u32, usize)>),
 }
 
 fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<SyntaxError>) {

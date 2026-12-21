@@ -1204,3 +1204,35 @@ component Label(shown: bool)
     .unwrap();
     assert!(!super::expand(&file).unwrap().decided_arms);
 }
+
+#[test]
+fn migration_visits_each_forwarded_fill_once() {
+    let file = crate::parse(
+        r#"component App:
+  view:
+    for item in [1, 2] key=item:
+      Card():
+        text "first"
+      Card():
+        text "second"
+component Card:
+  slot
+  view:
+    column:
+      Frame():
+        children
+      Frame():
+        children
+component Frame:
+  slot
+  view:
+    children
+"#,
+    )
+    .unwrap();
+    let mode = super::Expansion::Migration(Default::default());
+    let (expanded, warnings) = super::expand_with_sites(&file, (false, mode), None);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // App, two cards and one frame per distinct fill.
+    assert_eq!(expanded.instances.len(), 5);
+}
