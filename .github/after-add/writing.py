@@ -146,6 +146,44 @@ def read_window(id, bundle, pid, trial):
     assert (r["app"],r["pid"]) == (bundle,pid) and r["events"] and not r["dropped"]
 
 
+def pickup_counts(folder):
+    frames = [json.loads(p.read_bytes()) for p in sorted(folder.glob("*.json"))]
+    def state(row):
+        ids = {c["id"]: c for c in row["controls"] if c["id"]}
+        return ids["pickup"]["value"], ids["delivery"]["label"]
+
+    gestures = []
+    for i, row in enumerate(frames):
+        if row["step"] not in ("Tap", "Hold"):
+            continue
+        after, later = frames[i+1:i+3]
+        assert row["id"] == "pickup" and after["step"] == "After pickup"
+        assert all((folder / f"{n+1:03}.png").is_file() for n in (i, i+1))
+        before, result, settled = map(state, [row, after, later])
+        labels = {"1": "Collect at desk", "0": "Send by mail"}
+        changed = result[0] != before[0] and labels[result[0]] == result[1]
+        gestures.append(dict(kind=row["step"], aim=[row["x"],row["y"]],
+                             before=before, result=result, later=settled, changed=changed,
+                             consistent=all(labels[a]==b for a,b in [before, result, settled])))
+    return gestures
+
+
+def paired_visits(plan):
+    for n,(mode,first) in enumerate(plan["order"]):
+        kits = ["original", "toggle"]
+        if first == "toggle":
+            kits.reverse()
+        cases = [("alpha","large"),("read-bound",plan["size"])]
+        if (n // 2) % 2:
+            cases.reverse()
+        for app,category in cases:
+            for side in kits:
+                name = f"{app}-{side}"
+                yield dict(kit=name, screen="delivery", story="pickup", point="tap",
+                           trace=False, choice=mode, category=category, args=[], film=True,
+                           visit=f"visit-{n+1}-{mode}-{name}")
+
+
 def visit(id, finger, trial, installed):
     name = trial["kit"]
     bundle = v.apps[name]["id"]
@@ -167,13 +205,17 @@ def visit(id, finger, trial, installed):
             read_window(id, bundle, pid, trial)
     assert v.verify_process(id, name, pid) == exe
     assert row["frames"] == len(steps)
+    if not row.get("failed"):
+        gestures = pickup_counts(v.case/"observed")
+        assert [g["kind"] for g in gestures] == ["Tap"] * 4 + ["Hold"] * 2
+        v.log("pickup", gestures=gestures)
     v.log("seen", steps=steps)
     return row.get("failed") or (None if steps and steps[-1]=="Done" else "Test ended early")
 
 
 def main(group):
     plan = json.loads((v.home/"kit/visits.json").read_bytes())[group]
-    trials = plan["visits"]
+    trials = list(paired_visits(plan))
     assert 0 < len(trials) == len({t["visit"] for t in trials}) < 200
     built = build()
     failures = {}

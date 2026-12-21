@@ -247,13 +247,15 @@ import UIKit
     throw Missing(reason: "Can’t reach " + name)
   }
 
-  func pressControl(_ id: String, drag: Bool = false) throws {
+  func pressControl(_ id: String, drag: Bool = false, hold: Bool = false) throws {
     let field = try reach(id)
     let at = field.coordinate(withNormalizedOffset: CGVector(dx: drag ? 0.3 : 0.5, dy: 0.5))
     let p = at.screenPoint
-    try record(drag ? "Drag" : "Tap", ["x": p.x, "y": p.y, "id": id], seen: true)
+    try record(drag ? "Drag" : hold ? "Hold" : "Tap", ["x": p.x, "y": p.y, "id": id], seen: true)
     if drag {
       at.press(forDuration: 0.2, thenDragTo: at.withOffset(CGVector(dx: 0.65 * field.frame.width, dy: 0)))
+    } else if hold {
+      at.press(forDuration: 0.25)
     } else {
       at.tap()
     }
@@ -265,8 +267,13 @@ import UIKit
       label("delivery") == "Send by mail", "Start with Pick up off")
     try record("New delivery", ["task": t.story], seen: true)
     if t.story == "pickup" {
-      try pressControl("pickup", drag: t.point == "drag")
-      try pressControl("pickup")
+      if t.choice == "settled" {
+        Thread.sleep(forTimeInterval: 1)
+        try record("Before the first tap", seen: true)
+      }
+      for _ in 0..<4 { try pressControl("pickup") }
+      for _ in 0..<2 { try pressControl("pickup", hold: true) }
+      try record("After the last hold", seen: true)
     } else if t.story == "remind" {
       try pressControl("remind", drag: t.point == "drag")
       try pressControl("remind")
