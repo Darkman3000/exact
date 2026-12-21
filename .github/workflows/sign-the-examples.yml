@@ -1,0 +1,115 @@
+name: Sign the apps from four iOS reports
+'on':
+  push:
+    branches:
+    - checks/turn-their-page-056e3a
+    paths:
+    - .github/workflows/sign-the-examples.yml
+    - .github/look-again/**
+permissions: {}
+jobs:
+  seal:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      EXACT_FEEDBACK: '0'
+      MAC: cb39b0c7d810c278dce5138f0128601729ff4c14
+      PRODUCT: 75b337c974d44d31a3f7ad6146c38f68fc9a158b
+      EXACT: ${{ github.workspace }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CONSOLE: 157a50127c833de39909a64e0ed4a91c96090006
+      TREE: cbf607e3bac7d335855f5a983eee580803c5dac0
+    steps:
+    - name: Get the sample and build tools
+      run: |
+        set -euo pipefail
+        git init -q
+        git remote add origin https://github.com/expo/exact.git
+        for pin in "$GITHUB_SHA" "$PRODUCT" "$MAC" "$CONSOLE"; do
+          git fetch -q --no-tags --filter=blob:none origin "$pin"
+          test "$(git rev-parse FETCH_HEAD)" = "$pin"
+        done
+        git switch -q --detach "$PRODUCT"
+        test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+        mkdir "$RUNNER_TEMP/kit" "$RUNNER_TEMP/built" "$RUNNER_TEMP/built/tools"
+        git archive "$GITHUB_SHA:.github/look-again" | tar -xf - -C "$RUNNER_TEMP/kit"
+        git archive "$MAC:.github/window-checks" appkit.py ts-tools.sh | tar -xf - -C "$RUNNER_TEMP/kit"
+        git show "$CONSOLE:.github/date-face/capture.py" >"$RUNNER_TEMP/kit/receipts.py"
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      with:
+        bun-version: 1.4.5
+        no-cache: true
+    - name: Check the SDK and compiler
+      run: |
+        rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+          --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+        bash "$RUNNER_TEMP/kit/ts-tools.sh"
+        { df -h . && sw_vers && xcodebuild -version && rustc -Vv && bun --version; } >"$RUNNER_TEMP/built/tools/host"
+        xcrun simctl list devicetypes --json > "$RUNNER_TEMP/built/tools/phones.json"
+        xcrun simctl list runtimes --json > "$RUNNER_TEMP/built/tools/runtimes.json"
+        python3 -B "$RUNNER_TEMP/kit/build.py" tools
+      id: sdk
+    - name: Keep the build record
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: signed-tools
+        path: ${{ runner.temp }}/built/tools
+        retention-days: 7
+        if-no-files-found: error
+    - name: Build the pager examples
+      if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4943
+    - name: Keep the 4943 apps
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: signed-4943
+        path: ${{ runner.temp }}/built/4943
+        retention-days: 7
+        if-no-files-found: error
+    - name: Build the composer examples
+      if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4824
+    - name: Keep the 4824 apps
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: signed-4824
+        path: ${{ runner.temp }}/built/4824
+        retention-days: 7
+        if-no-files-found: error
+    - name: Build the bookmark examples
+      if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4213
+    - name: Keep the 4213 apps
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: signed-4213
+        path: ${{ runner.temp }}/built/4213
+        retention-days: 7
+        if-no-files-found: error
+    - name: Build the route examples
+      if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 3648
+    - name: Keep the 3648 apps
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: signed-3648
+        path: ${{ runner.temp }}/built/3648
+        retention-days: 7
+        if-no-files-found: error

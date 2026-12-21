@@ -1,0 +1,29 @@
+{
+  "name": "PressCost",
+  "short_name": "PressCost",
+  "id": "org.example.presscost",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#ffffff",
+  "background_color": "#ffffff",
+  "app": {
+    "name": "PressCost",
+    "id": "org.example.presscost"
+  },
+  "host": {
+    "ios": {
+      "minimumOS": "26.0",
+      "deviceFamily": [
+        "iphone",
+        "ipad"
+      ]
+    }
+  },
+  "deploy": {
+    "store": {
+      "macos": "0",
+      "ios": "0"
+    }
+  },
+  "orientation": "portrait"
+}

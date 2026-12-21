@@ -1,0 +1,11 @@
+component App:
+  state saved = 0
+  action save:
+    saved = saved + 1
+  view:
+    main width="100%" height="100%" orientationlock="portrait" background-color="-exact-background":
+      column width="100%" box-sizing="border-box" padding="32px 68px 0 16px" gap=16:
+        button press=save buttonStyle="glass" width="100%" testId="save":
+          image "symbol:star-fill"
+          text "Save"
+        text `Saved · ${saved}` testId="saved"

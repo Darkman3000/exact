@@ -1,0 +1,16 @@
+component App:
+  state note = ""
+  state item = "No attachment"
+  action attach(kind: string):
+    item = kind
+  view:
+    main height="100%" width="100%" background-color="-exact-background" padding=16 box-sizing="border-box":
+      column align-items="flex-start" gap=8:
+        text "New note"
+        textarea bind=note aria-label="Note" testId="note" width="100%" height=112
+        button "Add" popovertarget="picker" testId="add"
+        column id="picker" popover="auto" role="menu":
+          button "Photo" press=attach("Photo") popovertarget="picker" popovertargetaction="hide"
+          button "Dictation" press=attach("Dictation") popovertarget="picker" popovertargetaction="hide"
+        text item testId="kind"
+        text `Draft · ${note}` testId="draft"
