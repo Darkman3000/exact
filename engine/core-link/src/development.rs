@@ -5,15 +5,25 @@ use exact_core_plan::{
 use exact_plan::Plan;
 
 pub(super) const DATA: SourceLinks = DYNAMIC_SOURCES
-    .with_viewport()
+    .with_split_viewport()
     .with_geometry()
     .with_host_facts()
     .with_page();
 pub(super) static ACCOUNT_SOURCES: SourceLinks = DATA.with_accounts();
 
-pub(super) fn layout_readers(selectors: &mut String, admission: &exact_core_plan::Admission) {
+pub(super) fn layout_readers(
+    selectors: &mut String,
+    admission: &exact_core_plan::Admission,
+    plan: &Plan,
+) {
     if admission.used.contains_key("resource.exactViewport") {
-        selectors.push_str(".with_viewport()");
+        selectors.push_str(
+            if exact_core_plan::viewport_data::reads_split_detail(plan) {
+                ".with_split_viewport()"
+            } else {
+                ".with_viewport()"
+            },
+        );
     }
     if admission.used.contains_key("resource.exactGeometry")
         || admission.used.contains_key("resource.exactNativeChain")

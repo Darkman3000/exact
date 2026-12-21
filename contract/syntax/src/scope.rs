@@ -1404,13 +1404,12 @@ impl<'a> Rewriter<'a> {
                 if let Some(seen) = self.seen.as_deref_mut() {
                     seen.called.insert(name.clone());
                 }
-                // As the type checker reads a call: this file's `fn` or
-                // shape first, then a binding, then the roster.
+                // Resolution follows the type checker's call order.
                 let declared = self.scope.names.contains_key(&(Kind::Call, name.clone()));
                 let roster = self.scope.roster.is_some_and(|f| f(name));
                 // `pending` and `failed` are read before any `fn`, and `t`
                 // before any but an action or prop of its name.
-                let routing = name == "path"
+                let routing = crate::inline::routes::ROUTE_CALLS.contains(&name.as_str())
                     && self
                         .scope
                         .get(Kind::Call, name)

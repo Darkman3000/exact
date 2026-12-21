@@ -7,6 +7,7 @@ use super::{
     shadows, strings, ComponentTypes, Ref, Scope, Shapes, Stdlib, Ty, TypeError, Types,
 };
 use contract_syntax::inline::calls::{shown, MARK};
+use contract_syntax::inline::routes::{DETAIL_PANE, ROUTE_CALLS};
 use contract_syntax::{one_spelling_edit, Action, Component, Expanded, Expr, Span, Stmt, UnOp};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -75,6 +76,9 @@ pub(super) fn infer_call(
         .filter(|_| !routes::value_call(name, args, scope, shapes))
     {
         component::action_call(name, target, params.as_deref(), args, span, scope, shapes)
+    } else if name == DETAIL_PANE {
+        routes::detail_pane(args, span, shapes)?;
+        Ok(Ty::Bool)
     } else if let Some(f) = Stdlib::from_name(name).filter(|f| lists::is_list_op(*f)) {
         lists::infer_call(f, args, span, scope, shapes)
     } else if let Some(f) = Stdlib::from_name(name) {
@@ -895,7 +899,7 @@ fn similar_function<'a>(name: &str, scope: &'a Scope, shapes: &'a Shapes) -> Opt
     }
     let global = |candidate: &str| {
         contract_syntax::scope::STATUS_CALLS.contains(&candidate)
-            || (candidate == "path" && shapes.routes.is_some())
+            || (ROUTE_CALLS.contains(&candidate) && shapes.routes.is_some())
             || shapes.fns.contains_key(candidate)
             || super::Stdlib::from_name(candidate)
                 .is_some_and(|f| super::routes::require_table(f, shapes, Span::default()).is_ok())
@@ -906,7 +910,7 @@ fn similar_function<'a>(name: &str, scope: &'a Scope, shapes: &'a Shapes) -> Opt
         .map(String::as_str)
         .chain(super::Stdlib::ALL.iter().map(|f| f.name()))
         .chain(contract_syntax::scope::STATUS_CALLS.iter().copied())
-        .chain(["path"]);
+        .chain(ROUTE_CALLS.iter().copied());
     let mut found = None;
     for candidate in names {
         if !one_spelling_edit(name.as_bytes(), candidate.as_bytes()) || !global(candidate) {

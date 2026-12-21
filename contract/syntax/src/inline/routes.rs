@@ -8,6 +8,11 @@ use crate::ast::{
 use crate::Span;
 use std::collections::BTreeSet;
 
+/// The route reader takes a literal name, like `path`.
+pub const DETAIL_PANE: &str = "hasDetailPane";
+/// Calls lowered from a literal name in the route table.
+pub const ROUTE_CALLS: &[&str] = &["path", DETAIL_PANE];
+
 /// Internal route entry loop variable synthesized by declarative `outlet` expansion.
 pub const ROUTE_ENTRY_VAR: &str = "@e";
 /// Internal tab loop variable synthesized by declarative `outlet` expansion.

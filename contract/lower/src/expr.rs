@@ -725,6 +725,9 @@ fn compile_call(
     if let (Some(Stdlib::SortBy), [list, callback, rest @ ..]) = (Stdlib::from_name(name), args) {
         return sort_by(l, asm, list, callback, rest, scope, locals);
     }
+    if name == contract_syntax::inline::routes::DETAIL_PANE {
+        return l.compile_detail_pane(asm, args, span);
+    }
     let Some(f) = Stdlib::from_name(name) else {
         return err(
             "lower-unknown-function",

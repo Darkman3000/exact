@@ -102,6 +102,14 @@ pub(super) fn host_fact_answer(
             }),
         s if s == viewport::SOURCE => {
             require_record()?;
+            if plan.str(ty.name) == exact_plan::SPLIT_DETAIL {
+                use exact_core_plan::viewport_data::{project_with_splits, Sample};
+                let mut sample = Sample::from_points([vp.width as f32, vp.height as f32]);
+                sample.fold.cols = vp.fold.cols as u8;
+                return project_with_splits(plan, row.ty, &sample)
+                    .map(Some)
+                    .ok_or_else(|| unavailable("name a declared split in `hasDetailPane`".into()));
+            }
             let default_page = page::Page::default();
             let a11y = root_font_size >= 21.0;
             let mut fields = Vec::with_capacity(ty.fields.len as usize);

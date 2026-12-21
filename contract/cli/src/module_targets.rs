@@ -145,6 +145,9 @@ pub(crate) fn check_target(
     })
 }
 
+pub(crate) const WEB_SPLIT_READ: &str =
+    "The web host measures the outlet after rendering. Remove `hasDetailPane` from the web build.";
+
 fn check_target_with(
     plan: &Plan,
     target: &str,
@@ -152,6 +155,11 @@ fn check_target_with(
     input: &Path,
     declaration: impl Fn(&str, &str) -> Option<Value>,
 ) -> Result<(), Vec<CompileError>> {
+    if target == "web" && exact_core_plan::viewport_data::reads_split_detail(plan) {
+        let mut error = name_error("route-split-field", WEB_SPLIT_READ.into(), Span::default());
+        error.file = Some(input.into());
+        return Err(vec![error]);
+    }
     let mut seen = BTreeSet::new();
     let mut reported = BTreeSet::new();
     let mut errors = Vec::new();

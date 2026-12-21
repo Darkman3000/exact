@@ -241,9 +241,7 @@ fn fixed_split_selects_only_its_list_and_authored_inertness() {
     assert!(authored.contains("next=next||routeSplitAuthored"));
 }
 
-#[test]
-fn declarative_split_emits_mobile_first_per_minwidth_foldable_rtl_and_empty_placeholder() {
-    let split_app = r#"
+const SPLIT_APP: &str = r#"
 routes nav
   folders "/" split Folders width=260 minWidth=600 empty=NoFolder
     notes "/folders/:fid: uint" split NotesList width=320 minWidth=960 empty=NoNote
@@ -298,6 +296,70 @@ component NotFound
   view
     text url
 "#;
+
+#[test]
+fn unused_split_read_preserves_plan_and_publication() {
+    let unused = format!(
+        r#"{SPLIT_APP}
+component Unused
+  view
+    text (hasDetailPane("folders") ? "list" : "detail")
+"#
+    );
+    let plan = contract::compile(SPLIT_APP).unwrap();
+    assert!(plan.resources.is_empty());
+    assert!(!exact_core_link::emit(&plan)
+        .unwrap()
+        .contains("with_split_viewport"));
+    assert_eq!(plan.encode(), contract::compile(&unused).unwrap().encode());
+    fn files(root: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut paths = vec![PathBuf::new()];
+        let mut files = Vec::new();
+        while let Some(path) = paths.pop() {
+            for entry in std::fs::read_dir(root.join(&path)).unwrap() {
+                let entry = entry.unwrap();
+                let relative = path.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    paths.push(relative);
+                } else {
+                    files.push((relative, std::fs::read(entry.path()).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+    let (plain, _) = build_site("split", SPLIT_APP);
+    let (omitted, _) = build_site("split-unused", &unused);
+    assert_eq!(
+        files(&plain.path().join("dist")),
+        files(&omitted.path().join("dist"))
+    );
+}
+
+#[test]
+fn web_refuses_split_reads_before_publishing() {
+    let source = SPLIT_APP.replace(
+        r#""Open Note""#,
+        r#"(hasDetailPane("folders") ? "Open Note" : "Next")"#,
+    );
+    let (dir, _) = build_site("split", SPLIT_APP);
+    let entry = dir.path().join("app.contract");
+    let findings = exact_static_web::check_source(&entry, &source);
+    assert!(
+        findings
+            .iter()
+            .any(|d| d.message.contains("hasDetailPane") && d.message.contains("web")),
+        "{findings:?}"
+    );
+    let plan = contract::compile(&source).unwrap();
+    let errors = contract::check_plan_target(&plan, "web", None, &entry).unwrap_err();
+    assert!(errors[0].message.contains("hasDetailPane"));
+}
+
+#[test]
+fn declarative_split_emits_mobile_first_per_minwidth_foldable_rtl_and_empty_placeholder() {
+    let split_app = SPLIT_APP;
     let (_d, out) = build_site("declarative-split", split_app);
     let automatic = split_app.replacen(" minWidth=600", "", 1);
     let (_auto, html) = build_site("automatic-split", &automatic);

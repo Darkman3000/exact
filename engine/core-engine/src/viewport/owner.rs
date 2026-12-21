@@ -361,10 +361,18 @@ where
             return Verdict::AppRefused;
         };
         let snapshot = self.view.scene.snapshot();
+        // The empty detail has a controller and a synthetic visit, but no navigation key.
         let mounted = row
             .properties
             .string(exact_core::scene_delta::StringProperty::NavigationKey)
-            .is_some();
+            .is_some()
+            || (ROUTES
+                && crate::publication::is_split_placeholder(&row)
+                && (next.is_none()
+                    || self.plan.route_splits.iter().any(|split| {
+                        let visit = exact_route::PLACEHOLDER_VISIT_BIT | u64::from(split.route.0);
+                        snapshot.entry(visit).is_some_and(|e| e.node == owner.node)
+                    })));
         #[cfg(exact_native)]
         let dialog = snapshot
             .row::<exact_scene::Dialog>(owner.node)

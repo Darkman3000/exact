@@ -124,6 +124,7 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-20)
 
+- **Declared split layout** (LLP 1212.000 D2). On 2026-12-20 the panel unanimously granted a beta waiver for #7642 covering only the native `hasDetailPane("home")` read, pending owner ratification.
 - **Web workspace routes** (LLP 1172.011 §1, LLP 1212.002 D3). The panel
   granted a narrow beta waiver on 2026-12-19 pending owner ratification.
   With `web_routes.reserved_literals`, two capture patterns may overlap in a

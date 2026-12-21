@@ -310,7 +310,7 @@ const TERMINAL_STYLES: StyleUnit = StyleUnit {
 };
 
 const TERMINAL_DATA: exact_core_plan::SourceLinks = exact_core_plan::DYNAMIC_SOURCES
-    .with_viewport()
+    .with_split_viewport()
     .with_terminal_surface();
 
 /// Dynamic links for a terminal session (LLP 1211 D2, D6): selects `StyleColumn::Terminal`,
@@ -673,7 +673,7 @@ fn emit_for_with_sites(
         if !p.mutation_failures.is_empty() {
             selectors.push_str(".with_failures()");
         }
-        development::layout_readers(&mut selectors, &admission);
+        development::layout_readers(&mut selectors, &admission, p);
         if terminal_surface && has("resource.exactSurface") {
             selectors.push_str(".with_terminal_surface()");
         }

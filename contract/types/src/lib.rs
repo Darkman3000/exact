@@ -182,6 +182,8 @@ pub struct Shapes {
     pub route_param_kinds: BTreeMap<(String, String), contract_syntax::RouteParamKindAst>,
     /// Declared typed query parameters `(route_name, query_name) -> kind` (`LLP 1212` D2).
     pub route_query_kinds: BTreeMap<(String, String), contract_syntax::RouteParamKindAst>,
+    /// Names eligible for the split layout reader.
+    pub route_splits: std::collections::BTreeSet<String>,
     /// Declared tab root route names (`LLP 1212` E5).
     pub route_tabs: std::collections::BTreeSet<String>,
     /// Root resource slot and record type behind the reserved media name.

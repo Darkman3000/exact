@@ -1,7 +1,8 @@
 //! Synchronous viewport resources observe the destination record at the host's sample.
 use super::{Plan, TypeKind, TypesId, Value};
 use alloc::vec::Vec;
-use exact_core::layout_seam::{LayoutEnv, SegmentRect, ViewportFold};
+use exact_core::layout_seam::{Constraints, LayoutEnv, SegmentRect, ViewportFold};
+use exact_core_eval::routes::{split_spec, ViewportGeometry};
 use exact_plan::Items;
 
 /// Complete host viewport sample observed synchronously by `exactViewport()`.
@@ -118,6 +119,77 @@ fn project_segments(plan: &Plan, list_ty: TypesId, fold: &ViewportFold) -> Optio
         *slot = project_segment(plan, elem, seg)?;
     }
     Some(Value::List(Items::from(&stack[..active.len()])))
+}
+
+pub fn viewport_geometry_from_fold(
+    viewport: Constraints,
+    fold: &ViewportFold,
+    preferences: u32,
+) -> ViewportGeometry {
+    let width_px = u32::try_from((viewport.width / 64).max(0)).unwrap_or(0);
+    let dual_screen = fold.cols >= 2;
+    if !dual_screen {
+        return ViewportGeometry {
+            compact_split: preferences & (1 << 30) != 0,
+            ..ViewportGeometry::new(width_px, false)
+        };
+    }
+    let vp_width = viewport.width as f32 / 64.0;
+    if let Some((left_w, right_x, _right_w)) = fold.vertical_split_bounds(vp_width) {
+        let hinge_x = round_u32(left_w);
+        let hinge_end = round_u32(right_x);
+        let hinge_w = hinge_end.saturating_sub(hinge_x);
+        ViewportGeometry::with_separating_hinge(
+            width_px,
+            true,
+            fold.separating || hinge_w == 0,
+            hinge_x,
+            hinge_w,
+        )
+    } else {
+        ViewportGeometry::new(width_px, true)
+    }
+}
+
+#[inline]
+fn round_u32(v: f32) -> u32 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    let x = f64::from(v) + 0.5;
+    if x >= f64::from(u32::MAX) {
+        u32::MAX
+    } else {
+        x as u32
+    }
+}
+
+pub fn reads_split_detail(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|r| plan.str(plan.type_(r.ty).name) == exact_plan::SPLIT_DETAIL)
+}
+
+/// Only products reading split layout link this viewport projector.
+pub fn project_with_splits(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
+    let record = plan.type_(ty);
+    if plan.str(record.name) != exact_plan::SPLIT_DETAIL {
+        return project(plan, ty, sample);
+    }
+    if record.fields.len != 1 {
+        return None;
+    }
+    let [width, height] = sample.points;
+    // Admission probes each record with the empty sample before a window exists.
+    let space = Constraints::from_points(width, height).unwrap_or_default();
+    let geom = viewport_geometry_from_fold(space, &sample.fold, sample.preferences);
+    project_record::<1>(plan, ty, |name, _| {
+        let s = plan
+            .route_splits
+            .iter()
+            .find(|s| plan.str(plan.route(s.route).name) == name)?;
+        Some(Value::Bool(split_spec(s).is_open(geom)))
+    })
 }
 
 pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {

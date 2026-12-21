@@ -186,14 +186,17 @@ pub fn contract_revision_label(revision: &[u8; 32]) -> String {
 impl SourceMap {
     pub(crate) fn check_host_support(&self, target: &str) -> Result<(), Vec<CompileError>> {
         let sites = self.unpruned().map_or(&self.sites, |(_, map)| &map.sites);
-        let (id, span, message) = match (sites.backdrop, sites.mouse_detail) {
-            (Some(span), _) if target != "web" => (
+        let (id, span, message) = match (sites.backdrop, sites.mouse_detail, sites.split_detail) {
+            (Some(span), _, _) if target != "web" => (
                 "lower-attr-tag", span,
                 format!("`{target}` cannot paint a dialog's `::backdrop`. Omit the part or target web."),
             ),
-            (_, Some(span)) if !matches!(target, "web" | "macos") => (
+            (_, Some(span), _) if !matches!(target, "web" | "macos") => (
                 "mouse-detail-target", span,
                 format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
+            ),
+            (_, _, Some(span)) if target == "web" => (
+                "route-split-field", span, crate::module_targets::WEB_SPLIT_READ.into(),
             ),
             _ => return Ok(()),
         };
