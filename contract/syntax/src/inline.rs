@@ -520,6 +520,7 @@ fn expand_prepared(
         fill: None,
         arms: Vec::new(),
         gates: Vec::new(),
+        view_lets: Vec::new(),
         binders: Vec::new(),
         first_root: true,
         declared_router: routes::declared_router(file).map(|r| r.slot.as_str()),
@@ -652,6 +653,7 @@ struct Ctx<'a> {
     /// ([`vnext::inline_match_arms`]). `None` for a row, an optional `match`
     /// arm or a tab panel, whose showing no root expression states.
     gates: Vec<Option<Expr>>,
+    view_lets: Vec<(String, Expr)>,
     /// The names the enclosing view `match` arms bind.
     binders: Vec<String>,
     /// The first emitted element or region consumes the app's root position.

@@ -871,7 +871,10 @@ fn prepare_use<'a>(
             .extend(wrappers.into_iter().map(|a| (a, instance)));
     }
     for st in &c.states {
-        let expr = subst_expr(&st.expr, &mut child);
+        let mut expr = subst_expr(&st.expr, &mut child);
+        if !c.tasks.is_empty() {
+            expr = super::owned::timer_input(expr, ctx);
+        }
         if state_owner != owner {
             super::owned::refuse_framed_state(c, &expr, st, ctx);
         }

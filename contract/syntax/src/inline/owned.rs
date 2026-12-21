@@ -175,7 +175,10 @@ pub(super) fn lift(
         let mut continuation = |(a, at): &(String, crate::Span), failed: bool| {
             let kind = if failed { "failedWrapper" } else { "then" };
             let wrapper = || lifted(&format!("@{kind}:{}", m.name), n);
-            (callback(a, *at, subst, wrapper, failed, &mut wrappers), *at)
+            (
+                callback(a, *at, subst, wrapper, failed, &mut wrappers, Expr::clone),
+                *at,
+            )
         };
         ctx.extra_mutations.push(MutationDecl {
             name: owned[&m.name].clone(),
@@ -197,6 +200,7 @@ fn callback(
     wrapper: impl FnOnce() -> String,
     failed: bool,
     wrappers: &mut Vec<Action>,
+    capture: impl FnMut(&Expr) -> Expr,
 ) -> String {
     let Some(Expr::Call(f, held, _)) = subst.get(action) else {
         return action.to_owned();
@@ -205,7 +209,7 @@ fn callback(
         return f.clone();
     }
     let name = wrapper();
-    let mut args = held.clone();
+    let mut args: Vec<_> = held.iter().map(capture).collect();
     let mut params = Vec::new();
     if failed {
         params.push(Param {
@@ -258,16 +262,29 @@ pub(super) fn lift_tasks(
     for t in &c.tasks {
         let (delay, action, at) = &t.timer;
         let own = t.gate.as_ref().map(|g| subst_expr(g, child));
-        let gate = gated(&shown, own, t.span);
-        let key = t.key.as_ref().map(|k| subst_expr(k, child));
-        let delay = subst_expr(delay, child);
-        // The action's substitution is a call with its captured props.
-        let exprs = gate
-            .iter()
-            .chain(&key)
-            .chain([&delay])
-            .chain(child.map().get(action));
-        if let Some(read) = framed_read(ctx, exprs) {
+        let mut framed = None;
+        let mut resolve = |value| {
+            let expr = timer_input(value, ctx);
+            if framed.is_none() {
+                framed = framed_read(ctx, &expr);
+            }
+            expr
+        };
+        let gate = gated(&shown, own, t.span).map(&mut resolve);
+        let key = t.key.as_ref().map(|k| resolve(subst_expr(k, child)));
+        let delay = resolve(subst_expr(delay, child));
+        let wrapper = || lifted(&format!("@task:{}", t.name), n);
+        let argument = |e: &Expr| resolve(e.clone());
+        let action = callback(
+            action,
+            *at,
+            child.map(),
+            wrapper,
+            false,
+            &mut wrappers,
+            argument,
+        );
+        if let Some(read) = framed {
             let name = c.declared_name();
             ctx.refuse(
                 "syntax-child-request-state",
@@ -279,8 +296,6 @@ pub(super) fn lift_tasks(
             );
             continue;
         }
-        let wrapper = || lifted(&format!("@task:{}", t.name), n);
-        let action = callback(action, *at, child.map(), wrapper, false, &mut wrappers);
         ctx.extra_tasks.push(crate::ast::Task {
             name: lifted(&t.name, n),
             kind: t.kind,
@@ -295,29 +310,58 @@ pub(super) fn lift_tasks(
     Some(wrappers)
 }
 
-/// The first name in `exprs` that an arm instance owns or a `match` arm
-/// binds, which a root timer cannot read, as its author wrote it.
-fn framed_read<'e>(ctx: &Ctx<'_>, exprs: impl IntoIterator<Item = &'e Expr>) -> Option<String> {
+/// A timer runs outside the view. Bind only the locals it needs, including
+/// indirect reads, before checking whether the root can reach their inputs.
+pub(super) fn timer_input(mut expr: Expr, ctx: &mut Ctx<'_>) -> Expr {
+    use subst::SubstitutionValue;
+    if ctx.view_lets.is_empty() {
+        return expr;
+    }
+    let mut reads = BTreeSet::new();
+    expr.free_names(&mut reads);
+    let mut captured = false;
+    for (name, value) in ctx.view_lets.iter().rev() {
+        if reads.remove(name) {
+            captured = true;
+            value.free_names(&mut reads);
+            expr = Expr::Let {
+                name: name.clone(),
+                value: Box::new(value.clone()),
+                span: expr.span(),
+                body: Box::new(expr),
+            };
+        }
+    }
+    if captured && !expr.fits_depth() {
+        ctx.refuse(
+            "syntax-expression-depth",
+            "This timer expression is too deep. Move the calculation to a parent derive.",
+            expr.span(),
+        );
+        return Expr::None(expr.span());
+    }
+    expr
+}
+
+fn framed_read(ctx: &Ctx<'_>, expr: &Expr) -> Option<String> {
     if ctx.gates.is_empty() {
         return None;
     }
-    let mut reads = BTreeSet::new();
-    for e in exprs {
-        super::routes::collect_expr_idents(e, &mut BTreeSet::new(), &mut reads);
-    }
-    let framed = |id: &&String| {
-        ctx.binders.contains(*id)
+    let framed = |id: &&str| {
+        ctx.binders.iter().any(|name| name == *id)
             || (ctx.extra_states.iter())
-                .any(|(b, owner, _)| matches!(owner, Owner::Arm { .. }) && &b.name == *id)
+                .any(|(b, owner, _)| matches!(owner, Owner::Arm { .. }) && b.name == *id)
     };
-    let id = reads.iter().find(framed)?;
+    let (id, _) = expr
+        .free_reads()
+        .find(|(id, e)| matches!(e, Expr::Ident(..)) && framed(id))?;
     Some(id.split('#').next().unwrap_or(id).to_string())
 }
 
 /// Refuse a task-owning use's state that starts from what its arm owns or
 /// binds: the state lives in a root slot, which the root initializes.
 pub(super) fn refuse_framed_state(c: &Component, expr: &Expr, st: &Binding, ctx: &mut Ctx<'_>) {
-    if let Some(read) = framed_read(ctx, [expr]) {
+    if let Some(read) = framed_read(ctx, expr) {
         let name = c.declared_name();
         ctx.refuse(
             "syntax-child-request-state",
