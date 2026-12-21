@@ -915,41 +915,36 @@ fn date_input_keeps_accepted_verdict_when_change_is_refused_or_skipped() {
 
 #[cfg(exact_select_control)]
 #[test]
-fn native_popup_respects_authored_heights_when_rem_changes() {
-    let plan = contract::compile(
+fn native_popup_fits_the_title_at_each_host_font_and_respects_fixed_sizes() {
+    let (mut engine, mut scene) = super::open_popup(
         r#"component App:
   view:
     column:
       select font-size="1rem" align-self="flex-start" min-height=44 aria-label="Size":
-        option "Tall" value="t"
-      select font-size="1rem" height=40 aria-label="Fixed":
-        option "Tall" value="t"
+        option "عربي" value="a"
+      select font-size="1rem" width=164 height=40 aria-label="Fixed":
+        option "Alpha" value="b"
 "#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.set_native_button_sizing(true);
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    for (step, font) in [16., 52., 16.].into_iter().enumerate() {
-        if step > 0 {
-            assert_eq!(
-                engine.resize(exact_engine_api::Viewport { font, ..VIEWPORT }),
-                Verdict::Accepted
-            );
-        }
-        super::present(&mut engine, &mut scene);
+    );
+    // The grid measures the Arabic title at 2em. AppKit keeps its opening font.
+    let check = |scene: &Snapshot, width, height| {
         let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        let title_size = if cfg!(exact_host_appkit) {
-            VIEWPORT.font
+        let face = scene.item(controls[0]).unwrap().node;
+        let fixed = scene.item(controls[1]).unwrap().node;
+        let expected = if cfg!(exact_host_appkit) {
+            (80., 44.)
         } else {
-            font
+            (width, height)
         };
-        assert_eq!(
-            scene.item(controls[0]).unwrap().node.height,
-            title_size.max(44.)
-        );
-        assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
+        assert_eq!((face.width, face.height), expected);
+        assert_eq!((fixed.width, fixed.height), (164., 40.));
+    };
+    check(&scene, 72., 44.);
+    for (font, width) in [(53., 161.), (60., 175.), (40., 122.), (16., 72.)] {
+        let viewport = exact_engine_api::Viewport { font, ..VIEWPORT };
+        assert_eq!(engine.resize(viewport), Verdict::Accepted);
+        super::present(&mut engine, &mut scene);
+        check(&scene, width, font.max(44.));
     }
 }
 

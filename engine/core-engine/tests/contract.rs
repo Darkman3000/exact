@@ -1273,9 +1273,19 @@ fn numeric_grid_lines_move_a_tile_across_both_axes() {
 
 const MENU_PAD: f32 = if cfg!(exact_host_appkit) { 48. } else { 40. };
 
+fn open_popup(source: &str) -> (exact_core_engine::CoreEngine, Snapshot) {
+    let plan = contract::compile(source).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.set_native_button_sizing(true);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    present(&mut engine, &mut scene);
+    (engine, scene)
+}
+
 #[test]
 fn only_a_native_popup_sizes_a_flex_start_select_to_its_widest_option() {
-    let plan = contract::compile(
+    let (mut engine, mut scene) = open_popup(
         r#"component App:
   state short = false
   action shorten:
@@ -1291,13 +1301,7 @@ fn only_a_native_popup_sizes_a_flex_start_select_to_its_widest_option() {
       button press=shorten:
         text "Shorten"
 "#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.set_native_button_sizing(true);
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    present(&mut engine, &mut scene);
+    );
     let root = scene.item(scene.tables().roots[0]).unwrap();
     let (select, fixed, node) = (root.children[0], root.children[1], root.children[2]);
     assert_eq!(scene.item(fixed).unwrap().node.width, 60.);
@@ -1317,7 +1321,7 @@ fn only_a_native_popup_sizes_a_flex_start_select_to_its_widest_option() {
 #[cfg(exact_select_control)]
 #[test]
 fn popup_titles_reserve_only_the_fallbacks_the_host_displays() {
-    let plan = contract::compile(
+    let (mut engine, mut scene) = open_popup(
         r#"component App:
   state changed = false
   state title = ""
@@ -1331,13 +1335,7 @@ fn popup_titles_reserve_only_the_fallbacks_the_host_displays() {
       button press=change:
         text "Change"
 "#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.set_native_button_sizing(true);
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    present(&mut engine, &mut scene);
+    );
     let root = scene.item(scene.tables().roots[0]).unwrap();
     let (select, node) = (root.children[0], root.children[1]);
     let width = |ios| (if cfg!(exact_host_appkit) { 4. } else { ios }) * 8. + MENU_PAD;

@@ -59,12 +59,17 @@ impl CoreLeaf {
         let Some((w, h)) = self.reservation_bounds(&self.measurer.borrow(), font)? else {
             return Ok(default);
         };
-        // Measured on a regular, text-only NSPopUpButton. Small and mini add
-        // 40 and 32 pt respectively. A leading image needs additional space.
-        // UIKit can add title insets for some scripts even with zero configured insets.
-        let chrome = if cfg!(exact_host_appkit) { 48 } else { 40 };
+        let chrome = if cfg!(exact_host_appkit) {
+            // Regular, text-only NSPopUpButton. Small and mini add 40 and 32 pt.
+            48 * 64
+        } else {
+            // At 53 pt UIKit can take 54 pt for the indicator and title insets.
+            // Leave one more point for rounding.
+            let em = font.size.units;
+            em.saturating_add(2 * 64).clamp(40 * 64, 55 * 64)
+        };
         let m = Measurement {
-            width: default[0].max(w.saturating_add(chrome * 64)),
+            width: default[0].max(w.saturating_add(chrome)),
             height: default[1].max(h),
             ..Measurement::default()
         };
