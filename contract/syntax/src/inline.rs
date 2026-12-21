@@ -817,11 +817,9 @@ impl Ctx<'_> {
         // Different uses of one timer can need different input repairs.
         let distinct = self.misplaced_tasks.is_some() && id == "syntax-child-request-state";
         let message = message.into();
-        if !self
-            .errors
-            .iter()
-            .any(|e| e.id == id && e.span == span && (!distinct || e.message == message))
-        {
+        let duplicate =
+            |e: &SyntaxError| e.id == id && e.span == span && (!distinct || e.message == message);
+        if !self.errors.iter().any(duplicate) {
             self.errors.push(SyntaxError { id, message, span });
         }
     }
