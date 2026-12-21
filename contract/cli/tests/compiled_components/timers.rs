@@ -289,6 +289,17 @@ component Alarm(callback: action()):
   view:
     text "waiting"
 "#;
+    let direct = src.replace("100, ring", "100, callback");
+    let error = contract::compile(&direct).unwrap_err();
+    assert_eq!(error.id, "analyze-unknown-action");
+    assert!(error.message.contains("call `callback` from"), "{error}");
+
+    let typo = src.replace("100, ring", "100, rin");
+    let error =
+        contract::compile(&typo.replace("action ring:", "action ring(n: number):")).unwrap_err();
+    assert_eq!(error.id, "analyze-unknown-action");
+    assert!(!error.message.contains("did you mean"), "{error}");
+
     let mut runner = boot(contract::compile(src).unwrap()).unwrap();
     runner.advance(100.).unwrap();
     assert_eq!(runner.slot("total"), Some(&Value::Number(2.)));
