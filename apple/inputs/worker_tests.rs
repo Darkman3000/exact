@@ -428,6 +428,94 @@ fn worker_delivers_press_and_text_inputs_with_shown_identity() {
 }
 
 #[test]
+fn worker_counts_text_the_engine_cannot_read_and_keeps_running() {
+    let plan = contract::compile(
+        r#"component App:
+  state day = "2026-01-01"
+  state divisor = 1
+  action pick(v: string):
+    day = v
+  action fail(v: string):
+    divisor = 1 / (divisor - divisor)
+  view:
+    column:
+      input type="date" value=day input=pick max="2026-12-31" aria-label="Day"
+      input value=day input=fail aria-label="Fail"
+      text `day:${day}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    unsafe {
+        let session = grid_worker(&plan, 103, 17.0);
+        let wake = attach_wake(session);
+        let rev = wait_revision(session, &wake);
+        let identity = exact_worker_shown_identity(session);
+        let node = |kind: exact_scene::Kind| {
+            let n = rev.nodes.iter().find(|n| n.kind == kind as u32).unwrap();
+            Target::new(rev.header.revision, n.node, n.generation)
+        };
+        let (day, fail) = (
+            node(exact_scene::Kind::Date),
+            node(exact_scene::Kind::Field),
+        );
+        let post = |target: &Target, text: &[u8]| {
+            let mut queued = false;
+            assert!(exact_worker_text(
+                session,
+                target,
+                identity,
+                text.as_ptr(),
+                text.len(),
+                &mut queued
+            ));
+            assert!(queued);
+        };
+        let error = || {
+            let mut len = 0;
+            let bytes = exact_worker_error(session, &mut len);
+            String::from_utf8_lossy(slice::from_raw_parts(bytes, len)).into_owned()
+        };
+        // Drain until the worker has run the post; a refused date publishes no scene.
+        let settle = || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !exact_worker_settled(session, true) {
+                assert!(Instant::now() < deadline, "{}", error());
+                let seen = *wake.count.lock().unwrap();
+                assert!(exact_worker_take(session).is_null());
+                wake.wait_for_increment(seen, Duration::from_millis(50));
+            }
+        };
+        let unread = [&b"garbage"[..], b"2026-02-30", b"2027-01-01"];
+        for (refused, text) in (1..).zip(unread) {
+            post(&day, text);
+            settle();
+            assert_eq!(exact_worker_refused_texts(session), refused);
+        }
+        post(&day, b"2026-03-04");
+        let picked = wait_revision(session, &wake);
+        assert!(revision_texts(&picked).contains(&"day:2026-03-04".into()));
+        assert_eq!(exact_worker_refused_texts(session), 3);
+
+        // A handler that fails still ends the session.
+        post(&fail, b"x");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let failed = loop {
+            assert!(exact_worker_take(session).is_null());
+            let failed = error();
+            if !failed.is_empty() || Instant::now() > deadline {
+                break failed;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(failed, "worker turn CommitRefused");
+        assert_eq!(exact_worker_refused_texts(session), 3);
+        crate::captured::exact_shown_identity_release(identity);
+        exact_worker_free(session);
+    }
+}
+
+#[test]
 fn worker_carrier_polls_delivers_and_persists_kept_answers() {
     let plan = contract::compile(
         r#"type Item = {

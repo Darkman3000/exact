@@ -370,6 +370,13 @@ impl WorkerCore {
                 if !self.reader_event_current(&input) {
                     return Verdict::Dropped;
                 }
+                #[cfg(all(
+                    any(exact_host_appkit, test),
+                    any(not(exact_core_product), exact_date_input)
+                ))]
+                if !self.reads_text(&input) {
+                    return Verdict::Dropped;
+                }
                 return self
                     .loaded
                     .engine
