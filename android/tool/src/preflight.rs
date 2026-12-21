@@ -26,10 +26,7 @@ pub fn check_stage(dir: &Path) -> Result<()> {
     } else {
         &["dex/classes.dex"]
     };
-    for file in ["unsigned.apk", STAGED_HOST]
-        .into_iter()
-        .chain(code.iter().copied())
-    {
+    for file in ["unsigned.apk", STAGED_HOST].iter().chain(code) {
         if !dir.join(file).is_file() {
             return Err(format!("Missing {file} in the Android host pack."));
         }
