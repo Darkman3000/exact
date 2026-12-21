@@ -355,18 +355,26 @@ pub(crate) fn project_plan<'p>(
         page.covered = true;
     }
     let row_markup = census.row_markup.clone();
-    fn collect_ids(node: SsrNode<'_>, names: &mut Vec<String>) {
+    fn collect(node: SsrNode<'_>, names: &mut Vec<String>, links: &mut bool) {
+        *links |= exact_kernel_style::style::roles::web_link(node.style.text_color);
         if let Some(id) = node.props.str(PropId::Id) {
             names.push(id.into());
         }
         for child in node.child_nodes() {
-            collect_ids(child, names);
+            collect(child, names, links);
         }
     }
     let mut ids = props::MountedIds::default();
+    let control_links = census
+        .control_paint
+        .values()
+        .any(|css| css.contains(exact_kernel_style::style::roles::WEB_LINK_ACCENT));
+    let mut links = control_links;
     for root in runner.roots() {
-        collect_ids(runner.view_node(root).unwrap(), &mut ids.names);
+        collect(runner.view_node(root).unwrap(), &mut ids.names, &mut links);
     }
+    // Documents that share a live template must agree even when different arms mount first.
+    census.link_ink = (!live || control_links).then_some(links);
     let mut context = Context {
         runner,
         path: String::new(),

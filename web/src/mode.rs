@@ -439,6 +439,47 @@ pub(crate) fn boundary_ink(
     String::new()
 }
 
+// A live template can add a link role absent from the initial markup.
+// Resolve its colours with the same theme and mode pins as the declaration.
+fn live_link(plan: &Plan) -> bool {
+    plan.view_nodes().any(|(site, node)| {
+        let Some(b) = style(plan, &node, StyleId::TextColor) else {
+            return false;
+        };
+        if !crate::regions::included(plan, node.parent, node.arm) {
+            return false;
+        }
+        let mut scope = Scope::at_arm(plan, node.arm);
+        scope.string_choices = true;
+        scope.swatch = Some((StyleId::TextColor, String::new()));
+        let mut link = false;
+        let choices = finite(plan, b.expr, &scope, &mut |value| {
+            for tuple in view_mode(plan, NodesId(site as u32), &scope)?.1 {
+                let (style, _) = read(plan, &b, value, tuple)?;
+                link |= exact_kernel_style::style::roles::web_link(style.text_color);
+            }
+            Ok(String::new())
+        });
+        link || choices.is_err()
+    })
+}
+
+pub(crate) fn scope_accent(plan: &Plan, census: &mut Census, id: StyleId, css: &mut String) {
+    if id != StyleId::AccentColor || !*census.link_ink.get_or_insert_with(|| live_link(plan)) {
+        return;
+    }
+    let (_, value) = css
+        .trim_end_matches(';')
+        .split_once(':')
+        .expect("accent colour");
+    // A reference to the inherited accent would form a cycle. At auto,
+    // clear the property so links use their system colour again.
+    if !value.contains("var(--exact-accent,") {
+        let tint = if value == "auto" { "initial" } else { value };
+        css.push_str(&format!("--exact-accent:{tint};"));
+    }
+}
+
 pub(crate) struct Declaration {
     pub text: String,
     pub root_height: bool,
@@ -456,17 +497,13 @@ pub(crate) fn leaf(
     let (style, names) = read(plan, b, value, first_tuple)?;
     let id = StyleId::from_bit(b.id as u32).expect("validated style");
     let mut first = Declaration {
-        text: styles::mode_declaration(&style, id, plan)?,
+        text: styles::declaration(&style, id, plan)?,
         root_height: styles::root_value(&style),
         paired: styles::paired_value(style.get(id)),
     };
-    let finish = |mut declaration: Declaration, themed| {
-        styles::scope_accent(plan, id, &mut declaration.text);
-        Ok((declaration, themed))
-    };
     census.local_insets |= plan.facts.local_insets.get();
     let Some(name) = names.first().filter(|_| tuples.len() > 1) else {
-        return finish(first, !names.is_empty());
+        return Ok((first, !names.is_empty()));
     };
     let refuse = || {
         format!("style {} reads token {name:?} with different declaration shapes; give it one declaration shape in every tuple", id.name())
@@ -485,12 +522,12 @@ pub(crate) fn leaf(
         first.paired |= styles::paired_value(other.get(id));
         arms.push((
             tuple,
-            styles::mode_declaration(&other, id, plan).map_err(|_| refuse())?,
+            styles::declaration(&other, id, plan).map_err(|_| refuse())?,
         ));
     }
     census.local_insets |= plan.facts.local_insets.get();
     if arms.iter().all(|(_, css)| *css == first.text) {
-        return finish(first, true);
+        return Ok((first, true));
     }
     let token = token_index(plan, name).ok_or_else(refuse)?;
     let row = &plan.theme[token];
@@ -564,5 +601,5 @@ pub(crate) fn leaf(
         }
     }
     first.text = format!("{property}:var({var}{fallback});");
-    finish(first, true)
+    Ok((first, true))
 }

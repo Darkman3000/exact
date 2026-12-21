@@ -620,6 +620,127 @@ test('an accent without a role that reads it needs only the control colour', asy
   expect(html).not.toContain('--exact-link');
 });
 
+test('a link role supplied by a theme token follows the control tint', async () => {
+  const out = accepted(await publish('release', `theme
+  ink = "LinkText"
+
+component App:
+  view:
+    main:
+      button appearance="none" accent-color="#654321":
+        link color="ink" href="https://example.org/tint":
+          text "Inside"
+`));
+  await open(out, {cold:true});
+  expect(await evaluate('getComputedStyle(document.links[0]).color')).toBe('rgb(101, 67, 33)');
+});
+
+test('a link role on hover follows the surrounding accent', async () => {
+  const out = accepted(await publish('release', `style Tint:
+  color="#213456"
+  :hover:
+    color="LinkText"
+
+component App:
+  view:
+    main accent-color="#123456":
+      button "Status" appearance="none" style=Tint
+`));
+  await open(out, {cold:true});
+  const point = await evaluate(`(() => {
+    const rect = document.querySelector('button').getBoundingClientRect();
+    return {x:rect.left + rect.width / 2, y:rect.top + rect.height / 2};
+  })()`);
+  await send('Input.dispatchMouseEvent', {type:'mouseMoved', ...point});
+  expect(await evaluate("getComputedStyle(document.querySelector('button:hover')).color")).toBe('rgb(18, 52, 86)');
+});
+
+test('a platform accent named LinkText overrides the outer accent', async () => {
+  const out = accepted(await publish('release', `component App:
+  view:
+    main accent-color="#123456":
+      column accent-color="-exact-platform-color(web LinkText, #112233)":
+        link href="https://example.org":
+          text "Inner"
+`));
+  await open(out, {cold:true});
+  expect(await evaluate('getComputedStyle(document.links[0]).color')).toBe(await systemLinkText());
+});
+
+test('a colour choice can start using the link role after a press', async () => {
+  const out = accepted(await publish('release', `theme
+  ink = "-exact-link"
+
+component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main accent-color="#123456":
+      link color=(on ? "ink" : "#224466") href="https://example.org":
+        text "Inside"
+      button "Flip" press=flip testId="flip"
+`));
+  await open(out, {ready:active('flip')});
+  const colour = () => evaluate('getComputedStyle(document.links[0]).color');
+  expect(await colour()).toBe('rgb(34, 68, 102)');
+  await click('flip');
+  expect(await colour()).toBe('rgb(18, 52, 86)');
+});
+
+for (const [next, expected] of [['ink', 'rgb(18, 52, 86)'], ['#432123', 'rgb(67, 33, 35)']]) {
+  test(`a state colour that changes to ${next} selects only the accent it reads`, async () => {
+    const out = accepted(await publish('release', `theme
+  ink = "LinkText"
+
+component App:
+  state colour = "#224466"
+  action flip:
+    colour = "${next}"
+  view:
+    main accent-color="#123456":
+      link color=colour href="https://example.org":
+        text "Inside"
+      button "Flip" press=flip testId="flip"
+`));
+    await open(out, {ready:active('flip')});
+    await click('flip');
+    expect(await evaluate('getComputedStyle(document.links[0]).color')).toBe(expected);
+    if (next !== 'ink') expect(readFileSync(join(out, 'index.html'), 'utf8')).not.toContain('--exact-accent');
+  });
+}
+
+const staticRoutes = `routes nav:
+  home "/" render=build
+  other "/other" render=build
+
+`;
+for (const [name, body, routes = ''] of [
+  ['another route has a link', `if top(nav).name == "other":
+        link href=path("home"):
+          text "Home"
+      else:
+        text "No links"`, staticRoutes],
+  ['only AccentColor reads it', 'text "Status" color="AccentColor"'],
+  ['only a symbol reads it', 'text "Status" color="-exact-symbol"'],
+]) {
+  test(`an accent adds only accent-color when ${name}`, async () => {
+    const page = async accent => accepted(await publish('release', `${routes}component App:
+  view:
+    main${accent}:
+      ${body}
+`));
+    const html = out => readFileSync(join(out, 'index.html'), 'utf8');
+    const control = html(await page(''));
+    const out = await page(' accent-color="#123456"');
+    expect(html(out)).toBe(control.replace('<main>', '<main style="accent-color:#123456ff;">'));
+    if (routes) {
+      await open(out, {path:'/other', cold:true});
+      expect(await evaluate('getComputedStyle(document.links[0]).color')).toBe('rgb(18, 52, 86)');
+    }
+  });
+}
+
 test('a fixed manifest sets the document scheme before any script runs', async () => {
   const plain = 'component App:\n  view:\n    text "Hi"\n';
   const hover = `style B:
