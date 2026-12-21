@@ -243,13 +243,12 @@ type Slots = BTreeSet<Option<String>>;
 #[derive(Default)]
 pub(super) struct TaskScan {
     sites: BTreeSet<crate::Span>,
-    slots: BTreeMap<usize, (u32, Slots)>,
+    slots: BTreeMap<(usize, u32), Slots>,
 }
 
 impl TaskScan {
-    // Follow only rendered fills. A shorter path may reveal a timer that
-    // was beyond the depth limit. Record the best depth before descending
-    // so a cycle cannot revisit its own definition.
+    // A shorter path may reach tasks beyond a previous visit’s depth limit.
+    // Share each view’s rendered slots only at the same depth.
     pub(super) fn blocked(
         &mut self,
         file: &File,
@@ -267,22 +266,20 @@ impl TaskScan {
                 Node::Slot { name, .. } => {
                     slots.insert(name.clone());
                 }
+                Node::Use { .. } if depth > super::use_node::MAX_USE_DEPTH => continue,
                 Node::Use { name, children, .. } => {
                     let Some(&i) = index.get(name.as_str()) else {
                         continue;
                     };
                     let c = &file.components[i];
-                    if self.slots.get(&i).is_none_or(|(best, _)| depth < *best) {
-                        if depth > super::use_node::MAX_USE_DEPTH {
-                            continue;
-                        }
-                        self.slots.insert(i, (depth, Slots::new()));
+                    let key = (i, depth);
+                    if !self.slots.contains_key(&key) {
                         self.sites.extend(c.tasks.iter().map(|t| t.span));
                         let used = self.blocked(file, index, &c.view, depth + 1);
-                        self.slots.insert(i, (depth, used));
+                        self.slots.insert(key, used);
                     }
                     if c.slot {
-                        let used = &self.slots[&i].1;
+                        let used = &self.slots[&key];
                         pending.extend(children.iter().filter(|n| {
                             used.contains(&match n {
                                 Node::Section { name, .. } => Some(name.clone()),
@@ -543,7 +540,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migration_follows_each_timer_once_through_shared_rows() {
+    fn migration_retries_a_shared_row_reached_at_the_depth_limit() {
         let mut src =
             "component App\n  view\n    for row in [1] key=row\n      Row0()\n      Row32()\n"
                 .to_owned();
@@ -556,6 +553,18 @@ mod tests {
         let mut scan = TaskScan::default();
         expand_prepared(&file, (false, Expansion::Full), None, None, Some(&mut scan));
         assert_eq!(scan.sites.len(), 34);
-        assert_eq!(scan.slots.len(), 35);
+        assert_eq!(scan.slots.len(), 36);
+    }
+
+    #[test]
+    fn a_shallow_slot_does_not_extend_a_deeper_calls_budget() {
+        let mut src = "component App\n  view\n    for row in [1] key=row\n      Box()\n        text \"sample\"\n      Row0()\n".to_owned();
+        for i in 0..31 {
+            src.push_str(&format!("component Row{i}\n  view\n    Row{}()\n", i + 1));
+        }
+        src.push_str("component Row31\n  view\n    Box()\n      Bell()\ncomponent Box\n  slot\n  view\n    Pass()\n      children\ncomponent Pass\n  slot\n  view\n    children\ncomponent Bell\n  task pulse mount\n    every(100, tick)\n  action tick\n    let done = true\n  view\n    text \"bell\"\n");
+        let count = |s: &str| misplaced_tasks(&crate::parse(s).unwrap()).0.len();
+        assert_eq!(count(&src), 0);
+        assert_eq!(count(&src.replace("      Row0()", "      Row1()")), 1);
     }
 }
