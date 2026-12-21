@@ -196,11 +196,14 @@ struct Safari {
   func run() async throws {
     let page: Page = try await wait("Safari tab for " + site.absoluteString) { try self.page() }
     try await see(page, exact ? "Send a clip" : "Open a video")
-    try await see(page, "Choose a clip to get started.")
+    let initial = exact
+      ? "To pick up after a break, keep a copy of your clip here."
+      : "Choose a clip to get started."
+    try await see(page, initial)
     let cancel = try await showPicker(page)
     try await click(cancel, "Cancel")
     let _: Bool = try await wait("Dialog closed") { try panels(page).isEmpty ? true : nil }
-    try await see(page, "Choose a clip to get started.")
+    try await see(page, initial)
     try await choose(page)
     if exact {
       try await tap(page, "Send part")

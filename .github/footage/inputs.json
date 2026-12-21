@@ -1,0 +1,258 @@
+{
+  "sources": [
+    {
+      "origin": {
+        "created_at": "2026-12-21T13:43:35Z",
+        "digest": "sha256:e22b5cceb2c6d89a9d2bd1b6730fbd2d3a55da5ce79b648ad5fa2d0960f56170",
+        "expired": false,
+        "expires_at": "2026-12-28T13:43:33Z",
+        "id": 17443801077,
+        "name": "footage",
+        "size_in_bytes": 1051721,
+        "workflow_run": {
+          "head_branch": "checks/the-safari-uploader-056e3a",
+          "head_repository_id": 1442385098,
+          "head_sha": "40668a4a18cd31e6c936189f8c5711751028dc62",
+          "id": 50811468419,
+          "repository_id": 1442385098
+        }
+      },
+      "pairs": {
+        "compiler.sha256": "compiler.sha256",
+        "inputs.sha256": "inputs.sha256",
+        "page/.exact/install/index.html": "page/.exact/install/index.html",
+        "host": "host",
+        "page/.exact/install/ios/index.html": "page/.exact/install/ios/index.html",
+        "page/.exact/install/macos/index.html": "page/.exact/install/macos/index.html",
+        "page/.exact/install/web/index.html": "page/.exact/install/web/index.html",
+        "page/.exact/install.json": "page/.exact/install.json",
+        "page/.exact-build.json": "page/.exact-build.json",
+        "page/.exact-web-output": "page/.exact-web-output",
+        "page/app-CD5neagU.js": "page/app-CD5neagU.js",
+        "page/app.plan": "page/app.plan",
+        "page/app.version.json": "page/app.version.json",
+        "page/canvas-capture-C2MZ89eG.js": "page/canvas-capture-C2MZ89eG.js",
+        "page/documents-glue.js": "page/documents-glue.js",
+        "page/dom-intrinsics.js": "page/dom-intrinsics.js",
+        "page/drag-accept.js": "page/drag-accept.js",
+        "page/drag-in.js": "page/drag-in.js",
+        "page/grant-admission.js": "page/grant-admission.js",
+        "page/index.html": "page/index.html",
+        "page/input-glue-C9bINPIg.js": "page/input-glue-C9bINPIg.js",
+        "page/load-once.js": "page/load-once.js",
+        "page/manifest.json": "page/manifest.json",
+        "page/page-drag.js": "page/page-drag.js",
+        "page/picker-glue-clnnVJ4Y.js": "page/picker-glue-clnnVJ4Y.js",
+        "page/routes.json": "page/routes.json",
+        "page/runtime-uPa5a_At.js": "page/runtime-uPa5a_At.js",
+        "page/shell.html": "page/shell.html",
+        "page/sqlite3-opfs-async-proxy.js": "page/sqlite3-opfs-async-proxy.js",
+        "page/sqlite3-worker1.mjs": "page/sqlite3-worker1.mjs",
+        "page/sqlite3.mjs": "page/sqlite3.mjs",
+        "page/sqlite3.wasm": "page/sqlite3.wasm",
+        "page/storage-environment-HUc1Labp.js": "page/storage-environment-HUc1Labp.js",
+        "page/storage-environment.js": "page/storage-environment.js",
+        "page/storage-fs.js": "page/storage-fs.js",
+        "page/storage-image.js": "page/storage-image.js",
+        "page/storage-request-HFNZyZus.js": "page/storage-request-HFNZyZus.js",
+        "page/storage-sqlite.js": "page/storage-sqlite.js",
+        "page/storage-worker.js": "page/storage-worker.js",
+        "page/style-iFVl8BMf.css": "page/style-iFVl8BMf.css",
+        "page/ts-body-from-B5pxx-53.js": "page/ts-body-from-B5pxx-53.js",
+        "page/ts-sqlite-BCLELmVM.js": "page/ts-sqlite-BCLELmVM.js",
+        "page/ts-stream-BWSq_EAZ.js": "page/ts-stream-BWSq_EAZ.js",
+        "page.sha256": "page.sha256",
+        "product": "product",
+        "test": "test"
+      },
+      "local": "in-a-safari-window/footage.zip"
+    }
+  ],
+  "extra": {},
+  "outputs": {
+    "compiler.sha256": {
+      "size": 273,
+      "sha256": "a8bf5ef3af48826a77b14ad4f8afefad5ea693065ad13fe5e6335870e4e575f0"
+    },
+    "inputs.sha256": {
+      "size": 327,
+      "sha256": "6dd46671ca938e298d8b622a2985bf640ea8fce968c287dd4b9455e874445e98"
+    },
+    "page/.exact/install/index.html": {
+      "size": 7817,
+      "sha256": "7b05f6a6cb164b3cc9d9d5eb0e342dbf263be8fa72e9c245bb962300633f39d6"
+    },
+    "host": {
+      "size": 298,
+      "sha256": "6acc47bfc04bfa10c8b8472c539834d86f098132369746cf465bbecf0ea49c4b"
+    },
+    "page/.exact/install/ios/index.html": {
+      "size": 7817,
+      "sha256": "7b05f6a6cb164b3cc9d9d5eb0e342dbf263be8fa72e9c245bb962300633f39d6"
+    },
+    "page/.exact/install/macos/index.html": {
+      "size": 7817,
+      "sha256": "7b05f6a6cb164b3cc9d9d5eb0e342dbf263be8fa72e9c245bb962300633f39d6"
+    },
+    "page/.exact/install/web/index.html": {
+      "size": 7817,
+      "sha256": "7b05f6a6cb164b3cc9d9d5eb0e342dbf263be8fa72e9c245bb962300633f39d6"
+    },
+    "page/.exact/install.json": {
+      "size": 553,
+      "sha256": "0b14f8a53726466797f504048e75394ed88f8ed83e56d1a0d07cc31af8d6ffe3"
+    },
+    "page/.exact-build.json": {
+      "size": 34440,
+      "sha256": "acb3fdd0c5b79bce5feaaae98b433f01006f174882bd579e8a7a83a9df23ed99"
+    },
+    "page/.exact-web-output": {
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "page/app-CD5neagU.js": {
+      "size": 8963,
+      "sha256": "347992cf2659ca08f4373a0abf1a235bd32cb20b030b07c51c65118b11312a04"
+    },
+    "page/app.plan": {
+      "size": 8427,
+      "sha256": "705ea2f65e705dafdfa4addc9872ebc3f97fee3e13998191ffbeda976170689c"
+    },
+    "page/app.version.json": {
+      "size": 50,
+      "sha256": "769885dcb3931972dca1b56e96711858041175420de09e1d21e2aa961ede20a3"
+    },
+    "page/canvas-capture-C2MZ89eG.js": {
+      "size": 1418,
+      "sha256": "cc0596bf11197eeed4beb1b2758acb42689e9a4c4a2944c4c154f52f32f63ac1"
+    },
+    "page/documents-glue.js": {
+      "size": 69892,
+      "sha256": "8c1bafeede0fcfe6e1f9b4d1a25cbb4e6e79a9297ba8c3c1c6bd07330bf54639"
+    },
+    "page/dom-intrinsics.js": {
+      "size": 5561,
+      "sha256": "3ef5a5561251513087241c8a9c4eea62eb14990ce268ac33a0e5216fc2a18436"
+    },
+    "page/drag-accept.js": {
+      "size": 21736,
+      "sha256": "f81765ef051a76d9053fc06a2e3ad9474020c04b00c3c5b23afcb09616616473"
+    },
+    "page/drag-in.js": {
+      "size": 57831,
+      "sha256": "8f3e2a1579ebb87a8e6db51f72cc4408489ea3b7951bc0b0db0b1c815040baa6"
+    },
+    "page/grant-admission.js": {
+      "size": 23710,
+      "sha256": "15d730d142d357ec13f1a6ec89ee6b8884e70183bb3d332b9a9ea281c8f9f1a8"
+    },
+    "page/index.html": {
+      "size": 88285,
+      "sha256": "820c31fbf98ac6839eeb073295156c86b9f621921b21471ee83e6fda5bfc2988"
+    },
+    "page/input-glue-C9bINPIg.js": {
+      "size": 11905,
+      "sha256": "14ca2b6bf2aece8724299917cbfd90bf0d0407b30d394775d88934c7e7aff836"
+    },
+    "page/load-once.js": {
+      "size": 10759,
+      "sha256": "ff670dcde23f6fcf9cf8204bc8078c32bf75a2b39f093f6c218a85a8ef970eb0"
+    },
+    "page/manifest.json": {
+      "size": 118,
+      "sha256": "b388a6dd660cc0b63173056a2ce51c641c55ea2cbb7874fb720ad195367c4559"
+    },
+    "page/page-drag.js": {
+      "size": 5867,
+      "sha256": "8d414b2eae178d33fede3cb28074199ad41139a5b72e693d48f51b24372b3208"
+    },
+    "page/picker-glue-clnnVJ4Y.js": {
+      "size": 22047,
+      "sha256": "7259e7549e18387d3ac4a05d11075e700280fa5817f48b830c369aeb77db2934"
+    },
+    "page/routes.json": {
+      "size": 626,
+      "sha256": "66b5b70aaa30e58e0e2ea566902f8776309b3b6aa8f4f842dbcaf47a6c3781b8"
+    },
+    "page/runtime-uPa5a_At.js": {
+      "size": 206803,
+      "sha256": "19b3f17fd80ec071c56db4195485f3d67dd39a7ae53206eb8893cd0d8b53d877"
+    },
+    "page/shell.html": {
+      "size": 88285,
+      "sha256": "820c31fbf98ac6839eeb073295156c86b9f621921b21471ee83e6fda5bfc2988"
+    },
+    "page/sqlite3-opfs-async-proxy.js": {
+      "size": 32462,
+      "sha256": "02c38ed7f2d41d2b57ee02241d7f8a09059e1ded16749013f2412137614aa459"
+    },
+    "page/sqlite3-worker1.mjs": {
+      "size": 650116,
+      "sha256": "648f4a5c6ed09bf12f68f6ae65c73a3a2776b437a1da76ecac42db6e17388d66"
+    },
+    "page/sqlite3.mjs": {
+      "size": 656872,
+      "sha256": "0dcdd860e6ec672623b13b8b8e41bb6c78be7a5df80ec553fc4f69160161c8af"
+    },
+    "page/sqlite3.wasm": {
+      "size": 879084,
+      "sha256": "b8a92a19f441a90ff2339fe988fbe317c4adf3ed844096f12aee04aa72d58257"
+    },
+    "page/storage-environment-HUc1Labp.js": {
+      "size": 4969,
+      "sha256": "fc76a5f82bc8962466b481bcf789f1d7ed7b82b89545cd540a67f8dc7507f439"
+    },
+    "page/storage-environment.js": {
+      "size": 12843,
+      "sha256": "8d272fd411826e7a5d115c9e87d25e91768c75900f5fa3f14b2028b7ebd1327c"
+    },
+    "page/storage-fs.js": {
+      "size": 46046,
+      "sha256": "0ebf2bfbecbfcf0c024dce0192aa852ed2e23f075091dd1efb2c5f4f0a99a7b3"
+    },
+    "page/storage-image.js": {
+      "size": 21813,
+      "sha256": "d2151d4e1d9abc0c278c48e45c876f4fbf58f300ec92818ba1c370cc0d4868c8"
+    },
+    "page/storage-request-HFNZyZus.js": {
+      "size": 12138,
+      "sha256": "1c5359c99bac0f6fca282cbcbe53e9d129a2fa7988c3edde9ee0def1ed782a28"
+    },
+    "page/storage-sqlite.js": {
+      "size": 5055,
+      "sha256": "18fbdfc080bb429ca80e092d0221f61845ecdc93749ab3f30f96e3dd0297dadc"
+    },
+    "page/storage-worker.js": {
+      "size": 32599,
+      "sha256": "cb57c6b711c01b45fbeba0e126963102d0c9978f002c4eb552d2165078f9bb57"
+    },
+    "page/style-iFVl8BMf.css": {
+      "size": 86940,
+      "sha256": "885565f0131f1ab0c077fe5a017bca5fb950969d45f09bde6952c2a8e376abd7"
+    },
+    "page/ts-body-from-B5pxx-53.js": {
+      "size": 4599,
+      "sha256": "c679121bd2dab2c640868d6721eacdf46d1a7cde348b4f39d98429a58cbfc108"
+    },
+    "page/ts-sqlite-BCLELmVM.js": {
+      "size": 1424,
+      "sha256": "f636295bd8b121dd2b7112a99b29284ee2f4deff0ffb80bf5341375781c8216b"
+    },
+    "page/ts-stream-BWSq_EAZ.js": {
+      "size": 37201,
+      "sha256": "4f8ecd85bb7d053121825f0716620dbaed3127a0b6b5879cea267caf33bab4fb"
+    },
+    "page.sha256": {
+      "size": 3616,
+      "sha256": "5d490fe916001fc310235e2f36b7d65810eaed2a96879311357d9725f359d23e"
+    },
+    "product": {
+      "size": 82,
+      "sha256": "45d897eb8382ce202db35e8a01b5c051d927ae45f140d49554e70e8e1c468b4e"
+    },
+    "test": {
+      "size": 82,
+      "sha256": "3db3ed93fa09c4aafeee63f586f9ff7035bfdfb44cdf2e8ff3eb12c796b74c20"
+    }
+  }
+}

@@ -5,13 +5,48 @@ name: Pick a clip in Safari
     - checks/the-safari-uploader-056e3a
 permissions: {}
 jobs:
-  build:
+  kits:
     if: github.repository == 'expo/exact'
-    runs-on: macos-26
-    timeout-minutes: 80
     defaults:
       run:
         shell: bash
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    name: Check the releases before the visit
+    permissions:
+      actions: read
+    steps:
+    - name: Read the pinned visit
+      run: |-
+        set -euo pipefail; umask 077
+        dest="$RUNNER_TEMP/check"; mkdir "$dest" "$dest/kit" "$dest/results"; cd "$dest"
+        git init -q recipe; cd recipe; git remote add origin https://github.com/expo/exact.git
+        git fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+        git log -1 --format="%H %T" FETCH_HEAD >../results/recipe
+        git archive "$GITHUB_SHA:.github/footage" | tar -xf - -C ../kit
+        cd ../kit && find . -type f | LC_ALL=C sort | xargs shasum -a 256 >../results/test.sha256
+    - name: Select the sealed files
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: cd "$RUNNER_TEMP/check/kit" && python3 -I bring.py ../sealed
+    - name: Keep the checked files
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: sealed
+        path: ${{ runner.temp }}/check/sealed
+        compression-level: 0
+        if-no-files-found: error
+        retention-days: 7
+        include-hidden-files: true
+  panel:
+    if: github.repository == 'expo/exact'
+    defaults:
+      run:
+        shell: bash
+    needs: kits
+    runs-on: macos-26
+    timeout-minutes: 25
     name: Choose a file and send part two from Safari
     env:
       PRODUCT: c6cce10d23557f2c74efc2382a224c5dc3fca762
@@ -23,91 +58,67 @@ jobs:
       EXACT_FEEDBACK: '0'
       FILM: 4091f202aea0a5578deed4246ffc79afc54d8f46
     steps:
-    - name: Get the release and the test
+    - name: Read the pinned visit
       run: |-
-        set -euo pipefail
-        umask 077
-        kit="$RUNNER_TEMP/test"
-        site="$RUNNER_TEMP/to-open"
-        mkdir "$kit" "$site"
-        git init -q
-        git remote add origin https://github.com/expo/exact.git
-        for pin in "$PRODUCT" "$GITHUB_SHA"; do
-          git fetch -q --filter=blob:none --no-tags origin "$pin"
-          test "$(git rev-parse FETCH_HEAD)" = "$pin"
-        done
-        git archive "$GITHUB_SHA:.github/footage" | tar -xf - -C "$kit"
-        git switch --detach "$PRODUCT"
-        test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
-        git log -1 --format='%H %T' >"$site/product"
-        git log -1 --format='%H %T' "$GITHUB_SHA" >"$site/test"
-        (cd "$kit" && shasum -a 256 serve.mjs footage/*) >"$site/inputs.sha256"
+        set -euo pipefail; umask 077
+        dest="$RUNNER_TEMP/check"; mkdir "$dest" "$dest/kit" "$dest/results"; cd "$dest"
+        git init -q recipe; cd recipe; git remote add origin https://github.com/expo/exact.git
+        git fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+        git log -1 --format="%H %T" FETCH_HEAD >../results/recipe
+        git archive "$GITHUB_SHA:.github/footage" | tar -xf - -C ../kit
+        cd ../kit && find . -type f | LC_ALL=C sort | xargs shasum -a 256 >../results/test.sha256
+    - name: Get the releases
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: sealed
+        path: ${{ runner.temp }}/check/sealed
+    - name: "Check what we\u2019ll open"
+      run: cd "$RUNNER_TEMP/check/sealed" && shasum -a 256 -c ../kit/inputs.sha256 >../results/checked
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       with:
         bun-version: 1.4.2
         no-cache: true
-    - name: Check the UI driver
+    - name: Check the exact site, source and file picker
       run: |-
         set -euo pipefail; umask 077
-        visit="$RUNNER_TEMP/visit"
-        mkdir "$visit" "$visit/results"
-        cp -R "$RUNNER_TEMP/test" "$visit/kit"
-        git fetch -q --no-tags --filter=blob:none origin "$FILM"
-        test "$(git rev-parse FETCH_HEAD)" = "$FILM"
+        visit="$RUNNER_TEMP/check"; site="$visit/sealed"
+        git init -q; git remote add origin https://github.com/expo/exact.git
+        for pin in "$PRODUCT" "$FILM"; do
+          git fetch -q --filter=blob:none --no-tags origin "$pin"
+          test "$(git rev-parse FETCH_HEAD)" = "$pin"
+        done
         git show "$FILM:.github/upload-check/picker/sample.py" >"$visit/kit/sample.py"
-        cd "$visit"
-        shasum -a 256 kit/*.{swift,mjs,py,html} >results/checked
-        xcrun swiftc -O -parse-as-library kit/Click.swift kit/Choose.swift -o choose
-    - name: Build the site
-      run: |-
-        set -euo pipefail
-        umask 077
-        site="$RUNNER_TEMP/to-open"
-        rustup toolchain install
-        cargo fetch --locked
-        cargo metadata --locked --offline --format-version 1 >/dev/null
-        { sw_vers; rustc -Vv; xcodebuild -version; bun --version; } >"$site/host"
+        git switch --detach "$PRODUCT"
+        test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+        test "$(git log -1 --format='%H %T')" = "$(cat "$site/product")"
         bun install --frozen-lockfile
-        cargo run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-darwin
-        cargo build --locked -p contract -p exact-web-js -p exact-js-bake
-        shasum -a 256 target/debug/{contract,exact-web-js,exact-js-bake} >"$site/compiler.sha256"
-        # Use the same source path when we open it so the static server can check the build.
-        mkdir "$BASE"
-        cp -R "$RUNNER_TEMP/test/footage" "$BASE/"
-        bun host/web/build.mjs "$BASE/footage" --render none --out "$site/page"
-        python3 -I -c "import sys,json; assert json.load(open(sys.argv[1]))['production']" "$site/page/app.version.json"
-        test "$(git rev-parse HEAD)" = "$PRODUCT" && test -z "$(git status --porcelain -uall)"
-        test -f "$site/page/.exact-build.json"
-        (cd "$site" && find page -type f | LC_ALL=C sort | xargs shasum -a 256 >page.sha256)
-    - name: Keep the page and its build record
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: footage
-        path: |-
-          ${{ runner.temp }}/to-open
-          !${{ runner.temp }}/to-open/page.lock
-        if-no-files-found: error
-        include-hidden-files: true
-        retention-days: 7
+        cd "$visit/kit" && shasum -a 256 -c "$site/inputs.sha256" >../results/the-app
+        mkdir "$BASE" && cp -R footage "$BASE/"
+        cd "$visit"
+        shasum -a 256 kit/sample.py >results/film-recipe
+        { sw_vers; xcodebuild -version; bun --version; } >results/machine
+        xcrun swiftc -O -parse-as-library kit/Click.swift kit/Choose.swift -o choose
     - name: Send part two
       run: |-
         set -euo pipefail; umask 077
-        site="$RUNNER_TEMP/to-open"
+        site="$RUNNER_TEMP/check/sealed"
         repo="$PWD"
         cd "$site" && shasum -a 256 -c page.sha256 >/dev/null
-        cd "$RUNNER_TEMP/visit"
+        cd "$RUNNER_TEMP/check"
         cp "$site"/{product,host,test,inputs.sha256,page.sha256} results/
         env -i HOME="$HOME" TMPDIR="$TMPDIR" USER="$USER" LANG=en_US.UTF-8 PATH="$PATH" \
           EXACT_FEEDBACK=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$repo/target" \
           python3 -EsBu kit/send.py "$repo" "$site/page"
         cd "$repo" && test -z "$(git status --porcelain -uall)"
         cd "$site" && shasum -a 256 -c page.sha256 >/dev/null
-    - name: Keep the clicks and received part hash
+    - name: Keep the screen and its input log
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: from-safari
-        path: ${{ runner.temp }}/visit/results
+        path: ${{ runner.temp }}/check/results
+        compression-level: 0
         if-no-files-found: error
-        include-hidden-files: true
         retention-days: 7
+        include-hidden-files: true
