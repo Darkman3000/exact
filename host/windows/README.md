@@ -588,6 +588,13 @@ Each function takes one rectangular range. Labels and blanks are
 ignored. Zeroes count and formula errors carry through. An empty
 range gives zero except for `AVERAGE`, which gives `#DIV/0!`.
 
+For a total below the prices, select C2 and press Shift+Down five
+times. Choose **Sum in C8** beside the range address. This enters
+`=SUM(C2:C7)` in C8 and selects the result. Ctrl+Z removes it.
+For a row the total goes on the right. Select at least two cells
+in one row or column. The command needs an empty input and a blank
+destination inside the table.
+
 For a running total, put `=SUM(D$2:D2)` in E2. Select E2 and press
 Shift+Down twice. Choose **Fill down** or press Ctrl+D in the grid.
 E4 now contains `=SUM(D$2:D4)`. The dollar sign fixes the first row.

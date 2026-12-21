@@ -1317,9 +1317,9 @@ extension SessionView {
     // Clip scaling can leave subpixel roundoff at the constrained edge.
     if abs(delta) > 1e-7 && !scroll.adjustingGeometry && scroll.movedGeneration == nil {
       scroll.movedGeneration = node.generation
-      // A live scroll can start and finish entirely in the elastic range.
+      // Relative commands can move the clip outside a live gesture.
       if axis.across {
-        if scroll.isLiveScrolling { scroll.stripReader.cancel() }
+        scroll.stripReader.cancel()
       } else {
         scroll.inspectorReader.moved(scroll.contentView)
       }

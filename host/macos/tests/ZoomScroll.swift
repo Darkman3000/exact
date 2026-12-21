@@ -117,6 +117,17 @@ MainActor.assumeIsolated {
           gesture.perform(strip)
           resize(300, from: gesture.selectsEnd ? 78 : start)
         }
+        // Relative commands can leave the edge and return without a live gesture.
+        move()
+        resize(368, from: start)
+        var commands = MacReveal()
+        for dx: Float in [-2, 2] {
+          commands.apply(host, strip.nodeId, 54)
+          commands.apply(host, dx.bitPattern, 55)
+          commands.apply(host, Float.zero.bitPattern, 56)
+          precondition(clip.scrollPosition.x == (dx < 0 ? 8 : 10) && !strip.isLiveScrolling)
+        }
+        resize(300, from: 78)
       }
     }
   }

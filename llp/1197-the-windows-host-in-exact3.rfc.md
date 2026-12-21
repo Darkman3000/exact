@@ -659,6 +659,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     and numeric results to the right. Keep labels, errors and
     formula sources on the left. Switching views changes neither
     the source nor the exported text.
+  - Offer to sum two or more selected cells in one column or row.
+    Name the destination immediately below or to the right. Require
+    empty source text there and an empty draft. Keep fill, copy and
+    revision warnings visible. Insert the formula as one undoable
+    edit and reveal its cell. [Check both directions and a late
+    click after typing](../host/windows/tests/sheet/history.rs).
   - Within one calculation, retain at most one completed summary
     per pair of column endpoints. Reuse it for an equal rectangle
     or extend it down from the same first row. Visit new cells in
