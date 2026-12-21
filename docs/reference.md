@@ -5000,32 +5000,25 @@ function, or its timer, while the answer has not given its value or been let go.
 On the web build one made elsewhere (a plain `.then` callback, module
 initialization) is refused, saying so.
 
-**Send or retry one part of a file.** This PUT sends the second 5 MiB of an app file.
+**Send or retry the second 5 MiB of a file**
 
 ```ts
-const partSize = 5 * 1024 * 1024;
-await fetch(partUrl, {
-  method: "PUT",
-  exactBodyFrom: { path, start: partSize, end: 2 * partSize },
-});
+const size = 5 * 1024 * 1024;
+const response = await fetch(partUrl, { method: "PUT", exactBodyFrom: { path, start: size, end: 2 * size } });
 ```
 
-`start` is the first byte to send, counting from zero. `end` is the first byte
-to leave out. For the last part, pass `{ path, start }` to read to the end
-of the file. Pass just `path` to send the whole file. In each case,
-`Content-Length` and the upload progress `total` count only the bytes you send.
+For S3, save each successful PUT’s part number and `response.headers.get("ETag")`.
+Stop if the tag is missing. Cross-origin servers must expose `ETag` through CORS.
+Use ordinary fetch for this. Upload progress events omit the reply headers.
 
-`fetch` reads the fields once when you call it. Both offsets must be nonnegative
-safe integers, with `start <= end`. Bad offsets give a `TypeError`. If either
-offset is past the end when the host opens the file, it refuses the upload
-(`FetchError`, kind `Refused`) before it contacts the server. Equal offsets
-send an empty body. Keep the file intact until the request finishes.
+Use `{ path, start }` through EOF or just `path` for the whole file. Keep the file intact.
+Offsets count from zero. The range excludes `end`, so equal offsets send an empty body.
+`fetch` reads each field once at the call. It requires safe integers with `0 <= start <= end` or rejects with `TypeError`.
+A range past EOF at open fails before sending (`FetchError` of kind `Refused`).
 
-Where a host sets a 64 MiB upload limit, it counts only the part. The web
-host can slice a stored Blob or read a range from disk. If IndexedDB holds the
-file as bytes, reading one part can still load the whole file into host memory.
-A module needs `typescriptRuntime` 29 if the build can't prove that its
-`exactBodyFrom` value is a string.
+`Content-Length`, progress `total` and any 64 MiB upload limit apply to the part.
+Web hosts slice Blobs or read disk ranges. IndexedDB byte records can still load the whole file.
+A module needs `typescriptRuntime` 29 unless the build proves `exactBodyFrom` is a string.
 
 An **upload** that tells its progress (LLP 1016.000 D10) is a stream with
 `exactUploadProgress: true` beside its body, for a percentage the view draws
