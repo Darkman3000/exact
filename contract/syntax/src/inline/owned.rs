@@ -230,10 +230,70 @@ fn callback(
 /// Find task declarations that need a root timer, including tasks inside
 /// slot fills. Migration needs only the view, before expanding action calls.
 pub fn misplaced_tasks(file: &File) -> BTreeSet<crate::Span> {
-    let mut tasks = BTreeSet::new();
+    let mut tasks = TaskScan::default();
     let flags = (false, Expansion::Full);
     expand_prepared(file, flags, None, None, Some(&mut tasks));
-    tasks
+    tasks.sites
+}
+
+type Slots = BTreeSet<Option<String>>;
+
+#[derive(Default)]
+pub(super) struct TaskScan {
+    sites: BTreeSet<crate::Span>,
+    slots: BTreeMap<usize, Slots>,
+}
+
+impl TaskScan {
+    // No descendant can recover a root lifetime. Visit each definition once,
+    // and follow only the fills its view renders. A repeated slot contributes
+    // the same declarations at both sites.
+    pub(super) fn blocked(
+        &mut self,
+        file: &File,
+        index: &HashMap<&str, usize>,
+        nodes: &[Node],
+        depth: u32,
+    ) -> Slots {
+        let mut slots = Slots::new();
+        let mut pending: Vec<_> = nodes.iter().collect();
+        while let Some(node) = pending.pop() {
+            match node {
+                Node::Children { .. } => {
+                    slots.insert(None);
+                }
+                Node::Slot { name, .. } => {
+                    slots.insert(name.clone());
+                }
+                Node::Use { name, children, .. } => {
+                    let Some(&i) = index.get(name.as_str()) else {
+                        continue;
+                    };
+                    let c = &file.components[i];
+                    if !self.slots.contains_key(&i) {
+                        if depth > super::use_node::MAX_USE_DEPTH {
+                            continue;
+                        }
+                        self.slots.insert(i, Slots::new());
+                        self.sites.extend(c.tasks.iter().map(|t| t.span));
+                        let used = self.blocked(file, index, &c.view, depth + 1);
+                        self.slots.insert(i, used);
+                    }
+                    if c.slot {
+                        let used = &self.slots[&i];
+                        pending.extend(children.iter().filter(|n| {
+                            used.contains(&match n {
+                                Node::Section { name, .. } => Some(name.clone()),
+                                _ => None,
+                            })
+                        }));
+                    }
+                }
+                _ => pending.extend(node.child_lists().flatten()),
+            }
+        }
+        slots
+    }
 }
 
 pub(super) fn lift_tasks(
@@ -247,7 +307,7 @@ pub(super) fn lift_tasks(
     let shown = placement(ctx, span).filter(|_| !routed);
     if let Some(tasks) = &mut ctx.misplaced_tasks {
         if shown.is_none() {
-            tasks.extend(c.tasks.iter().map(|t| t.span));
+            tasks.sites.extend(c.tasks.iter().map(|t| t.span));
         }
         return Some(Vec::new());
     }
@@ -476,4 +536,25 @@ pub(super) fn early_states(
         }
     }
     early
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_follows_each_timer_once_through_shared_rows() {
+        let mut src =
+            "component App\n  view\n    for row in [1] key=row\n      Row0()\n".to_owned();
+        for i in 0..14 {
+            let next = i + 1;
+            src.push_str(&format!("component Row{i}\n  task pulse mount\n    every(100, tick)\n  action tick\n    let done = true\n  view\n    column\n      Row{next}()\n      Row{next}()\n"));
+        }
+        src.push_str("component Row14\n  view\n    text \"end\"\n");
+        let file = crate::parse(&src).unwrap();
+        let mut scan = TaskScan::default();
+        expand_prepared(&file, (false, Expansion::Full), None, None, Some(&mut scan));
+        assert_eq!(scan.sites.len(), 14);
+        assert_eq!(scan.slots.len(), 15);
+    }
 }
