@@ -232,8 +232,11 @@ pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
     if file.components.iter().skip(1).all(|c| c.tasks.is_empty()) {
         return Vec::new();
     }
-    // A refused request stops expansion before the child's view.
+    // Placement depends on regions and slots. A refused request or oversized
+    // argument could otherwise stop the walk before the child's view.
     for child in file.components.iter_mut().skip(1) {
+        child.props.clear();
+        child.injects.clear();
         child.mutations.clear();
         child.resources.clear();
     }
