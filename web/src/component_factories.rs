@@ -1,15 +1,9 @@
 //! Top-level ES component factory emission for `component_defs`/`component_uses`
 //! (`LLP 1243.002` D3).
 //!
-//! Each compiled-once `component_defs` entry lowers once to a sibling top-level factory
-//! `function _c<def_id>(k,$p){...}` inside `ViewFunctions`, and each `component_uses` site
-//! emits one compact call `..._c<def_id>(<use_key>,[arg0,arg1,...])` interleaved by `order`.
-//!
-//! - Uses JSON-array occurrence keys (`JSON.stringify([...JSON.parse(k||'[]'),['u',<use>]])`)
-//!   when `scope.qualified_keys` is true, or `k+':u<use>'` otherwise, matching
-//!   `web/src/resource.rs` and `web/src/route-instances.js`.
-//! - Supports dynamic numeric/length/px/color/text/prop bindings fed by component value props
-//!   (`$p[idx]`) and def-local derives.
+//! Calls share a factory and, for structured paths, one key builder.
+//! Each call appends its own use id to the caller's path so siblings keep
+//! distinct local state when a row moves.
 
 use crate::events::Template;
 use crate::{
@@ -303,10 +297,11 @@ pub(crate) fn emit_use_call(
             .declare_named(&factory, &params, &body);
     }
     let key_expr = if scope.qualified_keys {
-        format!(
-            "JSON.stringify([...JSON.parse(k||'[]'),['u',{}]])",
-            use_id.0
-        )
+        let key = census.view_functions.declare(
+            "k,i",
+            "return JSON.stringify([...JSON.parse(k||'[]'),['u',i]])",
+        );
+        format!("{key}(k,{})", use_id.0)
     } else {
         format!("k+':u{}'", use_id.0)
     };
@@ -958,6 +953,7 @@ component ItemCard
             js.contains("$f[0]("),
             "expected framed action-prop dispatch ($f[0]) in ItemCard factory"
         );
+        assert_eq!(js.matches("['u',").count(), 1, "one key builder");
         let spans = collect_function_spans(&js);
         check_chunk_ratchets(js.len(), &spans)
             .expect("Slice B framed component chunk must pass hoisting ratchets");
