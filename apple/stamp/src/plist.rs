@@ -378,6 +378,8 @@ pub struct PlistOptions {
     pub query_schemes: Vec<String>,
     pub url_schemes: Vec<String>,
     pub protocol_routes: BTreeMap<String, String>,
+    pub haptic_patterns: BTreeMap<String, String>,
+    pub haptic_audio: bool,
     pub authentication_schemes: Vec<String>,
     pub allows_local_networking: bool,
     pub allows_arbitrary_loads: bool,
@@ -598,6 +600,14 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     }
     w.nl();
     w.str_array("ExactAuthenticationSchemes", &opts.authentication_schemes);
+    if !opts.haptic_patterns.is_empty() {
+        w.0.push_str("<key>ExactHapticPatterns</key><dict>");
+        for (cue, path) in &opts.haptic_patterns {
+            w.str_entry(cue, path);
+        }
+        w.0.push_str("</dict>\n");
+        w.bool_entry("ExactHapticAudio", opts.haptic_audio);
+    }
     if let Some([light, dark]) = opts.app_accent {
         let _ = writeln!(w.0, "<key>ExactAccentColor</key><array><integer>{light}</integer><integer>{dark}</integer></array>");
     }

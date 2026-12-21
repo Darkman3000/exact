@@ -13,7 +13,7 @@ use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::bytecode::instructions_of;
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_plan::{BindingKind, Code, EventKind, NodesId, NodesRow, Plan};
-use exact_schema::{ControlKind, NodeType, PropId, StyleId, StyleMask};
+use exact_schema::{NodeType, PropId, StyleId, StyleMask};
 include!("../../link_table.rs");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -906,20 +906,7 @@ pub fn scroll_indicators(plan: &Plan) -> bool {
 pub fn snap(plan: &Plan) -> bool {
     native_style_group(plan, "snap")
 }
-pub(crate) fn press_haptics(plan: &Plan) -> bool {
-    plan.nodes.iter().any(|node| {
-        node_bindings(plan, &node).any(|b| exact_core_plan::active_press_cue(plan, &b))
-            && (matches!(
-                NodeType::from_wire(node.node_type),
-                Some(NodeType::TextInput | NodeType::Pressable)
-            ) || (node.node_type == NodeType::Control as u8
-                && matches!(
-                    control_kind(plan, &node),
-                    Some(ControlKind::Button | ControlKind::Select)
-                ))
-                || exact_core_plan::has_press_action(plan, &node))
-    })
-}
+pub(crate) use exact_apple_stamp::gesture::press_haptics;
 pub fn visual_effects(plan: &Plan) -> bool {
     native_style_group(plan, "effects") || native_property(plan, &[PropId::DisabledStyled])
 }

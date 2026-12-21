@@ -311,6 +311,7 @@ pub fn assemble(
     }
     plist_opts.app_fonts = crate::plist::collect_bundled_fonts(req.app_dir, &compiled.plan);
 
+    compiled.patterns.stamp(&bundle_path, &mut plist_opts)?;
     let write = |name: &str, bytes: &[u8]| write_file_mode(&bundle_path.join(name), bytes, false);
     write("Info.plist", render_info_plist(&plist_opts).as_bytes())?;
     write(

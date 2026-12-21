@@ -173,6 +173,8 @@ pub struct HostTemplate {
     #[serde(default)]
     pub gesture_bridge: bool,
     #[serde(default)]
+    pub haptic_patterns: bool,
+    #[serde(default)]
     pub svg_vectors: bool,
     #[serde(default)]
     pub images: bool,
@@ -454,6 +456,7 @@ impl HostPackManifest {
                 view_margins: true,
                 system_bars: true,
                 gesture_bridge: true,
+                haptic_patterns: true,
                 svg_vectors: true,
                 images: true,
                 custom_fonts: true,

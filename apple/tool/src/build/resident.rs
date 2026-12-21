@@ -61,7 +61,7 @@ impl Resident {
     fn preflight_plan(session: &str, app: &Path) -> Result<(exact_plan::Plan, Option<PathBuf>)> {
         let (manifest, plan, map) = Self::source_plan(session, app)?;
         let id = manifest.id;
-        haptics::Patterns::for_plan(app, &manifest.json, &plan)?;
+        haptics::for_plan(app, &manifest.json, &plan)?;
         let mut admission = Admission::default();
         let canvas = crate::selection::resident_canvas(&plan, app, None)?;
         inspect(&plan, &map, app, canvas, &mut admission);

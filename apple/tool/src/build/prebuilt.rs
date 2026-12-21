@@ -623,7 +623,7 @@ pub(super) fn stamp_with<'a>(
         resident::Resident::validate(session, app)?;
     }
     resident::check_swift(app, &manifest, &plan)?;
-    let haptics = haptics::Patterns::for_plan(app, &manifest.json, &plan)?;
+    let haptics = haptics::for_plan(app, &manifest.json, &plan)?;
     let (surfaces, vector_data) = resident::admit(&plan, &map, app, data_app, None)?;
     let output = output()?;
     let drawers = surfaces.drawers;
@@ -736,6 +736,10 @@ pub(super) fn stamp_with<'a>(
     )?
     .with_protocol_routes(exact_module_schema::local::protocol_routes(app)?);
     opts.app_accent = exact_core_link::app_accent(&plan);
+    if kind == ResidentKind::Core {
+        opts.haptic_patterns = haptics.cues;
+        opts.haptic_audio = haptics.audio;
+    }
     let plist = exact_apple_stamp::plist::render_info_plist(&opts);
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;

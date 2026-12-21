@@ -5,9 +5,16 @@
 //! or network I/O: every operation takes explicit paths and fails closed.
 #![forbid(unsafe_code)]
 
+#[macro_use]
+#[path = "../../reject.rs"]
+mod reject;
+
 pub mod classify;
 pub mod fs_confined;
+#[path = "../../gesture.rs"]
 pub mod gesture;
+#[path = "../../haptics/bindings.rs"]
+pub mod haptics;
 pub mod host_manifest;
 #[path = "../../kinds.rs"]
 pub mod kinds;

@@ -8,6 +8,11 @@ fn seeded_pattern_playback_recovers_without_replaying_retired_cues() {
 }
 
 #[test]
+fn stock_bindings_dispatch_patterns_and_preserve_fallback() {
+    run_probe("StockPatterns", "Stock", &[]);
+}
+
+#[test]
 fn feedback_follows_its_active_scene_and_window() {
     // Foundation supplies real notifications. The probe controls the UIKit boundaries.
     run_probe(

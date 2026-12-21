@@ -6,6 +6,11 @@ file to control its timing, intensity, sharpness, and audio. Custom AHAP
 bindings run on iOS devices with Core Haptics hardware; unbound cues and
 unsupported hardware fall back to UIKit feedback generators.
 
+Run `exact build ios --plan --json` to check the selected development host.
+Hosts with `haptic_patterns` copy the validated patterns and referenced
+waveforms without compiling Swift. Older hosts can play built-in cues but
+refuse custom bindings. The Simulator cannot verify physical feedback.
+
 ## Bind a cue in `app.json`
 
 Copy [harvest.ahap](https://github.com/expo/exact/blob/main/apps/plant-life/haptics/harvest.ahap)

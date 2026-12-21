@@ -280,7 +280,7 @@ pub fn check_ios_plan(
             Some("use a path declared in the app's routes".into()),
         ));
     }
-    if let Err(message) = build::haptics::Patterns::for_plan(app_dir, &manifest.json, plan) {
+    if let Err(message) = build::haptics::for_plan(app_dir, &manifest.json, plan) {
         refusals.push(app_error(
             Some("apple.haptics".into()),
             message,

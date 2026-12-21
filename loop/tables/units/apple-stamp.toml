@@ -9,8 +9,11 @@ package = "exact-apple-stamp"
 
 paths = [
     "apple/stamp",
+    "apple/gesture.rs",
+    "apple/haptics",
     "apple/kinds.rs",
     "apple/popovers.rs",
+    "apple/reject.rs",
     "scene/tables/scene.json",
     "tools/browser/app.schema.json",
     "apple/app.schema.json",

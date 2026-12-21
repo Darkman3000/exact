@@ -27,6 +27,8 @@ mod delivery;
 mod fields;
 #[path = "stamp_tests/fresh_entry.rs"]
 mod fresh_entry;
+#[path = "stamp_tests/haptics.rs"]
+mod haptics;
 #[path = "stamp_tests/popovers.rs"]
 mod popovers;
 #[path = "stamp_tests/rotation.rs"]
@@ -102,6 +104,7 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
             view_margins: false,
             system_bars: false,
             gesture_bridge: false,
+            haptic_patterns: false,
             svg_vectors: false,
             images: false,
             custom_fonts: false,

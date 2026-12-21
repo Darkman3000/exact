@@ -74,7 +74,6 @@ pub fn prebuild_resident() -> Result<()> {
 include!("build/archive_recipes.rs");
 
 pub mod account_origin;
-mod ahap;
 pub mod appkit;
 mod auth;
 mod canvas;
@@ -296,7 +295,7 @@ fn build_at(
     };
     let mut standalone_drawers = Vec::new();
     let mut origin = None;
-    let mut haptics = haptics::Patterns::default();
+    let mut haptics = exact_apple_stamp::haptics::Patterns::default();
     let mut app_bytecode = None;
     let compiled = if reference {
         None
@@ -318,7 +317,7 @@ fn build_at(
         reject_if!(qualify_origin && selected.is_none() =>
             "origin qualification requires a collection envelope".into());
 
-        haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
+        haptics = haptics::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
         origin = selected;
         manifest
@@ -1268,7 +1267,9 @@ fn build_at(
         }
         own.link_screen_requests(prefix, &mut header, &mut registry, &mut sources)?;
         let press_feedback = haptics::link_press(&plan, reloadable, &mut registry, &mut sources);
-        haptics.link(
+        haptics::link(
+            &haptics,
+            template_gestures,
             haptic_commands.then_some(prefix),
             press_feedback || gestures || !app_worlds.is_empty(),
             &mut header,

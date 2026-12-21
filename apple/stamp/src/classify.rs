@@ -2,6 +2,7 @@
 //! `LLP 1242` D4, `LLP 1172.010` Q1).
 
 use crate::fs_confined::sorted_entries;
+use crate::haptics::Patterns;
 use crate::host_manifest::{sha256_hex, HostPackManifest, HostPartPin, HostTemplate};
 use crate::manifest_impact::{self, ManifestImpact};
 use crate::plist::{
@@ -144,6 +145,7 @@ pub struct ClassifyRequest<'a> {
 }
 
 pub(crate) struct ClassifiedCompiled {
+    pub patterns: Patterns,
     pub classification: PlanClassification,
     pub manifest: contract::Manifest,
     pub plan: Plan,
@@ -224,8 +226,10 @@ pub(crate) fn classify_and_compile(
     let plan_bytes = plan.encode();
     let plan_digest = sha256_hex(&plan_bytes);
     let packages = plan.package_extensions();
+    let mut patterns = Patterns::default();
     let (host, template, flavor) = if let Some(dev) = req.development_host {
         let template = dev.manifest.select_template(req.sdk)?;
+        patterns = Patterns::classify(req.app_dir, &manifest.json, &plan, template, &mut reasons);
         let unused = unused_local_packages(req.app_dir, &manifest, &packages);
         classify_manifest(
             &manifest,
@@ -333,7 +337,8 @@ pub(crate) fn classify_and_compile(
             flavor,
             sdk: req.sdk,
             stampable,
-            module_link: module_link(&plan, &reasons, needs_link, local, &packages),
+            module_link: patterns.cues.is_empty()
+                && module_link(&plan, &reasons, needs_link, local, &packages),
             build_mode,
             plan_digest,
             host,
@@ -343,6 +348,7 @@ pub(crate) fn classify_and_compile(
             privacy_manifest,
             symbol_archive: template.and_then(|t| t.symbols_id.clone()),
         },
+        patterns,
         manifest,
         entitlements,
         plist,
@@ -458,6 +464,11 @@ fn classify_manifest(
             Some(NativeBinary)
                 if key == "start_url" && (!routed || matches!(value.as_str(), Some("" | "/"))) => {}
             Some(NativeBinary) if key == "packages" && unused_local_packages => {}
+            Some(NativeBinary)
+                if key == "apple"
+                    && value.as_object().is_some_and(|fields| {
+                        fields.len() == 1 && fields.contains_key("haptics")
+                    }) => {}
             Some(NativeBinary) => classify_native_key(manifest, key, value, reasons),
             Some(Scoped | MetadataOnly | StampPlist | StampEntitlements) => {}
         }
