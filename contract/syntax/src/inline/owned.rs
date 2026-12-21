@@ -169,16 +169,17 @@ pub(super) fn lift(
         let mut continuation = |(a, at): &(String, crate::Span), failed: bool| {
             let kind = if failed { "failedWrapper" } else { "then" };
             let wrapper = || lifted(&format!("@{kind}:{}", m.name), n);
-            (
-                callback(a, *at, subst, wrapper, failed, &mut wrappers, Expr::clone),
-                *at,
-            )
+            let capture = |value| root_input(value, ctx);
+            let action = callback(a, *at, subst, wrapper, failed, &mut wrappers, capture);
+            (action, *at)
         };
+        let then = m.then.as_ref().map(|a| continuation(a, false));
+        let failed = m.failed.as_ref().map(|a| continuation(a, true));
         ctx.extra_mutations.push(MutationDecl {
             name: owned[&m.name].clone(),
             refreshes,
-            then: m.then.as_ref().map(|a| continuation(a, false)),
-            failed: m.failed.as_ref().map(|a| continuation(a, true)),
+            then,
+            failed,
             ..m.clone()
         });
     }
@@ -194,7 +195,7 @@ fn callback(
     wrapper: impl FnOnce() -> String,
     failed: bool,
     wrappers: &mut Vec<Action>,
-    capture: impl FnMut(&Expr) -> Expr,
+    capture: impl FnMut(Expr) -> Expr,
 ) -> String {
     let Some(Expr::Call(f, held, _)) = subst.get(action) else {
         return action.to_owned();
@@ -203,7 +204,7 @@ fn callback(
         return f.clone();
     }
     let name = wrapper();
-    let mut args: Vec<_> = held.iter().map(capture).collect();
+    let mut args: Vec<_> = held.iter().cloned().map(capture).collect();
     let mut params = Vec::new();
     if failed {
         params.push(Param {
@@ -333,7 +334,7 @@ pub(super) fn lift_tasks(
         let own = t.gate.as_ref().map(|g| subst_expr(g, child));
         let mut framed = None;
         let mut resolve = |value| {
-            let expr = timer_input(value, ctx);
+            let expr = root_input(value, ctx);
             if framed.is_none() {
                 framed = framed_read(ctx, &expr);
             }
@@ -343,7 +344,6 @@ pub(super) fn lift_tasks(
         let key = t.key.as_ref().map(|k| resolve(subst_expr(k, child)));
         let delay = resolve(subst_expr(delay, child));
         let wrapper = || lifted(&format!("@task:{}", t.name), n);
-        let argument = |e: &Expr| resolve(e.clone());
         let action = callback(
             action,
             *at,
@@ -351,7 +351,7 @@ pub(super) fn lift_tasks(
             wrapper,
             false,
             &mut wrappers,
-            argument,
+            resolve,
         );
         if let Some(read) = framed {
             let name = c.declared_name();
@@ -379,9 +379,9 @@ pub(super) fn lift_tasks(
     Some(wrappers)
 }
 
-/// A timer runs outside the view. Bind only the locals it needs, including
-/// indirect reads, before checking whether the root can reach their inputs.
-pub(super) fn timer_input(mut expr: Expr, ctx: &mut Ctx<'_>) -> Expr {
+/// Timers and mutation handlers run outside the view. Bind only the locals
+/// their inputs read, including indirect dependencies.
+pub(super) fn root_input(mut expr: Expr, ctx: &mut Ctx<'_>) -> Expr {
     use subst::SubstitutionValue;
     if ctx.view_lets.is_empty() {
         return expr;
@@ -404,7 +404,7 @@ pub(super) fn timer_input(mut expr: Expr, ctx: &mut Ctx<'_>) -> Expr {
     if captured && !expr.fits_depth() {
         ctx.refuse(
             "syntax-expression-depth",
-            "This timer expression is too deep. Move the calculation to a parent derive.",
+            "This expression is too deep. Move the calculation to a parent derive.",
             expr.span(),
         );
         return Expr::None(expr.span());

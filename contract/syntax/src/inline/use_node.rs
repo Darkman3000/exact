@@ -892,7 +892,7 @@ fn prepare_use<'a>(
     for st in &c.states {
         let mut expr = subst_expr(&st.expr, &mut child);
         if !c.tasks.is_empty() {
-            expr = super::owned::timer_input(expr, ctx);
+            expr = super::owned::root_input(expr, ctx);
         }
         if state_owner != owner {
             super::owned::refuse_framed_state(c, &expr, st, ctx);
