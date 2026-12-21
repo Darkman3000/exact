@@ -22,11 +22,12 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       EXACT_FEEDBACK: '0'
       MAC: cb39b0c7d810c278dce5138f0128601729ff4c14
-      PRODUCT: 75b337c974d44d31a3f7ad6146c38f68fc9a158b
+      PRODUCT: f27feaa267b252418154f6a81ccfdd8c662aeef0
       EXACT: ${{ github.workspace }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CONSOLE: 157a50127c833de39909a64e0ed4a91c96090006
-      TREE: cbf607e3bac7d335855f5a983eee580803c5dac0
+      TREE: a2c95c3a9ba4ba4c4236065ef90c2093528d6504
+      SOURCE_RELEASE: f27feaa267b252418154f6a81ccfdd8c662aeef0
     steps:
     - name: Get the sample and build tools
       run: |
@@ -47,69 +48,185 @@ jobs:
       with:
         bun-version: 1.4.5
         no-cache: true
-    - name: Check the SDK and compiler
+    - name: Check the SDK and compiler for release
       run: |
         rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
           --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
         bash "$RUNNER_TEMP/kit/ts-tools.sh"
-        { df -h . && sw_vers && xcodebuild -version && rustc -Vv && bun --version; } >"$RUNNER_TEMP/built/tools/host"
-        xcrun simctl list devicetypes --json > "$RUNNER_TEMP/built/tools/phones.json"
-        xcrun simctl list runtimes --json > "$RUNNER_TEMP/built/tools/runtimes.json"
+        { df -h . && sw_vers && xcodebuild -version && rustc -Vv && bun --version; } >"$RUNNER_TEMP/built/release/tools/host"
+        xcrun simctl list devicetypes --json > "$RUNNER_TEMP/built/release/tools/phones.json"
+        xcrun simctl list runtimes --json > "$RUNNER_TEMP/built/release/tools/runtimes.json"
         python3 -B "$RUNNER_TEMP/kit/build.py" tools
-      id: sdk
-    - name: Keep the build record
+      id: sdk-release
+      env:
+        READINGS: release
+    - name: Keep release tools
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: signed-tools
-        path: ${{ runner.temp }}/built/tools
-        retention-days: 7
+        name: release-tools
+        path: ${{ runner.temp }}/built/release/tools
+        retention-days: 2
         if-no-files-found: error
-    - name: Build the pager examples
-      if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
-      run: |
-        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4943
-    - name: Keep the 4943 apps
-      if: ${{ !cancelled() }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: signed-4943
-        path: ${{ runner.temp }}/built/4943
-        retention-days: 7
-        if-no-files-found: error
-    - name: Build the composer examples
-      if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+    - name: Build release 4824
+      if: ${{ !cancelled() && steps.sdk-release.outcome == 'success' }}
       run: |
         python3 -Bu "$RUNNER_TEMP/kit/build.py" 4824
-    - name: Keep the 4824 apps
+      env:
+        READINGS: release
+    - name: Keep release 4824
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: signed-4824
-        path: ${{ runner.temp }}/built/4824
-        retention-days: 7
+        name: release-4824
+        path: ${{ runner.temp }}/built/release/4824
+        retention-days: 2
         if-no-files-found: error
-    - name: Build the bookmark examples
-      if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+    - name: Build release 4601
+      if: ${{ !cancelled() && steps.sdk-release.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4601
+      env:
+        READINGS: release
+    - name: Keep release 4601
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: release-4601
+        path: ${{ runner.temp }}/built/release/4601
+        retention-days: 2
+        if-no-files-found: error
+    - name: Build release 4943
+      if: ${{ !cancelled() && steps.sdk-release.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4943
+      env:
+        READINGS: release
+    - name: Keep release 4943
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: release-4943
+        path: ${{ runner.temp }}/built/release/4943
+        retention-days: 2
+        if-no-files-found: error
+    - name: Build release 4213
+      if: ${{ !cancelled() && steps.sdk-release.outcome == 'success' }}
       run: |
         python3 -Bu "$RUNNER_TEMP/kit/build.py" 4213
-    - name: Keep the 4213 apps
+      env:
+        READINGS: release
+    - name: Keep release 4213
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: signed-4213
-        path: ${{ runner.temp }}/built/4213
-        retention-days: 7
+        name: release-4213
+        path: ${{ runner.temp }}/built/release/4213
+        retention-days: 2
         if-no-files-found: error
-    - name: Build the route examples
-      if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+    - name: Build the touch reader on the same release
+      id: reader
+      if: ${{ !cancelled() && steps.sdk-release.outcome == 'success' }}
+      env:
+        READINGS: traced
+        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
+        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
       run: |
-        python3 -Bu "$RUNNER_TEMP/kit/build.py" 3648
-    - name: Keep the 3648 apps
+        set -eu
+        test -z "$(git status --porcelain)"
+        test "$(git rev-parse HEAD)" = "$SOURCE_RELEASE"
+        python3 -I -c 'import pathlib,sys,json; sys.stdout.write("\n".join(json.loads(pathlib.Path(sys.argv[1]).read_bytes())))' \
+         "$RUNNER_TEMP/kit/readings.json" >"$RUNNER_TEMP/reading.patch"
+        git -c user.name="$(git show -s --format=%an "$GITHUB_SHA")" \
+            -c user.email="$(git show -s --format=%ae "$GITHUB_SHA")" \
+            am --committer-date-is-author-date "$RUNNER_TEMP/reading.patch"
+        test "$(git show -s --format='%H %T %P')" = "$PRODUCT $TREE $SOURCE_RELEASE"
+        test -z "$(git status --porcelain)"
+        xcrun swiftc -parse apple/swift/App.swift apple/swift/FieldKeys.swift
+    - name: Check the SDK and compiler for traced
+      run: |
+        rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+          --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+        bash "$RUNNER_TEMP/kit/ts-tools.sh"
+        { df -h . && sw_vers && xcodebuild -version && rustc -Vv && bun --version; } >"$RUNNER_TEMP/built/traced/tools/host"
+        xcrun simctl list devicetypes --json > "$RUNNER_TEMP/built/traced/tools/phones.json"
+        xcrun simctl list runtimes --json > "$RUNNER_TEMP/built/traced/tools/runtimes.json"
+        python3 -B "$RUNNER_TEMP/kit/build.py" tools
+      id: sdk-traced
+      env:
+        READINGS: traced
+        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
+        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
+      if: ${{ !cancelled() && steps.reader.outcome == 'success' }}
+    - name: Keep traced tools
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: signed-3648
-        path: ${{ runner.temp }}/built/3648
-        retention-days: 7
+        name: traced-tools
+        path: ${{ runner.temp }}/built/traced/tools
+        retention-days: 2
+        if-no-files-found: error
+    - name: Build traced 4824
+      if: ${{ !cancelled() && steps.sdk-traced.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4824
+      env:
+        READINGS: traced
+        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
+        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
+    - name: Keep traced 4824
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: traced-4824
+        path: ${{ runner.temp }}/built/traced/4824
+        retention-days: 2
+        if-no-files-found: error
+    - name: Build traced 4601
+      if: ${{ !cancelled() && steps.sdk-traced.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4601
+      env:
+        READINGS: traced
+        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
+        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
+    - name: Keep traced 4601
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: traced-4601
+        path: ${{ runner.temp }}/built/traced/4601
+        retention-days: 2
+        if-no-files-found: error
+    - name: Build traced 4943
+      if: ${{ !cancelled() && steps.sdk-traced.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4943
+      env:
+        READINGS: traced
+        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
+        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
+    - name: Keep traced 4943
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: traced-4943
+        path: ${{ runner.temp }}/built/traced/4943
+        retention-days: 2
+        if-no-files-found: error
+    - name: Build traced 4213
+      if: ${{ !cancelled() && steps.sdk-traced.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4213
+      env:
+        READINGS: traced
+        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
+        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
+    - name: Keep traced 4213
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: traced-4213
+        path: ${{ runner.temp }}/built/traced/4213
+        retention-days: 2
         if-no-files-found: error

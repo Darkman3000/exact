@@ -9,7 +9,9 @@ tmp=Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
 src=Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
 here=Path(__file__).resolve(strict=True).parent
 root=here/"inputs"
-out=tmp/"built"
+phase=os.environ["READINGS"]
+assert phase in ("release","traced")
+out=tmp/"built"/phase
 tool=src/"target/debug/exact-apple-tool"
 ready=out/"tools/ready.json"
 product=os.environ["PRODUCT"]+" "+os.environ["TREE"]
@@ -88,6 +90,10 @@ def build_one(dest,app,literal_command):
     identifier=data["CFBundleIdentifier"]
     assert identifier==p["identifier"] and re.fullmatch(r"[0-9a-zA-Z.-]+",identifier)
     if not literal_command:assert (identifier,binary.name)==(manifest["id"],manifest["name"])
+    observed=b"Could not save the view readings" in binary.read_bytes()
+    write(dest/"measurements.json",dict(marker=observed,mode=phase,tree=product,
+                                       base=os.environ["SOURCE_RELEASE"]))
+    assert observed==(phase=="traced"), "wrong executable for this reading"
     archive(bundle,dest)
     uuid,=read("dwarfdump","--uuid",binary).splitlines()
     write(dest/"shipped.json",dict(zip=sha(dest/(bundle.stem+".zip")),id=identifier,
@@ -111,7 +117,7 @@ def build_group(issue):
             assert data["kit"]==verify_kit() and data["tool"]==sha(tool)
         try:
             check()
-            sample=tmp/"example"/case
+            sample=tmp/"example"/phase/case
             shutil.copytree(root/case,sample)
             assert files(root/case)==files(sample)
             try:build_one(dest,sample,issue=="4943")
