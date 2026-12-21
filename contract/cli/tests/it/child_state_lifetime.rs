@@ -592,7 +592,15 @@ component Clock(step: number):
       if on:
         text(n.toString(), testId="n")
 "#;
-    for src in [root, lifted] {
+    let scoped = lifted
+        .replace(
+            "    column:",
+            "    let visible = on\n    let half = 5\n    let step = half + half\n    column:",
+        )
+        .replace("if on:", "if visible:")
+        .replace("step=10", "step=step")
+        .replace("refresh mount:", "refresh when step > 0 key=step:");
+    for src in [root, lifted, &scoped] {
         let mut r = boot(src);
         r.advance_timed(2_500.0);
         assert_eq!(text(&r, "n"), "20");
@@ -709,6 +717,12 @@ component Clock(step: number):
   view:
     text(n.toString())
 "#;
+    let indirect = src.replace("Clock(step=s)", "let local = s\n    Clock(step=local)");
+    let safe = indirect
+        .replace("let local = s", "let unused = s\n    let local = 10")
+        .replace("n + 1", "n + step")
+        .replace("mount:", "when step > 0:");
+    assert_eq!(boot(&safe).timer_due_ms(), Some(1_000.0));
     for (from, to) in [
         ("n + 1", "n + step"),
         ("mount", "when step > 0"),
@@ -716,9 +730,11 @@ component Clock(step: number):
         ("mount:\n    every(1000", "when true:\n    after(step"),
         ("state n = 0", "state n = step"),
     ] {
-        let err = contract::compile(&src.replace(from, to)).err().expect(to);
-        assert_eq!(err.id, "syntax-child-request-state", "{to}: {err}");
-        assert!(err.message.contains("`s`"), "{to}: {err}");
+        for input in [src, &indirect] {
+            let err = contract::compile(&input.replace(from, to)).err().expect(to);
+            assert_eq!(err.id, "syntax-child-request-state", "{to}: {err}");
+            assert!(err.message.contains("`s`"), "{to}: {err}");
+        }
     }
 }
 
