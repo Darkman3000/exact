@@ -36,21 +36,20 @@ internal class CanvasPrimitives(
     private var lastTintColor: Int = 0
     private var lastTintFilter: PorterDuffColorFilter? = null
     private val shaderMatrix = Matrix()
-    private val tmpRectF = RectF()
     private val tmpSrcRect = Rect()
     private val tmpDstRect = RectF()
     private val tmpPath = Path()
     private val tmpRadii = FloatArray(8)
+
+    private fun hasBorder(node: SceneNode): Boolean =
+        node.borderLeft > 0f || node.borderTop > 0f || node.borderRight > 0f || node.borderBottom > 0f
 
     fun isInvisibleLeaf(node: SceneNode, scene: SceneState): Boolean =
         node.kind == KIND_BOX &&
             node.children.isEmpty() &&
             node.bgColor == 0 &&
             (!EXACT_GRADIENTS_ENABLED || !scene.gradients.hasGradient(node.id)) &&
-            node.borderTop == 0f &&
-            node.borderRight == 0f &&
-            node.borderBottom == 0f &&
-            node.borderLeft == 0f
+            !hasBorder(node)
 
     /**
      * The colour a press ripples in: the pressed node's content colour, the colour of the first
@@ -213,11 +212,24 @@ internal class CanvasPrimitives(
             canvas.clipRect(left, top, right, bottom)
             return
         }
-        tmpRectF.set(left, top, right, bottom)
-        canvas.clipPath(roundPath(node, wPx, hPx, tmpRectF))
+        val radii = outerRadii(node)
+        val inset = hasBorder(node)
+        if (inset) {
+            insetRadii(
+                radii, wPx, hPx,
+                node.borderTop * density, node.borderRight * density, node.borderBottom * density, node.borderLeft * density,
+            )
+        }
+        tmpPath.rewind()
+        tmpPath.addRoundRect(left, top, right, bottom, radii, Path.Direction.CW)
+        canvas.clipPath(tmpPath)
+        if (inset && !radiiFit(radii, right - left, bottom - top)) {
+            canvas.clipPath(roundPath(node, wPx, hPx))
+        }
     }
 
     fun drawBorders(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
+        if (!hasBorder(node)) return
         drawBoxBorders(
             canvas = canvas,
             wPx = wPx,
@@ -462,17 +474,9 @@ internal class CanvasPrimitives(
         return tmpRadii
     }
 
-    private fun roundPath(n: SceneNode, wPx: Float, hPx: Float, clip: RectF? = null): Path {
-        val radii = outerRadii(n)
-        if (clip != null && (n.borderLeft > 0f || n.borderTop > 0f || n.borderRight > 0f || n.borderBottom > 0f)) {
-            insetRadii(
-                radii, wPx, hPx,
-                n.borderTop * density, n.borderRight * density, n.borderBottom * density, n.borderLeft * density,
-            )
-        }
+    private fun roundPath(n: SceneNode, wPx: Float, hPx: Float): Path {
         tmpPath.rewind()
-        val bounds = clip ?: tmpRectF.apply { set(0f, 0f, wPx, hPx) }
-        tmpPath.addRoundRect(bounds, radii, Path.Direction.CW)
+        tmpPath.addRoundRect(0f, 0f, wPx, hPx, outerRadii(n), Path.Direction.CW)
         return tmpPath
     }
 }

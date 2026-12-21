@@ -1204,7 +1204,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
             cRight = borderColorRight,
             cBottom = borderColorBottom,
             cLeft = borderColorLeft,
-            radii = cornerRadiiPx,
+            radii = cornerRadiiPx?.copyInto(layerRadiiPx),
             path = bgPath,
             strokePaint = borderStrokePaint,
             fillPaint = bgPaint,

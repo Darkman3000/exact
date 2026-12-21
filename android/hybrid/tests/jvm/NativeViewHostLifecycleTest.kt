@@ -956,14 +956,12 @@ internal object NativeViewHostLifecycleTest {
         }
 
         // Case 5: Single-source-of-truth border parity between ExactNativeContainer and shared drawBoxBorders.
-        val strokeP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.STROKE
-        }
+        val strokeP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        strokeP.style = android.graphics.Paint.Style.STROKE
         val fillP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         val path = android.graphics.Path()
         val ink = 0xFF112233.toInt()
         for (corners in listOf("square", "even", "uneven")) {
-            val contCanvas = Canvas()
             val refCanvas = Canvas()
             val borderCont = ExactNativeContainer(ctx).apply { setSizeForTest(120, 80) }
             if (corners == "square") {
@@ -976,8 +974,10 @@ internal object NativeViewHostLifecycleTest {
                 borderCont.setBorder(4f, 4f, 4f, 4f, ink, ink, ink, ink)
                 drawBoxBorders(refCanvas, 120f, 80f, 4f, 4f, 4f, 4f, ink, ink, ink, ink, radii, path, strokeP, fillP)
             }
-            borderCont.draw(contCanvas)
-            requireEquals(refCanvas.ops.map { it.toString() }, contCanvas.ops.map { it.toString() }, "border draw parity corners=$corners")
+            repeat(2) { frame ->
+                val drawn = Canvas().also(borderCont::draw)
+                requireEquals(refCanvas.ops.map { it.toString() }, drawn.ops.map { it.toString() }, "border corners=$corners frame=$frame")
+            }
         }
         host.onDestroy()
     }

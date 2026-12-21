@@ -314,9 +314,8 @@ internal inline fun isNodeOccludedByOpaqueChild(
 }
 
 /**
- * Turns a box's corner [radii] in px into those of its padding edge: fits the outer corners to the
- * box, then subtracts the adjacent border on each axis. The radii are x and y per corner, clockwise
- * from the top left.
+ * Fit the outer corners to the box, then subtract the adjacent border on each axis in place.
+ * [radii] holds x and y in pixels for each corner, clockwise from the top left.
  */
 internal fun insetRadii(radii: FloatArray, wPx: Float, hPx: Float, bt: Float, br: Float, bb: Float, bl: Float) {
     // Doubles, because two large radii can add up to more than a float holds.
@@ -333,10 +332,11 @@ internal fun insetRadii(radii: FloatArray, wPx: Float, hPx: Float, bt: Float, br
     }
 }
 
-/**
- * Draws a box's borders. [radii] are its outer corners as in [insetRadii], or null when all are
- * square. [path] is scratch space.
- */
+// Android shrinks corners that exceed the padding box. The resulting curve can cross the outer edge.
+internal fun radiiFit(radii: FloatArray, width: Float, height: Float): Boolean =
+    radii.indices.all { radii[it] <= if (it % 2 == 0) width else height }
+
+/** [path] and the outer [radii] are scratch space. Pass null for square corners. */
 internal fun drawBoxBorders(
     canvas: Canvas,
     wPx: Float,
@@ -380,12 +380,11 @@ internal fun drawBoxBorders(
         val innerW = wPx - bl - br
         val innerH = hPx - bt - bb
         if (innerW > 0f && innerH > 0f) {
-            val inner = radii.copyOf().also { insetRadii(it, wPx, hPx, bt, br, bb, bl) }
-            if (inner.indices.all { inner[it] <= if (it % 2 == 0) innerW else innerH }) {
-                path.addRoundRect(bl, bt, wPx - br, hPx - bb, inner, Path.Direction.CCW)
+            insetRadii(radii, wPx, hPx, bt, br, bb, bl)
+            if (radiiFit(radii, innerW, innerH)) {
+                path.addRoundRect(bl, bt, wPx - br, hPx - bb, radii, Path.Direction.CCW)
             } else {
-                // Android shrinks a corner that does not fit, so this edge can leave the outer curve.
-                val edge = Path().apply { addRoundRect(bl, bt, wPx - br, hPx - bb, inner, Path.Direction.CW) }
+                val edge = Path().apply { addRoundRect(bl, bt, wPx - br, hPx - bb, radii, Path.Direction.CW) }
                 path.op(edge, Path.Op.DIFFERENCE)
             }
         }

@@ -253,7 +253,7 @@ private fun checkBoxClips(context: Context) {
     box(14, 320f).apply {
         borderRight = 48f
         borderColorRight = Color.RED
-        children = intArrayOf()
+        clipW = width - borderRight
     }
     val view = ExactCanvasView(
         context, scene, TextMeasurer(density),
@@ -292,8 +292,9 @@ private fun checkBoxClips(context: Context) {
     expect(256 + 18, 8, Color.RED)
     expect(256 + 22, 16, Color.BLUE)
     expect(256 + 60, 32, Color.BLUE)
-    // The left corners do not fit in the 16 dp beside this border. It stays inside the outer curve.
+    // The left corners do not fit in the remaining 16 dp. Neither the child nor the border may leak.
     expect(320 + 8, 4, Color.TRANSPARENT)
+    expect(320 + 8, 32, Color.BLUE)
     expect(320 + 48, 32, Color.RED)
 
     // The row fits the port but the item overflows it by more than the culling margin.
