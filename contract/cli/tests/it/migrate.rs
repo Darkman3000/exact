@@ -73,6 +73,12 @@ component Clock:
             );
         }
     }
+    // A state called task can disappear in preview without moving either warning.
+    let before = source.replacen("  view:", "  state task = true\n  view:", 1);
+    let edit = (path.clone(), before, after);
+    let preview = contract::CompileSession::new().migration_task_warnings(&app.0, [edit]);
+    assert!(preview[0].starts_with("app.contract:26:3:"), "{preview:?}");
+    assert!(preview[1].starts_with("app.contract:38:3:"), "{preview:?}");
 }
 
 #[test]
