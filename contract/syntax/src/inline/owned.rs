@@ -231,7 +231,7 @@ fn callback(
     name
 }
 
-/// Report a timer once at its declaration if any use needs a root task.
+/// Report misplaced timers and inaccessible state once per repair.
 pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
     if file.components.iter().skip(1).all(|c| c.tasks.is_empty()) {
         return Vec::new();
@@ -243,8 +243,9 @@ pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
     }
     let mode = Expansion::Migration(BTreeSet::new());
     let (_, mut errors) = expand_with_sites(&file, (false, mode), None);
-    errors.retain(|e| e.id == "syntax-child-request-place");
-    errors.sort_by_key(|e| (e.span.source_id, e.span.line, e.span.col));
+    errors.retain(|e| e.id == "syntax-child-request-place" || e.id == "syntax-child-request-state");
+    errors.sort_unstable_by(|a, b| (a.span, &a.message).cmp(&(b.span, &b.message)));
+    errors.dedup();
     errors
 }
 
@@ -254,12 +255,11 @@ pub(super) fn lift_tasks(
     child: &mut Subst<'_, Expr>,
     span: crate::Span,
     routed: bool,
+    wrappers: &mut Vec<Action>,
     ctx: &mut Ctx<'_>,
-) -> Option<Vec<Action>> {
-    let shown = placement(ctx, span).filter(|_| !routed);
-    if matches!(ctx.mode, Expansion::Migration(_)) {
-        // Keep walking nested uses without scheduling any timers.
-        if shown.is_none() {
+) -> Option<()> {
+    let Some(shown) = placement(ctx, span).filter(|_| !routed) else {
+        if matches!(ctx.mode, Expansion::Migration(_)) {
             let root = ctx.file.components[0].declared_name();
             let child = c.declared_name();
             for task in &c.tasks {
@@ -275,10 +275,9 @@ pub(super) fn lift_tasks(
                     task.span,
                 );
             }
+            // Only migration needs to keep searching this refused view.
+            return Some(());
         }
-        return Some(Vec::new());
-    }
-    let Some(shown) = shown else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(
@@ -290,7 +289,6 @@ pub(super) fn lift_tasks(
         );
         return None;
     };
-    let mut wrappers = Vec::new();
     for t in &c.tasks {
         let (delay, action, at) = &t.timer;
         let own = t.gate.as_ref().map(|g| subst_expr(g, child));
@@ -307,15 +305,7 @@ pub(super) fn lift_tasks(
         let delay = resolve(subst_expr(delay, child));
         let wrapper = || lifted(&format!("@task:{}", t.name), n);
         let argument = |e: &Expr| resolve(e.clone());
-        let action = callback(
-            action,
-            *at,
-            child.map(),
-            wrapper,
-            false,
-            &mut wrappers,
-            argument,
-        );
+        let action = callback(action, *at, child.map(), wrapper, false, wrappers, argument);
         if let Some(read) = framed {
             let name = c.declared_name();
             ctx.refuse(
@@ -339,7 +329,7 @@ pub(super) fn lift_tasks(
             span: t.span,
         });
     }
-    Some(wrappers)
+    Some(())
 }
 
 /// A timer runs outside the view. Bind only the locals it needs, including
