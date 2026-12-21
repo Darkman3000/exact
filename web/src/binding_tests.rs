@@ -396,3 +396,96 @@ assert.throws(() => links('blue'), /Expected #RRGGBB/);
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn a_shared_root_can_declare_one_document_fit() {
+    let source = r#"component App:
+  state full = false
+  view:
+    column viewport-fit=(full ? "cover" : "auto") interactive-widget="resizes-content" padding-top="env(safe-area-inset-top)":
+      text "Title"
+"#;
+    let manifest =
+        r#"{"app":{"id":"dev.exact.shared","name":"Shared"},"web_viewport_fit":"contain"}"#;
+    let (_temp, mut request) = crate::regressions_tests::fixture(source);
+    std::fs::write(request.app.join("app.json"), manifest).unwrap();
+    let entry = request.app.join("app.contract");
+    for development in [false, true] {
+        request.development = development;
+        request.fragment = None;
+        std::fs::write(&entry, source).unwrap();
+        let site = crate::prepare(&request).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert_eq!(html.matches(r#"<meta name="viewport""#).count(), 1);
+        assert_eq!(html.matches("viewport-fit=").count(), 1);
+        assert!(html.contains(r#"viewport-fit=contain,interactive-widget=resizes-content""#));
+        assert!(html.contains("env(safe-area-inset-top)"));
+        if !development {
+            assert!(!html.contains("<script"));
+        }
+
+        request.fragment = Some("mount".into());
+        let refused = crate::prepare(&request).err().unwrap();
+        assert!(refused
+            .iter()
+            .any(|d| d.message.contains("interactive-widget")));
+        std::fs::write(
+            &entry,
+            source.replace(r#" interactive-widget="resizes-content""#, ""),
+        )
+        .unwrap();
+        let site = crate::prepare(&request).unwrap();
+        let fragment = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(!fragment.contains("viewport-fit"));
+    }
+}
+
+#[test]
+fn a_document_fit_only_overrides_a_dynamic_root_binding() {
+    let source = r#"component App:
+  state full = false
+  derive fixed = "cover"
+  action toggle:
+    full = !full
+  view:
+    main ROOT:
+      button press=toggle CHILD:
+        text (full ? "Full" : "Normal")
+"#;
+    let dynamic = r#"viewport-fit=(full ? "cover" : "auto")"#;
+    let widget = r#"interactive-widget=(full ? "resizes-content" : "resizes-visual")"#;
+    let both = format!("{dynamic} {widget}");
+    for development in [false, true] {
+        let contract = source.replace("ROOT", dynamic).replace("CHILD", "");
+        let build = |setting: Option<&str>, contract: &str| {
+            let mut manifest = serde_json::json!({"app":{"id":"dev.exact.shared","name":"Shared"}});
+            if let Some(fit) = setting {
+                manifest["web_viewport_fit"] = fit.into();
+            }
+            crate::tests::build_app(&manifest.to_string(), contract, development)
+        };
+        for fit in ["auto", "cover"] {
+            let (dir, result) = build(Some(fit), &contract);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+            assert!(html.contains(&format!(r#"viewport-fit={fit}""#)));
+        }
+        for (setting, root, child, reason) in [
+            (None, dynamic, "", "viewport-fit"),
+            (Some("stretch"), dynamic, "", "web_viewport_fit"),
+            (Some("auto"), r#"viewport-fit="cover""#, "", "conflicts"),
+            (Some("auto"), "viewport-fit=fixed", "", "conflicts"),
+            (Some("auto"), dynamic, dynamic, "viewport-fit"),
+            (Some("auto"), dynamic, widget, "interactive-widget"),
+            (Some("auto"), both.as_str(), "", "interactive-widget"),
+        ] {
+            let contract = source.replace("ROOT", root).replace("CHILD", child);
+            let (_, result) = build(setting, &contract);
+            assert!(
+                result.exit_code != 0 && result.findings.iter().any(|d| d.message.contains(reason)),
+                "{development} {setting:?} {root} {child}: {:?}",
+                result.findings
+            );
+        }
+    }
+}

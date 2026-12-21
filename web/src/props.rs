@@ -1234,9 +1234,8 @@ pub(crate) fn viewport_meta(
                         format!("{name} belongs on the first root of a standalone document"),
                     ));
                 }
-                let value: String = lower(plan, binding.expr, &Scope::default())
-                    .ok()
-                    .and_then(|value| serde_json::from_str(&value).ok())
+                let value = crate::expr::constant(plan, binding.expr, &Scope::default())
+                    .and_then(|value| value.as_str().map(str::to_owned))
                     .or_else(|| fit.filter(|_| root == Some(site)).map(str::to_owned))
                     .ok_or_else(|| (site, format!("{name} needs constant document metadata")))?;
                 if !choices.contains(&value.as_str())
