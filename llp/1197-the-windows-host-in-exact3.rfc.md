@@ -334,6 +334,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   across repaints and discard them on unmount. A missing key cannot
   start I/O. [Check](../host/windows/tests/files/folder.rs) foreign
   keys, replacement, resizing and dismissal. Reject loose image plans.
+  Use the shared still provider (LLP 1231 D9) for Files and Chat.
+  Smooth scaled previews and thumbnails as they are drawn. This
+  keeps one mounted image across window sizes without another raster.
+  Keep video on its own provider.
   Expand and collapse the same mounted preview. While expanded,
   step through picture keys on the current filtered page, retaining
   failed items in order. On return reveal the selected file in the

@@ -1026,7 +1026,10 @@ Bind the key to one `image` with explicit dimensions and
 `object-fit="contain"`, as in [Files](../../apps/files/app.contract).
 Each publication replaces any unclaimed snapshot. The painter holds
 the displayed picture until it unmounts. Ask for a fresh snapshot
-when reopening the preview.
+when reopening the preview. When you resize the window, the painter
+uses bilinear filtering for scaled stills, including thumbnails.
+It weights colours by alpha so transparent pixels leave no fringe.
+At the original size it copies pixels directly.
 
 For groups of up to four thumbnails, call `begin_thumbnails` with
 `Answer::key()` before dispatch. On the serial worker, call

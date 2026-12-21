@@ -48,6 +48,29 @@ fn key(app: &mut Display<DirectoryCalls>, name: &'static str, held: Held) {
 }
 
 #[test]
+fn seeded_expanded_photo_blends_neighbouring_columns() {
+    let (root, mut app, _, wait) = listing(&["bands.png".into()]);
+    let png = sample_pixels(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
+    fs::write(root.path().join("bands.png"), png).unwrap();
+    key(&mut app, "Home", Held::default());
+    press(&mut app, "preview");
+    settle(&mut app, &wait);
+    key(
+        &mut app,
+        "Enter",
+        Held {
+            control: true,
+            ..Held::default()
+        },
+    );
+    let frame = &app.host.presented().unwrap().frame;
+    let middle = frame.pixel(320, 240).unwrap();
+    assert_eq!(middle & 0xff00_ff00, 0xff00_0000);
+    assert!((124..=131).contains(&(middle >> 16 & 255)), "{middle:x}");
+    assert!((124..=131).contains(&(middle & 255)), "{middle:x}");
+}
+
+#[test]
 fn seeded_expanded_photo_keeps_the_snapshot_and_returns_to_the_right_view() {
     let names = [
         "1.png", "2.png", "3.png", "4.png", "5.png", "5.txt", "6.png",

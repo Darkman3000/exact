@@ -3953,6 +3953,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [102, "Filter scaled stills inside the shared picture clip for Files and Chat without allocating another raster (LLP 1231 D9, LLP 1197 D1)."],
   [82, "Move a focused row one position in the shared display after checking the presented handle, list and adjacent gap (LLP 1197 D1, LLP 1215.004 D4)."],
   [28, "Check the grid cursor, shortcuts and pending requests between paired Windows movements in the shared display (LLP 1197 D1)."],
   [16, "Hold the reading line through measurement and correct a keyed scroll once on the shared display (LLP 1197 D1)."],

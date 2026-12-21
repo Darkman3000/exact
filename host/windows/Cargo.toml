@@ -125,7 +125,7 @@ list-seek = ["display/list-seek"]
 shortcut-menu = ["display/shortcut-menu"]
 chat = ["file-picker", "fields", "script-file", "list-seek", "text-export", "embedded-pictures"]
 embedded-pictures = ["picture-preview", "dep:base64"]
-picture-preview = ["dep:exact-linux-api", "dep:getrandom", "dep:image"]
+picture-preview = ["dep:exact-linux-api", "dep:getrandom", "dep:image", "display/smooth-pictures"]
 script-file = [
     "system-theme",
     "copy-text",
