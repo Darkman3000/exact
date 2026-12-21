@@ -233,6 +233,21 @@ fn callback(
     name
 }
 
+/// Visit every use, including slot fills, and report each misplaced task at its declaration.
+pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
+    if file.components.iter().skip(1).all(|c| c.tasks.is_empty()) {
+        return Vec::new();
+    }
+    // Other requests share the placement diagnostic and can stop expansion.
+    for child in file.components.iter_mut().skip(1) {
+        child.mutations.clear();
+        child.resources.clear();
+    }
+    let (_, mut errors) = expand_with_sites(&file, (false, Expansion::Migration), None);
+    errors.retain(|e| e.id == "syntax-child-request-place");
+    errors
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -242,6 +257,27 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
+    if matches!(ctx.mode, Expansion::Migration) {
+        if shown.is_none() {
+            let root = ctx.file.components[0].declared_name();
+            let child = c.declared_name();
+            for task in &c.tasks {
+                let name = &task.name;
+                ctx.refuse(
+                    "syntax-child-request-place",
+                    format!(
+                        "Move `task {name}`, its action and state from `{child}` to the root `{root}`. \
+                         Gate it on the condition that shows `{child}` (`task {name} when visible:`). \
+                         Combine visibility with any existing condition using `&&` and keep the key. \
+                         Pass values and actions as props. Independent timers need separate state and a root task per instance."
+                    ),
+                    task.span,
+                );
+            }
+        }
+        // A task binds no name in the view. Its children still need checking.
+        return Some(Vec::new());
+    }
     let Some(shown) = shown else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;

@@ -34,6 +34,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
+pub use owned::migration_task_warnings;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -189,11 +190,9 @@ pub enum Owner {
     },
 }
 
-/// One component instantiation the inliner expanded (LLP 1035.005 D3):
-/// which component, which instantiation's view holds the use, and where the
-/// use is written there. The development map walks `parent` to render a
-/// node's chain (`Bubble ← Messages app.contract:459`); refusal diagnostics
-/// also trace supplied actions through it. None of it reaches the plan.
+/// An expanded use (LLP 1035.005 D3). Development maps follow `parent`
+/// to show the call chain. Diagnostics trace supplied actions through it.
+/// These locations stay out of the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     /// The component instantiated.
@@ -254,6 +253,7 @@ enum Expansion {
     Full,
     Typed,
     Pruned,
+    Migration,
 }
 
 fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<SyntaxError>) {
