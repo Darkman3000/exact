@@ -216,9 +216,7 @@ pub(super) fn tree(
                 arms.push((!membership.omit_empty).then(|| "[]".into()));
                 continue;
             }
-            let inner = scope
-                .clone()
-                .in_arm(plan, id, arm, Some((&v, x.as_deref())));
+            let inner = scope.clone().in_arm(plan, arm);
             let start = membership.codes.len();
             let (body, child) = tree(plan, None, Some(arm), &inner, membership)?;
             if let Some(guard) = guard

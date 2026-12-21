@@ -1158,9 +1158,7 @@ fn nested(
                 if census.literal_regions && plan.empty_arm(a) {
                     return Ok((None, scope.clone()));
                 }
-                let inner = scope
-                    .clone()
-                    .in_arm(plan, id, a, Some((&v, index.as_deref())));
+                let inner = scope.clone().in_arm(plan, a);
                 let body = nested(plan, None, Some(a), census, &inner, split)?;
                 Ok((Some(body), inner))
             })

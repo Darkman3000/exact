@@ -216,26 +216,15 @@ impl Scope {
         }
     }
 
-    pub(crate) fn in_arm(
-        mut self,
-        plan: &Plan,
-        id: usize,
-        arm: ArmsId,
-        names: Option<(&str, Option<&str>)>,
-    ) -> Self {
+    pub(crate) fn in_arm(mut self, plan: &Plan, arm: ArmsId) -> Self {
         debug_assert_eq!(self.shift, 0);
-        let region = &plan.regions[id];
-        let value = || match names {
-            Some((name, _)) => name.to_owned(),
-            None => self.next(self.uses_route_frames(plan)),
-        };
+        let id = plan.arm(arm).region;
+        let region = plan.region(id);
+        let value = || self.next(self.uses_route_frames(plan));
         let (value, index, failure) = match region.kind {
             RegionKind::Each => {
                 let v = value();
-                let index = match names {
-                    Some((_, index)) => index.map(str::to_owned),
-                    None => indexed(plan).then(|| format!("x{}", v.trim_start_matches('v'))),
-                };
+                let index = indexed(plan).then(|| format!("x{}", v.trim_start_matches('v')));
                 (Some(v), index, false)
             }
             RegionKind::Match if region.arms.iter().next() == Some(arm) => {
@@ -248,7 +237,7 @@ impl Scope {
             _ => (None, None, false),
         };
         self.root_text = false;
-        self.frames.push((value, index, failure, Some(id as u32)));
+        self.frames.push((value, index, failure, Some(id.0)));
         self
     }
 
@@ -274,8 +263,8 @@ impl Scope {
         plan: &Plan,
         arms: Vec<(exact_plan::ArmsId, exact_plan::RegionsId)>,
     ) -> Self {
-        for (arm, id) in arms.into_iter().rev() {
-            self = self.in_arm(plan, id.0 as usize, arm, None);
+        for (arm, _) in arms.into_iter().rev() {
+            self = self.in_arm(plan, arm);
         }
         self
     }

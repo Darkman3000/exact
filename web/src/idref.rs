@@ -125,16 +125,13 @@ fn existing_target(
 ) -> Result<usize, String> {
     let ids = declarations(plan);
     // Candidate names depend on the declarations. Visibility depends on the caller.
-    let known = ids.candidates.borrow().get(name).cloned();
-    let candidates = known.unwrap_or_else(|| {
+    let mut cache = ids.candidates.borrow_mut();
+    let candidates = cache.entry(name.to_owned()).or_insert_with(|| {
         let mut sites = ids.constants.get(name).cloned().unwrap_or_default();
         sites.extend(&ids.dynamic);
         sites.sort_unstable();
         sites.dedup();
         sites.retain(|&site| possible_id(plan, site, name));
-        ids.candidates
-            .borrow_mut()
-            .insert(name.into(), sites.clone());
         sites
     });
     let context = from.map(|i| arms(plan, i)).unwrap_or_default();

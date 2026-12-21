@@ -283,6 +283,7 @@ component App:
         crate::ColdEntries::Automatic,
         crate::drawing::Transport::Worker,
         None,
+        None,
         &mut |path| {
             let file = path.canonicalize()?;
             if path.ends_with("icon.svg") {

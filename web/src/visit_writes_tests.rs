@@ -25,7 +25,7 @@ fn credential_classification_bounds_eighteen_choices() {
         .find(|(_, node)| address_payloads::control(node))
         .unwrap();
     let start = std::time::Instant::now();
-    let is_credential = credential(&raw, &OnceCell::new(), site, &node);
+    let is_credential = field_matches::<false>(&raw, &OnceCell::new(), site, &node);
     let elapsed = start.elapsed();
     eprintln!(
         "Eighteen credential choices: {:.3} ms",
