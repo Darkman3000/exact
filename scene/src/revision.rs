@@ -49,6 +49,15 @@ pub trait Visit {
     fn side<R: Side>(&mut self);
 }
 
+#[cfg(exact_native)]
+impl FormControl {
+    /// Date bounds are epoch days. Time bounds are minutes since midnight.
+    pub fn temporal_bounds(node: u32, min: Option<f32>, max: Option<f32>) -> Self {
+        let flags = (u32::from(min.is_some()) << 3) | (u32::from(max.is_some()) << 4);
+        Self::new(node, flags, 0.0, min.unwrap_or(0.0), max.unwrap_or(0.0), 0.0)
+    }
+}
+
 impl Header {
     /// A quick test for changed tables. Bit 63 covers every table numbered 63 or
     /// higher. The typed row arrays and removal records retain the exact identity.

@@ -611,6 +611,8 @@ pub(super) fn compile_and_link(
             (hooks.button, "BUTTON"),
             (hooks.select_control, "SELECT_CONTROL"),
             (hooks.field, "FIELD"),
+            (ctx.own.config.button_metrics, "BUTTON_METRICS"),
+            (ctx.own.config.date_metrics, "DATE_METRICS"),
             (ctx.flags.field_policy, "FIELD_POLICY"),
             (ctx.flags.field_input, "FIELD_INPUT"),
             (hooks.field_keys, "FIELD_KEYS"),

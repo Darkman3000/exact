@@ -489,6 +489,8 @@ pub(super) struct PublicationState<const SELECT: u32> {
     pub(super) covered: covered::Covered,
     #[cfg(exact_native)]
     pub(super) covered_headers: alloc::collections::BTreeSet<exact_core::SlotId>,
+    #[cfg(exact_date_metrics)]
+    pub(super) calendar_changed: bool,
     pub(super) status: exact_core::HostPublication,
     /// The entries of the scene the producer holds as acknowledged and of the one in
     /// flight, for the development counters.
@@ -545,6 +547,8 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             covered: Default::default(),
             #[cfg(exact_native)]
             covered_headers: Default::default(),
+            #[cfg(exact_date_metrics)]
+            calendar_changed: false,
             status: Default::default(),
             #[cfg(exact_native)]
             held: (0, 0),

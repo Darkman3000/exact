@@ -713,6 +713,18 @@ impl CoreSession {
             .tight_text_width(id, max_width, precision)
     }
 
+    #[cfg(exact_date_metrics)]
+    pub(crate) fn project_date(
+        &mut self,
+        id: SlotId,
+        part: DateWrite<'_>,
+    ) -> Result<(), CoreFault> {
+        if let Some(driver) = &mut self.layout_links.driver {
+            self.layout.needs_flush |= driver.set_date(id, part)?;
+        }
+        Ok(())
+    }
+
     #[cfg(any(
         not(exact_core_product),
         exact_native,
@@ -725,6 +737,10 @@ impl CoreSession {
         field: crate::scene_delta::StringProperty,
         value: Option<&Text>,
     ) -> Result<(), CoreFault> {
+        #[cfg(exact_date_metrics)]
+        if field == crate::scene_delta::StringProperty::Value {
+            self.project_date(id, DateWrite::Value(value))?;
+        }
         if field == crate::scene_delta::StringProperty::ImageSource {
             if let Some(driver) = self.layout_links.driver.as_mut() {
                 self.layout.needs_flush |= match value {

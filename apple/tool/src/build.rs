@@ -926,7 +926,7 @@ fn build_at(
             header += swift_hooks::WORKER_ENGINE_C_HEADER;
             sources.push(root().join("apple/worker/CoreTextMeasure.swift"));
         }
-        if own.config.button_metrics {
+        if own.config.control_metrics() {
             button_metrics::emit(
                 &plan,
                 worker_engine,

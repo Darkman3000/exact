@@ -1,6 +1,9 @@
 import Foundation
 
 final class Revision: SceneRevision {
+  #if DATE_METRICS
+    var calendar: ButtonSnapshot.CalendarFace?
+  #endif
   let raw: UnsafeMutableRawPointer
   var header: ExactSceneHeader { exact_revision_header(raw).pointee }
   var tableMask: UInt64 { sceneTableMask(exact_revision_header(raw).pointee.tables) }
@@ -52,6 +55,9 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
 }
 
 final class Snapshot {
+  #if DATE_METRICS
+    var calendar: ButtonSnapshot.CalendarFace?
+  #endif
   #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
     var authority: ShownAuthority?
     func shown(_ target: ExactSceneTarget) -> ShownTarget? {

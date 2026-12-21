@@ -1015,6 +1015,9 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
         let app = contract::compile(&format!("component App:\n  view:\n    {element}\n")).unwrap();
         let mut sources = Vec::new();
         let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        let manifest = serde_json::json!({});
+        own.configure_plan_providers(&app, &manifest, (false,false,false)).unwrap();
+        assert_eq!(own.config.date_metrics, day);
         let hosts = swift_link::select_opt_in_hosts(
             &app,
             dir.path(),
@@ -1039,6 +1042,16 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
         own.config.date_picker = hosts.date_picker.any();
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+        for flag in ["exact_date_metrics","exact_button_metrics"] {
+            assert_eq!(args.iter().any(|arg| arg.contains(flag)), day, "{element}: {flag}");
+        }
+        if day {
+            for archive in [Own::Seed, Own::DynamicCore] {
+                let mut other = Selected::of(&BuildAction::LinkOwn(archive));
+                other.configure_plan_providers(&app, &manifest, (false,false,false)).unwrap();
+                assert!(!other.config.control_metrics());
+            }
+        }
         assert_eq!(
             args.iter().any(|arg| arg.contains("exact_date_input")),
             expected

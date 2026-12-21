@@ -12,6 +12,8 @@ pub(super) enum DriverText {
     /// Unsummarized text stored in one shared `Rc<str>` allocation.
     Plain(Rc<str>),
     Summarized(Rc<TextData>),
+    #[cfg(exact_date_metrics)]
+    Date(Rc<leaf::date::Day>),
 }
 
 pub(super) struct TextData {
@@ -30,6 +32,8 @@ impl Deref for DriverText {
         match self {
             Self::Empty => "",
             Self::Plain(value) => value,
+            #[cfg(exact_date_metrics)]
+            Self::Date(_) => "",
             Self::Summarized(data) => data.value.as_str(),
         }
     }
@@ -37,6 +41,10 @@ impl Deref for DriverText {
 
 impl fmt::Debug for DriverText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(exact_date_metrics)]
+        if let Self::Date(day) = self {
+            return fmt::Debug::fmt(day, f);
+        }
         fmt::Debug::fmt(&**self, f)
     }
 }
@@ -67,7 +75,7 @@ impl DriverText {
     fn summary(&self) -> Option<&TextData> {
         match self {
             Self::Summarized(data) => Some(data),
-            Self::Empty | Self::Plain(_) => None,
+            _ => None,
         }
     }
 
