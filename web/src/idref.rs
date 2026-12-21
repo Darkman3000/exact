@@ -200,7 +200,7 @@ impl Declarations {
 
     // An identical expression in this arm reads the same props in each call.
     // Other references see the original declarations, including open IDs.
-    fn local(&self, plan: &Plan, site: usize, id: PropId) -> Option<(&usize, &CallIds)> {
+    fn component_ids(&self, plan: &Plan, site: usize, id: PropId) -> Option<(&usize, &CallIds)> {
         let arm = site_arm(plan, site)?;
         let code = plan.code(binding(plan, site, id)?.expr);
         self.calls.iter().find(|&(&target, _)| {
@@ -559,7 +559,7 @@ pub(super) fn reference_target(
         }
     }
     let ids = declarations(plan);
-    if let Some((&target, names)) = ids.local(plan, site, id) {
+    if let Some((&target, names)) = ids.component_ids(plan, site, id) {
         if names.get(name) != Some(&1) {
             return Err(repeated_target(name));
         }
@@ -642,7 +642,7 @@ pub(super) fn expression(
             .flatten()
         {
             resolve(&text)?
-        } else if let Some((_, names)) = declarations(plan).local(plan, site, id) {
+        } else if let Some((_, names)) = declarations(plan).component_ids(plan, site, id) {
             for name in names.keys() {
                 reference_target(plan, site, id, name)?;
             }
