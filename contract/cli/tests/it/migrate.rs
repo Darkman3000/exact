@@ -15,7 +15,8 @@ fn migrate(file: &std::path::Path) {
 #[test]
 fn migration_distinguishes_a_conditional_mutation_from_a_misplaced_task() {
     let app = App::new("migrate-child-tasks");
-    let source = r#"component App:
+    let source = r#"use Clock from "./clock.contract"
+component App:
   view:
     if true:
       Field()
@@ -41,8 +42,8 @@ component Result:
     column:
       text(label)
       Clock()
-
-component Clock:
+"#;
+    let clock = r#"component Clock:
   state ticks = 0
   task refresh mount:
     every(1000, tick)
@@ -51,10 +52,22 @@ component Clock:
   view:
     text(ticks.toString())
 "#;
-    let path = app.write("app.contract", source);
-    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+    let path = app.write("clock.contract", clock);
+    let entry = app.write("app.contract", source);
+    let mut session = contract::CompileSession::new();
+    let warnings = session.migration_task_warnings(&app.0, []);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+
+    // Migrating the clock first must find the same row without changing its importer.
+    let older = source.replace("if true:", "if true and true:");
+    app.write("app.contract", &older);
+    assert_eq!(session.migration_task_warnings(&path, []), warnings);
+    assert_eq!(std::fs::read_to_string(&entry).unwrap(), older);
+    assert_eq!(
+        session.compile_path(&entry).unwrap_err().id,
+        "syntax-legacy-boolean-op"
+    );
 }
 
 #[test]
