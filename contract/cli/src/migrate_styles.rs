@@ -201,36 +201,44 @@ fn inline(migrated: &str) -> Result<Option<String>, SyntaxError> {
 type Site = (u32, u32);
 
 // Slate conversion can insert whole lines. Match repeated declarations by
-// order only when both versions have the same number. Ignore uses of the
-// name `task` in expressions and look for the start of a member.
+// order when their counts match. Index both kinds together because
+// the first warning in a file can point to either a state or a task.
 fn original_sites(before: &str, after: &str, at: Span) -> BTreeMap<Site, Site> {
     let new = scan_raw(after);
     let Some(token) = new.iter().find(|t| (t.line, t.col) == (at.line, at.col)) else {
         return BTreeMap::new();
     };
     let spelling = token.text(after);
-    let task = token.kind == RawKind::Ident && spelling == "task";
-    let sites = |text: &str, tokens: &[RawToken]| {
+    let members = token.kind == RawKind::Ident && matches!(spelling, "task" | "state");
+    let names = if members {
+        &["task", "state"][..]
+    } else {
+        std::slice::from_ref(&spelling)
+    };
+    let sites = |text: &str, tokens: &[RawToken], name: &str| {
         let mut sites = Vec::new();
         let mut start = true;
         for t in tokens.iter().filter(|t| t.kind != RawKind::Whitespace) {
-            if start && t.kind == token.kind && t.text(text) == spelling {
+            if start && t.kind == token.kind && t.text(text) == name {
                 sites.push((t.line, t.col));
             }
-            start = !task
+            start = !members
                 || matches!(t.kind, RawKind::Newline | RawKind::Slashdash | RawKind::Bom)
                 || matches!(t.text(text), "{" | "}" | ";");
         }
         sites
     };
-    let old = sites(before, &scan_raw(before));
-    let new = sites(after, &new);
-    let repeat = task || (token.kind == RawKind::Ident && spelling.starts_with("--"));
-    if old.len() == new.len() && (repeat || old.len() == 1) {
-        new.into_iter().zip(old).collect()
-    } else {
-        BTreeMap::new()
+    let old = scan_raw(before);
+    let mut map = BTreeMap::new();
+    for name in names {
+        let from = sites(before, &old, name);
+        let to = sites(after, &new, name);
+        let repeat = members || (token.kind == RawKind::Ident && name.starts_with("--"));
+        if from.len() == to.len() && (repeat || from.len() == 1) {
+            map.extend(to.into_iter().zip(from));
+        }
     }
+    map
 }
 
 fn original_location(sites: &BTreeMap<Site, Site>, mut error: SyntaxError) -> SyntaxError {

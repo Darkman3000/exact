@@ -107,7 +107,7 @@ fn migration_finds_both_row_timers_through_a_repeated_slot() {
 component App:
   view:
     if true:
-      Field()
+      Wrapper()
 
 component Field:
   mutation saved as shape string
@@ -123,7 +123,7 @@ component Field:
       button("Save", press=save)
       for row in [1, 2] key=row:
         Result()
-          Clock()
+          Clock(seed=0)
 
 component Result:
   slot
@@ -138,25 +138,35 @@ component Result:
       children
       children
 
-component Clock:
-  state ticks = 0
+component Clock(seed: number):
+  state ticks = seed
   task refresh mount:
     every(1000, tick)
   action tick:
     ticks = ticks + 1
   view:
     text(ticks.toString())
+component Wrapper:
+  state count = 1
+  view:
+    column:
+      Field()
+      Clock(seed=count)
 "#;
     let path = app.write("app.contract", source);
     let after = contract::migrate_source(source).unwrap();
     for (input, offset) in [(app.0.as_path(), 0), (path.as_path(), 1)] {
         let edit = (path.clone(), source.to_owned(), after.clone());
         let warnings = contract::CompileSession::new().migration_task_warnings(input, [edit]);
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
-        for (warning, (line, task)) in warnings.iter().zip([(27, "announce"), (39, "refresh")]) {
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        for (warning, (line, note)) in warnings.iter().zip([
+            (27, "`task announce`"),
+            (38, "State `ticks`"),
+            (39, "`task refresh`"),
+        ]) {
             assert!(
                 warning.starts_with(&format!("app.contract:{}:3:", line + offset))
-                    && warning.contains(&format!("`task {task}`")),
+                    && warning.contains(note),
                 "{warning}"
             );
         }
