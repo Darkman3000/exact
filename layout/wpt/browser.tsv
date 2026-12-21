@@ -282,6 +282,7 @@ css/css-grid/alignment/grid-align-baseline-004.html	pass	2	1
 css/css-grid/alignment/grid-align-baseline-fieldset-001.html	pass	4	1
 css/css-grid/alignment/grid-align-baseline-fieldset-002.html	pass	4	1
 css/css-grid/alignment/grid-align-baseline-fieldset-003.html	pass	4	1
+css/css-grid/alignment/grid-align-baseline-nested-intrinsic-sizing-001.html	pass	3	1
 css/css-grid/alignment/grid-align-baseline-table-001.html	pass	8	1
 css/css-grid/alignment/grid-align-baseline-table-002.html	pass	4	1
 css/css-grid/alignment/grid-align-baseline-table-003.html	pass	4	1
