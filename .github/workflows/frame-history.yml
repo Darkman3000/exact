@@ -1,0 +1,54 @@
+name: Check saved Mac window sizes
+'on':
+  push:
+    branches:
+    - checks/mac-frame-history
+permissions: {}
+jobs:
+  compare:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - name: Compare the cited AppKit implementations
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/expo/exact.git
+          for commit in "$GITHUB_SHA" 7fdeb616b6670b0822ca693bec2df2beaed8c82e 7702c0266a1dadba45006211e36b505b6d0f128a 83a3c4f89a4629112ce03d86db538dfdd53f6eab
+          do
+            git fetch -q --filter=blob:none --no-tags --depth=1 origin "$commit"
+            test "$(git rev-parse FETCH_HEAD)" = "$commit"
+          done
+          git config remote.origin.promisor true
+          git config remote.origin.partialclonefilter blob:none
+          git show "$GITHUB_SHA:.github/window-history/build.py" > build.py
+          git log -1 --format="%H %T" "$GITHUB_SHA" > build.txt
+          python3 build.py >> build.txt
+          cat build.txt
+      - name: Sign the window test
+        shell: bash
+        run: |
+          set -euo pipefail
+          { sw_vers; swiftc --version; } >> build.txt
+          binary=FrameCheck.app/Contents/MacOS/FrameCheck
+          swiftc -swift-version 5 -package-name ExactWindowHistory -O main.swift -o "$binary"
+          strip -x -S "$binary"
+          codesign --force --sign - --timestamp=none FrameCheck.app
+          codesign --verify --strict --verbose=2 FrameCheck.app
+          find FrameCheck.app -type f -exec shasum -a 256 {} \; >> build.txt
+          ditto -c -k --keepParent --norsrc FrameCheck.app FrameCheck.zip
+          shasum -a 256 FrameCheck.zip >> build.txt
+          cat build.txt
+      - name: Save the test binary and build IDs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: frame-history
+          path: |
+            build.txt
+            FrameCheck.zip
+          retention-days: '3'
+          if-no-files-found: error
