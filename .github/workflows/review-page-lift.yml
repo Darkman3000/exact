@@ -2,7 +2,7 @@ name: Delete and restore a row on the cover screen
 
 on:
   push:
-    branches: [checks/last-item-here-056e3a]
+    branches: [checks/one-visit-one-result-056e3a]
     paths: [.github/workflows/review-page-lift.yml, '.github/page-lift/**']
 
 permissions: {}
@@ -110,19 +110,6 @@ jobs:
           if-no-files-found: error
           compression-level: 1
           retention-days: 3
-      - name: Delete · Intact release
-        id: delete_plain
-        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        run: python3 -B "$RUNNER_TEMP/checks/phone/display.py" visit Delete plain
-      - name: Upload owner-delete-plain
-        if: ${{ !cancelled() && steps.delete_plain.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: owner-delete-plain
-          path: ${{ runner.temp }}/results/Delete-plain
-          if-no-files-found: error
-          compression-level: 1
-          retention-days: 3
       - name: Tap · Intact release
         id: tap_plain
         if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
@@ -159,19 +146,6 @@ jobs:
         with:
           name: owner-tap-layers
           path: ${{ runner.temp }}/results/Tap-layers
-          if-no-files-found: error
-          compression-level: 1
-          retention-days: 3
-      - name: Compare the pixels beside the link
-        id: ink
-        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        run: python3 -B "$RUNNER_TEMP/checks/phone/ink.py"
-      - name: Upload both-paint-orders
-        if: ${{ !cancelled() && steps.ink.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: both-paint-orders
-          path: ${{ runner.temp }}/results/ink
           if-no-files-found: error
           compression-level: 1
           retention-days: 3

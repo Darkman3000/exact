@@ -5,6 +5,7 @@ import subprocess as sp
 import shutil
 import signal
 import sys
+import tempfile
 import uuid
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -79,19 +80,48 @@ def movie(device, flags, video):
 
 
 def gestures(device, flags=(), *, folder=RESULTS, first=False, only=None, film=True, drive=run):
-    result = HERE / (folder.name + ".xcresult")
+    scratch = Path(tempfile.mkdtemp(prefix="press-", dir=HERE))
+    result = scratch / "Run.xcresult"
+    cases = requested(first, only)
+    with (folder / "result.json").open("x") as f:
+        json.dump(dict(result=str(result), cases=cases, device=device), f)
+
     log = folder / "gestures.txt"
-    selection = ["-only-testing:Observe/Preview/test" + name for name in requested(first, only)]
+    selection = ["-only-testing:Observe/Preview/test" + name for name in cases]
     recording = movie(device, flags, folder / "press.mp4") if film else nullcontext()
+    presses = folder / "presses"
+    require(not presses.exists() and not presses.is_symlink(), "Previous attachments")
     try:
-        with recording, log.open("w") as f:
+        with recording, log.open("x") as f:
             drive(*XCODE, "-destination", f"id={device}", "-resultBundlePath", result,
                   *selection, "test-without-building", stdout=f, stderr=sp.STDOUT)
     finally:
         if result.exists():
+            stage = scratch / "screens"
             run("xcrun", "xcresulttool", "export", "attachments", "--path", result,
-                "--output-path", folder / "presses")
+                "--output-path", stage)
+            groups = json.loads((stage / "manifest.json").read_bytes())
+            require(sorted(g["testIdentifier"] for g in groups) ==
+                    sorted(f"Preview/test{name}()" for name in cases), "Wrong test")
+            names = {"manifest.json"}
+            for group in groups:
+                require(group["attachments"], "Missing screenshots")
+                for item in group["attachments"]:
+                    require(item["deviceId"] == device, "Wrong simulator")
+                    name = item["exportedFileName"]
+                    require(Path(name).name == name, "Unexpected attachment path")
+                    names.add(name)
+            require({p.name for p in stage.iterdir()} == names and
+                    all(p.is_file() and not p.is_symlink() for p in stage.iterdir()),
+                    "Incomplete export")
+            stage.rename(presses)
     check_visits(log.read_text(), first, only)
+    require(presses.is_dir(), "No XCTest attachments")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
 
 
 def requested(first, only):
