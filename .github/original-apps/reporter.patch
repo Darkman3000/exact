@@ -1,0 +1,131 @@
+diff --git a/apple/swift/LinkMenu.swift b/apple/swift/LinkMenu.swift
+--- a/apple/swift/LinkMenu.swift
++++ b/apple/swift/LinkMenu.swift
+@@ -15,6 +15,39 @@ final class LinkMenu: UIContextMenuInteraction {
+   let id: UInt32
+   let generation: UInt32
+ 
++  // UIKit shows a lifted row through a portal until the menu has gone. A row the menu's action
++  // removes keeps its own view meanwhile: given to what takes its place, that view would show
++  // through the portal cut to the row's shape until the menu had gone.
++  private static let liftToken = NSObject()
++  private static var lifts = 0
++  private weak var lifted: UIView?
++  private var lifting = false
++  static func holds(_ view: UIView) -> Bool {
++    guard lifts > 0 else { return false }
++    let key = Unmanaged.passUnretained(liftToken).toOpaque()
++    var at: UIView? = view
++    while let v = at {
++      if objc_getAssociatedObject(v, key) != nil { return true }
++      at = v.superview
++    }
++    return false
++  }
++  func lift(_ view: UIView) {
++    drop()
++    let key = Unmanaged.passUnretained(LinkMenu.liftToken).toOpaque()
++    objc_setAssociatedObject(view, key, true, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
++    (lifted, lifting, LinkMenu.lifts) = (view, true, LinkMenu.lifts + 1)
++  }
++  // The row's view may be gone by then: the count goes down all the same.
++  func drop() {
++    guard lifting else { return }
++    if let view = lifted {
++      let key = Unmanaged.passUnretained(LinkMenu.liftToken).toOpaque()
++      objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
++    }
++    (lifted, lifting, LinkMenu.lifts) = (nil, false, LinkMenu.lifts - 1)
++  }
++
+   init(_ host: SessionView, _ node: ExactSceneNode) {
+     id = node.node
+     generation = node.generation
+@@ -98,4 +131,63 @@ extension SessionView: UIContextMenuInteractionDelegate {
+       return UIMenu(children: [deferred])
+     }
+   }
++
++  // UIKit scales the lifted view about its centre. A link that is one part of a list row would
++  // move over the row's other parts, so a row with a view of its own lifts whole, as a native
++  // list row does.
++  private func linkMenuPreview(_ interaction: UIContextMenuInteraction, lifting: Bool)
++    -> UITargetedPreview?
++  {
++    guard let link = interaction as? LinkMenu, let view = link.view, let scene = snapshot,
++      views[link.id] === view, let row = UInt32(exactly: scene.parent(Int64(link.id))),
++      let whole = views[row], view.superview === whole, let parent = whole.superview,
++      let window = whole.window
++    else { return nil }
++    var at = scene.parent(Int64(row))
++    while at >= 0, let id = UInt32(exactly: at), scene.role(id) != .list { at = scene.parent(at) }
++    guard at >= 0 else { return nil }
++    // The row's colour can be a layer beside its view, at the row's z position. UIKit's preview
++    // in the row's parent has z position 0 and no colour: that layer would cover it during the
++    // press, and the lifted row would be clear. The window keeps the preview above the layer.
++    let parameters = UIPreviewParameters()
++    if let paint: ExactScenePaint = scene.row(row, .paint) {
++      parameters.backgroundColor = packedColour(paint.background_light, paint.background_dark)
++        .resolvedColor(with: whole.traitCollection)
++    }
++    if lifting { link.lift(whole) }
++    // The row's corners are those of the card that clips it.
++    var clipper: UIView? = parent
++    while let box = clipper, !(box is UIScrollView), !(box.layer.mask is CAShapeLayer) {
++      clipper = box.superview
++    }
++    if #available(iOS 16.0, *), let box = clipper, let mask = box.layer.mask as? CAShapeLayer,
++      let clip = mask.path
++    {
++      let origin = whole.convert(mask.frame.origin, from: box)
++      var shift = CGAffineTransform(translationX: origin.x, y: origin.y)
++      if let shape = clip.copy(using: &shift) {
++        parameters.visiblePath = UIBezierPath(
++          cgPath: shape.intersection(CGPath(rect: whole.bounds, transform: nil)))
++      }
++    }
++    return UITargetedPreview(
++      view: whole, parameters: parameters,
++      target: UIPreviewTarget(
++        container: window, center: parent.convert(whole.center, to: window)))
++  }
++  func contextMenuInteraction(
++    _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
++    highlightPreviewForItemWithIdentifier identifier: NSCopying
++  ) -> UITargetedPreview? { linkMenuPreview(interaction, lifting: true) }
++  func contextMenuInteraction(
++    _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
++    dismissalPreviewForItemWithIdentifier identifier: NSCopying
++  ) -> UITargetedPreview? { linkMenuPreview(interaction, lifting: false) }
++  func contextMenuInteraction(
++    _ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
++    animator: UIContextMenuInteractionAnimating?
++  ) {
++    guard let link = interaction as? LinkMenu else { return }
++    if let animator { animator.addCompletion { link.drop() } } else { link.drop() }
++  }
+ }
+diff --git a/apple/swift/RowRecycle.swift b/apple/swift/RowRecycle.swift
+--- a/apple/swift/RowRecycle.swift
++++ b/apple/swift/RowRecycle.swift
+@@ -52,7 +52,9 @@ extension SessionView {
+   func poolRemovedView(_ id: UInt32, _ view: UIView) -> Bool {
+     let vt = type(of: view)
+     let k = ObjectIdentifier(vt)
+-    guard isPoolableView(vt), (pool.views[k]?.count ?? 0) < 128 else { return false }
++    guard isPoolableView(vt), (pool.views[k]?.count ?? 0) < 128, !LinkMenu.holds(view) else {
++      return false
++    }
+     resetRecycledCommon(id, view)
+     (view as? UIControl)?.isEnabled = true
+     (view.isHidden, view.alpha) = (false, 1)
+@@ -132,7 +134,8 @@ extension SessionView {
+     detached.reserveCapacity(pairs.count)
+     for (old, new) in pairs {
+       var keptView: UIView?
+-      if let view = views.removeValue(forKey: old) {
++      if let view = views[old], !LinkMenu.holds(view) {
++        views[old] = nil
+         containerAccess.remove(ObjectIdentifier(view))
+         resetRecycledCommon(old, view)
+         resetRecycledImage(old, view)
