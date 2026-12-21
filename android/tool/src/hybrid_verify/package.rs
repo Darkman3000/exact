@@ -59,6 +59,14 @@ pub fn package_hybrid_to(
         ..HybridVerifyOptions::for_host_pack(plan)
     };
     let sizes = verify_hybrid_apk(&opts)?;
+    if let (None, Some(export)) = (stage, std::env::var_os("EXACT_ANDROID_EXPORT")) {
+        let dest = PathBuf::from(export);
+        io(fs::create_dir(&dest), "create Android export")?;
+        io(
+            fs::copy(dir.join("host.so"), dest.join("libexact_android.so")),
+            "export verified host",
+        )?;
+    }
     io(fs::rename(opts.apk, output), "publish verified APK")?;
     Ok(sizes)
 }

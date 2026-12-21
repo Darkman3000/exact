@@ -4,6 +4,8 @@
 #[cfg(windows)]
 use exact_android_tool::windows_host as android;
 mod expressions;
+mod installed;
+use installed::installed_builder;
 #[path = "sets.rs"]
 mod sets;
 #[path = "store.rs"]
@@ -144,14 +146,17 @@ fn plan_host(
     let mode = plan_host_target(current_target(), platform, detect_host_env(platform))
         .map_err(xcode_not_selected)?;
     if platform == ReleasePlatform::Android {
-        let from_source = stage.is_none() && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+        let core = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from);
+        let from_source = stage.is_none() && core.is_none();
         let unavailable =
             |why| exact_toolchain_api::Refusal::new("setup.missing-android-prerequisite", why);
         exact_android_tool::hybrid_preflight(from_source, app).map_err(unavailable)?;
         if let Some(dir) = stage {
             exact_android_tool::check_stage(dir).map_err(unavailable)?;
-        } else if cfg!(windows) && !from_source {
-            return Err(unavailable("Use exact build android --host-pack STAGE with trusted staged inputs or build a static app from a Windows source checkout.".into()));
+        }
+        #[cfg(windows)]
+        if let (None, Some(root)) = (stage, core) {
+            installed::windows_recipe(&root, app).map_err(unavailable)?;
         }
     }
     Ok(mode)
@@ -792,16 +797,22 @@ fn build_mobile(
     let mut blockers = Vec::new();
     let mode = plan_host(platform, stage.as_deref(), Some(&request.cwd));
     let mut root = stage;
+    let installed = root.is_none() && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some();
     #[cfg(windows)]
     if local_apk && mode.is_ok() {
         if release || profile != DistributionProfile::Direct {
-            blockers.push("Windows source builds require the direct development profile.".into());
-        } else if plan && (root.is_none() || request.flag("link-resources")) {
+            blockers.push("Windows Android builds require the direct development profile.".into());
+        } else if plan && !installed && (root.is_none() || request.flag("link-resources")) {
             if let Err(reason) = android::compile(&request.cwd, root.as_deref(), true) {
                 blockers.push(reason);
             }
         }
     }
+    let resolve_builder = if cfg!(windows) {
+        installed && !plan && mode.is_ok() && blockers.is_empty()
+    } else {
+        plan || mode.is_ok()
+    };
     if !local_apk {
         let missing = match (platform, profile) {
             (ReleasePlatform::Ios, DistributionProfile::AppStore) => "Supply a prepared device archive with --store-input and its approved digest with --expect.",
@@ -811,9 +822,9 @@ fn build_mobile(
             _ => "The Android APK packager is unavailable.",
         };
         blockers.push(missing.to_owned());
-    } else if !cfg!(windows) && (plan || mode.is_ok()) {
+    } else if resolve_builder {
         match installed_builder(request, exact_toolchain::Use::AndroidBuild) {
-            Ok(Some(dir)) if !dir.join("android/hybrid/build.sh").is_file() => {
+            Ok(Some(dir)) if !cfg!(windows) && !dir.join("android/hybrid/build.sh").is_file() => {
                 blockers.push("The Android builder is missing from this toolchain.".into())
             }
             Ok(dir) => root = dir,
@@ -877,41 +888,6 @@ fn build_mobile(
     outcome
 }
 
-// A plan only inspects the pin. The actual build resolves it against the
-// origin and cache chosen by the bootstrap, before starting any host tools.
-fn installed_builder(
-    request: &Request,
-    usage: exact_toolchain::Use,
-) -> Result<Option<PathBuf>, String> {
-    let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from) else {
-        return Ok((usage == exact_toolchain::Use::AndroidBuild)
-            .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..")));
-    };
-    let core = exact_toolchain::manifest(&root).map_err(|e| e.to_string())?;
-    let &[name] = exact_toolchain::parts_for(usage) else {
-        return Err("Expected a single native builder part.".into());
-    };
-    if !core.parts.contains_key(name) {
-        if usage == exact_toolchain::Use::AndroidBuild
-            && root.join("android/hybrid/build.sh").is_file()
-        {
-            return Ok(Some(root));
-        }
-        return Err(format!(
-            "This toolchain omits {name}. Select a toolchain release that includes {name}."
-        ));
-    }
-    if request.flag("plan") {
-        return Ok(None);
-    }
-    let mut installed = exact_toolchain::install_core_parts(&root, &core, usage, &request.cwd)
-        .map_err(|e| e.to_string())?;
-    installed
-        .remove(name)
-        .map(|part| Some(part.directory))
-        .ok_or_else(|| format!("No installed {name} for this toolchain."))
-}
-
 fn build_android(
     request: &Request,
     root: Option<PathBuf>,
@@ -926,7 +902,7 @@ fn build_android(
     }
     let root = root.as_deref();
     #[cfg(windows)]
-    let relink = root.is_none() || request.flag("link-resources");
+    let relink = request.string("host-pack").is_none() || request.flag("link-resources");
     #[cfg(windows)]
     let plan = android::compile(app, root, relink)?;
     let out = app.join(request.string("out").unwrap_or(".exact/build/android"));

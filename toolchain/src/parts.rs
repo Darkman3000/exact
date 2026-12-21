@@ -142,6 +142,7 @@ pub fn part_directories(f: &Fetch, core: &Manifest) -> BTreeMap<String, PathBuf>
     core.parts
         .iter()
         .filter(|(name, _)| !matches!(name.as_str(), "web-motion" | "web-bake"))
+        .filter(|(name, _)| f.target != Target::WindowsX64.tag() || *name != "android-builder")
         .filter(|(_, p)| {
             let directory = f.cache.join(&p.sha256);
             let absent = std::fs::symlink_metadata(&directory).is_err_and(|e| e.kind() == NotFound);
