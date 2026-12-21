@@ -219,14 +219,6 @@ pub(super) fn supports_multiple_scenes(plan: &exact_plan::Plan) -> bool {
         .any(|b| b.kind == exact_plan::BindingKind::Prop && b.id == target_prop)
 }
 
-#[cfg(test)]
-pub(super) fn plist(identifier: &str, images: bool) -> String {
-    plist_for_world(identifier, images, false)
-}
-#[cfg(test)]
-pub(super) fn plist_for_world(identifier: &str, images: bool, high_refresh: bool) -> String {
-    plist_with_network(identifier, "Hello", images, high_refresh, false)
-}
 /// Derive a per-app RFC-3986 URL scheme from its bundle identifier so multiple
 /// installed `exact3` iOS apps do not collide on the global `exact3://` scheme
 /// when opened by external launchers.
@@ -255,27 +247,6 @@ pub(super) fn app_url_scheme(identifier: &str) -> String {
     } else {
         scheme
     }
-}
-
-#[cfg(test)]
-pub(super) fn plist_with_network(
-    identifier: &str,
-    name: &str,
-    images: bool,
-    high_refresh: bool,
-    multiple_scenes: bool,
-) -> String {
-    let opts = plist_options(
-        identifier,
-        name,
-        images,
-        high_refresh,
-        multiple_scenes,
-        Vec::new(),
-        &contract::Manifest::default(),
-    )
-    .unwrap();
-    exact_apple_stamp::plist::render_info_plist(&opts)
 }
 
 #[derive(Clone)]
@@ -424,9 +395,13 @@ pub fn outcome(product: &Product) -> Result<Outcome> {
     ] {
         outcome.artifacts.push(artifact(&path)?);
     }
-    let plan = product.bundle.join("hello.plan");
-    if plan.exists() {
-        outcome.artifacts.push(artifact(&plan)?);
+    for path in [
+        product.bundle.join("hello.plan"),
+        product.bundle.with_file_name(delivery::EXPRESSION_RECORD),
+    ] {
+        if path.exists() {
+            outcome.artifacts.push(artifact(&path)?);
+        }
     }
     Ok(outcome)
 }
@@ -640,18 +615,7 @@ pub(super) fn check_executable_markers(
                 "the {flavor} {platform} executable lacks {marker:?}, so its absence elsewhere proves nothing; name a marker the instrument links"
             )
         };
-        return Err(Failure::finding(
-            message,
-            &[
-                "cargo",
-                "run",
-                "-p",
-                "exact-apple-tool",
-                "--",
-                "build",
-                platform,
-            ],
-        ));
+        return Err(Failure::finding(message, &build_fix(platform)));
     }
     Ok(())
 }

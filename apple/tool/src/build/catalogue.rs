@@ -6,6 +6,7 @@ use std::{collections::BTreeSet, process::Command};
 #[path = "catalogue_audit.rs"]
 mod audit;
 use audit::check_compiler_inputs;
+pub(super) use audit::dependencies;
 
 #[path = "catalogue_inputs.rs"]
 pub(super) mod inputs;

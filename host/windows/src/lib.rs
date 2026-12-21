@@ -121,6 +121,14 @@ const LINKS: Links = Links {
     ..exact_core_link::dynamic(StyleColumn::Neutral)
 };
 
+#[cfg(any(feature = "range-text", feature = "text-export"))]
+const fn display_tables() -> exact_core_plan::native_tables::NativeTables {
+    let tables = exact_core_plan::native_tables::NativeTables::DYNAMIC;
+    #[cfg(feature = "range-text")]
+    let tables = tables.with_range_text();
+    tables
+}
+
 /// Read the selected regular file once, including a bound on concurrent growth.
 #[cfg(any(feature = "script-file", feature = "player"))]
 pub fn snapshot(path: &std::path::Path, limit: u64, too_large: &str) -> Result<Vec<u8>, String> {
@@ -393,6 +401,17 @@ impl Program {
         #[cfg(not(feature = "copy-text"))]
         let writer = false;
         let links = links.with_clipboard_writer(writer);
+        #[cfg(feature = "range-text")]
+        let links = if C::SINGLE_INPUT
+            && exact_core_plan::any_command(&plan, |name, _| name == "setRangeText")
+        {
+            Links {
+                native: Some(&const { display_tables() }),
+                ..links
+            }
+        } else {
+            links
+        };
         #[cfg(feature = "player")]
         let mut audio = _calls.audio().is_some();
         #[cfg(feature = "player")]
@@ -423,7 +442,6 @@ impl Program {
         let links = if C::TEXT_EXPORT
             && exact_core_plan::any_command(&plan, |name, n| name == "saveFile" && n == 4)
         {
-            use exact_core_plan::native_tables::NativeTables;
             let manifest: serde_json::Value = serde_json::from_str(output_manifest.unwrap_or("{}"))
                 .map_err(|e| format!("app.json: {e}"))?;
             if !manifest["grants"]
@@ -434,11 +452,11 @@ impl Program {
                     "saveFile with text requires the fs.write doc:/ grant in app.json".into(),
                 );
             }
-            let tables = &const { NativeTables::DYNAMIC.with_text_export() };
+            let tables = &const { display_tables().with_text_export() };
             #[cfg(feature = "player")]
             let tables = if audio {
                 &const {
-                    NativeTables::DESKTOP_AUDIO
+                    exact_core_plan::native_tables::NativeTables::DESKTOP_AUDIO
                         .with_media_time(C::MEDIA_TIME)
                         .with_media_seek(C::MEDIA_SEEK)
                         .with_text_export()
@@ -519,6 +537,8 @@ impl Program {
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
             ("focus", 1) | ("preventDefault", 0) | ("scrollIntoView", 4) => false,
             ("scrollIntoView", 7) if cfg!(feature = "list-seek") => false,
+            #[cfg(feature = "range-text")]
+            ("setRangeText", 2 | 4 | 5) if C::SINGLE_INPUT => false,
             ("copyText", 1) if writer => false,
             #[cfg(feature = "player")]
             ("fastSeek", 2) if C::MEDIA_SEEK && C::MEDIA_TIME => false,

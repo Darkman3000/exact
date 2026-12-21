@@ -10,6 +10,9 @@ use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
 };
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3, zwp_text_input_v3,
+};
 use wayland_protocols::wp::{
     fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
     viewporter::client::{wp_viewport, wp_viewporter},
@@ -49,13 +52,14 @@ pub(super) enum Input {
     Resize(u32, u32),
     Scale(u32),
     Map(Option<super::keyboard::Keyboard>),
+    Compose(Box<zwp_text_input_v3::Event>),
     Modifiers(u32, u32, u32, u32),
     Leave,
     KeyDown(u32),
     PointerDown(f32, f32),
     PointerUp(f32, f32),
     PointerLeave,
-    PointerMove(f32),
+    PointerMove(f32, f32),
     Wheel(f32, f32, f32),
     TouchDown(i32, f32, f32),
     TouchMove(i32, f32, f32),
@@ -101,7 +105,12 @@ struct Surface {
     closed: bool,
 }
 
-pub(super) fn run(connection: Connection, host: &mut Model, name: &str) -> Result<(), String> {
+pub(super) fn run(
+    connection: Connection,
+    host: &mut Model,
+    name: &str,
+    text_input: bool,
+) -> Result<(), String> {
     let refused = |what: &str, why: &dyn std::fmt::Display| {
         format!("{what}: {why}; start the app under a Wayland compositor, with WAYLAND_DISPLAY set")
     };
@@ -117,7 +126,18 @@ pub(super) fn run(connection: Connection, host: &mut Model, name: &str) -> Resul
     let base: xdg_wm_base::XdgWmBase = globals.bind(&handle, 1..=1, ()).map_err(missing)?;
     // A display with no seat shows the app and sends it no input. From version 3 a
     // device that leaves the seat can be let go.
-    let _seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 3..=5, ()).ok();
+    let seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 3..=5, ()).ok();
+    // Some compositors send enter only at surface focus. Bind before mapping,
+    // but enable only for the lifetime of a focused editor.
+    let mut method = seat.filter(|_| text_input).and_then(|seat| {
+        let manager: zwp_text_input_manager_v3::ZwpTextInputManagerV3 =
+            globals.bind(&handle, 1..=1, ()).ok()?;
+        Some(super::composition::Method::new(manager.get_text_input(
+            &seat,
+            &handle,
+            (),
+        )))
+    });
     let shapes = globals.bind(&handle, 1..=1, ()).ok();
     let surface = compositor.create_surface(&handle, ());
     let fractions: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1> =
@@ -173,6 +193,9 @@ pub(super) fn run(connection: Connection, host: &mut Model, name: &str) -> Resul
                 state.pending_configure = false;
                 state.surface.commit();
             }
+        }
+        if let Some(m) = &mut method {
+            m.sync(host.editor.as_mut());
         }
         use std::io::Read;
         queue.flush().map_err(|e| lost(&e))?;
@@ -257,8 +280,19 @@ pub(super) fn run(connection: Connection, host: &mut Model, name: &str) -> Resul
                     host.held = None;
                     host.thumb = None;
                 }
-                Input::PointerMove(y) => host.drag_thumb(y),
+                Input::PointerMove(x, y) => {
+                    if host.thumb.is_some() {
+                        host.drag_thumb(y);
+                    } else if host.held.is_some() {
+                        host.point_field(x, true);
+                    }
+                }
                 Input::KeyDown(code) => host.key(code),
+                Input::Compose(event) => {
+                    if let Some(m) = &mut method {
+                        m.receive(host, *event);
+                    }
+                }
                 Input::Map(map) => host.keyboard = map,
                 Input::Modifiers(d, l, k, g) => {
                     if let Some(map) = &mut host.keyboard {
@@ -395,6 +429,14 @@ macro_rules! dispatch {
 
 dispatch!(wl_registry::WlRegistry, GlobalListContents, |_, _, _, _| {});
 
+delegate_noop!(Surface: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
+dispatch!(
+    zwp_text_input_v3::ZwpTextInputV3,
+    (),
+    |state, _, event, _| {
+        state.input.push(Input::Compose(Box::new(event)));
+    }
+);
 delegate_noop!(Surface: ignore wl_compositor::WlCompositor);
 delegate_noop!(Surface: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(Surface: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
@@ -600,7 +642,9 @@ dispatch!(wl_pointer::WlPointer, (), |state, _, event, _| {
             ..
         } => {
             state.pointer = (surface_x as f32, surface_y as f32);
-            state.input.push(Input::PointerMove(surface_y as f32));
+            state
+                .input
+                .push(Input::PointerMove(surface_x as f32, surface_y as f32));
         }
         wl_pointer::Event::Button {
             button: BUTTON,

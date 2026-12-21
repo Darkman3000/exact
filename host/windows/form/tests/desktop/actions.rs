@@ -25,11 +25,14 @@ pub(super) unsafe fn check_save(
     path: &std::path::Path,
 ) -> Result<()> {
     use std::{fs, os::windows::fs::OpenOptionsExt};
-    let reader = fs::File::options()
-        .read(true)
-        .share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0)
-        .open(path)
-        .unwrap();
+    let block_save = || {
+        fs::File::options()
+            .read(true)
+            .share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0)
+            .open(path)
+            .unwrap()
+    };
+    let reader = block_save();
     window.activate(0);
     let note = &window.children().fields[0];
     let menu = GetMenu(window.hwnd);
@@ -48,7 +51,11 @@ pub(super) unsafe fn check_save(
     };
     let open = command(file, "\tCtrl+O");
     let write = command(file, "\tCtrl+S");
+    let branch = command(file, "\tCtrl+Shift+S");
     let close = command(file, "\tCtrl+W");
+    assert!(![open, write, close].contains(&branch));
+    reflow::press_key(window, note, VK_S, true, true, 0x40000002)?;
+    assert!(!window.picker.active());
     assert!(open != write && write != close && close != open);
     let mut save = |ch: char| -> Result<()> {
         note.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(1))?;
@@ -118,8 +125,29 @@ pub(super) unsafe fn check_save(
     reflow::press_key(window, note, VK_Z, true, false, 1)?;
     assert_eq!(store.value()?, "ABC");
     assert_eq!(store.selection(), 1..3);
+    let Some(Event::Edit(undo)) = input.next() else {
+        panic!("missing undo before Save As")
+    };
+    form.edit(undo).unwrap();
     saves.changed();
     assert!(saves.wait().is_some(), "autosave stayed disabled");
+    let taken = path.with_file_name("Occupied.md");
+    fs::write(&taken, "Keep").unwrap();
+    saves.save_as(form, &taken);
+    assert_eq!(fs::read(&taken).unwrap(), b"Keep");
+    assert!(saves.wait().is_some(), "lost the original save deadline");
+    let copy = path.with_file_name("Walk 日本.md");
+    let reader = block_save();
+    saves.write(form, false);
+    saves.save_as(form, &taken);
+    assert!(saves.wait().is_none());
+    assert_eq!(fs::read(&taken).unwrap(), b"Keep");
+    saves.save_as(form, &copy);
+    drop(reader);
+    assert_eq!(fs::read(&copy).unwrap(), b"ABC");
+    assert_eq!(fs::read(path).unwrap(), b"A**BC**");
+    assert!(saves.wait().is_none());
+    assert_eq!(store.selection(), 1..3);
     assert_eq!(GetFocus(), note.hwnd);
     reflow::press_key(window, note, VK_W, true, false, 0x40000002)?;
     assert!(!window.closing());

@@ -112,6 +112,8 @@ Without one of the two, a reviewer refuses the change.
   unlinked substrate reads wait until every seeded real-world defect class fails closed on the
   shipped paths (D7).
 
+- **Android linked expression records** (LLP 1172.014 E2, E7). The beta waiver covers only the iOS release producer and its build-specific update check.
+
 ## Packages
 
 - **Push registration events for app-owned modules** are deferred to 1.0. Until then, iOS, macOS and Android refuse `requires notifications.push` on selected app-owned modules (LLP 1209.003 D2).

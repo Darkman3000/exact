@@ -3,6 +3,7 @@
 
 #[cfg(windows)]
 mod android;
+mod expressions;
 #[path = "sets.rs"]
 mod sets;
 #[path = "store.rs"]
@@ -1306,21 +1307,35 @@ fn policy(request: &Request) -> Outcome {
 
 /// Compare before signing or stage the signed pair locally (LLP 1209.002.000 D3).
 pub fn push(request: &Request) -> Outcome {
-    let refuse = |message: String| {
-        Outcome::refused(vec![Diagnostic::new(ids::PUSH_UPDATE_REFUSED, message)
-            .lost("No update was staged or published.")
-            .fix(super::help::step(
-                "push",
-                "Inspect the check and stage inputs",
-            ))])
+    let Some(selected) = request.string("ios-build") else {
+        return compare(request, None);
     };
+    match expressions::Build::load(&request.cwd, selected) {
+        Ok(build) => build.receipt(compare(request, Some(&build))),
+        Err(error) => {
+            expressions::unchecked(refuse(format!("iOS expressions not checked. {error}")))
+        }
+    }
+}
+
+fn refuse(message: String) -> Outcome {
+    Outcome::refused(vec![Diagnostic::new(ids::PUSH_UPDATE_REFUSED, message)
+        .lost("No update was staged or published.")
+        .fix(super::help::step(
+            "push",
+            "Inspect the check and stage inputs",
+        ))])
+}
+
+fn compare(request: &Request, ios: Option<&dyn exact_delivery::prepare::PlanCheck>) -> Outcome {
     if request.path("set").is_some()
         || request.flag("publish")
         || request.string("fleet-sha256").is_some()
     {
-        return sets::run(request);
+        return sets::run(request, ios);
     }
     if request.path("bootstrap").is_none()
+        && ios.is_none()
         && !request.flag("stage")
         && request.string("expect").is_none()
         && request.string("out").is_none()
@@ -1352,11 +1367,12 @@ pub fn push(request: &Request) -> Outcome {
         _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
     };
     let mut plan_decoding = "pending";
-    match exact_delivery::prepare::compare_with_linux(
+    match exact_delivery::prepare::compare_with(
         &bootstrap,
         &recovery,
         &candidate,
         stage,
+        ios,
         |app, old, new| {
             exact_linux_api::delivery::package::compare(app, old, new)?;
             plan_decoding = "passed";

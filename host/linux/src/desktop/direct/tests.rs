@@ -56,3 +56,34 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
         assert_eq!(file.stream_position().unwrap(), offset);
     }
 }
+
+#[test]
+fn seeded_fields_keep_native_editing_requirements_on_gtk() {
+    let field = |tag: &str| {
+        let source = format!(
+            r#"component Entry
+  state draft = ""
+  action edit(s: string)
+    draft = s
+  view
+    {tag} value=draft input=edit aria-label="Draft"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut options = Options::default();
+        options.prepare_direct(&plan);
+        (options.direct, options.text_input)
+    };
+    assert_eq!(field("input"), (true, true));
+    for tag in [
+        r#"input type="password""#,
+        "textarea",
+        "input readonly=true",
+        r#"input autocomplete="off""#,
+    ] {
+        assert_eq!(field(tag), (false, false), "{tag}");
+    }
+    let mut options = Options::default();
+    options.prepare_direct(&contract::compile(LIST).unwrap());
+    assert!(options.direct && !options.text_input);
+}

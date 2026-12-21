@@ -656,7 +656,7 @@ fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
         .any(|b| b.kind == BindingKind::Prop && props.iter().any(|&prop| prop as u16 == b.id))
 }
 
-/// Only a linked UIKit host installs controller preferences (LLP 1105).
+/// A style or visibility binding selects controller preferences (LLP 1105).
 pub fn system_bars(plan: &Plan) -> bool {
     use exact_schema::PropId;
     uses_any_prop(plan, &[PropId::StatusBarStyle, PropId::SystemBarsHidden])
@@ -748,11 +748,11 @@ fn classify_plan(
             "This host lacks the UIKit margin writers. Update the host pack or build from source.",
         );
     }
-    if system_bars(plan) {
+    if !template.system_bars && system_bars(plan) {
         contract_reason(
             reasons,
             "system_bars_unlinked",
-            "Status bar style and system bar visibility require a per-app UIKit link.",
+            "This host lacks UIKit system bar preferences. Update the host pack or build from source.",
         );
     }
     if crate::gesture::needs_gesture_bridge(plan) {

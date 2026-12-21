@@ -532,11 +532,13 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 meta: GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0,
             };
             let name = match wparam as u16 {
-                VK_LEFT if held.alt => "BrowserBack",
+                VK_LEFT if held.alt => "ArrowLeft",
                 VK_UP if held.alt => "ArrowUp",
                 _ if message == WM_SYSKEYDOWN => {
                     return DefWindowProcW(hwnd, message, wparam, lparam)
                 }
+                #[cfg(feature = "range-text")]
+                VK_F2 => "F2",
                 VK_F5 => "F5",
                 VK_A if held.control => "a",
                 VK_F if held.control => "f",
@@ -743,7 +745,7 @@ fn engine<C: crate::Sources>(
             }
             #[cfg(feature = "fields")]
             if C::SINGLE_INPUT && !minimized {
-                entry::publish(handle, &display)?;
+                entry::publish(handle, &mut display)?;
             }
             #[cfg(feature = "shortcut-menu")]
             if let Some(at) = request {

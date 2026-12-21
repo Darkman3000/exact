@@ -119,6 +119,7 @@ extension SessionView {
       var revision = Revision(raw)
     #endif
     seedCanvasRevision(&revision)
+    let applyStops = pendingSheetStops(self, revision)
     #if !CANVAS
       let autofocus: [UInt32]
     #endif
@@ -281,6 +282,9 @@ extension SessionView {
       guard hatchObserverAlive(self, session, snapshot, observer) else { return }
       self.acknowledgement = nil
       if accepted {
+        // UIKit can ask for the resized page inside animateChanges. Its measured
+        // layout needs the previous revision's acknowledgement to be clear.
+        applyStops?(self)
         settleBarSelection(self, true)
         self.drainWorldCommands()
         sampleScrollGeometry(self)
@@ -521,3 +525,5 @@ private func sampleViewGeometry(_: some UIView) -> Bool { false }
 @inline(__always) private func hatchObserverAlive<T: UIView>(
   _: T, _: UnsafeMutableRawPointer, _: Snapshot, _: CFRunLoopObserver?
 ) -> Bool { true }
+
+private func pendingSheetStops(_: some UIView, _: Revision) -> ((SessionView) -> Void)? { nil }

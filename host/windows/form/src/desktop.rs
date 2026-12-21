@@ -197,7 +197,7 @@ fn engine(
                         Event::Save => saves.write(&mut form, false),
                         #[cfg(feature = "documents")]
                         Event::SaveAs(path) => {
-                            saves.recover(&mut form, &path);
+                            saves.save_as(&mut form, &path);
                             break;
                         }
                         Event::Close => {
@@ -289,6 +289,8 @@ struct Window {
     hwnd: HWND,
     #[cfg(feature = "documents")]
     document: bool,
+    #[cfg(feature = "documents")]
+    picker: save::Picker,
     #[cfg(feature = "documents")]
     format_target: Cell<Option<exact_windows_editor::tsf::EditTarget>>,
     #[cfg(feature = "documents")]
@@ -387,7 +389,7 @@ impl FieldHost for Window {
 
     #[cfg(feature = "documents")]
     unsafe fn save(&self, control: &Control, repeat: bool) -> Result<bool> {
-        if self.document && !repeat && control.prepare_command(self)? {
+        if self.document && !repeat && !self.picker.active() && control.prepare_command(self)? {
             self.post(Event::Save)?;
         }
         Ok(self.document)
@@ -417,6 +419,8 @@ impl Window {
             routed,
             #[cfg(feature = "documents")]
             document,
+            #[cfg(feature = "documents")]
+            picker: Default::default(),
             #[cfg(feature = "documents")]
             format_target: Cell::default(),
             #[cfg(feature = "documents")]

@@ -59,7 +59,7 @@ fn run_presenter(provider: api::Provider, commands: bool) -> Result<(), String> 
     let mut options = Options::collection(commands, plan.plan(), dev);
     #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
     if !commands && provider == api::Provider::Origin {
-        options.direct = direct::supports(plan.plan());
+        options.prepare_direct(plan.plan());
     }
     options.entry = entry;
     window(app.name.clone(), options, move |font, channels| {

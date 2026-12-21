@@ -100,7 +100,7 @@ pub fn extension(name: &str) -> Option<&'static str> {
     {
         return None;
     }
-    ["tsv", "txt", "md"]
+    ["tsv", "txt", "md", "json"]
         .into_iter()
         .find(|safe| ext.eq_ignore_ascii_case(safe))
 }

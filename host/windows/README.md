@@ -171,8 +171,9 @@ Use `refresh` on the failed resource to retry the same arguments.
 
 ## Ask a local model
 
-Build [Local Chat](../../apps/local-chat/app.contract) to send a single
-question to Ollama on this PC.
+Build [Local Chat](../../apps/local-chat/app.contract) with the same
+[TypeScript tools as Sheet](#calculate-a-table) to ask a local model
+questions and save the conversation.
 
 ```powershell
 cargo build --release -p exact-windows --features local-chat --bin exact-local-chat
@@ -189,6 +190,11 @@ model name, port and message. **Send once** submits just that message
 by default. Any program listening on that port can keep what it receives.
 You can keep typing while waiting for a reply. Ctrl+A selects the draft
 for replacement. Editing cancels an open review.
+
+After a complete reply, choose **New message** to clear the sent
+text and focus the editor. Ctrl+Z restores it. The exchange stays
+visible. This action disappears if you edit the draft, browse an
+earlier reply or start another review.
 
 For a follow-up, write a new message and choose **Review**, then
 **Include previous exchange**. Check the three messages in order.
@@ -207,6 +213,15 @@ clipboard. Clipboard history may keep a copy. **Save as .md** lets
 you choose a new file for the same text. Neither action includes
 your question or draft. Both require a complete answer of at most
 20,000 UTF-16 units without a null character.
+
+Choose **Export chat** to review the complete exchanges still in this
+window, oldest first. Check for a warning about missing exchanges.
+Editing the draft cancels the preview. **Save .json** opens a picker
+for a new file. It contains the displayed pairs in plain text and
+excludes your draft. Open it in [Chat](#read-a-conversation-offline)
+to read and search the conversation after you close Local Chat.
+Each message must fit in 16,384 UTF-16 units with no nulls. The
+complete JSON file must fit in 64 KiB.
 
 A slow model can exceed the 15-second request limit. If the app
 cannot confirm a complete reply, the service may have received
@@ -233,6 +248,13 @@ To offer `copyText`, add the `copy-text` feature and grant
 `clipboard.write`. For `saveFile` with text, use `text-export` and
 grant `fs.write doc:/`. LocalForm checks both operations against the
 same packaged app.json as the request. Each needs its own press.
+
+For a document computed in TypeScript, see the [combined provider](chat/service.rs).
+Verify the script against the plan. The host routes the declared HTTP
+operations to the local form. The worker handles the other application
+functions. Prepare the document with a conditional resource and offer
+the save button only when the result is ready. Only the new press can
+open the picker.
 
 ## Read a conversation offline
 
@@ -319,12 +341,25 @@ and Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its
 contents to type another. An empty input offers to clear the cell.
 
+To change one number in a formula, select D2 and press F2 or click
+**Edit**. The draft now shows `=B2*C2`. Type `+1` at the end. Press
+Tab and Enter to apply the change. The selected cell changes only
+when you apply the draft. To load another cell, first apply or clear
+any different text you typed. In the grid, Escape reduces a range
+to one cell.
+
 To average the prices in the sample, select C8 and apply
 `=AVERAGE(C1:C7)`. The heading in C1 is skipped. Try `=MIN(C2:C7)`,
 `=MAX(C2:C7)`, `=COUNT(C2:C7)` or `=SUM(C2:C7)` in the same cell.
 Each function takes one rectangular range. Labels and blanks are
 ignored. Zeroes count and formula errors carry through. An empty
 range gives zero except for `AVERAGE`, which gives `#DIV/0!`.
+
+For a running total, keep the first row fixed and extend the range
+by one row at a time. For example, put `=SUM(D2:D2)` in E2 and
+`=SUM(D2:D3)` in E3. A daily average in F3 can reuse the same
+range with `=AVERAGE(D2:D3)`. Each recalculation starts fresh, so
+an edit to D2 changes both columns.
 
 To change several cells, select one starting cell. Replace the input
 with tab-separated rows or type a column using Enter between rows.
@@ -424,7 +459,7 @@ Call the text form of `saveFile` in a press action.
     saveFile("export", text=body, suggestedName="Draft.md")
 ```
 
-Use one filename ending in `.txt`, `.md` or `.tsv` and up to 64 KiB
+Use one filename ending in `.txt`, `.md`, `.tsv` or `.json` and up to 64 KiB
 of UTF-8 without nulls. Only a foreground press can open the picker.
 Windows creates the new file at the chosen location. The extension
 must match. Cancellation leaves the folder unchanged. A failed write
@@ -544,7 +579,11 @@ Use Up and Down to select a row. Home and End jump to the first and
 last rows on the page. Enter opens the selected folder or clears a
 file selection. Ctrl+C copies the display name. Press Shift+F10 or
 the Menu key for the shortcut menu. Escape dismisses it.
-Alt+Up opens the parent folder. Ctrl+Home returns to the starting folder.
+To return to a folder's results, choose **Back** or press Alt+Left
+or Browser Back in the list. Files remembers up to 32 parent pages
+and name searches. It keeps any new text you typed in the filter.
+Alt+Up opens the parent folder on its first page without filters.
+Ctrl+Home returns to the starting folder and clears the history.
 F5 refreshes the listing. Ctrl+Page Down and Ctrl+Page Up change pages.
 
 The [host](files/main.rs) embeds the Contract and holds the chosen
@@ -584,6 +623,11 @@ row key to keep the same item across filters. To start at the first
 match instead, follow `query = value` with `cursor = 0` in the same
 action. After assigning the input, you can set other local states to
 number, boolean or string literals. Keep those states transient.
+
+Windows runs your input action for each edit in order. During fast
+typing it can draw the result of several edits together. Enter and
+composition end the group. A click still belongs to the frame the
+user saw when they pressed the button.
 [Chat](../../apps/chat/app.contract) keys the results pane by query
 so its scroll position resets with the cursor.
 
@@ -601,6 +645,22 @@ on its search button and ignores repeated searches while waiting.
 Use a plain `textarea` to preserve line breaks when pasting text.
 Windows converts CRLF to LF before sending the edit. Use LF in the
 initial string. Enter inserts a line break. Tab leaves the field.
+
+### Load text into a live editor
+
+Enable `range-text` for a display with one editable field. Give the
+field a unique `id`. [Sheet](../../apps/sheet/app.contract) uses
+`setRangeText("draft", active.source, 0, 256, "end")` to replace
+the entire draft. The last offset is the field's maximum length.
+Windows clamps both UTF-16 offsets to the current text. An offset
+inside a surrogate pair cancels the edit.
+
+Omit the offsets and mode to replace the current selection. With
+offsets, choose `"select"`, `"start"`, `"end"` or the default
+`"preserve"`. Use one call per action and omit `focus`. A successful
+edit focuses the field. The input action receives changed text once.
+Undo in the field restores the old text and selection. A newer draft,
+an active composition or a result over `maxlength` cancels the request.
 
 ## Open a Markdown note
 
@@ -628,6 +688,13 @@ A dot before the file name means a save is pending. Choose **File → Save**
 or press Ctrl+S to save immediately. Close the first window before
 reopening the same file. The empty `.exact-lock` file can stay beside
 the note.
+
+To start another version, choose **File → Save As** or press
+Ctrl+Shift+S. Give the note an unused `.md` name. Check the title
+before you keep editing. Earlier changes may already be saved in the
+original. Undo still works in the new file. If you cancel or pick a
+name that is taken, automatic saving continues in the original unless
+that file also failed to save.
 
 Select text and open **Format** with Alt+O. Choose Bold, Italic,
 Inline code or Strikethrough. Ctrl+B and Ctrl+I toggle bold and

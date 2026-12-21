@@ -10,7 +10,7 @@ fn main() {
     #[cfg(feature = "sheet")]
     script("sheet", &["tableText"], "calculate");
     #[cfg(feature = "local-chat")]
-    plain("local-chat");
+    script("local-chat", &[], "transcript");
     #[cfg(feature = "chat")]
     script("chat", &["conversationText", "embeddedPicture"], "history");
     #[cfg(feature = "files")]
@@ -29,7 +29,7 @@ fn main() {
     }
 }
 
-#[cfg(any(feature = "files", feature = "player", feature = "local-chat"))]
+#[cfg(any(feature = "files", feature = "player"))]
 fn plain(name: &str) {
     let path = format!("../../apps/{name}/app.contract");
     println!("cargo:rerun-if-changed={path}");

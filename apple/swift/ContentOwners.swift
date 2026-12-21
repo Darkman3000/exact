@@ -73,7 +73,7 @@ private final class OwnerReport {
 
 extension SessionView {
   // Coalesce layout and safe-area callbacks for the same mount during apply.
-  func scheduleOwnerReport(_ content: SceneContent) {
+  func scheduleOwnerReport(_ content: SceneContent, animated: Bool = false) {
     guard content.host === self, let node = UInt32(exactly: content.tag),
       let entry = entryByNode[node],
       acceptsOwner(self, entry.route), let generation = snapshot?.node(node)?.generation
@@ -82,6 +82,11 @@ extension SessionView {
     let idle = report.pending == nil
     report.host = self
     report.pending = (node, generation, entry.visit, entry.route)
+    if animated, acknowledgement == nil, UIView.areAnimationsEnabled,
+      UIView.inheritedAnimationDuration > 0
+    {
+      return report.deliver(content)
+    }
     guard idle else { return }
     DispatchQueue.main.async { [weak content] in
       guard let content else { return }

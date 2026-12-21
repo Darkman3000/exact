@@ -119,6 +119,8 @@ where
             #[cfg(feature = "providers")]
             view_commands: Vec::new(),
             native_aim: None,
+            #[cfg(feature = "range-text")]
+            replacement: None,
             editor: None,
             blur: None,
             closed: false,

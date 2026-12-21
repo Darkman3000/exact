@@ -9,12 +9,19 @@ const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
 
 const aggregates = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT"]
+const maxDepth = 32
+
+type Summary = {
+  first: number, last: number,
+  count: number, sum: number, min: number, max: number,
+}
 
 function formula(
   source: string,
   rows: number,
   columns: number,
   read: (row: number, col: number) => number | string,
+  ranges: Map<number, Summary> | undefined,
 ): number {
   const text = source.toUpperCase()
   let pos = 1
@@ -52,24 +59,36 @@ function formula(
       if (!take(":")) throw "#ERROR!"
       const b = address()
       if (!take(")") || b[0] < a[0] || b[1] < a[1]) throw "#REF!"
-      let count = 0
-      let result = 0
-      for (let r = a[0]; r <= b[0]; r++) {
+      // Keep one completed prefix per column span. Extend in row order so
+      // a running total rounds exactly as it would on a fresh scan.
+      const span = a[1] * columns + b[1]
+      const saved = ranges?.get(span)
+      const prefix = saved && saved.first === a[0] && saved.last <= b[0] ? saved : undefined
+      let count = prefix?.count ?? 0
+      let sum = prefix?.sum ?? 0
+      let min = prefix?.min ?? 0
+      let max = prefix?.max ?? 0
+      for (let r = prefix ? prefix.last + 1 : a[0]; r <= b[0]; r++) {
         for (let c = a[1]; c <= b[1]; c++) {
           const value = read(r, c)
           if (typeof value !== "number") continue
-          if (aggregate === "MIN") result = count ? Math.min(result, value) : value
-          else if (aggregate === "MAX") result = count ? Math.max(result, value) : value
-          else if (aggregate !== "COUNT") result += value
+          min = count ? Math.min(min, value) : value
+          max = count ? Math.max(max, value) : value
+          sum += value
           count++
         }
       }
+      if (prefix?.last !== b[0]) {
+        ranges?.set(span, { first: a[0], last: b[0], count, sum, min, max })
+      }
+      if (aggregate === "MIN") return min
+      if (aggregate === "MAX") return max
       if (aggregate === "COUNT") return count
       if (aggregate === "AVERAGE") {
         if (count === 0) throw "#DIV/0!"
-        return result / count
+        return sum / count
       }
-      return result
+      return sum
     }
     if (pos < text.length && text.charAt(pos) >= "A" && text.charAt(pos) <= "Z") {
       const ref = address()
@@ -201,10 +220,11 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
   const columns = letters.slice(0, width).split("")
   const rows: Row[] = []
   const results = new Map<number, number | string>()
+  const ranges = new Map<number, Summary>()
   let formulas = 0
   let reads = 0
   function read(row: number, col: number, depth: number): number | string {
-    if (depth > 32 || ++reads > 65536) throw "#LIMIT!"
+    if (depth > maxDepth || ++reads > 65536) throw "#LIMIT!"
     const index = row * width + col
     const cached = results.get(index)
     if (typeof cached === "string") throw cached
@@ -216,7 +236,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
     results.set(index, "#CYCLE!")
     try {
       const n = source.startsWith("=")
-        ? formula(source, data.length, width, (r, c) => read(r, c, depth + 1))
+        ? formula(source, data.length, width, (r, c) => read(r, c, depth + 1), depth < maxDepth ? ranges : undefined)
         : Number(source)
       if (!Number.isFinite(n)) throw "#NUM!"
       results.set(index, n)

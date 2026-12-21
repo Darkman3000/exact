@@ -167,6 +167,8 @@ pub struct HostTemplate {
     pub scroll_policy: bool,
     #[serde(default)]
     pub view_margins: bool,
+    #[serde(default)]
+    pub system_bars: bool,
     pub surface_set: ArtifactSurfaceSet,
     #[serde(default)]
     pub required_privacy_apis: Vec<RequiredPrivacyApi>,
@@ -405,6 +407,7 @@ impl HostPackManifest {
                 core_admission_digest: admission,
                 scroll_policy: true,
                 view_margins: true,
+                system_bars: true,
                 surface_set: empty_surface_set(id),
                 required_privacy_apis: Vec::new(),
                 ledger_path: None,

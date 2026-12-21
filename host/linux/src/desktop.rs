@@ -872,7 +872,7 @@ fn show<const MOTION: bool, H: Http + 'static>(
         && options.entry.url() == "/"
         && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")
     {
-        options.direct = direct::supports(&plan);
+        options.prepare_direct(&plan);
         options.first = direct::First::lower(&plan);
     }
     let name = app.name.clone();
@@ -889,6 +889,8 @@ struct Options {
     first: Option<direct::First>,
     #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
     direct: bool,
+    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    text_input: bool,
     #[cfg(feature = "transfers")]
     photos: api::photos::Photos,
     entry: LaunchUrl,
