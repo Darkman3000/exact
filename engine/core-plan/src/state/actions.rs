@@ -123,42 +123,60 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         context: Context<Value>,
         before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
     ) -> Result<Vec<SlotsId>, ActionError> {
+        // A refused argument opens no turn. A refusal in the body must roll one back.
+        check_arguments(&self.plan, id, params)?;
         let writes = |plan: &Plan, state: &State| {
             let snapshot = BTreeMap::new();
             let mut scope = Image::<DATA, SELECT>::new(state, &snapshot);
             scope.context = context.clone();
-            scope.evaluate(plan, id, params)?;
+            scope.evaluate_body(plan, id, params)?;
             scope.intents()
         };
         self.settle(&context, writes, before_settlement)
     }
 }
 
+fn check_arguments(plan: &Plan, id: ActionsId, params: &[Value]) -> Result<(), ActionError> {
+    let row = plan
+        .actions
+        .get(id.0 as usize)
+        .ok_or(ActionError::UnknownAction(id))?;
+    if params.len() != row.params.len as usize {
+        return Err(ActionError::Arity {
+            action: plan.str(row.name).into(),
+            expected: row.params.len as usize,
+            actual: params.len(),
+        });
+    }
+    for (id, value) in row.params.iter().zip(params) {
+        let param = plan.param(id);
+        let name = plan.str(param.name);
+        check_value(plan, param.ty, value, name.starts_with('@'))
+            .map_err(|e| ActionError::argument(e, plan.str(row.name), name))?;
+    }
+    Ok(())
+}
+
 impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
+    /// A nested action joins an open turn and checks its arguments in that turn.
     pub(super) fn evaluate(
         &mut self,
         plan: &'a Plan,
         id: ActionsId,
         params: &'a [Value],
     ) -> Result<(), ActionError> {
+        check_arguments(plan, id, params)?;
+        self.evaluate_body(plan, id, params)
+    }
+
+    fn evaluate_body(
+        &mut self,
+        plan: &'a Plan,
+        id: ActionsId,
+        params: &'a [Value],
+    ) -> Result<(), ActionError> {
         let state = self.state;
-        let row = plan
-            .actions
-            .get(id.0 as usize)
-            .ok_or(ActionError::UnknownAction(id))?;
-        if params.len() != row.params.len as usize {
-            return Err(ActionError::Arity {
-                action: plan.str(row.name).into(),
-                expected: row.params.len as usize,
-                actual: params.len(),
-            });
-        }
-        for (id, value) in row.params.iter().zip(params) {
-            let param = plan.param(id);
-            let name = plan.str(param.name);
-            check_value(plan, param.ty, value, name.starts_with('@'))
-                .map_err(|e| ActionError::argument(e, plan.str(row.name), name))?;
-        }
+        let row = plan.action(id);
         let body = state
             .bodies
             .resolve(plan, row.body)

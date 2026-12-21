@@ -51,6 +51,7 @@ fn authored_argument_refusals_match_the_runner_before_a_turn() {
     let p=contract::compile("component App\n  state n = 0\n  action assign(v: number, note: string)\n    n = v\n  view\n    text n.toString()\n").unwrap();
     let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
     let before = s.reader();
+    let turns = s.core().outcomes().len();
     for (args, expected) in [
         (
             vec![],
@@ -76,6 +77,7 @@ fn authored_argument_refusals_match_the_runner_before_a_turn() {
             format!("{:?}", s.action(ActionsId(0), &args).unwrap_err()),
             expected
         );
+        assert_eq!(s.core().outcomes().len(), turns, "{expected}");
         assert_eq!(s.reader().epoch(), before.epoch());
         assert_eq!(s.slot(exact_plan::SlotsId(0)), Some(&Value::Number(0.)));
     }

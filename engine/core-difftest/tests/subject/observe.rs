@@ -75,6 +75,9 @@ fn refusal(
         ActionError::NonFiniteDerive { name } => {
             format!("# refused: derive `{name}` holds a number that is not finite")
         }
+        ActionError::TaskInterval => {
+            "# refused: a delay must be a whole number of milliseconds in 1..4294967295".into()
+        }
         other => format!("#! {other:?}"),
     }
 }

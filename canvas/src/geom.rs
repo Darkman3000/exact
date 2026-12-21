@@ -122,11 +122,21 @@ pub enum Seg {
 /// The end angle Chrome draws to, after canonicalising the start to
 /// [0, 2π): returns `(start, end)`.
 pub fn angles(start: f64, end: f64, anticlockwise: bool) -> (f64, f64) {
-    let mut s = start % TAU;
-    if s < 0.0 {
-        s += TAU;
+    let mut s = start.rem_euclid(TAU);
+    let mut e = end + (s - start);
+    if e.is_infinite() {
+        // The difference of two finite angles can overflow. Recover the
+        // endpoint separately only for sweeps that wrap. The rest clamp
+        // to one full turn below.
+        let phase = |t: f64| {
+            let (sin, cos) = t.sin_cos();
+            sin.atan2(cos).rem_euclid(TAU)
+        };
+        s = phase(start);
+        if (end > start) == anticlockwise {
+            e = phase(end);
+        }
     }
-    let e = end + (s - start);
     let e = if !anticlockwise && e - s >= TAU {
         s + TAU
     } else if anticlockwise && s - e >= TAU {
@@ -431,6 +441,22 @@ mod tests {
         assert!((s - 0.0).abs() < 1e-12 && (e + 3.0 * FRAC_PI_2).abs() < 1e-12);
         let (s, e) = angles(-FRAC_PI_2, 0.0, false);
         assert!((s - 3.0 * FRAC_PI_2).abs() < 1e-12 && (e - TAU).abs() < 1e-12);
+    }
+
+    #[test]
+    fn overflowing_angle_differences_keep_both_ellipse_endpoints() {
+        for t in [f64::MAX, -f64::MAX] {
+            let (first, segs) = ellipse(50.0, 50.0, 0.0, 20.0, 0.0, -t, t, t > 0.0);
+            let dy = 20.0 * t.sin();
+            assert!(near(end(&segs), (50.0, 50.0 + dy)), "{segs:?}");
+            assert!(near(first, (50.0, 50.0 - dy)));
+            assert_eq!(segs.len(), 2);
+            assert!(near(end(&segs[..1]), (50.0, 50.0)));
+
+            let (_, full) = ellipse(50.0, 50.0, 0.0, 20.0, 0.0, -t, t, t < 0.0);
+            assert_eq!(full.len(), 5);
+            assert!(near(end(&full), first));
+        }
     }
 
     #[test]
