@@ -31,6 +31,8 @@ mod vnext;
 pub use derives::resolved_derives;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
+pub use use_node::misplaced_task_owners;
+use use_node::{blocked_uses, inline_fill, Uses};
 pub use vnext::is_popover;
 
 fn err<T>(
@@ -247,7 +249,8 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
 }
 
 #[derive(Clone, Copy)]
-enum Expansion {
+enum Expansion<'a> {
+    Migration(&'a std::cell::RefCell<Uses>),
     Full,
     Typed,
     Pruned,
@@ -689,7 +692,7 @@ struct Ctx<'a> {
     /// The instantiation whose view is being inlined: 0 at the root.
     instance: u32,
     capture_callers: bool,
-    mode: Expansion,
+    mode: Expansion<'a>,
     decided_arms: bool,
     /// Components kept as `Node::Use` for compiled-once lowering.
     compiled: Option<&'a BTreeSet<String>>,
@@ -770,7 +773,7 @@ impl Ctx<'_> {
                         }
                     }
                     Node::Children { .. } | Node::Slot { .. } if self.fill.is_some() => {
-                        return true
+                        return true;
                     }
                     _ => {}
                 }
@@ -824,40 +827,6 @@ impl Ctx<'_> {
             span,
         });
     }
-}
-
-/// Inline a default `children` or named `@slot` fill in its own stack frame so
-/// `inline_nodes` stays well within the 2 MiB debug stack budget.
-#[inline(never)]
-fn inline_fill(
-    slot_name: Option<&str>,
-    span: crate::Span,
-    ctx: &mut Ctx<'_>,
-    out: &mut Vec<Node>,
-) -> Result<(), SyntaxError> {
-    let Some(fill) = ctx.fill.clone() else {
-        let msg = match slot_name {
-            None => "`children` belongs in a component that declares `slot`".to_string(),
-            Some(name) => format!("`@{name}` belongs in a component that declares `slot {name}`"),
-        };
-        ctx.refuse("syntax-children-without-slot", msg, span);
-        return Ok(());
-    };
-    let Some(nodes) = slot_name.map_or(Some(&fill.nodes), |name| fill.named.get(name)) else {
-        return Ok(());
-    };
-    let hidden = ctx.provides.split_off(fill.provider_depth);
-    let outer_fill = std::mem::replace(&mut ctx.fill, fill.outer.clone());
-    let outer_instance = std::mem::replace(&mut ctx.instance, fill.instance);
-    let outer_path = std::mem::replace(&mut ctx.path, fill.path.clone());
-    let mut site = Subst::new(&fill.subst, ctx.records).with_value_only(&fill.value_only);
-    let body = inline_nodes(nodes, &mut site, ctx);
-    ctx.provides.extend(hidden);
-    ctx.fill = outer_fill;
-    ctx.instance = outer_instance;
-    ctx.path = outer_path;
-    out.extend(body?);
-    Ok(())
 }
 
 #[inline(never)]
@@ -972,6 +941,10 @@ fn inline_nodes(
     subst: &mut Subst<'_, Expr>,
     ctx: &mut Ctx<'_>,
 ) -> Result<Vec<Node>, SyntaxError> {
+    if let (Expansion::Migration(seen), Some(None)) = (ctx.mode, ctx.gates.last()) {
+        blocked_uses(nodes, ctx, &mut seen.borrow_mut());
+        return Ok(Vec::new());
+    }
     let mut out = Vec::with_capacity(nodes.len());
     for n in nodes {
         let is_site = !matches!(

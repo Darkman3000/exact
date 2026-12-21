@@ -15,7 +15,9 @@ fn migrate(file: &std::path::Path) {
 #[test]
 fn migration_distinguishes_a_conditional_mutation_from_a_misplaced_task() {
     let app = App::new("migrate-child-tasks");
-    let source = r#"component App:
+    let source = r#"shape Count
+  total: number
+component App:
   view:
     if true:
       Field()
@@ -37,9 +39,14 @@ component Field:
 
 component Result:
   resource label = load() as shape string
+  task reveal mount:
+    after(10, show)
+  action show:
+    let done = true
   view:
     column:
       text(label)
+      Clock()
       Clock()
 
 component Clock:
@@ -52,9 +59,79 @@ component Clock:
     text(ticks.toString())
 "#;
     let path = app.write("app.contract", source);
-    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+    let after = contract::migrate_source(source).unwrap();
+    for (input, offset) in [(app.0.as_path(), 0), (path.as_path(), 1)] {
+        let edit = (path.clone(), source.to_owned(), after.clone());
+        let warnings = contract::CompileSession::new().migration_task_warnings(input, [edit]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for (line, owner) in [(25, "Result"), (37, "Clock")] {
+            let prefix = format!("app.contract:{}:3:", line + offset);
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.starts_with(&prefix) && w.contains(&format!("from `{owner}`"))),
+                "{warnings:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn migration_keeps_both_clock_warnings_across_depths() {
+    let app = App::new("migrate-timer-depth");
+    let mut chain = "Frame".to_string();
+    let mut defs = String::new();
+    for i in 0..31 {
+        defs.push_str(&format!("component Layer{i}:\n  view:\n    {chain}()\n"));
+        chain = format!("Layer{i}");
+    }
+    for (first, second, name) in [("Frame", "Layer30", "state"), ("Layer30", "Frame", "task")] {
+        let source = format!(
+            r#"shape Size
+  size: number
+component App:
+  view:
+    column:
+      if true:
+        Outer()
+      for row in [1,2] key=row:
+        Panel()
+component Outer:
+  state active = true
+  view:
+    Clock(on=active)
+component Panel:
+  view:
+    column:
+      {first}()
+      {second}()
+component Frame:
+  view:
+    Clock(on=true)
+component Clock(on: bool):
+  state initial = on
+  task pulse mount:
+    after(5, tick)
+  action tick:
+    let done = true
+  view:
+    text("clock")
+{defs}"#
+        );
+        let before = source.replace("active", name);
+        let path = app.write("app.contract", &before);
+        let edit = (path, before, contract::migrate_source(&source).unwrap());
+        let warnings = contract::CompileSession::new().migration_task_warnings(&app.0, [edit]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for (line, reason) in [(23, "state"), (24, "place")] {
+            let diagnostic =
+                format!("app.contract:{line}:3: warning [syntax-child-request-{reason}]");
+            assert!(
+                warnings.iter().any(|w| w.starts_with(&diagnostic)),
+                "{warnings:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -546,7 +623,9 @@ fn migration_refuses_properties_whose_value_or_read_would_move() {
         ),
         ("--ink=\"red\"", "text \"hi\" color=value", "computed style"),
     ] {
-        let source = format!("component App:\n  state value = \"red\"\n  view:\n    column {decl}:\n      {reader}\n");
+        let source = format!(
+            "component App:\n  state value = \"red\"\n  view:\n    column {decl}:\n      {reader}\n"
+        );
         let errors = contract::migrate_source(&source).unwrap_err();
         assert!(
             errors
