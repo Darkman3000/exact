@@ -19,6 +19,37 @@ pub(super) fn read_units<'a, 'b>(
     loader
 }
 
+/// A preview can use the declarations that still have an owner, even
+/// when another members file is missing or belongs to a different component.
+pub(crate) fn migration_file(
+    cx: &mut CompileCx<'_>,
+    path: &Path,
+    root: &Path,
+) -> Option<(File, Sources)> {
+    let source = super::read_entry_source(cx, root, path).ok()?;
+    let mut loader = read_units(cx, path, &source.text, root);
+    loader.units.first()?.file.components.first()?;
+    let mut owners: Vec<_> = loader
+        .units
+        .iter()
+        .map(|unit| unit.file.members.as_ref().map(|m| m.name.clone()))
+        .collect();
+    for unit in &mut loader.units {
+        unit.parts.retain(|part| {
+            let name = &unit.file.components[part.component].name;
+            owners[part.unit].take_if(|owner| owner == name).is_some()
+        });
+    }
+    for (unit, owner) in loader.units.iter_mut().zip(owners) {
+        if owner.is_some() {
+            unit.file.members = None;
+        }
+    }
+    let file = loader.finish(path, Ok(())).ok()?;
+    loader.observe_paths();
+    Some((file, loader.sources))
+}
+
 /// Continue past syntax refusals to check what parsed. The returned
 /// program is for checking only. `refused` records the missing parts.
 pub(crate) fn load_partial_in(

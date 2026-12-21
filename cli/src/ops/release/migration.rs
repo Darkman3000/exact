@@ -112,13 +112,18 @@ pub(super) fn migration_checklist(
     for file in files {
         let (path, _, source) = policy.read_relative_file(&file, policy.max_file_bytes())?;
         has_tasks |= source.contains("task");
-        match session.migrate_path_source(&path, &source) {
-            Ok(after) if after != source => {
-                checklist.push(format!("{file}: ready for `exact migrate --write`."));
-                edits.push((path, source, after));
+        let edit = session.migrate_path_source(&path, &source);
+        match &edit {
+            Ok(after) if *after == source => {
+                checklist.push(format!("{file}: unchanged"));
+                continue;
             }
-            Err(errors) => checklist.extend(errors.into_iter().map(|e| format!("{file}:{e}"))),
-            Ok(_) => checklist.push(format!("{file}: unchanged")),
+            Ok(_) => checklist.push(format!("{file}: ready for `exact migrate --write`.")),
+            Err(errors) => checklist.extend(errors.iter().map(|e| format!("{file}:{e}"))),
+        }
+        // A style refusal can still leave readable syntax for the timer scan.
+        if let Ok(after) = edit.or_else(|_| contract_syntax::migrate::migrate(&source)) {
+            edits.push((path, source, after));
         }
     }
     if has_tasks {

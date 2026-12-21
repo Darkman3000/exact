@@ -63,18 +63,25 @@ component Clock
   state running = true
   task pulse when running and true
     every(1000, tick)
-  task stop mount
-    after(5000, tick)
+  members "./stop.contract"
+  members "./stale.contract"
+  members "./missing.contract"
+  members "./stop.contract"
   action tick
     running = false
   view
-    text "Clock"
+    text "Clock" --edge="var(--exact-safe-area-inset-left)"
 "#;
     std::fs::write(root.join("app.contract"), app).unwrap();
     std::fs::write(root.join("clock.contract"), clock).unwrap();
     std::fs::write(root.join("unrelated.contract"), app).unwrap();
+    let stop = "members Clock\n  task stop mount\n    after(5000, tick)\n";
+    std::fs::write(root.join("stop.contract"), stop).unwrap();
+    let stale = "members Other\n  task leftover mount\n    after(1, tick)\n";
+    std::fs::write(root.join("stale.contract"), stale).unwrap();
     let mut steps = Vec::new();
     migration::migration_checklist(root, &mut steps).unwrap();
+    assert!(steps.iter().any(|s| s.contains("migrate-scoped-property")));
     let warnings: Vec<_> = steps
         .iter()
         .filter(|s| s.contains("syntax-child-request-place"))
@@ -82,7 +89,7 @@ component Clock
     assert_eq!(warnings.len(), 2, "{steps:?}");
     for (site, child, task) in [
         ("clock.contract:5:3", "Clock", "pulse"),
-        ("clock.contract:7:3", "Clock", "stop"),
+        ("stop.contract:2:3", "Clock", "stop"),
     ] {
         assert!(
             warnings.iter().any(|s| s.starts_with(site)
