@@ -317,7 +317,7 @@ pub fn prepare<'a>(
     relink: bool,
 ) -> Result<impl FnOnce(&Path) -> Result<()> + 'a> {
     let plan = compile(app, pack, relink)?;
-    Ok(move |apk| {
+    Ok(move |apk: &Path| {
         let dir = apk.parent().ok_or("Missing APK output directory")?;
         let assets = relink.then(|| stage(app, dir, &plan)).transpose()?;
         crate::package_hybrid_to(pack, app, apk, Some(&plan), assets.as_deref()).map(drop)
