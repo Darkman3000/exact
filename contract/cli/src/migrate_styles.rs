@@ -1,7 +1,8 @@
 //! Rewrite retired syntax, scoped CSS values and type-checked record copies.
 mod css;
 
-use contract_syntax::lex_raw::{scan_raw, RawKind};
+use crate::sources::{load_partial_in, read_entry_source};
+use contract_syntax::lex_raw::{scan_raw, RawKind, RawToken};
 use contract_syntax::{Attr, Expr, File, Node, Span, SyntaxError, TemplatePart};
 use css::Scope;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +23,10 @@ pub fn migrate_source(source: &str) -> Result<String, Vec<SyntaxError>> {
         Ok(Some(out)) => Ok(out),
         Ok(None) => Ok(migrated),
         Err(error) if migrated == source => Err(vec![error]),
-        Err(error) => Err(vec![original_location(source, &migrated, error)]),
+        Err(error) => {
+            let sites = original_sites(source, &migrated, error.span);
+            Err(vec![original_location(&sites, error)])
+        }
     }
 }
 
@@ -35,49 +39,34 @@ impl crate::CompileSession {
         edits: impl IntoIterator<Item = (PathBuf, String, String)>,
     ) -> Vec<String> {
         let input = crate::cx::contract_key(input);
-        let (root, selected) = if input.is_dir() {
-            (input, None)
-        } else {
-            let Ok(root) = crate::app_root(&input) else {
-                return Vec::new();
-            };
-            (root, Some(input))
-        };
-        let entry = root.join("app.contract");
-        let selected = selected.as_deref();
-        let entry = selected.filter(|_| !entry.exists()).unwrap_or(&entry);
         self.with_cx(|cx| {
+            let (root, selected) = if input.is_dir() {
+                (input, None)
+            } else {
+                (crate::app_root(&input).ok()?, Some(input.as_path()))
+            };
+            let entry = root.join("app.contract");
+            let entry = selected.filter(|_| !entry.exists()).unwrap_or(&entry);
             let mut originals = BTreeMap::new();
             for (path, before, after) in edits {
                 let path = crate::cx::contract_key(&path);
                 if before != after {
-                    originals.insert(path.clone(), before);
+                    originals.insert(path.clone(), (before, std::cell::OnceCell::new()));
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
-                return Vec::new();
-            };
-            let Ok((mut file, sources)) = crate::sources::load_partial_in(
-                cx,
-                entry,
-                &source.text,
-                &root,
-                &mut Default::default(),
-            ) else {
-                return Vec::new();
-            };
+            let source = read_entry_source(cx, &root, entry).ok()?;
+            let (mut file, sources) =
+                load_partial_in(cx, entry, &source.text, &root, &mut Default::default()).ok()?;
             // Resources and mutations share the task placement diagnostic.
             // Omit them here so a refusal cannot flag a valid task or hide nested uses.
             for child in file.components.iter_mut().skip(1) {
                 child.mutations.clear();
                 child.resources.clear();
             }
-            let Some((app, children)) = file.components.split_first() else {
-                return Vec::new();
-            };
+            let (app, children) = file.components.split_first()?;
             if children.iter().all(|c| c.tasks.is_empty()) {
-                return Vec::new();
+                return None;
             }
             // Use the inliner's placement decision, including regions around slot fills.
             // Several refused uses still require just one edit per declaration.
@@ -108,8 +97,10 @@ impl crate::CompileSession {
                     };
                     let mut warning =
                         task_warning(app.declared_name(), child.declared_name(), task);
-                    if let Some(before) = originals.get(path) {
-                        warning = original_location(before, &sources.texts[id], warning);
+                    if let Some((before, sites)) = originals.get(path) {
+                        let sites = sites
+                            .get_or_init(|| original_sites(before, &sources.texts[id], task.span));
+                        warning = original_location(sites, warning);
                     }
                     let file = relative.to_string_lossy().replace('\\', "/");
                     warnings.push(format!(
@@ -118,8 +109,9 @@ impl crate::CompileSession {
                     ));
                 }
             }
-            warnings
+            Some(warnings)
         })
+        .unwrap_or_default()
     }
 
     /// Migrate one file in memory, resolving record shapes under this session's import policy.
@@ -224,37 +216,49 @@ fn inline(migrated: &str) -> Result<Option<String>, SyntaxError> {
     Ok(Some(out))
 }
 
-// The Slate conversion may have inserted whole lines. Retain an exact
-// authored location when the token is unique or a repeated declaration
-// kept its position among declarations. Otherwise label the converted site.
-fn original_location(before: &str, after: &str, mut error: SyntaxError) -> SyntaxError {
-    let at = error.span;
-    let old = scan_raw(before);
+type Site = (u32, u32);
+
+// Slate conversion can insert whole lines. Match repeated declarations by
+// order only when both versions have the same number. A state or parameter
+// named `task` has no following declaration name.
+fn original_sites(before: &str, after: &str, at: Span) -> BTreeMap<Site, Site> {
     let new = scan_raw(after);
-    if let Some(token) = new.iter().find(|t| t.line == at.line && t.col == at.col) {
-        let spelling = token.text(after);
-        let matches = |t: &contract_syntax::lex_raw::RawToken, text: &str| {
-            t.kind == token.kind && t.text(text) == spelling
-        };
-        let mut candidates = old.iter().filter(|t| matches(t, before));
-        let indices: Vec<_> = new.iter().filter(|t| matches(t, after)).collect();
-        let original = if indices.len() == 1 && candidates.clone().count() == 1 {
-            candidates.next()
-        } else if token.kind == RawKind::Ident
-            && (spelling.starts_with("--") || spelling == "task")
-            && candidates.clone().count() == indices.len()
-        {
-            indices
-                .iter()
-                .position(|t| t.start == token.start)
-                .and_then(|i| candidates.nth(i))
-        } else {
-            None
-        };
-        if let Some(t) = original {
-            error.span = Span::at(t.line, t.col, t.col + (at.end_col - at.col), 0);
-            return error;
+    let Some(token) = new.iter().find(|t| (t.line, t.col) == (at.line, at.col)) else {
+        return BTreeMap::new();
+    };
+    let spelling = token.text(after);
+    let task = token.kind == RawKind::Ident && spelling == "task";
+    let sites = |text: &str, tokens: &[RawToken]| {
+        let mut iter = tokens
+            .iter()
+            .filter(|t| t.kind != RawKind::Whitespace)
+            .peekable();
+        let mut sites = Vec::new();
+        while let Some(t) = iter.next() {
+            if t.kind == token.kind
+                && t.text(text) == spelling
+                && (!task || iter.peek().is_some_and(|n| n.kind == RawKind::Ident))
+            {
+                sites.push((t.line, t.col));
+            }
         }
+        sites
+    };
+    let old = sites(before, &scan_raw(before));
+    let new = sites(after, &new);
+    let repeat = task || (token.kind == RawKind::Ident && spelling.starts_with("--"));
+    if old.len() == new.len() && (repeat || old.len() == 1) {
+        new.into_iter().zip(old).collect()
+    } else {
+        BTreeMap::new()
+    }
+}
+
+fn original_location(sites: &BTreeMap<Site, Site>, mut error: SyntaxError) -> SyntaxError {
+    let at = error.span;
+    if let Some(&(line, col)) = sites.get(&(at.line, at.col)) {
+        error.span = Span::at(line, col, col + (at.end_col - at.col), 0);
+        return error;
     }
     error.message = format!(
         "At line {}, column {} after the syntax conversion, {}",

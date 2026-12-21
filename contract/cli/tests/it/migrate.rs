@@ -52,9 +52,16 @@ component Clock:
     text(ticks.toString())
 "#;
     let path = app.write("app.contract", source);
-    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+    let mut session = contract::CompileSession::new();
+    let warnings = session.migration_task_warnings(&path, []);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+
+    // The proposed edit removes an unused state named task.
+    let before = source.replace("component App:", "component App:\n  state task = 0");
+    let edit = (path.clone(), before, source.to_owned());
+    let preview = session.migration_task_warnings(&path, [edit]);
+    assert!(preview[0].starts_with("app.contract:31:3:"), "{preview:?}");
 }
 
 #[test]
