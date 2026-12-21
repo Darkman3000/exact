@@ -263,11 +263,7 @@ fn mutation_row(
             exact_plan::MutationMode::Queue => "queue",
             _ => "parallel",
         });
-        let refs = refresh
-            .iter()
-            .map(|r| r.resource.0.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
+        let refs = crate::resource::comma(refresh.iter().map(|r| r.resource.0));
         format!(
             "{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{mode},pending:false,failure:null,active:[],waiting:[],then:{then_fn},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{refs}],decode:v=>{dec}}},",
         )

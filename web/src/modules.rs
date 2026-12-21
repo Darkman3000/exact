@@ -1,6 +1,7 @@
 //! Pay-for-use native-module web package bundling and runtime wiring (`LLP 1241` D3, P9, P12).
 //! Emits zero bytes and zero files when a plan reaches no native modules, views, or events.
 pub(crate) mod local;
+use crate::diagnostic::input_error;
 use crate::{plan::Plan, projection::props, resource::quote, ResolveInput};
 use exact_kernel_style::{NodeType, PropId};
 use exact_pkg_clipboard::PACKAGE_ID as CLIPBOARD;
@@ -110,13 +111,9 @@ impl Modules {
             resolve,
             census.app_bundle.as_mut(),
         )
-        .map_err(|why| {
-            crate::diagnostic::refusal(
-                crate::diagnostic::INPUT,
-                why,
-                "Check the module declaration in app.json and its implementation in app.ts, modules/web or modules/packages",
-            )
-        })?;
+        .map_err(input_error(
+            "Check the module declaration in app.json and its implementation in app.ts, modules/web or modules/packages",
+        ))?;
         plan.facts.modules = modules.clone();
         census.modules = modules;
         Ok(())
@@ -510,23 +507,11 @@ fn resolve_interface_provider(
         return Ok(None);
     };
     let bindings = contract::web_package_bindings(plan, map, &admitted);
-    let Some(entry) = bindings.get(ext) else {
-        return Ok(None);
-    };
-    let Some(provider) = entry.get("provider") else {
-        return Ok(None);
-    };
-    let Some(file) = provider.get("file").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let Some(js) = provider
-        .get("declaration")
-        .and_then(|d| d.get("sources"))
-        .and_then(|s| s.get("javascript"))
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-    else {
+    let provider = &bindings[ext]["provider"];
+    let (Some(file), Some(js)) = (
+        provider["file"].as_str(),
+        provider["declaration"]["sources"]["javascript"][0].as_str(),
+    ) else {
         return Ok(None);
     };
     let resolved = Path::new(file)
