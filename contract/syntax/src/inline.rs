@@ -189,11 +189,8 @@ pub enum Owner {
     },
 }
 
-/// One component instantiation the inliner expanded (LLP 1035.005 D3):
-/// which component, which instantiation's view holds the use, and where the
-/// use is written there. The development map walks `parent` to render a
-/// node's chain (`Bubble ← Messages app.contract:459`); refusal diagnostics
-/// also trace supplied actions through it. None of it reaches the plan.
+/// Development maps and action diagnostics follow these use sites back
+/// to their callers. The plan omits them (LLP 1035.005 D3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     /// The component instantiated.
@@ -514,7 +511,6 @@ fn expand_prepared(
         clock_readers: std::cell::OnceCell::new(),
         component_index,
         resolved_derives_cache: HashMap::new(),
-        migration_rows: BTreeSet::new(),
         records: &records,
         discarded_slots: &discarded_slots,
         counter: &mut counter,
@@ -630,7 +626,6 @@ struct Ctx<'a> {
     component_index: HashMap<&'a str, usize>,
     /// Per-component cached resolved derives so repeated uses don't re-resolve them.
     resolved_derives_cache: HashMap<&'a str, Rc<Vec<(&'a Binding, Expr)>>>,
-    migration_rows: BTreeSet<(&'a str, u32, usize)>,
     records: &'a BTreeSet<String>,
     /// Slot components whose views cannot reach their supplied fill.
     discarded_slots: &'a BTreeSet<String>,
@@ -712,12 +707,8 @@ struct RouteVisit {
     depth: usize,
 }
 
-/// A `slot` component's fill: the nodes indented under its use, with what
-/// they are inlined against there — the use site's substitution, providers,
-/// own fill and instance. It is inlined at each `children` node it reaches,
-/// under the region arms around that node, so a fill shown twice, or once
-/// per row, is a separate instance each time, and a stateful child in it is
-/// owned by the arm around `children`, not the arm around the use.
+/// Slot contents use the caller’s scope. Each `children` site creates
+/// its own instances under the region arms surrounding that site.
 struct Fill {
     nodes: Vec<Node>,
     named: BTreeMap<String, Vec<Node>>,
@@ -973,7 +964,12 @@ fn inline_nodes(
     ctx: &mut Ctx<'_>,
 ) -> Result<Vec<Node>, SyntaxError> {
     let mut out = Vec::with_capacity(nodes.len());
+    let blocked = matches!(ctx.mode, Expansion::Migration) && ctx.gates.iter().any(Option::is_none);
+    let mut seen = BTreeSet::new();
     for n in nodes {
+        if blocked && use_node::sibling(n).is_some_and(|key| !seen.insert(key)) {
+            continue;
+        }
         let is_site = !matches!(
             n,
             Node::Use { .. } | Node::Children { .. } | Node::Slot { .. } | Node::Empty(_)

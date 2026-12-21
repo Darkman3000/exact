@@ -1214,11 +1214,13 @@ fn migration_checks_a_repeated_row_body_once_but_visits_both_slot_fills() {
         Clock()
         Clock()
       Panel():
+        Clock()
         Bell()
 component Panel:
   slot
   view:
     column:
+      children
       children
 "#;
     let clock = "component Clock:\n  task ring mount:\n    after(10, notify)\n  action notify:\n    let done = true\n  view:\n    text \"tick\"\n";
@@ -1230,5 +1232,6 @@ component Panel:
     let (plan, errors) =
         super::expand_with_sites(&file, (false, super::Expansion::Migration), None);
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert_eq!(plan.instances.len(), 5);
+    // App, two panels, one Clock per panel and Bell.
+    assert_eq!(plan.instances.len(), 6);
 }

@@ -3,6 +3,32 @@
 use super::*;
 use std::borrow::Cow;
 
+// Only siblings see the same providers, substitutions and slot contents.
+// Even an input-free component can have a descendant that reads a provider.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Sibling<'a> {
+    Bare(&'a str),
+    Forward(&'a str),
+    Children,
+}
+
+pub(super) fn sibling(node: &Node) -> Option<Sibling<'_>> {
+    match node {
+        Node::Use {
+            name,
+            args,
+            children,
+            ..
+        } if args.is_empty() => match children.as_slice() {
+            [] => Some(Sibling::Bare(name)),
+            [Node::Children { .. }] => Some(Sibling::Forward(name)),
+            _ => None,
+        },
+        Node::Children { .. } => Some(Sibling::Children),
+        _ => None,
+    }
+}
+
 /// Only substitution can trigger another expansion. A constant written in
 /// the view keeps both arms, and an empty excluded arm saves no work.
 pub(super) fn decided_arm(
@@ -337,19 +363,6 @@ fn prepare_use<'a>(
     // two such uses, expansion doubled for 32 levels before the depth bound.
     if let Some(at) = ctx.path.iter().position(|c| c == name) {
         refuse_recursion(ctx, name, at, *span);
-        return None;
-    }
-    // Once a region rules out root timers, every descendant needs moving.
-    // Reuse the walk only with the same inputs and remaining depth limits.
-    if matches!(ctx.mode, Expansion::Migration)
-        && children.is_empty()
-        && c.props.is_empty()
-        && c.injects.is_empty()
-        && ctx.gates.iter().any(Option::is_none)
-        && !ctx
-            .migration_rows
-            .insert((&c.name, ctx.depth, ctx.site_depth))
-    {
         return None;
     }
     // Renaming walks the child's authored tree while the caller's inline
