@@ -1,4 +1,4 @@
-name: Find the cost of unused window sizes
+name: Choose a smaller window name reader
 'on':
   push:
     branches:
@@ -9,7 +9,7 @@ jobs:
     if: github.repository == 'expo/exact'
     runs-on: macos-26
     timeout-minutes: 60
-    name: Unused settings · ${{ matrix.arm }}
+    name: Name and size · ${{ matrix.arm }}
     defaults:
       run:
         shell: bash
@@ -44,8 +44,12 @@ jobs:
         (
           cd "$d"
           shasum -a 256 -c <<'CHECK'
-        19eedfab12338592fda86438e6543d76b2e252d03df46ee330a07947175436a9  release.py
-        4dd81748cec5dbc59891a8879c091be8a4f0c2d530de340a1cb87894e8fcab14  link-maps.py
+        e84d79718922a8c476eb81e5e599829a14f3ad1c167d89714889e79978952178  try-that-name.json
+        4049066c9a0cd52eb9aab354de156a78d5a5d46237fdb2802fceeec5552b05c5  nsRange.patch
+        bd518cdf4a951fdf1268d1b8b0880bd4c8d74196dfbb4165e68581af608dcd65  literalRange.patch
+        3639570adfdcf73de11c58bffb586f5871d1629ae94aea89dc4cd3573047ad42  window-names.swift.in
+        3f9f3263b9a7f0dc5ed943bf3a4443adff04d88720615808e44bf1880034a175  compare-window-names.py
+        687300d8084e310cfb03cb6f814814bb06a86675ab85481b1e45f8ad316717af  release.py
         53462faccfe8e1df1b182191a6bd62ce82957ce61990f90618c87f459f789249  ts-tools.sh
         53585b571f83a3eca3deb7f025315eb0ab55b604dee87ce0d74bd29752aa6426  plain.json
         CHECK
@@ -62,13 +66,13 @@ jobs:
         bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
         cargo fetch --locked
         { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
-    - name: Build Shelf with its old manifest
-      run: python3 -Bu "$RUNNER_TEMP/document-checks/link-maps.py" "$ARM"
-    - name: Keep the signed app and link map
+    - name: Read every name and sign both apps
+      run: python3 -Bu "$RUNNER_TEMP/document-checks/compare-window-names.py" "$ARM"
+    - name: Keep both signed builds
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: symbols-${{ matrix.arm }}
+        name: reading-${{ matrix.arm }}
         compression-level: '0'
         path: ${{ runner.temp }}/results
         retention-days: '5'
@@ -77,5 +81,5 @@ jobs:
       fail-fast: false
       matrix:
         arm:
-        - stock
-        - settings
+        - literalRange
+        - nsRange

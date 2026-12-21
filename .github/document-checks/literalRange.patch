@@ -1,0 +1,13 @@
+diff --git a/host/macos/swift/Chrome.swift b/host/macos/swift/Chrome.swift
+index 2eacc062e173e1c2d6631513412ee519d0397a3c..13df0e7b1f92cde26787b92ae2ab007b09baeb5b 100644
+--- a/host/macos/swift/Chrome.swift
++++ b/host/macos/swift/Chrome.swift
+@@ -178,5 +178,5 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
+   private func name(of target: String?) -> String? {
+-    let prefix = "exact:window:".utf8
+-    guard let bytes = target?.utf8, bytes.starts(with: prefix) else { return nil }
+-    return String(decoding: bytes.dropFirst(prefix.count), as: UTF8.self)
++    guard let target, let prefix = target.range(of: "exact:window:", options: [.literal, .anchored])
++    else { return nil }
++    return String(target[prefix.upperBound...])
+   }

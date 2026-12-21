@@ -1,0 +1,77 @@
+import Foundation
+
+final class ReaderFixture {
+<LITERAL METHOD>
+
+  func read(_ input: String?) -> String? {
+    name(of: input)
+  }
+}
+
+typealias Reader = (String?) -> String?
+
+struct Test {
+  let name: String
+  let read: Reader
+  var count = 0
+  var errors = 0
+  var sample = ""
+}
+let instance = ReaderFixture()
+var tests = [Test(name:"From the product", read:instance.read)]
+
+let valid = "exact:window:"
+let magic = Array(valid.utf8)
+func oracle(_ path: String?) -> [UInt8]? {
+  guard let path else { return nil }
+  let bytes = Array(path.utf8)
+  if bytes.count < magic.count { return nil }
+  for i in magic.indices where bytes[i] != magic[i] { return nil }
+  return Array(bytes[magic.count...])
+}
+func test(_ path: String?) {
+  let expected = oracle(path)
+  for i in tests.indices {
+    tests[i].count += 1
+    let seen = tests[i].read(path).map { Array($0.utf8) }
+    if seen == expected { continue }
+    tests[i].errors += 1
+    if tests[i].sample.isEmpty {
+      tests[i].sample = "\(String(describing:path)) \(String(describing:seen)) vs \(String(describing:expected))"
+    }
+  }
+}
+
+test(nil)
+let edges = [
+  "", "main", "settings", ":", "\0", "\u{e000}", "İ", "ß", "K", "ſ", "é", "e\u{301}", "\u{301}",
+  "\u{93f}", "\n", "\r\n", "\u{feff}", "\u{ad}", "\u{200b}", "\u{200d}", "\u{fe0f}",
+  "旗", "🇦🇴", "🏄🏾", "👩‍👩‍👦", "\u{20e3}", "\u{344}", "\u{34f}", "\u{61c}",
+  "：", "\u{10ffff}", "\u{e0020}", "\u{e0100}", String(repeating:"日",count:90)
+]
+for i in 0...valid.count {
+  for tail in edges {
+    let a = String(valid.prefix(i))
+    let b = String(valid.dropFirst(i))
+    for suffix in ["reading", ""] {
+      let p = a + tail + b + suffix
+      test(p)
+      let bridged = NSMutableString(string:a)
+      bridged.append(tail)
+      bridged.append(b)
+      bridged.append(suffix)
+      test(bridged as String)
+    }
+    if i < valid.count {
+      test(a + tail + String(b.dropFirst()))
+      test(a + b.prefix(1).uppercased() + String(b.dropFirst()) + tail)
+    }
+    test(a + tail)
+  }
+}
+for value in 0...0x10ffff {
+  if let scalar = Unicode.Scalar(value) { test(valid + String(scalar)) }
+}
+for t in tests { print(t.name,t.count,t.errors,t.sample.debugDescription) }
+
+precondition(tests.count == 1 && tests[0].count == 1115329 && tests[0].errors == 0)

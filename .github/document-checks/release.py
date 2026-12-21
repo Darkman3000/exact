@@ -128,7 +128,7 @@ def keep(app, dest, name):
     cmd("ditto", "-c", "-k", "--keepParent", bundle, dest/"signed.zip")
 
 
-def main(arm):
+def main(arm, examples=None):
     folder = OUT / arm
     folder.mkdir()
     git("checkout", "-q", "--detach", PINS[arm][0])
@@ -136,7 +136,7 @@ def main(arm):
     exact = ROOT / "target/debug/exact"
     logged(arm, folder, "cli", ROOT, "cargo", "build", "--locked", "-p", "exact-cli", "--bin", "exact")
     errors = {}
-    for case, name, options in cases(arm):
+    for case, name, options in (cases(arm) if examples is None else examples):
         dest = folder / case
         dest.mkdir()
         app = TEMP / ("issue-" + name)
