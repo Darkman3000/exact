@@ -1039,8 +1039,8 @@ For example, the builder writes `Probe.entitlements.plist` beside
 `Probe.app`. It prints the plist path (`result.entitlements_path` with
 `--json`).
 
-Exact reports
-[`build.entitlements-conflict`](../diag/REFERENCE.md#build.entitlements-conflict)
+Exact reports `build.entitlements-conflict`
+(`exact explain build.entitlements-conflict` prints its full text)
 if it cannot verify an existing plist or if a directory, symlink or other
 non-regular entry blocks the digest path (`work/Probe.entitlements.sha`
 in this example). Rebuild with a fresh `--out` directory. To reuse the
