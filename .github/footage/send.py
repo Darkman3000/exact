@@ -95,7 +95,13 @@ def main():
                 reply = c.getresponse()
                 page = reply.read()
                 log("index", status=reply.status, sha256=hashlib.sha256(page).hexdigest())
-                assert reply.status==200 and page==(site_root/"index.html").read_bytes()
+                disk = (site_root/"index.html").read_bytes()
+                files = json.loads((site_root/".exact-build.json").read_bytes())["files"]
+                release = hashlib.sha256(json.dumps(files, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:32]
+                base = b'<base href="/">'
+                assert disk.count(base) == 1
+                served = disk.replace(base, f'<base href="/.exact/gen/{release}/">'.encode())
+                assert reply.status == 200 and page == served
             exact = visit(site + "/", "app")
             log("visits", reference=browser, app=exact, delivered=received)
         finally:
