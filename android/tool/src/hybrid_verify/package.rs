@@ -139,26 +139,12 @@ fn compile_kotlin(sdk: &Sdk, src: &Path, dir: &Path, lib: &Path) -> Result<[Path
             .args(sources),
         "compile Android host Kotlin",
     )?;
-    // Match the compile-only facades removed by the hybrid builder before D8.
     let classes = dir.join("classes/exact/android");
-    let omit = |name: &str| -> Result<()> {
+    for name in compile_only_classes(src) {
         let file = classes.join(format!("{name}.class"));
-        if file.is_file() {
+        if io(file.try_exists(), "check Kotlin stub")? {
             io(fs::remove_file(file), "remove Kotlin stub")?;
         }
-        Ok(())
-    };
-    for name in "ImageEvents images/ImageResults Settings ScrollSnap orientation/ScreenActivity power/WakeActivity
-                 OpenUrl ExactGradients ExactPickerHost FieldCommands SceneOverflow ListReveals Placement
-                 ExactLocalCalls ExactWallClock ExactPage ExactNativeViewHost GrowingField".split_whitespace() {
-        omit(&format!("{name}StubKt"))?;
-    }
-    if src.join("PlacementStub.kt").is_file() {
-        omit("PlacementStub")?;
-        omit("PlacementNative")?;
-    }
-    if src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file() {
-        omit("SceneCommandsKt")?;
     }
     run(
         sdk.command(&sdk.javac.with_file_name("jar.exe"))
@@ -167,6 +153,20 @@ fn compile_kotlin(sdk: &Sdk, src: &Path, dir: &Path, lib: &Path) -> Result<[Path
         "archive Android host classes",
     )?;
     Ok(["app-classes.jar".into(), runtime])
+}
+
+fn compile_only_classes(src: &Path) -> impl Iterator<Item = &'static str> {
+    let placement = src.join("PlacementStub.kt").is_file();
+    let commands =
+        src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file();
+    "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt
+        orientation/ScreenActivityStubKt power/WakeActivityStubKt OpenUrlStubKt ExactGradientsStubKt
+        ExactPickerHostStubKt FieldCommandsStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
+        ExactLocalCallsStubKt ExactWallClockStubKt ExactPageStubKt ExactNativeViewHostStubKt GrowingFieldStubKt"
+        .split_whitespace()
+        .chain(placement.then_some("PlacementStub"))
+        .chain(placement.then_some("PlacementNative"))
+        .chain(commands.then_some("SceneCommandsKt"))
 }
 
 fn copy_dex(source: &Path, payload: &Path) -> std::io::Result<()> {

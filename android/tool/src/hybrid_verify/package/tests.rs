@@ -340,6 +340,42 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
     assert!(error.contains("compile Android host DEX"), "{error}");
 }
 
+#[test]
+fn seeded_kotlin_omissions_match_the_plain_hybrid_builder() {
+    let build = include_str!("../../../../hybrid/build.sh")
+        .replace('\r', "")
+        .replace("\\\n", " ");
+    let expected: HashSet<_> = build
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("rm -f "))
+        .flat_map(|args| args.split('"'))
+        .filter_map(|arg| {
+            arg.strip_prefix("$stage/classes/exact/android/")?
+                .strip_suffix(".class")
+        })
+        .collect();
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path();
+    let field = src.join("FieldCommandsStub.kt");
+    let list = src.join("ListRevealsStub.kt");
+    let placement = src.join("PlacementStub.kt");
+    for file in [&field, &list, &placement] {
+        fs::write(file, []).unwrap();
+    }
+    let omitted = || compile_only_classes(src).collect::<HashSet<_>>();
+    assert_eq!(omitted(), expected);
+
+    fs::remove_file(placement).unwrap();
+    let plain = omitted();
+    assert!(!plain.contains("PlacementNative"));
+    assert!(!plain.contains("PlacementStub"));
+    for file in [field, list] {
+        fs::remove_file(&file).unwrap();
+        assert!(!omitted().contains("SceneCommandsKt"));
+        fs::write(file, []).unwrap();
+    }
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "requires ANDROID_HOME, JAVA_HOME and KOTLIN_HOME"]
