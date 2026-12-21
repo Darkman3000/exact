@@ -1,1 +1,10 @@
-{}
+{
+  "archive": {
+    "id": 17433031546,
+    "name": "releases",
+    "bytes": 47591505,
+    "sha256": "af814e9347e6e766329515f85978d153452b4fd9d5ee95a56131bd8526d6bb5b"
+  },
+  "recipe": "5863fcd8c5f702309382b020cecf7b8027ea6f3f",
+  "run": 50769629079
+}

@@ -1,4 +1,4 @@
-name: Check the Dock before opening Shelf
+name: Return to Shelf on its first launch
 'on':
   push:
     branches:
@@ -15,6 +15,8 @@ jobs:
     if: github.repository == 'expo/exact'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    permissions:
+      actions: read
     steps:
     - name: Read the pinned recorder
       run: |
@@ -48,8 +50,31 @@ jobs:
 
         git log -1 --format='%H %T' "$GITHUB_SHA" > "$root/recipe"
         cd "$root/kit"
-        echo 'e18b2bd8a853130c3307080a20cfd1f78bf423455f894a41b69a45d70fe74adb  kit.sha256' | sha256sum -c --quiet
+        echo '4d3761bff8df784aa7fb6c69c5fd5afb761934183467ec2dab937d766bff88fb  kit.sha256' | sha256sum -c --quiet
         sha256sum -c --quiet kit.sha256
+    - name: Get the signed apps
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/sealed"
+        python3 -I - <<'PY'
+        import hashlib,json,subprocess as sp
+        from pathlib import Path
+        pin=json.loads(Path("kit/release-pins.json").read_bytes())
+        record=pin["archive"]
+        name="releases"
+        endpoint=f"repos/expo/exact/actions/artifacts/{record['id']}"
+        a=json.loads(sp.check_output(["gh","api",endpoint]))
+        run=a["workflow_run"]
+        assert (run["head_sha"],run["id"])==(pin["recipe"],pin["run"])
+        assert a["name"]==name and not a["expired"]
+        assert a["digest"]=="sha256:"+record["sha256"] and a["size_in_bytes"]==record["bytes"]
+        zip=Path("releases",name+".zip")
+        with zip.open("xb") as f:sp.run(["gh","api",endpoint+"/zip"],check=True,stdout=f,stderr=sp.DEVNULL)
+        assert zip.stat().st_size==record["bytes"]
+        with zip.open("rb") as f:assert hashlib.file_digest(f,"sha256").hexdigest()==record["sha256"]
+        PY
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: same-apps
@@ -57,13 +82,13 @@ jobs:
         if-no-files-found: error
         compression-level: 0
         retention-days: 1
-    name: Seal the recorder
   screens:
     needs: kits
     runs-on: macos-26
-    timeout-minutes: 12
+    timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      SHELF: ${{ matrix.app }}
     steps:
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
       with:
@@ -73,7 +98,7 @@ jobs:
       run: |
         set -euo pipefail
         cd "$RUNNER_TEMP/sealed/kit"
-        echo 'e18b2bd8a853130c3307080a20cfd1f78bf423455f894a41b69a45d70fe74adb  kit.sha256' | shasum -a 256 -c
+        echo '4d3761bff8df784aa7fb6c69c5fd5afb761934183467ec2dab937d766bff88fb  kit.sha256' | shasum -a 256 -c
         shasum -a 256 -c kit.sha256
         python3 -I - <<'PY'
         from pathlib import Path
@@ -96,13 +121,33 @@ jobs:
       run: |
         cd "$RUNNER_TEMP/sealed/kit"
         ./observe check-dock >"$RUNNER_TEMP/desktop/known-tiles.ndjson" 2>"$RUNNER_TEMP/desktop/read-dock.log"
-    - name: Keep both Dock readings
+    - name: Open Settings on a large screen first
+      run: |
+        cd "$RUNNER_TEMP/sealed/kit"
+        python3 -I visit-both.py "$SHELF" "$RUNNER_TEMP/desktop" "$RUNNER_TEMP/test-apps" ../releases
+    - name: Check the display after all visits
+      if: always()
+      run: |
+        if test -f "$RUNNER_TEMP/desktop/initial.json"; then
+          mode=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$RUNNER_TEMP/desktop/initial.json")
+          "$RUNNER_TEMP/sealed/kit/screen" restore "$mode" >"$RUNNER_TEMP/desktop/final.json"
+        fi
+    - name: Keep the app recordings and each Dock reading
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: known-tiles
+        name: first-use-${{ matrix.app }}
         path: ${{ runner.temp }}/desktop
         if-no-files-found: error
         retention-days: 2
-    name: Look for Finder in the Dock
+    name: "First launch \xB7 ${{ matrix.app }}"
     if: github.repository == 'expo/exact'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        app:
+        - stock
+        - dock
+        - settings
+        - both
