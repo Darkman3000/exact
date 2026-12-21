@@ -1,26 +1,10 @@
 {
-  "both": [
-    "03135ccd0c50379563f0e0d7f48045044618fb09",
-    "ece2d195b77f8bdba4af26404a9c8a172a8ec143"
-  ],
   "stock": [
-    "f27feaa267b252418154f6a81ccfdd8c662aeef0",
-    "a2c95c3a9ba4ba4c4236065ef90c2093528d6504"
+    "59cb696c9b03725102387d7bbe4432972973369f",
+    "4a6096a03ed50dde1f68c181713efce8d0340c0d"
   ],
-  "settings": [
-    "1a50a1c2b0470606b08f20d25114fb6a1a1177b0",
-    "f30a44b49beb69da439f027b1576eefb5b639bbf"
-  ],
-  "dock": [
-    "fce9b51d6e007949fa27d66ddad0bb6196234624",
-    "b749dced9bcff27237741b5087c778fd1de3f652"
-  ],
-  "common": [
-    "6f58f4d52a593c4a5b1e3c744aa3af327ad8cd0a",
-    "b9e46732ba1b477073e5838c615444178c42f1ef"
-  ],
-  "sdk": [
-    "d1615800e1dc3c74c436a22751b93c530a9d439a",
-    "eaeeff5b6c1319d6505418baa3beb0040f680b1f"
+  "both": [
+    "b7ad42623d3d36dcd6977e6a5fc20fb94d56e32c",
+    "44253fe83716b6b77c3b067b77ccb35f1a8578c4"
   ]
 }

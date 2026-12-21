@@ -1,4 +1,4 @@
-name: Open two books, resize Settings and come back from the Dock
+name: Return to the books on the reviewed build
 'on':
   push:
     branches:
@@ -50,7 +50,7 @@ jobs:
 
         git log -1 --format='%H %T' "$GITHUB_SHA" > "$root/recipe"
         cd "$root/kit"
-        echo 'be54496ec98e0bcdb46ccf16686599b47a1c827f6a7569f346c157008a9bea65  kit.sha256' | sha256sum -c --quiet
+        echo 'ca8973dd27639860188067452568cba659fcd62b3dfd28375ee6582c4a7e68ad  kit.sha256' | sha256sum -c --quiet
         sha256sum -c --quiet kit.sha256
     - name: Get the signed apps
       env:
@@ -98,7 +98,7 @@ jobs:
       run: |
         set -euo pipefail
         cd "$RUNNER_TEMP/sealed/kit"
-        echo 'be54496ec98e0bcdb46ccf16686599b47a1c827f6a7569f346c157008a9bea65  kit.sha256' | shasum -a 256 -c
+        echo 'ca8973dd27639860188067452568cba659fcd62b3dfd28375ee6582c4a7e68ad  kit.sha256' | shasum -a 256 -c
         shasum -a 256 -c kit.sha256
         python3 -I - <<'PY'
         from pathlib import Path
@@ -148,6 +148,4 @@ jobs:
       matrix:
         app:
         - stock
-        - dock
-        - settings
         - both
