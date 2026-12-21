@@ -805,12 +805,12 @@ These offscreen checks do not establish frontmost VoiceOver behavior.
 #### Opacity and transform keyframes
 
 Select the shared Apple track builder only for a plan that uses keyframes.
-AppKit accepts opacity, translation and planar rotation tracks. Check every
+AppKit accepts opacity, translation, scale and planar rotation tracks. Check every
 choice of each entry and exit animation. Report the authored binding if
 any choice uses an unsupported track.
 
 Placement applies the static transform. Play the difference between each
-keyframe and that transform. Rotate about the layer centre. On entry and
+keyframe and that transform. Rotate and scale about the layer centre. On entry and
 exit, only the last animation on each channel plays. Removing it restores
 the earlier track at its current time. Keep infinite animations attached
 when AppKit reorders a layer.

@@ -248,7 +248,7 @@ component Panel:
         text "Exit"
 
 keyframes shrink:
-  to scale=0.5
+  to scale=0.5 background-color="red"
 "#;
     let entry = b"use Panel from \"./Panel.contract\"\ncomponent App:\n  view:\n    Panel()\n";
     let (out, _) = run(

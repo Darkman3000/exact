@@ -231,7 +231,7 @@ extension ExactMacAppDelegate {
       let sample = CALayer()
       sample.opacity = 0.8
       let basis = MacFades.Basis(
-        reduced: true, opacity: sample.opacity, w: 0.9, h: 0.4, angle: 0, x: 0, y: 0)
+        reduced: true, opacity: sample.opacity, w: 0.9, h: 0.4, angle: 0, x: 0, y: 0, scale: 1)
       host.fades.play([appear], sample, basis, 1, clocks: [(1, nil)])
       precondition(sample.animation(forKey: opacityKey) == nil, "redundant final fill")
       host.fades.play([vanish], sample, basis, 1, clocks: [(1, nil)])
@@ -254,6 +254,17 @@ extension ExactMacAppDelegate {
         else { fatalError("removing the second rotation did not restore the first") }
       }
       let rise = toast.animation(forKey: "exact.keyframe.0.transform.translation.y")
+      let zoom = "exact.keyframe.0.transform.scale"
+      for axis in ["x", "y"] {
+        let pin = toast.animation(forKey: "\(zoom).\(axis)") as? CAKeyframeAnimation
+        if reduced {
+          precondition(pin == nil, "reduced motion played a scale")
+        } else {
+          precondition(pin?.keyPath == "transform" && pin?.isAdditive == true)
+          precondition(pin?.values as? [Double] == [0.5, 1], "scale must be relative to placement")
+          precondition(pin?.valueFunction?.name == (axis == "x" ? .scaleX : .scaleY))
+        }
+      }
       if reduced {
         guard spin == nil && rise == nil else { fatalError("reduced motion played transforms") }
       } else {
