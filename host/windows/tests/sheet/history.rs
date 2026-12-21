@@ -51,6 +51,27 @@ fn seeded_copy_counts_the_last_blank_at_the_byte_limit() {
 }
 
 #[test]
+fn seeded_expand_to_four_digit_rows_checks_the_draft_and_preserves_undo() {
+    let (mut app, rx) = open_with_wake("start");
+    let (face, frame) = app.input_face().unwrap();
+    let mut field = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let data = format!("{}999\n", "100\n".repeat(1023));
+    for (text, fits) in [("1\n".repeat(1025), false), (data.clone(), true)] {
+        let change = field.replace(0..field.units(), &text).unwrap().unwrap();
+        app.deliver(app.targets().edit(change), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(app.host.find("expand").is_some(), fits);
+    }
+    click(&mut app, "expand");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), data.trim_end());
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), "start");
+    assert_eq!(app.host.field_text(face.field.node), data);
+}
+
+#[test]
 fn seeded_column_paste_keeps_the_last_row_and_one_undo_step() {
     let source = format!("0\t=SUM(A1:A512)\n{}", "0\t\n".repeat(511));
     let (mut app, rx) = open_with_wake(&source);

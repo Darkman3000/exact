@@ -1097,3 +1097,48 @@ extension FoldHostProbeMain {
     }
   }
 }
+
+extension FoldHostProbeMain {
+  static func indicatorOnly(_ host: SessionView, _ port: ProbeScroll, _ band: UIEdgeInsets) {
+    let original = port.collectionViewLayout
+    let layout = UICollectionViewFlowLayout()
+    layout.scrollDirection = .horizontal
+    port.collectionViewLayout = layout
+    port.layoutIfNeeded()
+    host.terms.overlap.right = 12
+    let margin = UIEdgeInsets(top: 5, left: 0, bottom: 0, right: 3)
+    for paid: Float in [0, 24, Float(band.right)] {
+      host.padding.right = paid
+      host.applyReportedInsets()
+      let edge = port.adjustedContentInset.right
+      check(edge == band.right - CGFloat(paid), "missing native side adjustment")
+      port.contentOffset.x = 48
+      let reader = port.contentOffset
+      let writes = port.contentWrites
+      for policy: ViewportScrollInsets.Policy? in [
+        .init(vertical: margin), .init(automaticIndicators: false, horizontal: margin), nil,
+      ] {
+        host.policy = policy
+        host.applyReportedInsets()
+        let credit = host.scrollInsets.applied[11]?.reorder.edges.right ?? 0
+        check(credit == CGFloat(paid), "indicator changed padding credit")
+        check(
+          port.adjustedContentInset.right == edge && port.contentWrites == writes,
+          "indicator changed content from \(edge) to \(port.adjustedContentInset.right)")
+        check(port.contentOffset == reader, "indicator moved the reader")
+        check(
+          port.verticalScrollIndicatorInsets == (policy?.vertical ?? .zero)
+            && port.horizontalScrollIndicatorInsets == (policy?.horizontal ?? .zero),
+          "indicator change did not reach its track")
+      }
+      host.policy = .init(content: margin)
+      host.applyReportedInsets()
+      check(port.adjustedContentInset.right == edge + margin.right, "margin replaced native space")
+      host.policy = nil
+      host.applyReportedInsets()
+    }
+    port.collectionViewLayout = original
+    port.layoutIfNeeded()
+    host.padding.right = 0
+  }
+}

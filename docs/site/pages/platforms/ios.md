@@ -10,7 +10,9 @@ On a Mac with Apple silicon, follow [Install Exact](../start.md#install-exact), 
 rustup target add aarch64-apple-ios-sim
 ```
 
-`exact setup` reports `ios ready` when it finds `/Applications/Xcode.app`. It does not check the Simulator runtime. Run `xcrun simctl list devices available` to see which simulators you can use.
+`exact setup` reports `ios ready` when it finds the iOS SDK in the selected developer directory. If it reports `ios unavailable` and Xcode is installed, [select Xcode](macos.md#install-the-tools). `exact dev ios` needs the same selection.
+
+`exact setup` does not check the Simulator runtime. Run `xcrun simctl list devices available` to see which simulators you can use.
 
 ## Run the app in the Simulator
 

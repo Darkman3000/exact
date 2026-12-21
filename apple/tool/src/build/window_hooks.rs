@@ -924,6 +924,7 @@ impl super::SwiftHooks {
         self.pinned_headers = self.appearance && (dynamic || selection::pinned_headers(plan));
         self.grouped_rows =
             self.appearance && (dynamic || exact_core_plan::presentation::has_grouped_rows(plan));
+        sources.swift(self.pinned_headers, "list-placement/SectionPinning");
         sources.swift(self.pinned_headers, "swift/SectionHeaders");
         if self.grouped_rows {
             sources.push(crate::root().join("apple/swift/GroupedLines.swift"));

@@ -210,6 +210,7 @@ pub(super) fn snapshot(
     inputs: &str,
     started: SystemTime,
 ) -> Option<(String, Value)> {
+    use exact_apple_tool::developer_dir;
     use std::env;
     let root = super::root();
     let record = fs::read(current.join(".host-key")).ok()?;
@@ -248,16 +249,8 @@ pub(super) fn snapshot(
         }
     }
 
-    let dev = env::var_os("DEVELOPER_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/var/db/xcode_select_link".into());
-    for name in [
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc",
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend",
-        "Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-        "Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/SDKSettings.json",
-    ] {
-        stamp(&mut hash, &dev.join(name))?;
+    for file in developer_dir::mac_tools(developer_dir::selected().0) {
+        stamp(&mut hash, &file)?;
     }
     for name in ["cargo", "rustc", "xcrun"] {
         let path = env::split_paths(&env::var_os("PATH")?)

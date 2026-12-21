@@ -35,6 +35,24 @@ fn at(app: &Display<Table>, cell: &str, count: &str) {
 }
 
 #[test]
+fn seeded_tall_table_finds_a_total_beyond_three_digit_rows() {
+    let mut text = "1\t2\t3\t4\t5\t6\n".repeat(1023);
+    text.push_str("1\t2\t3\t4\t5\t=SUM(A1:A1024)");
+    let mut app = open(&text);
+    assert!(
+        app.host.find("grid").is_some(),
+        "{:?}",
+        app.host.text("error")
+    );
+    search(&mut app, "1024");
+    at(&app, "F1024", "1 of 1");
+    assert_eq!(app.host.text("value-F1024").as_deref(), Some("1024"));
+    assert!(app.host.find("row-1024").is_some());
+    assert!(app.host.find("row-1").is_none());
+    assert_eq!(export(&mut app), text);
+}
+
+#[test]
 fn seeded_find_reveals_both_axes_wraps_and_returns_to_the_draft() {
     let mut rows = vec![vec![""; 12]; 512];
     rows[510][11] = "Joanna";
