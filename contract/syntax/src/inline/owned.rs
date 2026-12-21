@@ -36,20 +36,18 @@ pub(super) fn names(c: &Component, n: u32) -> BTreeMap<String, String> {
 /// outside every region arm, `Some(Some(gate))` under `if` and view `match`
 /// arms only, and `None` under a row, an optional `match` arm or a tab
 /// panel.
-fn placement(ctx: &Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
-    ctx.gates
-        .iter()
-        .try_fold(None, |shown: Option<Expr>, gate| {
-            let gate = gate.clone()?;
-            Some(Some(match shown {
-                None => gate,
-                Some(outer) => Expr::Binary(BinOp::And, Box::new(outer), Box::new(gate), span),
-            }))
-        })
+fn placement(ctx: &mut Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
+    // Keep each arm's locals behind the conditions that make it visible.
+    let mut shown = None;
+    for i in 0..ctx.gates.len() {
+        let gate = capture(ctx.gates[i].clone()?, ctx);
+        shown = gated(shown, Some(gate), span);
+    }
+    Some(shown)
 }
 
-fn gated(shown: &Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
-    match (shown.clone(), own) {
+fn gated(shown: Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
+    match (shown, own) {
         (Some(s), Some(g)) => Some(Expr::Binary(BinOp::And, Box::new(s), Box::new(g), span)),
         (s, g) => s.or(g),
     }
@@ -129,9 +127,12 @@ pub(super) fn lift(
             );
             continue;
         }
-        let (args, pages) = super::subst::subst_request(r, &mut renamed);
-        let own = r.gate.as_ref().map(|g| subst_expr(g, &mut renamed));
-        let gate = gated(&shown, own, span);
+        let (args, pages) = super::subst::subst_request(r, &mut renamed, ctx);
+        let own = r
+            .gate
+            .as_ref()
+            .map(|g| capture(subst_expr(g, &mut renamed), ctx));
+        let gate = gated(shown.clone(), own, span);
         let lifted = ResourceDecl {
             name: owned[&r.name].clone(),
             args,
@@ -236,7 +237,7 @@ fn callback(
     name
 }
 
-/// Timers and state initializers run outside the view. Bind their locals
+/// Lifted expressions run outside the view. Bind their locals
 /// in reverse dependency order so each value is evaluated once.
 pub(super) fn capture(mut body: Expr, ctx: &mut Ctx<'_>) -> Expr {
     use subst::SubstitutionValue;
@@ -294,10 +295,10 @@ pub(super) fn lift_tasks(
     let mut wrappers = Vec::new();
     for t in &c.tasks {
         let (delay, action, at) = &t.timer;
-        let own = t.gate.as_ref().map(|g| subst_expr(g, child));
-        let gate = gated(&shown, own, t.span).map(|e| capture(e, ctx));
-        let key = t.key.as_ref().map(|k| capture(subst_expr(k, child), ctx));
-        let delay = capture(subst_expr(delay, child), ctx);
+        let mut resolve = |e: &Expr| capture(subst_expr(e, child), ctx);
+        let gate = gated(shown.clone(), t.gate.as_ref().map(&mut resolve), t.span);
+        let key = t.key.as_ref().map(&mut resolve);
+        let delay = resolve(delay);
         let target = child.map().get(action).map(|e| match e {
             Expr::Call(f, args, at) => {
                 let args = args.iter().map(|a| capture(a.clone(), ctx)).collect();

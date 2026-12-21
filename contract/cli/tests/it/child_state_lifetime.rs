@@ -676,14 +676,19 @@ component Clock(active: bool, step: number):
 fn a_childs_task_and_resource_share_its_root_state() {
     let src = r#"type P = { n: number }
 component App:
+  state on = true
+  action flip:
+    on = !on
   view:
+    let visible = on
     let start = 1
     column:
-      if true:
-        Clock(seed=start)
-component Clock(seed: number):
+      if visible:
+        let first = start + 1
+        Clock(seed=start, limit=first)
+component Clock(seed: number, limit: number):
   state n = seed
-  resource rows = items() when n == 2 as shape P[]
+  resource rows = items(limit) when n == limit as shape P[]
   action tick:
     n = n + 1
   task refresh mount:
@@ -695,6 +700,9 @@ component Clock(seed: number):
     assert_eq!(text(&r, "size"), "0");
     r.advance_timed(1_000.0);
     assert_eq!(text(&r, "size"), "2");
+    r.act("flip", vec![]).unwrap();
+    assert!(texts(&r, "size").is_empty());
+    assert_eq!(r.timer_due_ms(), None);
 
     let ordinary = src.replace("  task refresh mount:\n    every(1000, tick)\n", "");
     let err = contract::compile(&ordinary).unwrap_err();
