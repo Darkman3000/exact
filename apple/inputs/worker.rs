@@ -1104,7 +1104,7 @@ worker_ffi! {
         let Some(ref worker) = s.worker else {
             return false;
         };
-        if !crate::entries::valid_scroll(offset, maximum) {
+        if !offset.is_finite() || !maximum.is_finite() || maximum < 0. {
             s.error = "invalid worker scroll offset or range".into();
             return false;
         }

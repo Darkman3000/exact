@@ -57,13 +57,7 @@ fn plain_scroll_rejects_bad_ranges_before_posting_and_completes_once() {
             completed,
         )
     };
-    for (offset, maximum) in [
-        (f64::NAN, 300.),
-        (f64::INFINITY, 300.),
-        (17., f64::NAN),
-        (17., f64::INFINITY),
-        (17., -1.),
-    ] {
+    for (offset, maximum) in INVALID_SCROLL_REPORTS {
         assert!(!report(&mut session, offset, maximum, true));
         assert!(!session.error_output().is_empty());
         assert_eq!(session.engine().unwrap().next_turn_index(), before);

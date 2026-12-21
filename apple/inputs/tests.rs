@@ -1149,6 +1149,15 @@ mod turn_retention;
 #[cfg(all(exact_native, not(exact_apple_canvas)))]
 mod window_dialogs;
 
+#[cfg(not(exact_apple_canvas))]
+pub(crate) const INVALID_SCROLL_REPORTS: [(f64, f64); 5] = [
+    (70., -1.),
+    (f64::NAN, 90.),
+    (70., f64::INFINITY),
+    (f64::INFINITY, 90.),
+    (70., f64::NAN),
+];
+
 #[cfg(any(exact_native, all(feature = "plain-scroll", not(exact_apple_canvas))))]
 fn present_scroller(session: &mut SelectedSession) -> (Acknowledgement, Target) {
     let revision = session.take().unwrap_or_else(|| {
