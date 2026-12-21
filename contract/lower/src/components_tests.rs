@@ -244,6 +244,48 @@ fn lower_with_census(
 }
 
 #[test]
+fn sharing_keeps_the_parent_of_the_body_and_each_fill() {
+    use crate::ComponentTier::{Frames, Inline};
+    let lower = |s: &str, tier| lower_with_census(s, None, tier, false).0;
+    let plain = "component App
+  view
+    row height=200
+      Card()
+        text \"East\"
+      Card()
+        text \"West\"
+component Card
+  slot
+  view
+    row height=120
+      children
+";
+    assert_eq!(lower(plain, Frames).component_uses.len(), 2);
+
+    let scope = "with style(font-size=24)";
+    let scroll_fill = plain.replace("text", "scroll\n          text");
+    let nested = plain.replace("      children", "      Caption()\n      children")
+        + "component Caption\n  view\n    scroll\n      text \"North\"\n";
+    for contract in [
+        plain
+            .replace("row height=200", &format!("{scope}\n      row height=200"))
+            .replace(
+                "      Card()\n        text",
+                "        Card()\n          text",
+            ),
+        plain.replace("children", &format!("{scope}\n        children")),
+        scroll_fill,
+        nested,
+    ] {
+        assert_eq!(
+            lower(&contract, Frames),
+            lower(&contract, Inline),
+            "{contract}"
+        );
+    }
+}
+
+#[test]
 fn repeated_component_uses_the_default_only_for_an_omitted_prop() {
     let source = r#"component App
   view

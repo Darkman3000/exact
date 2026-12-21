@@ -13,25 +13,21 @@ use contract_syntax::{Attr, Component, Expanded, Expr, Node, Span, Stmt};
 use contract_types::{ComponentTypes, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Tags allowed inside a Slice-B framed component body.
-/// Note: `scroll` is excluded because `scroll_bounds::check` inspects the caller's enclosing
-/// layout (`parent_stacks`, `parent_bounded_column`), so a `scroll`-bearing component must stay
-/// inline to match inline expansion (`scroll-root-under-row`).
-const FRAMED_BODY_TAGS: &[&str] = &[
-    "view", "column", "row", "text", "image", "hr", "progress", "button", "link", "input", "svg",
-    "g", "path", "circle", "rect", "line", "polyline", "polygon",
-];
-
-/// Root tags allowed for a Slice-B framed component.
-const FRAMED_ROOTS: &[&str] = &[
-    "view", "column", "row", "text", "svg", "progress", "button", "link",
-];
-
+const DISPLAY_ROOTS: &[&str] = &["view", "column", "row", "text", "svg", "progress"];
+const CONTROL_ROOTS: &[&str] = &["button", "link"];
 pub(crate) const SVG_INNER_TAGS: &[&str] =
     &["g", "path", "circle", "rect", "line", "polyline", "polygon"];
 
+fn display_tag(tag: &str, in_svg: bool) -> bool {
+    if in_svg {
+        tag == "svg" || SVG_INNER_TAGS.contains(&tag)
+    } else {
+        DISPLAY_ROOTS.contains(&tag) || matches!(tag, "image" | "hr")
+    }
+}
+
 /// Attributes whose lowering depends on enclosing placement or document-root rules.
-const FRAMED_PLACED_ATTRS: &[&str] = &[
+const PLACED_ATTRS: &[&str] = &[
     "-exact-menu-keys",
     "-exact-menu-remove",
     "contextTarget",
@@ -43,7 +39,6 @@ const FRAMED_PLACED_ATTRS: &[&str] = &[
     "surface",
     "swipeLeading",
     "swipeTrailing",
-    "wheel",
     "wrap-flow",
 ];
 
@@ -59,11 +54,41 @@ const FRAMED_ROLES: &[&str] = &[
     "separator",
 ];
 
-fn framed_placed(a: &Attr) -> bool {
+fn reads_ancestors(a: &Attr) -> bool {
+    PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
+}
+
+/// Events and roles also keep a leaf out of the display-only tier.
+pub(crate) fn placed(a: &Attr) -> bool {
+    reads_ancestors(a) || a.name == "role" || contract_analyze::is_handler(&a.name, &a.value)
+}
+
+pub(crate) fn framed_placed(a: &Attr) -> bool {
     if a.name == "role" {
         return !matches!(&a.value, Expr::Str(r, _) if FRAMED_ROLES.contains(&r.as_str()));
     }
-    FRAMED_PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
+    a.name == "wheel" || reads_ancestors(a)
+}
+
+pub(crate) fn display_only(c: &Component, classes: bool) -> bool {
+    let [Node::Element { tag, .. }] = c.view.as_slice() else {
+        return false;
+    };
+    let placed_here = |a: &Attr| a.name == "a11y-merge" || placed(a);
+    DISPLAY_ROOTS.contains(&tag.as_str())
+        && Node::walk(&c.view)
+            .all(|n| detached_node(n, classes, Some(tag == "svg"), placed_here) == Ok(false))
+}
+
+/// Declarations that can leave the caller's scope. Each tier checks
+/// state, action, resource, inject and task declarations separately.
+pub(crate) fn local_declarations(c: &Component) -> bool {
+    c.mutations.is_empty()
+        && c.sequences.is_empty()
+        && c.tools.is_empty()
+        && c.provides.is_empty()
+        && c.params.list.is_empty()
+        && c.anatomy.is_empty()
 }
 
 /// Return whether the body needs a frame and which action props need a
@@ -110,48 +135,62 @@ pub(crate) fn framed_candidate<'a>(
         !c.states.is_empty() || !c.actions.is_empty() || !action_props.is_empty();
 
     for n in Node::walk(&c.view) {
-        match n {
-            Node::When { .. } | Node::Match { .. } | Node::Each { .. } if in_svg => {
-                return Err("conditional-svg");
-            }
-            Node::Element { tag, attrs, .. } => {
-                saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
-                // Native buttons require the caller's popover or dialog context.
-                if tag == "button"
-                    && attrs.iter().any(|a| {
-                        a.name == "appearance" && matches!(&a.value, Expr::Str(s, _) if s == "auto")
-                    })
-                {
-                    return Err("native-button");
-                }
-                if !FRAMED_BODY_TAGS.contains(&tag.as_str())
-                    || (!in_svg && SVG_INNER_TAGS.contains(&tag.as_str()))
-                    || (in_svg && tag != "svg" && !SVG_INNER_TAGS.contains(&tag.as_str()))
-                {
-                    return Err("disallowed-body-tag");
-                }
-                if attrs.iter().any(|a| {
-                    framed_placed(a)
-                        || (!classes && a.name == "class")
-                        || a.value.walk().any(|e| {
-                            matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
-                        })
-                }) {
-                    return Err("placed-or-ambient-attr");
-                }
-            }
-            Node::Use { .. } | Node::Children { .. } | Node::WithStyle { .. } => {
-                saw_framed_feature = true;
-            }
-            Node::MatchArms { .. }
-            | Node::Empty(_)
-            | Node::Section { .. }
-            | Node::Slot { .. }
-            | Node::Hole(_) => return Err("disallowed-body-node"),
-            _ => {}
-        }
+        saw_framed_feature |= detached_node(n, classes, Some(in_svg), framed_placed)?;
     }
     Ok((saw_framed_feature, untyped))
+}
+
+/// Check whether this node can be lowered apart from its parent. A frame has
+/// one root tag. A slot fill can hold several roots, including whole SVGs.
+pub(crate) fn detached_node(
+    n: &Node,
+    classes: bool,
+    in_svg: Option<bool>,
+    placed: impl Fn(&Attr) -> bool,
+) -> Result<bool, &'static str> {
+    match n {
+        Node::When { .. } | Node::Match { .. } | Node::Each { .. } if in_svg == Some(true) => {
+            // Vector baking needs the branch folded at the call site.
+            Err("conditional-svg")
+        }
+        Node::Element { tag, attrs, .. } => {
+            let control =
+                in_svg != Some(true) && (CONTROL_ROOTS.contains(&tag.as_str()) || tag == "input");
+            // Native buttons require the caller's popover or dialog context.
+            if tag == "button"
+                && attrs.iter().any(|a| {
+                    a.name == "appearance" && matches!(&a.value, Expr::Str(s, _) if s == "auto")
+                })
+            {
+                return Err("native-button");
+            }
+            if !control
+                && !display_tag(
+                    tag,
+                    in_svg.unwrap_or_else(|| SVG_INNER_TAGS.contains(&tag.as_str())),
+                )
+            {
+                return Err("disallowed-body-tag");
+            }
+            if attrs.iter().any(|a| {
+                placed(a)
+                    || (!classes && a.name == "class")
+                    || a.value.walk().any(|e| {
+                        matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
+                    })
+            }) {
+                return Err("placed-or-ambient-attr");
+            }
+            Ok(control)
+        }
+        Node::Use { .. } | Node::Children { .. } | Node::WithStyle { .. } => Ok(true),
+        Node::MatchArms { .. }
+        | Node::Empty(_)
+        | Node::Section { .. }
+        | Node::Slot { .. }
+        | Node::Hole(_) => Err("disallowed-body-node"),
+        _ => Ok(false),
+    }
 }
 
 fn root_element_tag(view: &[Node]) -> Option<&str> {
@@ -159,7 +198,11 @@ fn root_element_tag(view: &[Node]) -> Option<&str> {
         return None;
     }
     match &view[0] {
-        Node::Element { tag, .. } if FRAMED_ROOTS.contains(&tag.as_str()) => Some(tag.as_str()),
+        Node::Element { tag, .. }
+            if DISPLAY_ROOTS.contains(&tag.as_str()) || CONTROL_ROOTS.contains(&tag.as_str()) =>
+        {
+            Some(tag.as_str())
+        }
         Node::WithStyle { body, .. } => root_element_tag(body),
         _ => None,
     }
@@ -270,17 +313,12 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
         let Some(&c) = by_name.get(name) else {
             return false;
         };
-        c.states.is_empty()
+        local_declarations(c)
+            && c.states.is_empty()
             && c.actions.is_empty()
             && c.resources.is_empty()
-            && c.mutations.is_empty()
             && c.tasks.is_empty()
-            && c.sequences.is_empty()
-            && c.tools.is_empty()
-            && c.provides.is_empty()
             && c.injects.is_empty()
-            && c.params.list.is_empty()
-            && c.anatomy.is_empty()
             && direct_use_targets(c).is_empty()
             && !has_children_slot(c)
             // A wheel veto depends on the caller's action, even through a wrapper.

@@ -4,7 +4,10 @@
 use crate::components::{
     component_inputs, component_reads, reads_resource, ContextKey, SiteContexts,
 };
-use crate::components_frames::{bundled_family, style_prop_reads, style_results, SVG_INNER_TAGS};
+use crate::components_frames::{
+    bundled_family, detached_node, display_only, framed_placed, local_declarations, placed,
+    style_prop_reads, style_results,
+};
 use contract_syntax::{Attr, Component, Expr, Node, Span, VisitSpans};
 #[cfg(test)]
 use contract_types::Checked;
@@ -21,94 +24,16 @@ const BAD_TAGS: &[&str] = &[
     "canvas", "dialog", "dl", "g", "ol", "option", "p", "select", "svg", "table", "text", "time",
     "tr", "ul",
 ];
-/// The element tags a compiled body may hold. Their lowering reads `parent_tag` only for
-/// a paragraph, `select`, table or SVG parent, which [`PLAIN`] and [`BAD_TAGS`] exclude.
-/// Self-contained `<svg>` subtrees manage `svg_depth` internally and are admitted when
-/// rooted at `svg` (`LLP 1243.002` D4).
-const BODY_TAGS: &[&str] = &[
-    "view", "column", "row", "text", "image", "hr", "progress", "svg", "g", "path", "circle",
-    "rect", "line", "polyline", "polygon",
-];
 /// A use can share a body under these parents. Section containers lower to
 /// a `view` whose semantic tag leaves child lowering unchanged.
 const PLAIN: &[&str] = &[
     "view", "column", "row", "button", "main", "header", "section", "nav", "article", "aside",
     "footer",
 ];
-/// What a body's root may be: its own lowering then reads `parent_tag` only to ask
-/// whether it is a paragraph, which no use under a [`PLAIN`] container is in.
-const ROOTS: &[&str] = &["view", "column", "row", "text", "svg", "progress"];
-/// Attributes whose lowering reads an ancestor, a sibling or the document root.
-const PLACED_ATTRS: &[&str] = &[
-    "-exact-menu-keys",
-    "-exact-menu-remove",
-    "contextTarget",
-    "delete",
-    "historyswipe",
-    "listStyle",
-    "navigate",
-    "popover",
-    "role",
-    "surface",
-    "swipeLeading",
-    "swipeTrailing",
-    "wrap-flow",
-];
 /// Nested unsettled derive reads a compiled body may add: the VM nests 64
 /// (`runner/src/vm.rs`), and a caller's argument may already be
 /// [`crate::sharing::MAX_SHARED_DEPTH`] deep.
 const DERIVE_DEPTH: usize = 64 - crate::sharing::MAX_SHARED_DEPTH - 1;
-
-/// Whether an attribute's lowering reads its place, or binds an event.
-fn placed(a: &Attr) -> bool {
-    PLACED_ATTRS.contains(&a.name.as_str())
-        || a.name.starts_with("navigation")
-        || contract_analyze::is_handler(&a.name, &a.value)
-}
-
-/// Whether a declaration's own view can be lowered once, away from its uses. `classes`:
-/// whether a `class` may appear, which holds when no style brings a [`placed`] row.
-fn display_only(c: &Component, classes: bool) -> bool {
-    let Some(root_tag) = c.view.first().and_then(|root| {
-        (c.view.len() == 1)
-            .then(|| match root {
-                Node::Element { tag, .. } if ROOTS.contains(&tag.as_str()) => Some(tag.as_str()),
-                _ => None,
-            })
-            .flatten()
-    }) else {
-        return false;
-    };
-    let in_svg = root_tag == "svg";
-    Node::walk(&c.view).all(|n| match n {
-        Node::Element { tag, attrs, .. } => {
-            BODY_TAGS.contains(&tag.as_str())
-                && (in_svg || !SVG_INNER_TAGS.contains(&tag.as_str()))
-                && (!in_svg || tag == "svg" || SVG_INNER_TAGS.contains(&tag.as_str()))
-                && attrs.iter().all(|a| {
-                    a.name != "a11y-merge"
-                        && !placed(a)
-                        && (classes || a.name != "class")
-                        && !a.value.walk().any(|e| {
-                            matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
-                        })
-                })
-        }
-        // Build-time SVG vector baking (`exact-vector`) requires constant geometry and branch
-        // selection; keep `<svg>` components with conditional children inlined so literal call
-        // arguments fold before vector lowering.
-        Node::When { .. } | Node::Match { .. } | Node::Each { .. } if in_svg => false,
-        Node::Use { .. }
-        | Node::Children { .. }
-        | Node::WithStyle { .. }
-        | Node::MatchArms { .. }
-        | Node::Empty(_)
-        | Node::Section { .. }
-        | Node::Slot { .. }
-        | Node::Hole(_) => false,
-        _ => true,
-    })
-}
 
 /// Each candidate's style attribute: its component, its rows, and whether it is a shorthand,
 /// whose only admission check is a colour chosen by the system's scheme.
@@ -473,18 +398,22 @@ fn attr_is_literal(
         .is_some_and(|a| matches!(&a.value, Expr::Str(s, _) if s == expected))
 }
 
+type UseSite<'a> = (&'a str, Span, Option<ContextKey>, Option<&'static str>);
+
 /// Each retained use site's context in an expanded view: `Some(ContextKey)` when its
-/// nearest element is a [`PLAIN`] container with no tainting ancestor and the
-/// caller supplies suitable SVG tints and action bindings.
+/// parent permits sharing, no ancestor blocks it, and the caller supplies suitable SVG tints and action bindings.
 fn use_contexts<'a>(
     caller: &'a Component,
+    retained: bool,
     styles: &BTreeMap<&str, &[Attr]>,
-    allow_with_style: bool,
+    classes: bool,
     svg_tint_props: &BTreeMap<String, BTreeSet<String>>,
     untyped_actions: &BTreeMap<&str, BTreeSet<&str>>,
-) -> BTreeMap<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>> {
+) -> (bool, Vec<UseSite<'a>>) {
     let scoped = |v: &Expr| matches!(v, Expr::Str(r, _) if r == "alertdialog");
-    let mut out = BTreeMap::<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>>::new();
+    let mut sites = Vec::<UseSite>::new();
+    let mut inline_body = false;
+    let mut fills = Vec::<(usize, usize)>::new();
     // A press may supply a MouseEvent even with no explicit arguments.
     // Check each binding after expansion resolves injects and captures.
     let actions = std::cell::OnceCell::new();
@@ -511,6 +440,25 @@ fn use_contexts<'a>(
         .map(|n| (n, false, false, false, false))
         .collect();
     while let Some((n, plain, pop, merged, bad)) = stack.pop() {
+        // The stack below this fill holds the caller's other nodes.
+        while fills.last().is_some_and(|&(end, _)| stack.len() < end) {
+            fills.pop();
+        }
+        // A leaf that needs the parent can inline into an otherwise detached body.
+        if (retained || !fills.is_empty())
+            && detached_node(n, classes, None, framed_placed).is_err()
+        {
+            inline_body |= retained;
+            // Inline every fill between this node and its host. Each fill leaves the stack once.
+            for (_, i) in fills.drain(..) {
+                let (_, _, context, reason) = &mut sites[i];
+                *context = None;
+                *reason = Some("fill_reads_host");
+            }
+        }
+        if matches!(n, Node::Children { .. }) && (!plain || pop || merged || bad) {
+            inline_body = true;
+        }
         let (plain, pop, merged, bad) = match n {
             Node::Use {
                 name,
@@ -535,16 +483,14 @@ fn use_contexts<'a>(
                 } else {
                     (None, Some("tainted"))
                 };
-                out.entry(name.as_str())
-                    .or_default()
-                    .push((*span, context, bad_kind));
-                // Also inspect uses inside slot fill children.
+                sites.push((name.as_str(), *span, context, bad_kind));
                 if !children.is_empty() {
+                    fills.push((stack.len(), sites.len() - 1));
                     stack.extend(children.iter().rev().map(|c| (c, plain, pop, merged, bad)));
                 }
                 continue;
             }
-            Node::WithStyle { .. } => (plain, pop, merged, bad || !allow_with_style),
+            Node::WithStyle { .. } => (plain, pop, merged, true),
             Node::Element { tag, attrs, .. } => {
                 let bad_button =
                     tag == "button" && !attr_is_literal(attrs, styles, "appearance", "none");
@@ -573,7 +519,7 @@ fn use_contexts<'a>(
             stack.extend(kids.iter().rev().map(|c| (c, plain, pop, merged, bad)));
         }
     }
-    out
+    (inline_body, sites)
 }
 
 pub(crate) struct Prepared {
@@ -723,16 +669,10 @@ pub(crate) fn prepare_with_expanded_tier(
             continue;
         };
         // Both tiers can read facts that expansion hoists to the root.
-        let shareable = c
-            .resources
-            .iter()
-            .all(contract_syntax::inline::reads_device)
-            && c.mutations.is_empty()
-            && c.sequences.is_empty()
-            && c.tools.is_empty()
-            && c.provides.is_empty()
-            && c.params.list.is_empty()
-            && c.anatomy.is_empty();
+        let shareable = local_declarations(c)
+            && c.resources
+                .iter()
+                .all(contract_syntax::inline::reads_device);
         let stateless = c.states.is_empty() && c.actions.is_empty();
         let typed = (ct.props.iter())
             .all(|t| !matches!(t, contract_types::Ty::Action(_)) && t.is_complete())
@@ -854,29 +794,34 @@ pub(crate) fn prepare_with_expanded_tier(
             Some(&retain),
             (capture_callers, expanded.decided_arms),
         );
-        // Collect use contexts from the expanded root AND from kept component bodies (for nested DAG uses).
-        let mut contexts = use_contexts(
-            &ex.root,
-            &style_map,
-            allow_frames,
-            &svg_tint_props,
-            &untyped_actions,
-        );
-        let mut body_called: BTreeSet<&str> = BTreeSet::new();
+        let bodies = called
+            .iter()
+            .skip(1)
+            .filter(|c| allow_frames && keep.contains(&c.name));
+        let mut contexts = BTreeMap::<_, Vec<_>>::new();
+        let mut body_called = BTreeSet::new();
         let mut body_sites = Vec::new();
-        if allow_frames {
-            for c in called.iter().skip(1) {
-                if keep.contains(&c.name) {
-                    let body_ctxs =
-                        use_contexts(c, &style_map, true, &svg_tint_props, &untyped_actions);
-                    for (name, list) in body_ctxs {
-                        body_called.insert(name);
-                        for &(sp, ctx, _) in &list {
-                            body_sites.push((name, sp, ctx, c.name.as_str()));
-                        }
-                        let own = contexts.entry(name).or_default();
-                        own.extend(list);
-                    }
+        let mut inline_bodies = BTreeSet::new();
+        for (i, caller) in std::iter::once(&ex.root).chain(bodies).enumerate() {
+            let (inline_body, sites) = use_contexts(
+                caller,
+                i != 0,
+                &style_map,
+                classes,
+                &svg_tint_props,
+                &untyped_actions,
+            );
+            if inline_body {
+                inline_bodies.insert(caller.name.as_str());
+            }
+            for (name, span, context, reason) in sites {
+                contexts
+                    .entry(name)
+                    .or_default()
+                    .push((span, context, reason));
+                if i != 0 {
+                    body_called.insert(name);
+                    body_sites.push((name, span, context, caller.name.as_str()));
                 }
             }
         }
@@ -889,6 +834,12 @@ pub(crate) fn prepare_with_expanded_tier(
                 if let Some(cs) = census.as_deref_mut() {
                     cs.set_contexts(name, all);
                 }
+            }
+            if inline_bodies.contains(name.as_str()) {
+                if let Some(cs) = census.as_deref_mut() {
+                    cs.drop_candidate(name, "body-needs-inline-parent");
+                }
+                continue;
             }
             let has_a11y_tmpl = a11y_templates.contains_key(name);
             let mut by_ctx: BTreeMap<ContextKey, Vec<Span>> = BTreeMap::new();
