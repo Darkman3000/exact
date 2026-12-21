@@ -744,9 +744,27 @@ component Screen:
         })
         .collect();
     assert_eq!(panels, [true, false, false]);
-    // Both tabs use Screen. One visit finds all its misplaced timers.
+}
+
+#[test]
+fn migration_revisits_a_shorter_path_after_hitting_the_depth_limit() {
+    let mut source =
+        "component App:\n  view:\n    for x in [1] key=x:\n      C0()\n      C32()\n      C32()\n"
+            .to_owned();
+    for i in 0..33 {
+        source += &format!("component C{i}:\n  view:\n    C{}()\n", i + 1);
+    }
+    source += "component C33:\n  view:\n    text \"end\"\n";
+    let file = crate::parse(&source).unwrap();
     let (scan, _) = super::expand_with_sites(&file, (false, super::Expansion::Migration), None);
-    assert_eq!(scan.instances.len(), 2);
+    // The first path stops before C33. Both short paths need only one visit.
+    assert_eq!(
+        scan.instances
+            .iter()
+            .filter(|i| i.component == "C33")
+            .count(),
+        1
+    );
 }
 
 #[test]

@@ -333,12 +333,12 @@ fn prepare_use<'a>(
         ctx.refuse("syntax-unknown-component", message, *span);
         return None;
     };
-    // Once a row or panel blocks a timer, every descendant is blocked too.
-    // Revisit slot owners because each caller can supply a different view.
+    // Under a row or panel all descendant timers need the root. A shorter
+    // path may reach deeper, and supplied children can differ between uses.
     if matches!(ctx.mode, Expansion::Migration)
-        && !c.slot
+        && children.is_empty()
         && ctx.gates.iter().any(Option::is_none)
-        && !ctx.scanned.insert(&c.name)
+        && !ctx.scanned.insert((&c.name, ctx.depth, ctx.site_depth))
     {
         return None;
     }

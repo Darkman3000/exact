@@ -683,7 +683,7 @@ struct Ctx<'a> {
     instance: u32,
     capture_callers: bool,
     mode: Expansion,
-    scanned: BTreeSet<&'a str>,
+    scanned: BTreeSet<(&'a str, u32, usize)>,
     decided_arms: bool,
     /// Components kept as `Node::Use` for compiled-once lowering.
     compiled: Option<&'a BTreeSet<String>>,
