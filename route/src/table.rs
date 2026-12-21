@@ -331,8 +331,7 @@ impl Table {
     }
 
     /// Format a named route with encodeURIComponent on each supplied segment.
-    /// Unknown names, notfound, wrong arity, and empty/dot-only parameters
-    /// report `route-unknown`; every parameter must survive canonicalization.
+    /// Unknown names, notfound, wrong arity and invalid path segments report `route-unknown`.
     pub fn path(&self, name: &str, params: &[&str]) -> Result<String, PathError> {
         let route = self
             .routes
@@ -1193,13 +1192,11 @@ impl Patterns {
     }
 }
 
-/// Encode a route parameter that survives standard URL canonicalization.
-/// Empty and dot-only segments have no representable parameter location:
-/// even percent-encoded dots are removed by WHATWG URL parsing.
+/// Encode one path parameter under the same rule as URL admission (LLP 1212 D1).
 pub fn encode_route_segment(value: &str) -> Result<String, PathError> {
-    exact_location::encode_route_segment(value).map_err(|_| PathError {
+    exact_location::encode_route_segment(value).map_err(|e| PathError {
         code: "route-unknown".into(),
-        message: "a path parameter cannot be empty, `.` or `..`".into(),
+        message: e.fix.into(),
     })
 }
 

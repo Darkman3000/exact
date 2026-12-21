@@ -1046,22 +1046,6 @@
           }
         },
         {
-          "name": "thread",
-          "url": "/t/a%2Fb",
-          "tab": "inbox",
-          "params": {
-            "thread": "a/b"
-          }
-        },
-        {
-          "name": "details",
-          "url": "/t/a%2Fb/details",
-          "tab": "inbox",
-          "params": {
-            "thread": "a/b"
-          }
-        },
-        {
           "name": "newContact",
           "url": "/t/a%2fb/contact?x=1",
           "tab": "inbox",
@@ -1137,9 +1121,9 @@
       "table": "interview",
       "name": "post",
       "params": [
-        "a/b?c#d% e+f"
+        "a%2Fb?c#d% e+f"
       ],
-      "expected": "/post/a%2Fb%3Fc%23d%25%20e%2Bf",
+      "expected": "/post/a%252Fb%3Fc%23d%25%20e%2Bf",
       "error": null
     },
     {
@@ -1167,8 +1151,8 @@
         "2026",
         "a/b"
       ],
-      "expected": "/archive/2026/a%2Fb",
-      "error": null
+      "expected": null,
+      "error": "route-unknown"
     },
     {
       "table": "plain",
@@ -5316,7 +5300,7 @@
       "steps": [
         {
           "verb": "launch",
-          "arg": "/t/a%2fb/contact?draft=1",
+          "arg": "/t/a%3fb/contact?draft=1",
           "expected": {
             "tab": "inbox",
             "tabs": [
@@ -5335,28 +5319,28 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
                     "id": 2,
                     "name": "details",
-                    "url": "/t/a%2Fb/details",
+                    "url": "/t/a%3Fb/details",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
                     "id": 3,
                     "name": "newContact",
-                    "url": "/t/a%2fb/contact?draft=1",
+                    "url": "/t/a%3fb/contact?draft=1",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   }
                 ]
@@ -5368,7 +5352,7 @@
         },
         {
           "verb": "open",
-          "arg": "/t/a%2fb/contact?draft=1",
+          "arg": "/t/a%3fb/contact?draft=1",
           "expected": {
             "tab": "inbox",
             "tabs": [
@@ -5387,28 +5371,28 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
                     "id": 2,
                     "name": "details",
-                    "url": "/t/a%2Fb/details",
+                    "url": "/t/a%3Fb/details",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
                     "id": 3,
                     "name": "newContact",
-                    "url": "/t/a%2fb/contact?draft=1",
+                    "url": "/t/a%3fb/contact?draft=1",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   }
                 ]
@@ -5439,19 +5423,19 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
                     "id": 2,
                     "name": "details",
-                    "url": "/t/a%2Fb/details",
+                    "url": "/t/a%3Fb/details",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   }
                 ]
@@ -5482,10 +5466,10 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
@@ -5525,10 +5509,10 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
@@ -5577,10 +5561,10 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
@@ -5620,10 +5604,10 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
@@ -5665,10 +5649,10 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
@@ -5710,10 +5694,10 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
@@ -5755,10 +5739,10 @@
                   {
                     "id": 1,
                     "name": "thread",
-                    "url": "/t/a%2Fb",
+                    "url": "/t/a%3Fb",
                     "tab": "inbox",
                     "params": {
-                      "thread": "a/b"
+                      "thread": "a?b"
                     }
                   },
                   {
@@ -7824,9 +7808,9 @@
       "step": 0,
       "name": "thread",
       "expected": [
-        "a/b",
-        "a/b",
-        "a/b"
+        "a?b",
+        "a?b",
+        "a?b"
       ]
     },
     {

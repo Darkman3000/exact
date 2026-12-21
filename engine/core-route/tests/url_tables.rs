@@ -1,8 +1,8 @@
 mod support;
 
 use exact_core_engine::{CoreEngine, HostInputs};
-use exact_engine_api::*;
 use exact_core_route::canonical_url;
+use exact_engine_api::*;
 use exact_location::*;
 use exact_plan::{builder::PlanBuilder, Plan, SourcesId};
 use std::path::Path;
@@ -303,6 +303,63 @@ fn invalid_plan_routes_refuse_construction_with_the_route_and_location_reason() 
         assert_eq!(reason.detail, plan.str(plan.routes[1].name));
         assert_eq!(construction(&plan).unwrap_err(), reason.to_string());
     }
+}
+
+#[test]
+fn path_encoding_agrees_with_open() {
+    let plan = contract::compile(
+        "routes nav\n  home \"/\"\n  item \"/item/:id\"\ncomponent App\n  view\n    text top(nav).url\n",
+    )
+    .unwrap();
+    let table = exact_core_route::route_table(&plan);
+    let mut engine = engine(&plan);
+    let mut turns = engine.turns(0).len() as u64;
+    let invalid = ["", ".", "..", "/", "\\", "\0", "a/b", "a\\b", "a\0b"];
+    let valid = [
+        "...", "%00", "%2F", "%5C", "%2e", "a+b %?#", "é", "🦀", "\t", "\u{1}", "!'()*",
+    ];
+    let mut failures = Vec::new();
+    for value in invalid.into_iter().chain(valid) {
+        let component = encode_uri_component(value);
+        let path = format!("/item/{component}");
+        let segment = encode_route_segment(value);
+        let named = table.path("item", &[value]);
+        let opened = canonical_url(&plan, Some(&path));
+        for entry in [Entry::Strict, Entry::Web] {
+            check(
+                &mut engine,
+                &plan,
+                entry,
+                &path,
+                &opened,
+                &mut turns,
+                &mut failures,
+            );
+        }
+        let agrees = if invalid.contains(&value) {
+            let fix = "exclude ., .., separators and NUL from path segments";
+            // An empty capture cannot select the row.
+            let refused = match &opened {
+                Err(e) if value.is_empty() => e.reason == Reason::UnknownRoute,
+                Err(e) => e.reason == Reason::Type && e.fix == fix,
+                Ok(_) => false,
+            };
+            refused
+                && matches!(&segment, Err(e) if e.reason == Reason::Type && e.fix == fix)
+                && matches!(&named, Err(e) if e.message == fix)
+        } else {
+            opened.is_ok() && segment.as_ref() == Ok(&component) && named.as_ref() == Ok(&path)
+        };
+        if !agrees {
+            failures.push(format!("{value:?}: {segment:?}, {named:?}, {opened:?}"));
+        }
+    }
+    println!(
+        "{} segment cases, {} disagreements",
+        valid.len() + invalid.len(),
+        failures.len()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

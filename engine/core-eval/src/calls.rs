@@ -430,7 +430,7 @@ impl Args<'_> {
         ))
     }
     fn encode_route_segment(&mut self) -> Result<Value, Trap> {
-        let out = exact_route::encode_route_segment(self.text(0)?)
+        let out = exact_route::loc::encode_route_segment(self.text(0)?)
             .map_err(|_| Trap::PathParameter { pc: self.pc })?;
         self.bounded(out)
     }

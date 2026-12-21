@@ -277,7 +277,7 @@ def routing (env : Env) (f : String) (args : List Value) : Result Value :=
   | "encodeRouteSegment", [.str s] =>
     match Route.encodeRouteSegment s with
     | .some t => .ok (.str t)
-    | .none => .error (.refused "a path parameter cannot be empty, `.` or `..`")
+    | .none => .error (.refused Route.pathTextFix)
   | "path", .str name :: vs => Route.pathValue env.prog.routes name vs
   | f, _ => .error (.unsupported s!"roster entry `{f}`")
 

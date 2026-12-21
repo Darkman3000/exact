@@ -818,7 +818,11 @@ pub(crate) fn call(
     Ok(match f {
         EncodeRouteSegment => {
             plan.facts.route_encode.set(true);
-            format!("((v)=>{{if(!v||v==='.'||v==='..'||/[\\/\\\\\\0]/.test(v))throw Error('PathParameter: Use a path segment without separators or NUL');return urlEncode(v)}})({})",pop(stack)?)
+            let fix = exact_location::PATH_TEXT_FIX;
+            let value = pop(stack)?;
+            format!(
+                r"((v)=>{{if(!v||/^[.]{{1,2}}$|[/\\\0]/.test(v))throw Error('PathParameter: {fix}');return urlEncode(v)}})({value})"
+            )
         }
         Select => {
             let name = pop(stack)?;

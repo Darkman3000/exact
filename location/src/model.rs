@@ -490,6 +490,8 @@ impl<'a> RouteIndex<'a> {
     }
 }
 
+pub const PATH_TEXT_FIX: &str = "exclude ., .., separators and NUL from path segments";
+
 pub(crate) fn valid_path_text(value: &str) -> bool {
     !matches!(value, "" | "." | "..") && !value.contains(['/', '\\', '\0'])
 }
@@ -600,22 +602,14 @@ fn check_patterns(rows: &[PathPattern<'_>], reserved: bool) -> Result<(), Refusa
 }
 
 fn segment_overlaps(a: PathPattern<'_>, sx: &str, b: PathPattern<'_>, sy: &str) -> bool {
+    fn kind<'a>(row: PathPattern<'a>, name: &str) -> Option<Kind<'a>> {
+        row.params.iter().find(|p| p.name == name).map(|p| p.kind)
+    }
     match (sx.strip_prefix(':'), sy.strip_prefix(':')) {
         (None, None) => sx == sy,
-        (Some(name), None) => a
-            .params
-            .iter()
-            .find(|p| p.name == name)
-            .is_none_or(|p| literal_matches_kind(sy, p.kind)),
-        (None, Some(name)) => b
-            .params
-            .iter()
-            .find(|p| p.name == name)
-            .is_none_or(|p| literal_matches_kind(sx, p.kind)),
-        (Some(na), Some(nb)) => match (
-            a.params.iter().find(|p| p.name == na).map(|p| p.kind),
-            b.params.iter().find(|p| p.name == nb).map(|p| p.kind),
-        ) {
+        (Some(name), None) => kind(a, name).is_none_or(|k| literal_matches_kind(sy, k)),
+        (None, Some(name)) => kind(b, name).is_none_or(|k| literal_matches_kind(sx, k)),
+        (Some(na), Some(nb)) => match (kind(a, na), kind(b, nb)) {
             (Some(Kind::Enum(va)), Some(Kind::Enum(vb))) => va.iter().any(|v| vb.contains(v)),
             _ => true,
         },
@@ -794,13 +788,30 @@ impl<'a> Routes<'a> {
             {
                 return Err(invalid_table(row.name));
             }
-            if row
-                .params
-                .iter()
-                .enumerate()
-                .any(|(j, p)| p.name.is_empty() || row.params[..j].iter().any(|q| q.name == p.name))
-            {
-                return Err(invalid_table(row.name));
+            for (j, p) in row.params.iter().enumerate() {
+                let name = p.name;
+                let captured = || parts(row.pattern).any(|s| s.strip_prefix(':') == Some(name));
+                if name.is_empty()
+                    || row.params[..j].iter().any(|q| q.name == name)
+                    || (name.starts_with('_') && !captured())
+                {
+                    return Err(invalid_table(row.name));
+                }
+                if let Kind::Enum(variants) = p.kind {
+                    if variants.is_empty() {
+                        return Err(invalid_table(row.name));
+                    }
+                    let path = captured();
+                    for (i, value) in variants.iter().enumerate() {
+                        if path && !valid_path_text(value) {
+                            let detail = alloc::format!("{}.{name} variant {value:?}", row.name);
+                            return Err(refuse(Reason::Table, detail, PATH_TEXT_FIX));
+                        }
+                        if value.is_empty() || variants[..i].contains(value) {
+                            return Err(invalid_table(row.name));
+                        }
+                    }
+                }
             }
             for (seg_idx, segment) in parts(row.pattern).enumerate() {
                 if let Some(name) = segment.strip_prefix(':') {
@@ -819,13 +830,6 @@ impl<'a> Routes<'a> {
                 {
                     return Err(invalid_table(row.name));
                 }
-            }
-            if row.params.iter().any(|p| {
-                matches!(p.kind, Kind::Enum(v) if v.is_empty() || v.iter().enumerate().any(|(i, s)| s.is_empty() || v[..i].contains(s)))
-                    || (p.name.starts_with('_')
-                        && !parts(row.pattern).any(|s| s.strip_prefix(':') == Some(p.name)))
-            }) {
-                return Err(invalid_table(row.name));
             }
             if row.places.is_empty()
                 || row.places.iter().enumerate().any(|(i, p)| {
@@ -990,7 +994,7 @@ impl<'a> Routes<'a> {
                     if parts(row.pattern).any(|p| p.strip_prefix(':') == Some(name))
                         && !valid_path_text(s) =>
                 {
-                    Some("exclude ., .., separators and NUL from path segments")
+                    Some(PATH_TEXT_FIX)
                 }
                 _ => None,
             };

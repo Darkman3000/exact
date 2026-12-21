@@ -755,17 +755,17 @@ fn path_errors_identify_names_and_ordered_parameters_without_changing_validation
         assert_eq!(error.code, "route-unknown");
         assert_eq!(error.message, message);
     }
-    for value in ["", ".", ".."] {
+    for value in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
         let error = table.path("item", &[value]).unwrap_err();
         assert_eq!(error.code, "route-unknown");
         assert_eq!(
             error.message,
-            "a path parameter cannot be empty, `.` or `..`"
+            "exclude ., .., separators and NUL from path segments"
         );
     }
     assert_eq!(
-        table.path("archive", &["2026", "é/a?b"]).unwrap(),
-        "/archive/2026/%C3%A9%2Fa%3Fb"
+        table.path("archive", &["2026", "é%2Fa?b"]).unwrap(),
+        "/archive/2026/%C3%A9%252Fa%3Fb"
     );
     for routes in [vec![], vec![fallback]] {
         let error = Table { routes }.path("missing", &[]).unwrap_err();

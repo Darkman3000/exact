@@ -274,7 +274,7 @@ impl Trap {
                 format!("the row key contains a non-finite number at byte {pc}")
             }
             Self::PathParameter { pc } => {
-                format!("the path parameter is empty or a dot segment at byte {pc}")
+                format!("{} at byte {pc}", exact_route::loc::PATH_TEXT_FIX)
             }
             Self::SlotValue { slot, typed } => {
                 let name = plan.str(plan.slots[*slot].name);

@@ -41,12 +41,13 @@ export function locationOf(href) {
   return canonical(rest[0] === '\\' ? '/' + rest.slice(1) : rest) + hash;
 }
 const segments = p => p === "/" ? [] : p.replace(/^\//, "").split("/");
+const invalidSegment = s => s === '.' || s === '..' || /[/\\\0]/.test(s);
 /** Route separators are structural. Decode each segment once, before
  * matching, so neither a bad escape nor a decoded separator can bind. */
 export function decodedPath(path) {
   try {
     const parts = segments(path).map(decodeURIComponent);
-    return parts.some(s => s === '.' || s === '..' || /[/\\\0]/.test(s)) ? null : parts;
+    return parts.some(invalidSegment) ? null : parts;
   } catch {
     return null;
   }
@@ -77,7 +78,7 @@ export function routes(table) {
   Routes = table.map(([name, pattern, parent, tab, notfound]) => ({ name, pattern, parent, tab, notfound }));
 }
 export const segmentOf = v => {
-  if (["", ".", ".."].includes(v)) throw new Error("a path parameter cannot be empty, `.` or `..`");
+  if (!v || invalidSegment(v)) throw new Error("PathParameter: exclude ., .., separators and NUL from path segments");
   return enc(v, b => !/[A-Za-z0-9\-_.!~*'()]/.test(String.fromCharCode(b)));
 };
 export const routeAt = location => matchPattern(Routes, canonical(location));

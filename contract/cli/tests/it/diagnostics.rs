@@ -1243,13 +1243,13 @@ fn path_guidance_keeps_missing_table_literal_name_and_segment_errors_distinct() 
         contract::compile("component App\n  view\n    text path(\"home\")\n").unwrap_err();
     assert_eq!(missing.id, "route-unknown");
     assert_eq!(missing.message, "declare `routes` to use `path()`");
-    for value in ["", ".", ".."] {
+    for value in ["", ".", "..", "a/b", r"a\\b", r"a\u0000b"] {
         let expr = format!("path(\"post\", \"{value}\")");
         let error = contract::compile(&base.replace("EXPR", &expr)).unwrap_err();
         assert_eq!(error.id, "route-unknown");
         assert_eq!(
             error.message,
-            "a path parameter cannot be empty, `.` or `..`"
+            "exclude ., .., separators and NUL from path segments"
         );
     }
     let bad_type = contract::compile(&base.replace("EXPR", "path(\"post\", true)")).unwrap_err();

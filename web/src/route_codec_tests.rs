@@ -193,6 +193,91 @@ fn compiled_codec_matches_location_for_fragments_typed_params_scoped_queries_and
 }
 
 #[test]
+fn route_segment_encoders_agree_with_the_engine() {
+    use exact_core_eval::{lower, run, Trap};
+    use exact_plan::{asm::Asm, SlotsId, Stdlib, Value};
+
+    let compiled = contract::compile(
+        "routes nav\n  home \"/\"\n  item \"/item/:id\"\ncomponent App\n  view\n    text top(nav).url\n",
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    let mut asm = Asm::new();
+    asm.load_slot(SlotsId(0)).call(Stdlib::EncodeRouteSegment);
+    let steps = lower(&asm.finish()).unwrap();
+    let call =
+        crate::routes::call(&plan, Stdlib::EncodeRouteSegment, &mut vec!["value".into()]).unwrap();
+    let cases: Vec<_> = (0..=127u8)
+        .map(|byte| char::from(byte).to_string())
+        .chain(
+            [
+                "", "..", "...", "a/b", "a\\b", "a\0b", "%2F", "%5C", "%00", "%2e", "é 🦀",
+            ]
+            .map(String::from),
+        )
+        .collect();
+    let script = format!(
+        r#"import {{segmentOf}} from './serve/route-pattern.js';
+{codec}
+function encode(f, value) {{
+  try {{ return f(value); }}
+  catch (e) {{ return {{error: e.message}}; }}
+}}
+console.log(JSON.stringify({cases}.map(v => [encode(value => {call}, v), encode(segmentOf, v)])));"#,
+        codec = emit_for_plan(&plan),
+        cases = json!(cases)
+    );
+    let out = crate::tests::bun::run(&script);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let web: Vec<Json> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(web.len(), cases.len());
+    let mut failures = Vec::new();
+    for (value, pair) in cases.iter().zip(web) {
+        let mut scope = crate::bindings::ConstantScope {
+            slots: &[Value::str(value)],
+            ..Default::default()
+        };
+        let expected = match run(&steps, &plan, &mut scope) {
+            Ok(encoded) => {
+                let segment = encoded.as_str().unwrap();
+                // The emitted codec writes canonical URLs, escaping !'()* as well.
+                let path = format!("/item/{segment}");
+                let Ok(url) = exact_core_route::canonical_url(&plan, Some(&path)) else {
+                    failures.push(format!(
+                        "{value:?}: engine produced an invalid {path}, web {pair}"
+                    ));
+                    continue;
+                };
+                json!([url.strip_prefix("/item/").unwrap(), segment])
+            }
+            Err(e @ Trap::PathParameter { .. }) => {
+                let fix = "exclude ., .., separators and NUL from path segments";
+                let error = json!({"error": format!("PathParameter: {fix}")});
+                if !e.message(&plan).contains(fix) {
+                    failures.push(format!("{value:?}: {}", e.message(&plan)));
+                    continue;
+                }
+                json!([error, error])
+            }
+            Err(e) => panic!("{value:?}: {e:?}"),
+        };
+        if pair != expected {
+            failures.push(format!("{value:?}: web {pair}, engine {expected}"));
+        }
+    }
+    println!(
+        "{} segment cases, {} disagreements",
+        cases.len(),
+        failures.len()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn seeded_compiled_route_codec_refuses_type_drift() {
     let spec = rich_codec_spec();
     let js = emit_codec(&spec);

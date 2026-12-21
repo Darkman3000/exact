@@ -279,24 +279,6 @@ fn enum_params_without_fragment_and_canonical_typed_work_end_to_end() {
         Reason::Type
     );
 
-    // Seeded: empty or duplicate enum variants are refused at table construction.
-    let bad_routes = [Route {
-        name: "bad",
-        pattern: "/bad/:v",
-        params: &[Param {
-            name: "v",
-            kind: Kind::Enum(&["a", "a"]),
-            required: true,
-        }],
-        places: &[Place::Main],
-        contexts: &[],
-        default_context: None,
-        outlets: &[],
-        parent: None,
-        presentation: Presentation::Column,
-    }];
-    assert_eq!(Routes::new(&bad_routes).unwrap_err().reason, Reason::Table);
-
     // Typed declared canonicalization with fragment preservation.
     let declared = [Declared {
         name: "search",
@@ -478,6 +460,53 @@ fn declared_tab_contexts_and_redirects_resolve_in_one_table() {
         .reason,
         Reason::Type
     );
+}
+
+#[test]
+fn only_path_enums_require_path_text() {
+    let refused = |variants: &[&str]| {
+        let params = [Param {
+            name: "id",
+            kind: Kind::Enum(variants),
+            required: true,
+        }];
+        let mut rows = notes_routes().to_vec();
+        rows[1].params = &params;
+        Routes::new(&rows).unwrap_err()
+    };
+    for variants in [&[][..], &["a", "a"]] {
+        assert_eq!(refused(variants).reason, Reason::Table);
+    }
+    for value in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+        let error = refused(&["ok", value]);
+        assert_eq!(error.reason, Reason::Table);
+        assert_eq!(error.detail, format!("note.id variant {value:?}"));
+        assert_eq!(
+            error.fix,
+            "exclude ., .., separators and NUL from path segments"
+        );
+    }
+    let mut rows = notes_routes().to_vec();
+    rows[1].params = &[
+        Param {
+            name: "id",
+            kind: Kind::Enum(&["...", "%2F", "é"]),
+            required: true,
+        },
+        Param {
+            name: "q",
+            kind: Kind::Enum(&[".", "..", "a/b", "a\\b", "a\0b"]),
+            required: false,
+        },
+    ];
+    let routes = Routes::new(&rows).unwrap();
+    for url in [
+        "/notes/...?q=.",
+        "/notes/%252F?q=a%2Fb",
+        "/notes/%C3%A9?q=a%00b",
+    ] {
+        assert_eq!(routes.url(&routes.open(url).unwrap()).unwrap(), url);
+    }
 }
 
 #[test]

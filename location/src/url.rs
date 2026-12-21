@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! WHATWG-aligned path, query, and fragment canonicalizers shared across `location/` and `route/`.
 
-use crate::model::refuse;
+use crate::model::{refuse, valid_path_text, PATH_TEXT_FIX};
 use crate::{Reason, Refusal};
 use alloc::borrow::{Cow, ToOwned};
 use alloc::{format, string::String, vec::Vec};
@@ -104,7 +104,7 @@ pub fn web_path_key(path: &str, pattern: bool) -> Option<Cow<'_, str>> {
         }
         let escaped = encode(part, path_escape);
         let text = crate::codec::unescape_cow(&escaped).ok()?;
-        if !crate::model::valid_path_text(&text) {
+        if !valid_path_text(&text) {
             return None;
         }
         encode_into(&mut key, &text, component_escape);
@@ -114,12 +114,8 @@ pub fn web_path_key(path: &str, pattern: bool) -> Option<Cow<'_, str>> {
 
 /// Encode a route parameter that survives standard URL canonicalization.
 pub fn encode_route_segment(value: &str) -> Result<String, Refusal> {
-    if matches!(value, "" | "." | "..") {
-        return Err(refuse(
-            Reason::Type,
-            "path segment",
-            "a path parameter cannot be empty, `.` or `..`",
-        ));
+    if !valid_path_text(value) {
+        return Err(refuse(Reason::Type, "path segment", PATH_TEXT_FIX));
     }
     Ok(encode_uri_component(value))
 }

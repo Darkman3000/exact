@@ -1,7 +1,5 @@
-// Parameters: path() encodes each argument (numbers through toString),
-// refuses an empty or dot-only one; matching decodes; params() lists the
-// stack's non-empty values; searchParam reads the query, form-decoded;
-// locations are canonicalized before matching.
+// Path parameters round-trip through one segment. Invalid values refuse
+// the action before it can change the router.
 routes nav:
   tab home "/":
     item "/item/:id":
@@ -9,7 +7,7 @@ routes nav:
   find "/find"
 
 component App:
-  state text = "a b/c?d%e"
+  state text = "a b%2Fc?d%e"
   state n = 2.5
   state empty = ""
   state dots = ".."
@@ -49,6 +47,9 @@ component App:
       button "x" press=pushDot testId="push-dot"
       button "x" press=set("ünï €") testId="set-unicode"
       button "x" press=set("\uFEFFbom") testId="set-bom"
+      button "x" press=set("a/b") testId="set-slash"
+      button "x" press=set("a\\b") testId="set-backslash"
+      button "x" press=set("a\u0000b") testId="set-nul"
       button "x" press=set(".") testId="set-dot"
       button "x" press=set("...") testId="set-dots"
       button "x" press=open("/item/1/part/2?q=a+b%20c&tag=x&q=second#frag") testId="open-query"
@@ -69,6 +70,17 @@ test "path encodes and matching decodes":
   tap "push-number"
   tap "set-unicode"
   tap "push-item"
+
+test "separators and NUL cannot form a path":
+  tap "set-slash"
+  tap "push-item"
+  expect text "url" == "/"
+  tap "set-backslash"
+  tap "push-item"
+  expect text "url" == "/"
+  tap "set-nul"
+  tap "push-item"
+  expect text "url" == "/"
 
 test "empty and dot-only parameters are refused":
   tap "push-empty"
