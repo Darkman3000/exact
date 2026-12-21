@@ -66,16 +66,23 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
   } finally { if (location === undefined) delete globalThis.location; else globalThis.location = location; delete globalThis.uploads; rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a running upload can only be reused for the same part of the file', async () => {
+test('a running upload must match the file part, cache mode and reply limit', async () => {
   const { requestKey } = await import('../web-js/uploads.js');
   const { captureBodyFrom } = await import('./grant-admission.js');
-  const path = 'app:/data/a';
-  const key = from => requestKey({ input: 'https://x.test/part',
-    bodyFrom: captureBodyFrom(from), init: { method: 'PUT', exactUploadProgress: true } });
-  const first = key({ path, start: 0, end: 5 });
-  expect(first).toBe(key({ end: 5, start: 0, path }));
+  const path = 'app:/data/a', part = { path, start: 0, end: 5 };
+  const key = (from, cache, maxResponseBytes) => requestKey({
+    input: 'https://x.test/part', bodyFrom: captureBodyFrom(from),
+    init: { method: 'PUT', exactUploadProgress: true, cache, exactIndependentHttp: { maxResponseBytes } }
+  });
+  const first = key(part);
+  expect(first).toBe(key({ end: 5, start: 0, path }, 'default', 1048576));
   for (const from of [path, { path, start: 0 }, { path, start: 1, end: 5 }, { path, start: 0, end: 4 }])
     expect(first).not.toBe(key(from));
+  for (const mode of ['no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'])
+    expect(first).not.toBe(key(part, mode));
+  expect(key(part, undefined, 4)).not.toBe(key(part, undefined, 128));
+  for (const limit of [4, null, 0, NaN, 1048576n, { toJSON: () => 1048576 }])
+    expect(first).not.toBe(key(part, undefined, limit));
 });
 
 test('an exactBodyFrom fetch times out and aborts while its module is loading', async () => {

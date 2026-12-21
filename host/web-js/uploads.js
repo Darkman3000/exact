@@ -79,15 +79,16 @@ export const ledger = {
    * them too. What `r` shows meanwhile. */
   kept: (r, a, ans) => { if (r.ticket.upload) { r.ticket.madeBy = ans.madeBy; uploadSent(r, a, r.ticket); } return r.value; },
 };
-/** The identity of an upload's request (`exactUploadProgress`) among `fetch`'s arguments, which the same request for newer
- * arguments shares (D3): its URL, method, headers, body (by length and FNV-1a), file, byte range, deadline, cache mode and redirect mode. */
+/** Share a running upload only when the new arguments send the same request and allow the same reply (D3). */
 export function requestKey({ input, init, bodyFrom, redirect }) {
   if (init?.exactUploadProgress !== true) return undefined;
   const request = typeof Request === 'function' && input instanceof Request ? input : null, body = init.body;
   refuseStreamBody(body);
   const bytes = body == null ? null : body instanceof ArrayBuffer ? new Uint8Array(body) : ArrayBuffer.isView(body) ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength) : new TextEncoder().encode(String(body));
+  const { maxResponseBytes = 1048576 } = init.exactIndependentHttp ?? {};
   let hash = 0x811c9dc5;
   for (const b of bytes ?? []) hash = Math.imul(hash ^ b, 16777619) >>> 0;
   return JSON.stringify([request ? request.url : String(input), init.method ?? request?.method ?? 'GET', [...new Headers(init.headers ?? request?.headers ?? [])].sort(),
-    bytes ? [bytes.length, hash] : null, bodyFrom, init.exactTimeout ?? null, init.cache ?? request?.cache ?? 'default', redirect ?? null]);
+    bytes ? [bytes.length, hash] : null, bodyFrom, init.exactTimeout ?? null, init.cache ?? request?.cache ?? 'default', redirect ?? null,
+    Number.isInteger(maxResponseBytes) ? maxResponseBytes : null]);
 }

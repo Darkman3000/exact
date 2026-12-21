@@ -316,15 +316,6 @@ test("the native cache option encoder distinguishes unsaid from explicit default
   expect(vm.runInContext('JSON.stringify({cache: __exact_binary.cacheMode({cache: "no-store"})})', realm)).toBe('{"cache":"no-store"}');
 });
 
-
-test("a kept upload's request distinguishes cache modes", async () => {
-  const { requestKey } = await import('./uploads.js');
-  const key = cache => requestKey({ input: 'https://example.test/upload', init: { method: 'POST', exactUploadProgress: true, cache } });
-  expect(key(undefined)).toBe(key('default'));
-  for (const mode of ['no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'])
-    expect(key(mode)).not.toBe(key('default'));
-});
-
 test('a JS upload with effective only-if-cached fails before sending; a forced upload still sends without cache headers', async () => {
   const fixture = runtime('exact-upload-cache-'), saved = globalThis.XMLHttpRequest, made = [];
   globalThis.XMLHttpRequest = class {
