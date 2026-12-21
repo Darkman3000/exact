@@ -92,7 +92,12 @@ fn frame_timer_uses_frame_interval_across_init_gate_step_and_live_reschedule() {
         nominal + 2.0 * FRAME_MS
     );
     assert_eq!(
-        due(&state.timers[..1], &session.plan, false),
+        due(
+            &state.timers[..1],
+            &state.instance_timers,
+            &session.plan,
+            false
+        ),
         Some((rescheduled, 0))
     );
 }

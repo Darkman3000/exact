@@ -1,9 +1,7 @@
-//! A shared def's tasks run once per mounted instance on the root's clock: each case
-//! compares two shared uses with the inline expansion of the same program.
+//! A child's timers run once per use on the root's clock.
 
 use super::super::*;
 
-/// Text of the views `ids` name, for clock tests.
 fn texts<const N: usize>(r: &Runner<StubData>, ids: [&str; N]) -> [Option<String>; N] {
     ids.map(|id| {
         find_by_test_id(r, id)
@@ -11,15 +9,15 @@ fn texts<const N: usize>(r: &Runner<StubData>, ids: [&str; N]) -> [Option<String
     })
 }
 
-/// A shared def's `every` and `after` tasks fire per instance at the times the inline
-/// plan fires them: each instance's gate reads its own prop, so they arm at different
-/// times. A def timer the engine never arms leaves the shared counts at 0.
+/// Opposite gates switch the two clocks without sharing a deadline.
 #[test]
 fn shared_def_timers_fire_per_instance_as_inline_does() {
     let src = r#"component App:
   state on = true
   action flip:
     on = !on
+  task switchLate mount:
+    after(1000, flip, wait=idle)
   view:
     column:
       button "flip" press=flip testId="flip"
@@ -42,39 +40,23 @@ component Blink:
   view:
     text `${label} ${n} ${done}` testId=label
 "#;
-    let shared = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
-    assert_eq!(shared.component_defs.len(), 1, "Blink is shared");
-    assert_eq!(shared.component_def_timers.len(), 1);
-    let inline = contract::compile_inline(src).unwrap();
-    let mut runs = [
-        boot(shared.redecode().unwrap()).unwrap(),
-        boot(inline).unwrap(),
-    ];
-    let mut seen = Vec::new();
-    for (at, flip) in [
-        (150., false),
-        (260., true),
-        (420., false),
-        (700., true),
-        (1000., false),
-    ] {
-        let mut pair = Vec::new();
-        for r in runs.iter_mut() {
-            r.advance(at).unwrap();
-            if flip {
-                let button = find_by_test_id(r, "flip").unwrap();
-                r.dispatch(button, Event::Press).unwrap();
-            }
-            pair.push(texts(r, ["a", "b"]));
-        }
-        assert_eq!(pair[0], pair[1], "shared and inline differ at {at} ms");
-        seen.push(pair.remove(0));
-    }
+    let seen = schedule(
+        src,
+        [
+            (150., None),
+            (260., Some("flip")),
+            (420., None),
+            (700., Some("flip")),
+            (1000., None),
+        ],
+    );
     assert_eq!(
         seen[0],
         [Some("a 1 false".into()), Some("b 0 false".into())]
     );
     assert_eq!(seen[1][0].as_deref(), Some("a 2 true"));
+    // At 1000 ms the fifth tick must beat the idle switch that disables it.
+    assert_eq!(seen[4][0].as_deref(), Some("a 5 true"));
 }
 
 /// Two instances of one shared def keep their own clocks: one started by a press fires
@@ -106,43 +88,37 @@ component Blink:
     button appearance="none" press=start testId=`${label}-go`:
       text `${label} ${n} ${done}` testId=label
 "#;
-    let shared = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
-    assert_eq!(shared.component_defs.len(), 1);
-    let inline = contract::compile_inline(src).unwrap();
-    let mut runs = [
-        boot(shared.redecode().unwrap()).unwrap(),
-        boot(inline).unwrap(),
-    ];
-    let mut seen = Vec::new();
-    for (at, press) in [(30., Some("a-go")), (160., Some("b-go")), (450., None)] {
-        let mut pair = Vec::new();
-        for r in runs.iter_mut() {
+    let steps = [(30., Some("a-go")), (160., Some("b-go")), (450., None)];
+    let seen = schedule(src, steps);
+    assert_eq!(seen[2], [Some("a 4 true".into()), Some("b 2 true".into())]);
+}
+
+fn schedule<const N: usize>(
+    src: &str,
+    steps: [(f64, Option<&str>); N],
+) -> [[Option<String>; 2]; N] {
+    let mut runs = shared_and_inline(src);
+    steps.map(|(at, press)| {
+        let [shared, inline] = runs.each_mut().map(|r| {
             r.advance(at).unwrap();
             if let Some(id) = press {
                 let button = find_by_test_id(r, id).unwrap();
                 r.dispatch(button, Event::Press).unwrap();
             }
-            pair.push(texts(r, ["a", "b"]));
-        }
-        assert_eq!(pair[0], pair[1], "shared and inline differ at {at} ms");
-        seen.push(pair.remove(0));
-    }
-    assert_eq!(seen[2], [Some("a 4 true".into()), Some("b 2 true".into())]);
+            texts(r, ["a", "b"])
+        });
+        assert_eq!(shared, inline, "shared and inline differ at {at} ms");
+        shared
+    })
 }
 
 /// Shared and inline runs of `src`, booted at 0 ms.
 fn shared_and_inline(src: &str) -> [Runner<StubData>; 2] {
     let shared = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
-    assert_eq!(
-        shared.component_def_timers.len(),
-        1,
-        "the def is shared with its tasks"
-    );
+    assert_eq!(shared.component_defs.len(), 1);
+    assert_eq!(shared.component_def_timers.len(), 1);
     let inline = contract::compile_inline(src).unwrap();
-    [
-        boot(shared.redecode().unwrap()).unwrap(),
-        boot(inline).unwrap(),
-    ]
+    [shared.redecode().unwrap(), inline].map(|plan| boot(plan).unwrap())
 }
 
 /// A late live wake runs each instance's `every` once and skips the beats it missed, as
@@ -271,25 +247,32 @@ component Child:
 }
 
 #[test]
-fn tasks_without_local_state_reach_the_callers_action() {
+fn simultaneous_tasks_reach_the_caller_in_use_order() {
     let src = r#"component App:
-  state total = 0
-  action add:
-    total = total + 1
+  state log = ""
+  action add(id: string):
+    log = log + id
   view:
     column:
-      text total.toString()
-      Alarm(callback=add)
-      Alarm(callback=add)
-component Alarm(callback: action()):
+      Alarm(id="a", callback=add)
+      Alarm(id="b", callback=add)
+component Alarm(id: string, callback: action(string)):
   action ring:
-    callback()
-  task retry mount:
+    callback(id)
+  task first mount:
+    after(100, ring)
+  task second mount:
     after(100, ring)
   view:
-    text "waiting"
+    text id
 "#;
-    let mut runner = boot(contract::compile(src).unwrap()).unwrap();
-    runner.advance(100.).unwrap();
-    assert_eq!(runner.slot("total"), Some(&Value::Number(2.)));
+    let local = src.replace(
+        "  action ring:",
+        "  state n = 0\n  action ring:\n    n = n + 1",
+    );
+    for input in [src, &local] {
+        let mut runner = boot(contract::compile(input).unwrap()).unwrap();
+        runner.advance(100.).unwrap();
+        assert_eq!(runner.slot("log"), Some(&Value::str("aabb")));
+    }
 }
