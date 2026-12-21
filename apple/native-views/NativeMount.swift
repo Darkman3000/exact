@@ -191,17 +191,17 @@ final class NativeMount {
         return
       } catch {
         #if DEVELOPMENT
-          let error = nativeViewCause(error)
+          let detail = ": \(nativeViewCause(error))"
           reportedFailure = true
+        #else
+          let detail = ""
         #endif
         #if os(macOS)
           teardown()
-          throw NativeViewRefusal(description: "Cannot update \(name): \(error)")
+          throw NativeViewRefusal(description: "Cannot update \(name)\(detail)")
         #else
           // UIKit acknowledges this scene. Recreate the control with its new props.
-          NSLog(
-            "Exact is recreating %@ after setProps failed: %@", String(name),
-            String(describing: error))
+          NSLog("Exact is recreating %@ after setProps failed%@", String(name), detail)
         #endif
       }
     }

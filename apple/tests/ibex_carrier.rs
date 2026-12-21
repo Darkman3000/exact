@@ -857,8 +857,9 @@ component App:
   resource r3 = bgBadReply() as shape bool else empty()
   resource r4 = bgWrongType() as shape bool else empty()
   resource r5 = bgExpire() as shape bool else empty()
+  resource r6 = bgUncaught() as shape bool else empty()
   view:
-    text `${r1 ? "1" : "0"}${r2 ? "1" : "0"}${r3 ? "1" : "0"}${r4 ? "1" : "0"}${r5 ? "1" : "0"}`
+    text `${r1 ? "1" : "0"}${r2 ? "1" : "0"}${r3 ? "1" : "0"}${r4 ? "1" : "0"}${r5 ? "1" : "0"}${r6 ? "1" : "0"}`
 "#;
     let mut builder = PlanBuilder::from_plan(contract::compile(contract).unwrap());
     let str_ty = builder.primitive(TypeKind::String);
@@ -890,7 +891,13 @@ export function __exactLocalPump() {
   if (!entry) return true;
   waiting.delete(id);
   if (reply[colon + 1] === "+") entry.resolve(JSON.parse(reply.slice(colon + 2)));
-  else entry.reject(new Error(reply.slice(colon + 2)));
+  else {
+    const coded = reply[colon + 1] === "!";
+    const split = coded ? reply.indexOf(" ", colon + 2) : colon + 1;
+    const error = new Error(reply.slice(split + 1));
+    if (coded) error.code = reply.slice(colon + 2, split);
+    entry.reject(error);
+  }
   return true;
 }
 export async function bgConcurrent() {
@@ -898,8 +905,18 @@ export async function bgConcurrent() {
   return a === "val-a" && b === "val-b";
 }
 export async function bgCatchError() {
-  try { await fetchLocal({ key: "fail" }); return false; }
-  catch (e) { return String(e.message).includes("offline"); }
+  for (const key of ["fail", "busy", "invalidArgument"]) {
+    try { await fetchLocal({ key }); return false; }
+    catch (e) {
+      if (e.message !== "native provider declined the request") throw e;
+      if (e.code !== (key === "fail" ? undefined : key)) return false;
+    }
+  }
+  return true;
+}
+export async function bgUncaught() {
+  await fetchLocal({ key: "fail" });
+  return true;
 }
 export async function bgBadReply() {
   await fetchLocal({ key: "bad-json" });
@@ -956,9 +973,6 @@ export async function bgExpire() {
                 state.delivered.lock().unwrap().push(id_a);
                 exact_ibex_local_bridge_complete(bridge, id_a, true, body_a.as_ptr(), body_a.len());
             }
-        } else if args.contains("\"fail\"") {
-            let msg = b"offline";
-            exact_ibex_local_bridge_complete(bridge, id, false, msg.as_ptr(), msg.len());
         } else if args.contains("\"bad-json\"") {
             let bad = b"not-json";
             exact_ibex_local_bridge_complete(bridge, id, true, bad.as_ptr(), bad.len());
@@ -969,6 +983,13 @@ export async function bgExpire() {
             if let Some(tx) = &state.hang_tx {
                 let _ = tx.send(id);
             }
+        } else {
+            let body: &[u8] = match args.as_str() {
+                r#"{"key":"busy"}"# => b"busy",
+                r#"{"key":"invalidArgument"}"# => b"invalidArgument",
+                _ => b"busy: /private/WAKE_PATH/db SELECT WAKE_SQL",
+            };
+            exact_ibex_local_bridge_complete(bridge, id, false, body.as_ptr(), body.len());
         }
     }
 
@@ -1057,6 +1078,17 @@ export async function bgExpire() {
         assert_eq!(Value::from_bytes(&bytes).unwrap(), Value::Bool(true));
         assert_eq!(started.len(), 2);
         assert_eq!(delivered, vec![started[1].0, started[0].0]);
+
+        let (ok, _, err, _, _) = run("bgUncaught", false, false);
+        assert!(!ok, "an uncaught refusal must fail the wake");
+        assert!(
+            err.contains("native provider declined the request"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("WAKE_"),
+            "carrier log includes provider detail: {err}"
+        );
 
         let (ok, bytes, err, _, _) = run("bgCatchError", false, false);
         assert!(ok, "caught provider error failed: {err}");

@@ -293,7 +293,9 @@ On iOS and macOS, a Swift operation can throw `ModuleCallError.busy` or
 error's `code` in TypeScript or `Failure.code` in Contract for `busy` or
 `invalidArgument`. For example, offer a retry for `busy`. The resource,
 field and detail stay private. Other Swift errors have no TypeScript code
-and use `error` in Contract.
+and use `error` in Contract. An iOS background handler receives the same
+TypeScript codes. When a provider throws, both callers receive the
+message `native provider declined the request`.
 
 In `exact test`, set up a reply before the step that makes `app.ts` call
 a local module operation. For the starter's `read`, add
