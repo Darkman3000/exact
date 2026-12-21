@@ -761,6 +761,29 @@ try {
   await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   assert.deepEqual(await bounds(), [[320, 180], [320, 180]]);
   await hud.evaluate(() => window.__exactReload.close());
+  // The page can switch from a fixed game to a fluid one without reopening it.
+  await hud.evaluate(async () => {
+    document.body.style.width = '100%';
+    const canvas = document.querySelector('canvas');
+    canvas.style.cssText = '';
+    const sheet = document.createElement('style');
+    sheet.id = 'breakpoint';
+    sheet.textContent = 'canvas { width:640px; height:360px } @media (max-width:500px) { canvas { width:100%; height:auto } }';
+    document.head.append(sheet);
+    const { open } = await import('./host.mjs');
+    await open(canvas);
+  });
+  assert.deepEqual(await bounds(), [[640, 360], [640, 360]]);
+  for (const width of [320, 680]) {
+    await metrics.send('Emulation.setDeviceMetricsOverride', { width, height: 430, deviceScaleFactor: 2, mobile: false });
+    await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const size = width === 320 ? [320, 180] : [640, 360];
+    assert.deepEqual(await bounds(), [size, size]);
+  }
+  await hud.evaluate(() => {
+    window.__exactReload.close();
+    document.getElementById('breakpoint').remove();
+  });
   // A centered game can stop growing before the enclosing page does.
   await hud.evaluate(async () => {
     document.body.style.width = '960px';

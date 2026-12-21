@@ -146,7 +146,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     if (htmlFile || fs.statSync(index, { throwIfNoEntry: false })?.isFile()) names.add(entry);
     for (const name of names) {
       let bytes = files.get(name);
-      if (!bytes && name === entry && fs.existsSync(index)) {
+      if (!bytes && !pageFiles.has(name) && name === entry && fs.existsSync(index)) {
         // Resolve the HTML spelling on this volume. Only a frozen file can supply bytes.
         const spelling = relative(fs.realpathSync.native(dstDir), fs.realpathSync.native(index));
         bytes = files.get(spelling.split(sep).join('/'));

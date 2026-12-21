@@ -103,6 +103,9 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     if (existsSync(join(game.dir, htmlFile))) {
       const alias = captureSnapshot(game, snap, { ...options, htmlFile });
       expect(alias.page.get(htmlFile).toString()).toBe('course');
+      expect(() => captureSnapshot(game, snap, {
+        htmlFile, pageFiles: new Set([htmlFile]),
+      })).toThrow(/Missing page file/);
     }
     expect(() => captureSnapshot(game, snap, {
       ...options, pageFiles: new Set([htmlFile]), htmlFile: 'web/Index.html',
