@@ -89,7 +89,7 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     expect(loop.idle()).toBeNull();
   });
 
-  test('implicit HTML uses the frozen filesystem spelling without losing exact resource names', () => {
+  test('implicit and explicit HTML use the frozen filesystem spelling without losing exact resource names', () => {
     const game = fakeGame(makeTemp('preview-'));
     const snap = makeTemp('preview-copy-');
     mkdirSync(join(game.dir, 'web'));
@@ -99,6 +99,14 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     expect(page.get('web/Index.html').toString()).toBe('course');
     if (existsSync(join(game.dir, 'web/index.html'))) expect(page.get('web/index.html')?.toString()).toBe('course');
     else expect(page.has('web/index.html')).toBe(false);
+    const htmlFile = 'web/INDEX.html';
+    if (existsSync(join(game.dir, htmlFile))) {
+      const alias = captureSnapshot(game, snap, { ...options, htmlFile });
+      expect(alias.page.get(htmlFile).toString()).toBe('course');
+    }
+    expect(() => captureSnapshot(game, snap, {
+      ...options, pageFiles: new Set([htmlFile]), htmlFile: 'web/Index.html',
+    })).toThrow(/Missing page file/);
   });
 
   test('page identity includes resolved controls and arguments from imported settings', async () => {

@@ -492,6 +492,7 @@ try {
     if (!window.cancelled && event.navigationType === 'reload') {
       event.preventDefault();
       window.cancelled = event.defaultPrevented;
+      window.refusedSave = history.state.__exactPageReload;
     }
   }));
   server.broadcast('generation', {
@@ -499,6 +500,8 @@ try {
   });
   await retry.waitForFunction(() => window.cancelled && window.__exactReload.events.some(e => e.gen === 6));
   assert.equal(await retry.evaluate(() => window.__exactReload.activeGen()), 2);
+  const refusedSave = await retry.evaluate(() => window.refusedSave);
+  assert.ok(refusedSave.kept.carried);
   assert.deepEqual(await retry.evaluate(() => navigation.currentEntry.getState()), { map: 4 });
   assert.deepEqual(await retry.evaluate(() => history.state), { level: 7 });
   await retry.evaluate(() => {
@@ -534,6 +537,14 @@ try {
     gen: 8, digest: 'repair', pageDigest: 'third', wasmUrl: '/gen/2/fixture.wasm', schemaUrl: '/gen/2/schema.mjs',
   });
   await retry.waitForFunction(() => document.title === 'Repaired' && window.__exactReload?.activeGen() === 8);
+  // A browser without navigation events may retain the cancelled entry until a later refresh.
+  await retry.evaluate(save => {
+    history.replaceState({ ...history.state, __exactPageReload: { ...save, target: 'cancel' } }, '');
+  }, refusedSave);
+  await retry.reload();
+  await retry.waitForFunction(() => window.__exactReload?.activeGen() === 8);
+  assert.equal(await retry.evaluate(() => window.__exactReload.events.at(-1).outcome), 'started');
+  assert.deepEqual(await retry.evaluate(() => history.state), { level: 8 });
   await retry.close();
   // Verify the page's first value even when the worker has already started ticking.
   server.stop();
@@ -794,15 +805,15 @@ try {
   await hud.evaluate(() => {
     const sheet = document.getElementById('game-css').sheet;
     sheet.insertRule('canvas { image-rendering:pixelated; border-radius:24px }');
-    sheet.insertRule('body:hover canvas { opacity:.35 }');
+    sheet.insertRule('body:hover canvas { opacity:.35; transform:scale(.25) }');
   });
   const hoverBox = await hud.locator('canvas').first().boundingBox();
   await hud.mouse.move(hoverBox.x + 50, hoverBox.y + 40);
   const effects = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c => {
     const { opacity, imageRendering, borderRadius } = getComputedStyle(c);
-    return [opacity, imageRendering, borderRadius];
+    return [opacity, imageRendering, borderRadius, c.getBoundingClientRect().width];
   }));
-  assert.deepEqual(effects[0], ['0.35', 'pixelated', '24px']);
+  assert.deepEqual(effects[0], ['0.35', 'pixelated', '24px', 80]);
   assert.deepEqual(effects[1], effects[0]);
   for (const scale of [0, 1]) {
     await hud.evaluate(k => { document.querySelector('canvas').style.transform = 'scale(' + k + ')'; }, scale);

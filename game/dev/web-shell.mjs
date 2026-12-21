@@ -191,12 +191,11 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     view.canvas.style.inset = `${authorCanvas.offsetTop}px auto auto ${authorCanvas.offsetLeft}px`;
     view.canvas.style.width = authorCanvas.offsetWidth + 'px';
     view.canvas.style.height = authorCanvas.offsetHeight + 'px';
-    const style = getComputedStyle(authorCanvas);
-    for (const key of ['zIndex', 'transform', 'transformOrigin', 'scale', 'rotate', 'translate']) view.canvas.style[key] = style[key];
-    // Leave shared canvas rules live, including hover and animation between layout changes.
-    for (const key of ['opacity', 'filter', 'clipPath', 'visibility', 'imageRendering', 'borderRadius']) {
-      view.canvas.style[key] = authorCanvas.style[key];
-    }
+    // Mirror inline settings. Shared canvas rules must stay live between layout changes.
+    for (const key of [
+      'zIndex', 'transform', 'transformOrigin', 'scale', 'rotate', 'translate',
+      'opacity', 'filter', 'clipPath', 'visibility', 'imageRendering', 'borderRadius',
+    ]) view.canvas.style[key] = authorCanvas.style[key];
     const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
@@ -388,7 +387,8 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       } else if (genInfo.pageDigest && !refresh) {
         // The page can change again during navigation. Only the worker judges save compatibility.
         const handoff = takeHandoff();
-        if (handoff && handoff.session === genInfo.session) kept = handoff.kept;
+        if (handoff && handoff.session === genInfo.session &&
+            (handoff.target === undefined || handoff.target === genInfo.digest)) kept = handoff.kept;
         carried = kept?.carried;
       }
       let result;
@@ -420,6 +420,8 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
           const state = fields === history.state ? {} : history.state;
           const entry = window.navigation?.currentEntry.getState();
           const next = { session: genInfo.session, kept: { genInfo: old.genInfo, carried }, state, entry };
+          // A legacy reload cannot report cancellation. An unrelated edit must not adopt its save.
+          if (!window.navigation) next.target = genInfo.digest;
           history.replaceState({ ...fields, __exactPageReload: next }, '');
         }
         // Keep later builds queued during navigation. The new document receives the latest.

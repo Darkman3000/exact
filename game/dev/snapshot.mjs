@@ -141,11 +141,16 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   if (page) {
     const assets = createHash('sha256').update(JSON.stringify([descriptor, htmlFile, keyMap, defaultArgs]));
     const names = new Set(pageFiles);
-    const index = join(dstDir, 'web/index.html');
-    if (htmlFile) names.add(htmlFile);
-    else if (fs.statSync(index, { throwIfNoEntry: false })?.isFile()) names.add('web/index.html');
+    const entry = htmlFile ?? 'web/index.html';
+    const index = join(dstDir, entry);
+    if (htmlFile || fs.statSync(index, { throwIfNoEntry: false })?.isFile()) names.add(entry);
     for (const name of names) {
-      const bytes = files.get(name) ?? (name === 'web/index.html' && fs.existsSync(index) ? fs.readFileSync(index) : null);
+      let bytes = files.get(name);
+      if (!bytes && name === entry && fs.existsSync(index)) {
+        // Resolve the HTML spelling on this volume. Only a frozen file can supply bytes.
+        const spelling = relative(fs.realpathSync.native(dstDir), fs.realpathSync.native(index));
+        bytes = files.get(spelling.split(sep).join('/'));
+      }
       if (!bytes) throw new Error(`Missing page file ${name}. Check files in page.mjs`);
       page.set(name, bytes);
       record(name, bytes, undefined, assets);
