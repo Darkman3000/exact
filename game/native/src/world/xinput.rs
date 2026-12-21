@@ -14,7 +14,8 @@ impl World {
                 .is_some_and(|b| b.wants_gamepad(Player(0)))
         {
             self.pad = Some(Source {
-                read,
+                #[cfg(test)]
+                read: |_| panic!("inject a controller sample"),
                 next: Some(Duration::ZERO),
                 active: None,
                 blocked: 0,
@@ -23,6 +24,7 @@ impl World {
     }
 }
 
+#[cfg(not(test))]
 #[allow(unsafe_code)]
 fn read(index: u32) -> Option<XINPUT_GAMEPAD> {
     let mut state = XINPUT_STATE::default();
@@ -31,6 +33,7 @@ fn read(index: u32) -> Option<XINPUT_GAMEPAD> {
 }
 
 pub(super) struct Source {
+    #[cfg(test)]
     read: fn(u32) -> Option<XINPUT_GAMEPAD>,
     next: Option<Duration>,
     active: Option<(u32, XINPUT_GAMEPAD)>,
@@ -59,23 +62,23 @@ impl Source {
         Ok(())
     }
 
-    pub(super) fn poll(&mut self, now: Duration, session: &mut Session) -> Result<bool, String> {
+    pub(super) fn poll(&mut self, now: Duration, session: &mut Session) -> Result<(), String> {
         if self.next.is_none_or(|at| at > now) {
-            return Ok(false);
+            return Ok(());
         }
         self.next = Some(now + Duration::from_millis(8));
+        #[cfg(test)]
+        let read = self.read;
         let (index, old, mut sample) = if let Some((index, old)) = self.active {
-            let Some(sample) = (self.read)(index) else {
-                self.leave(session)?;
-                return Ok(true);
+            let Some(sample) = read(index) else {
+                return self.leave(session);
             };
             (index, old, sample)
         } else {
-            let Some((index, sample)) =
-                (0..XUSER_MAX_COUNT).find_map(|i| (self.read)(i).map(|s| (i, s)))
+            let Some((index, sample)) = (0..XUSER_MAX_COUNT).find_map(|i| read(i).map(|s| (i, s)))
             else {
                 self.next = Some(now + Duration::from_millis(500));
-                return Ok(false);
+                return Ok(());
             };
             session.host_pad(index, Pad::Joined(Player(0)))?;
             (index, XINPUT_GAMEPAD::default(), sample)
@@ -84,13 +87,10 @@ impl Source {
         self.blocked &= sample.wButtons;
         sample.wButtons &= !self.blocked;
         self.active = Some((index, sample));
-        let mut changed = false;
         changes(old, sample, |event| {
-            changed = true;
             session.host_pad(index, event)?;
             Ok(())
-        })?;
-        Ok(changed)
+        })
     }
 }
 

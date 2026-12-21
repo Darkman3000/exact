@@ -59,14 +59,15 @@ impl Time for Clock {
     }
 }
 
-fn world(bound: bool, scripted: bool) -> World {
+fn world(player: Option<Player>, scripted: bool) -> World {
     let mut bindings = exact_game_drift::bindings();
-    if bound {
+    if let Some(player) = player {
         bindings
-            .bind_action(Player(0), "gust", "GamepadSouth")
+            .bind_action(player, "gust", "GamepadSouth")
             .unwrap();
+        let stick = exact_game_input::AxisConfig::new(0.15, 1.).unwrap();
         bindings
-            .bind_axis(Player(0), "move", "GamepadLeftStick", Default::default())
+            .bind_axis(player, "move", "GamepadLeftStick", stick)
             .unwrap();
     }
     let options = Options {
@@ -76,6 +77,8 @@ fn world(bound: bool, scripted: bool) -> World {
         size: [64.; 2],
     };
     let mut world = live_world(&options, Box::new(()), options.size, 1., None).unwrap();
+    // Let the first tick consume the start before timing an idle wait.
+    world.session.advance(1).unwrap();
     world.script = scripted.then(Default::default);
     world.enable_gamepad();
     world
@@ -91,14 +94,40 @@ fn pressed(i: u32) -> Option<XINPUT_GAMEPAD> {
 
 #[test]
 fn only_live_pad_bindings_poll() {
-    assert!(world(false, false).pad.is_none());
-    assert!(world(true, true).pad.is_none());
-    assert!(world(true, false).pad.is_some());
+    assert!(world(None, false).pad.is_none());
+    assert!(world(Some(Player(1)), false).pad.is_none());
+    assert!(world(Some(Player(0)), true).pad.is_none());
+    assert!(world(Some(Player(0)), false).pad.is_some());
+}
+
+#[test]
+fn stick_noise_keeps_the_world_idle_and_a_press_keeps_the_frame_deadline() -> Result<(), String> {
+    let mut w = world(Some(Player(0)), false);
+    let (_send, events) = mpsc::channel();
+    let mut clock = Clock::default();
+    w.pad.as_mut().unwrap().read = |i| {
+        (i == 2).then_some(XINPUT_GAMEPAD {
+            sThumbLX: 500,
+            ..Default::default()
+        })
+    };
+    let idle = Duration::from_millis(20);
+    w.take(&events, &mut clock, Some(idle), false, &mut |_| {})?;
+    assert!(w.held().contains(&Held::PadAxis(2, LeftX, 500. / 32767.)));
+    assert!(!w.session.nudged());
+    assert_eq!(clock.0, idle);
+
+    w.pad.as_mut().unwrap().read = pressed;
+    let frame = Duration::from_millis(37);
+    w.take(&events, &mut clock, Some(frame), true, &mut |_| {})?;
+    assert!(w.held().contains(&Held::PadButton(2, South)));
+    assert_eq!(clock.0, frame);
+    Ok(())
 }
 
 #[test]
 fn idle_poll_releases_on_unplug_and_focus_and_rearms_after_release() -> Result<(), String> {
-    let mut w = world(true, false);
+    let mut w = world(Some(Player(0)), false);
     let (send, events) = mpsc::channel();
     let mut clock = Clock::default();
     let poll = |w: &mut World, clock: &mut Clock, read, ms| {

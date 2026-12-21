@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod xinput;
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
@@ -393,7 +393,7 @@ pub struct World {
     /// Record frame times and count turns without a frame.
     pub timing: bool,
     pub(crate) script: Option<VecDeque<(u64, Event)>>,
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pad: Option<xinput::Source>,
     /// Where each frame shown is kept, whole and encoded (`--frames`).
     pub frames: Option<Vec<u8>>,
@@ -460,7 +460,7 @@ impl World {
             display,
             timing: false,
             script: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, test))]
             pad: None,
             frames: None,
             on,
@@ -697,7 +697,7 @@ impl World {
             }
             Event::PointerLock(on) => DeviceEvent::PointerLock(on),
             Event::Focus(focused) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, test))]
                 if let Some(pad) = &mut self.pad {
                     pad.focus(focused, &mut self.session)?;
                 }
@@ -1193,13 +1193,13 @@ impl World {
             |time: &mut _| until.map_or(Duration::MAX, |at| at.saturating_sub(Time::now(time)));
         let mut wait = left(time);
         while !self.on.closed {
-            #[cfg(windows)]
+            #[cfg(any(windows, test))]
             let pad = self.pad.as_mut().filter(|_| !self.on.suspended);
-            #[cfg(windows)]
+            #[cfg(any(windows, test))]
             let timeout = pad
                 .as_ref()
                 .map_or(wait, |pad| pad.timeout(time.now(), wait));
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, test)))]
             let timeout = wait;
             match time.wait(events, timeout) {
                 Ok(event) => {
@@ -1221,10 +1221,13 @@ impl World {
                     publish(self);
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, test))]
                     if let Some(pad) = pad {
-                        let changed = pad.poll(time.now(), &mut self.session)?;
-                        if timeout < wait && (keep || !changed) {
+                        let pending = self.session.nudged();
+                        pad.poll(time.now(), &mut self.session)?;
+                        // Only input admitted by the bindings can wake a resting game.
+                        let wake = !pending && self.session.nudged();
+                        if timeout < wait && (keep || !wake) {
                             wait = left(time);
                             continue;
                         }
