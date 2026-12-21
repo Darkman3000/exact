@@ -362,11 +362,14 @@ ${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="co
   mail "/mail" render=client
 component App:
   state url = "${origin}/message"
+  action next:
+    url = "${origin}/initial"
   action visit(path: string):
     nav = push(nav, path)
   view:
     main navigationKey=top(nav).id.toString() navigate=visit:
       button "Read" press=visit("/mail")
+      button "Next" press=next
       if top(nav).name == "mail":
         iframe src="${origin}/message" sandbox="" frame-sizing="content-height"
         iframe src=url sandbox="" display="block" max-height=235 frame-sizing="content-height"
@@ -381,6 +384,25 @@ component App:
       await height('iframe', 480);
       await height('exact-preview', 235);
       expect(drivers).toBe(1);
+
+      // Change the message on the same frame before or after the first request fails.
+      for (const pending of [true, false]) {
+        const start = drivers;
+        const request = Promise.withResolvers();
+        await page.route('**/exact-preview.mjs', request.resolve, {times:1});
+        await page.goto(editor.url.href);
+        await page.getByRole('button',{name:'Read'}).click();
+        const route = await request.promise;
+        const next = page.getByRole('button',{name:'Next'});
+        if (pending) await next.click();
+        const failed = page.waitForResponse(r => r.status() === 503, {timeout:5000});
+        await route.fulfill({status:503});
+        await failed;
+        if (!pending) await next.click();
+        await height('exact-preview', 235);
+        expect(drivers).toBe(start + 2);
+        expect(await page.locator('exact-preview iframe').getAttribute('src')).toBe(origin + '/initial');
+      }
     } finally { await page.close(); }
   } finally {
     await browser?.close();
