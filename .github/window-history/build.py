@@ -140,23 +140,25 @@ func dims(_ s: NSSize) -> String { "\\(Int(s.width))x\\(Int(s.height))" }
     window.makeKeyAndOrderFront(nil)
     return window
 }
-print(reread ? "SECOND PROCESS" : "FRESH PROFILE")
-report("launch")
-let primary = open("main")
-report("main open", primary)
-let settings = open("settings")
-report("settings open", settings)
-if !reread {
-    settings.setContentSize(NSSize(width: 920, height: 594))
-    report("user resize", settings)
+MainActor.assumeIsolated {
+    print(reread ? "SECOND PROCESS" : "FRESH PROFILE")
+    report("launch")
+    let primary = open("main")
+    report("main open", primary)
+    let settings = open("settings")
+    report("settings open", settings)
+    if !reread {
+        settings.setContentSize(NSSize(width: 920, height: 594))
+        report("user resize", settings)
+    }
+    settings.close()
+    report("settings closed", settings)
+    if ExactDocuments.keepsWindow(main: true, placesStatusItems: true) {
+        primary.orderOut(nil)
+        report("main hidden", primary)
+    }
+    UserDefaults.standard.synchronize()
 }
-settings.close()
-report("settings closed", settings)
-if ExactDocuments.keepsWindow(main: true, placesStatusItems: true) {
-    primary.orderOut(nil)
-    report("main hidden", primary)
-}
-UserDefaults.standard.synchronize()
 """,
 ]
 source = "\n".join(parts)
