@@ -55,33 +55,24 @@ impl crate::CompileSession {
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
-                return Vec::new();
-            };
-            let Ok((mut file, sources)) = crate::sources::load_partial_in(
-                cx,
-                entry,
-                &source.text,
-                &root,
-                &mut Default::default(),
-            ) else {
-                return Vec::new();
-            };
+            let source = crate::sources::read_entry_source(cx, &root, entry).ok()?;
+            let mut refused = Default::default();
+            let (mut file, sources) =
+                crate::sources::load_partial_in(cx, entry, &source.text, &root, &mut refused)
+                    .ok()?;
             // Resources and mutations share the task placement diagnostic.
             // Omit them here so a refusal cannot flag a valid task or hide nested uses.
             for child in file.components.iter_mut().skip(1) {
                 child.mutations.clear();
                 child.resources.clear();
             }
-            let Some((app, children)) = file.components.split_first() else {
-                return Vec::new();
-            };
+            let (app, children) = file.components.split_first()?;
             if children.iter().all(|c| c.tasks.is_empty()) {
-                return Vec::new();
+                return None;
             }
             // Use the inliner's placement decision, including regions around slot fills.
             // Several refused uses still require just one edit per declaration.
-            let (expanded, errors) = contract_syntax::inline::expand_checked(&file, true);
+            let (expanded, mut errors) = contract_syntax::inline::expand_checked(&file, true);
             let sites: BTreeSet<_> = errors
                 .iter()
                 .filter(|e| e.id == "syntax-child-request-place")
@@ -93,33 +84,37 @@ impl crate::CompileSession {
                 .filter(|i| i.span.is_some_and(|span| sites.contains(&span)))
                 .map(|i| &i.component)
                 .collect();
-            let mut warnings = Vec::new();
+            // State errors already point at the task or initializer that needs repair.
+            errors.retain(|e| e.id == "syntax-child-request-state");
+            let root_name = app.declared_name();
             for child in children.iter().filter(|c| misplaced.contains(&c.name)) {
-                for task in &child.tasks {
-                    let id = task.span.source_id as usize;
-                    let path = sources.path(task.span);
-                    if sources.origins[id] != crate::resolve::Origin::App
-                        || selected.is_some_and(|file| file != path)
-                    {
-                        continue;
-                    }
-                    let Ok(relative) = path.strip_prefix(&root) else {
-                        continue;
-                    };
-                    let mut warning =
-                        task_warning(app.declared_name(), child.declared_name(), task);
-                    if let Some(before) = originals.get(path) {
-                        warning = original_location(before, &sources.texts[id], warning);
-                    }
-                    let file = relative.to_string_lossy().replace('\\', "/");
-                    warnings.push(format!(
-                        "{file}:{}: warning [{}] {}",
-                        warning.span, warning.id, warning.message
-                    ));
-                }
+                let name = child.declared_name();
+                errors.extend(child.tasks.iter().map(|t| task_warning(root_name, name, t)));
             }
-            warnings
+            errors.sort_unstable_by(|a, b| (a.span, &a.message).cmp(&(b.span, &b.message)));
+            errors.dedup();
+            let mut warnings = Vec::new();
+            for mut e in errors {
+                let id = e.span.source_id as usize;
+                let path = sources.path(e.span);
+                if sources.origins[id] != crate::resolve::Origin::App
+                    || selected.is_some_and(|file| file != path)
+                {
+                    continue;
+                }
+                let Ok(relative) = path.strip_prefix(&root) else {
+                    continue;
+                };
+                if let Some(before) = originals.get(path) {
+                    e = original_location(before, &sources.texts[id], e);
+                }
+                let file = relative.to_string_lossy().replace('\\', "/");
+                let SyntaxError { span, id, message } = e;
+                warnings.push(format!("{file}:{span}: warning [{id}] {message}"));
+            }
+            Some(warnings)
         })
+        .unwrap_or_default()
     }
 
     /// Migrate one file in memory, resolving record shapes under this session's import policy.
@@ -237,20 +232,14 @@ fn original_location(before: &str, after: &str, mut error: SyntaxError) -> Synta
             t.kind == token.kind && t.text(text) == spelling
         };
         let mut candidates = old.iter().filter(|t| matches(t, before));
-        let indices: Vec<_> = new.iter().filter(|t| matches(t, after)).collect();
-        let original = if indices.len() == 1 && candidates.clone().count() == 1 {
-            candidates.next()
-        } else if token.kind == RawKind::Ident
-            && (spelling.starts_with("--") || spelling == "task")
-            && candidates.clone().count() == indices.len()
-        {
-            indices
-                .iter()
-                .position(|t| t.start == token.start)
-                .and_then(|i| candidates.nth(i))
-        } else {
-            None
-        };
+        let mut converted = new.iter().filter(|t| matches(t, after));
+        let declaration = token.kind == RawKind::Ident
+            && (spelling.starts_with("--") || matches!(spelling, "task" | "state"));
+        let count = converted.clone().count();
+        let original = converted
+            .position(|t| t.start == token.start)
+            .filter(|_| (declaration || count == 1) && candidates.clone().count() == count)
+            .and_then(|i| candidates.nth(i));
         if let Some(t) = original {
             error.span = Span::at(t.line, t.col, t.col + (at.end_col - at.col), 0);
             return error;
