@@ -1,0 +1,11 @@
+--- a/release.py
++++ b/release.py
+@@ -74,3 +74,7 @@
+     if arm in ("settings", "both"):
+-        host["window"]["named"] = named_size()
++        guide = git("show", PINS[arm][0] + ":contract/reference/APP-JSON.md")
++        section = guide.split("### macOS window size\n")[1].split("\n##")[0]
++        example = json.loads(section.split("\n```json\n")[1].split("\n```")[0])
++        assert dict(example, keepRunning=True) == dict(host["window"], named=named_size())
++        host["window"].update(example)
+     return manifest
