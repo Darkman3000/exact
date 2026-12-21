@@ -945,21 +945,17 @@ fn prepare_use<'a>(
     } else {
         Cow::Borrowed(c.view.as_slice())
     };
-    // A refusal above a row must leave its view available for placement
-    // without copying the unshared argument into each descendant.
-    let skip_values = placement_only
-        || match share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx) {
-            Ok(()) => false,
-            Err(_) if matches!(ctx.mode, Expansion::Migration(_)) => true,
-            Err(e) => {
-                ctx.refuse(e.id, e.message, e.span);
-                return None;
-            }
-        };
-    let provides = if skip_values {
+    let provides = if placement_only {
+        // A refused prop must neither hide nested timers nor expand unshared.
         child_subst.clear();
         Vec::new()
     } else {
+        if let Err(e) =
+            share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx)
+        {
+            ctx.refuse(e.id, e.message, e.span);
+            return None;
+        }
         c.provides
             .iter()
             .map(|b| (b.name.clone(), subst_expr(&b.expr, &mut child)))
@@ -1039,15 +1035,7 @@ fn share_instance_props(
                 .map(|p| p.name.clone()),
         )
         .collect();
-    share_view_props(
-        view.to_mut(),
-        &mut derive_subst,
-        &shared,
-        &actions,
-        c,
-        ctx.file,
-        &ctx.component_index,
-    )
+    share_view_props(view.to_mut(), &mut derive_subst, &shared, &actions, c, ctx)
 }
 
 fn computed(mut e: &Expr) -> bool {
@@ -1103,21 +1091,18 @@ fn clock_readers(file: &File) -> BTreeSet<Reader<'_>> {
 /// expression wherever the callee reads it, its handlers included, so its
 /// `let` is evaluated with it. Handlers keep their event-time reads, and an
 /// action reference keeps the shape its callee calls.
-#[allow(clippy::too_many_arguments)]
 fn share_view_props(
     nodes: &mut [Node],
     derives: &mut Subst<'_, Expr>,
     shared: &BTreeSet<String>,
     actions: &BTreeSet<String>,
     c: &Component,
-    file: &File,
-    component_index: &std::collections::HashMap<&str, usize>,
+    ctx: &Ctx<'_>,
 ) -> Result<(), SyntaxError> {
     let names_action =
         |e: &Expr| matches!(e, Expr::Ident(n, _) | Expr::Call(n, _, _) if actions.contains(n));
     let shared_refs: BTreeSet<&str> = shared.iter().map(String::as_str).collect();
     for node in nodes {
-        // The first refusal is kept; the expression it refused stays as it was.
         let mut refused = None;
         let mut share = |e: &Expr| {
             let e = subst_expr(e, derives);
@@ -1125,8 +1110,20 @@ fn share_view_props(
                 return e;
             }
             derives::share_props(&e, shared, &c.name).unwrap_or_else(|error| {
-                refused.get_or_insert(error);
-                e
+                if !matches!(ctx.mode, Expansion::Migration(_)) {
+                    refused.get_or_insert(error);
+                    return e;
+                }
+                // Only the migration check consumes this list. Preserve the
+                // first read of each name so substitution finds arm state
+                // without copying a computed argument at every occurrence.
+                let mut seen = BTreeSet::new();
+                let reads = e
+                    .free_reads()
+                    .filter(|(name, read)| matches!(read, Expr::Ident(..)) && seen.insert(*name))
+                    .map(|(_, read)| read.clone())
+                    .collect();
+                Expr::List(reads, e.span())
             })
         };
         match node {
@@ -1177,9 +1174,10 @@ fn share_view_props(
                 }
             }
             Node::Use { name, args, .. } => {
-                let callee = component_index
+                let callee = ctx
+                    .component_index
                     .get(name.as_str())
-                    .map(|&idx| &file.components[idx]);
+                    .map(|&idx| &ctx.file.components[idx]);
                 for arg in args {
                     let value = callee.is_some_and(|c| {
                         c.props
@@ -1197,7 +1195,7 @@ fn share_view_props(
             return Err(error);
         }
         for children in node.child_lists_mut() {
-            share_view_props(children, derives, shared, actions, c, file, component_index)?;
+            share_view_props(children, derives, shared, actions, c, ctx)?;
         }
     }
     Ok(())

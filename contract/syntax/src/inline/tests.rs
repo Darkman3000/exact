@@ -66,6 +66,29 @@ fn sharing_past_the_placement_budget_is_refused_not_dropped() {
         assert!(warnings[0].message.contains("`task alarm`"));
     }
 
+    // A timer can depend on an arm through a sibling argument or the
+    // refused expression itself. Neither case may lose the state repair.
+    let parent = body
+        .replace(
+            "component App",
+            "component App\n  view\n    if true\n      Holder()\ncomponent Holder",
+        )
+        .replace("values=range(n)", "values=range(20), amount=n + 1")
+        .replace("values: number[]", "values: number[]\n    amount: number");
+    let gated = clock
+        .replace("component Clock", "component Clock(step: number)")
+        .replace("alarm mount", "alarm when step > 0");
+    let wide = format!(
+        "[{}].length + amount",
+        vec!["values.length"; 3_000].join(",")
+    );
+    for arg in ["amount", &wide] {
+        let view = parent.replace("Clock()", &format!("Clock(step={arg})"));
+        let warnings = super::migration_task_warnings(crate::parse(&(view + &gated)).unwrap());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].id, "syntax-child-request-state");
+    }
+
     // An unrelated large expression that never reads the computed prop is not
     // subject to the prop-sharing placement budget.
     let literals = vec!["1"; 4_096].join(", ");
