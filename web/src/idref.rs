@@ -1,19 +1,17 @@
 //! Prove IDs and native references from plan sites and their component calls.
 use super::{binding, literal, Printer};
 use crate::{expr::Scope, plan::Plan, resource::quote};
+use exact_core_engine::{SsrInstanceStep, SsrViewId};
 use exact_kernel_style::PropId;
 use exact_plan::{ArmsId, Code, NodesId, RegionKind};
 use std::collections::BTreeMap;
 
-type MountedView = (
-    exact_core_engine::SsrViewId,
-    Vec<exact_core_engine::SsrInstanceStep>,
-);
+type MountedView = (SsrViewId, Vec<SsrInstanceStep>);
 
 #[derive(Default)]
 pub(crate) struct MountedIds {
     pub(in crate::projection) names: Vec<String>,
-    pub(super) by_site: std::cell::OnceCell<std::collections::BTreeMap<usize, Vec<MountedView>>>,
+    pub(super) by_site: std::cell::OnceCell<BTreeMap<usize, Vec<MountedView>>>,
 }
 
 fn site_arm(plan: &Plan, site: usize) -> Option<ArmsId> {
@@ -64,7 +62,7 @@ fn id_scope(plan: &Plan, site: usize) -> Scope {
 fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, String)> {
     let binding = binding(plan, site, id)?;
     let region = plan.region(plan.arm(site_arm(plan, site)?).region);
-    if region.kind != exact_plan::RegionKind::Each {
+    if region.kind != RegionKind::Each {
         return None;
     }
     let scope = id_scope(plan, site);
@@ -81,10 +79,10 @@ fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, Strin
             for suffix in &literals {
                 let mut expected = key_value.to_string();
                 if !prefix.is_empty() {
-                    expected = format!("({}+{expected})", crate::resource::quote(prefix));
+                    expected = format!("({}+{expected})", quote(prefix));
                 }
                 if !suffix.is_empty() {
-                    expected = format!("({expected}+{})", crate::resource::quote(suffix));
+                    expected = format!("({expected}+{})", quote(suffix));
                 }
                 if value == expected {
                     return Some((prefix.clone(), suffix.clone()));
@@ -110,7 +108,7 @@ fn possible_id(plan: &Plan, site: usize, name: &str) -> bool {
     let mut found = false;
     crate::expr::finite(plan, binding.expr, &id_scope(plan, site), &mut |v| {
         found |= v.text() == name;
-        Ok(crate::resource::quote(v.text()))
+        Ok(quote(v.text()))
     })
     .is_ok()
         && found
@@ -353,7 +351,7 @@ fn ancestors<'a>(plan: &'a Plan, site: usize) -> impl Iterator<Item = usize> + '
     crate::mode::ancestry(plan, crate::mode::parent(plan, &node)).map(|id| id.0 as usize)
 }
 
-fn dialog_copy(plan: &Plan, source: usize, target: usize) -> Option<Vec<exact_plan::ArmsId>> {
+fn dialog_copy(plan: &Plan, source: usize, target: usize) -> Option<Vec<ArmsId>> {
     let context = arms(plan, target);
     (context == arms(plan, source)).then_some(context)
 }
@@ -367,17 +365,9 @@ fn native_dialog_command(
     let context = dialog_copy(plan, source, target).ok_or_else(|| conditional_target(name))?;
     // A routed component can mount inside its visit's guard. Its own
     // declaration and button must be unconditional inside that visit.
-    let rows: Vec<_> = context
-        .iter()
-        .filter_map(|&arm| {
-            let region = plan.arm(arm).region;
-            (plan.region(region).kind == RegionKind::Each).then_some(region)
-        })
-        .collect();
-    let router_stack = match rows.as_slice() {
-        [tabs, entries] => crate::route_scroll::entry_tabs(plan, *entries) == Some(Some(*tabs)),
-        [_] | [] | [_, _, _, ..] => false,
-    };
+    let rows: Vec<_> = plan.repeat_regions(site_arm(plan, target)).collect();
+    let router_stack = matches!(rows.as_slice(), [entries, tabs]
+        if crate::route_scroll::entry_tabs(plan, *entries) == Some(Some(*tabs)));
     let visit_root = router_stack
         && ancestors(plan, target).any(|site| {
             arms(plan, site) == context
@@ -389,7 +379,7 @@ fn native_dialog_command(
         if conditional(plan, target) {
             return Err(conditional_target(name));
         }
-        if repeated_site(plan, target) {
+        if !rows.is_empty() {
             return Err(repeated_target(name));
         }
     }
@@ -451,6 +441,10 @@ pub(crate) fn command_target(
     command: &str,
 ) -> Result<DialogTarget, String> {
     let subject = format!("browser Command {command} target {name:?}");
+    let unscoped = |site| DialogTarget {
+        site,
+        scoped: false,
+    };
     let matches_tag = |site| has_tag(plan, site, tag);
     let non_dialog = || format!("{subject} must name a dialog. Give that id to a dialog.");
     let outside = || {
@@ -469,10 +463,7 @@ pub(crate) fn command_target(
         if !arms(plan, target).is_empty() {
             return Err(outside());
         }
-        return Ok(DialogTarget {
-            site: target,
-            scoped: false,
-        });
+        return Ok(unscoped(target));
     };
     let copies = component_copies(plan)?;
     let sites = declarations(plan).sites(name);
@@ -486,10 +477,7 @@ pub(crate) fn command_target(
             if !sites.is_empty() {
                 unique_constant(plan, name)?;
             }
-            return Ok(DialogTarget {
-                site,
-                scoped: false,
-            });
+            return Ok(unscoped(site));
         }
     }
     let mut dialogs = sites
@@ -505,10 +493,7 @@ pub(crate) fn command_target(
         if arms(plan, site).is_empty() {
             // Standalone ids share one DOM namespace, including across component copies.
             target_site(plan, None, name)?;
-            return Ok(DialogTarget {
-                site,
-                scoped: false,
-            });
+            return Ok(unscoped(site));
         }
         if dialog_copy(plan, source, site).is_some() {
             if !repeated_site(plan, site) {
