@@ -237,7 +237,8 @@ fn callback(
 pub fn misplaced_tasks(file: &File) -> BTreeSet<String> {
     let blocked = std::cell::RefCell::default();
     expand_with_sites(file, (false, Expansion::TaskScan(&blocked)), None);
-    blocked.into_inner()
+    let sites = blocked.into_inner();
+    sites.into_iter().map(|(name, ..)| name).collect()
 }
 
 pub(super) fn lift_tasks(
@@ -250,10 +251,14 @@ pub(super) fn lift_tasks(
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
     if let Expansion::TaskScan(blocked) = ctx.mode {
-        // Every descendant in a row is also blocked. Walk that body once,
-        // except for slots, which can receive different fills at each use.
-        return (shown.is_some() || blocked.borrow_mut().insert(c.name.clone()) || c.slot)
-            .then(Vec::new);
+        // A shallower use may reach children a depth limit cut off.
+        // Slot fills can differ even at the same depth.
+        let first = || {
+            blocked
+                .borrow_mut()
+                .insert((c.name.clone(), ctx.depth, ctx.site_depth))
+        };
+        return (shown.is_some() || first() || c.slot).then(Vec::new);
     }
     let Some(shown) = shown else {
         let name = c.declared_name();

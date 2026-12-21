@@ -15,7 +15,7 @@ fn migrate(file: &std::path::Path) {
 #[test]
 fn migration_finds_nested_row_tasks_and_skips_the_conditional_fields_timer() {
     let app = App::new("migrate-child-tasks");
-    let source = r#"component App:
+    let mut source = r#"component App:
   view:
     if true:
       Field()
@@ -33,9 +33,10 @@ component Field:
       input(id="entry")
       button("Save", press=save)
       for row in [1, 2] key=row:
-        Result()
+        Layer0()
+        Layer31()
 
-component Result:
+component Layer31:
   resource label = load() as shape string
   task retry mount:
     after(500, reload)
@@ -55,8 +56,16 @@ component Clock:
     ticks = ticks + 1
   view:
     text(ticks.toString())
-"#;
-    let path = app.write("app.contract", source);
+"#
+    .to_owned();
+    // The first use reaches Layer31 at the depth limit. Only the direct use reaches Clock.
+    for i in 0..31 {
+        source.push_str(&format!(
+            "component Layer{i}:\n  view:\n    Layer{}()\n",
+            i + 1
+        ));
+    }
+    let path = app.write("app.contract", &source);
     let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(warnings[0].contains("`task retry`"), "{warnings:?}");
