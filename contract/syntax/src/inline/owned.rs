@@ -240,7 +240,7 @@ pub(super) fn lift_tasks(
     span: crate::Span,
     routed: bool,
     ctx: &mut Ctx<'_>,
-) -> Option<Vec<Action>> {
+) -> Vec<Action> {
     let shown = placement(ctx, span).filter(|_| !routed);
     let Some(shown) = shown else {
         let name = c.declared_name();
@@ -252,7 +252,9 @@ pub(super) fn lift_tasks(
             ),
             span,
         );
-        return None;
+        // A task binds no view name. Continue to find nested timers for migration.
+        ctx.misplaced_tasks.insert(c.name.clone());
+        return Vec::new();
     };
     let mut wrappers = Vec::new();
     for t in &c.tasks {
@@ -292,7 +294,7 @@ pub(super) fn lift_tasks(
             span: t.span,
         });
     }
-    Some(wrappers)
+    wrappers
 }
 
 /// The first name in `exprs` that an arm instance owns or a `match` arm

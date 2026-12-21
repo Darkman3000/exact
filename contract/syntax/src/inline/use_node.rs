@@ -868,7 +868,7 @@ fn prepare_use<'a>(
         .with_value_only(&value_names)
         .with_resources(&lifted_resources);
     if !c.tasks.is_empty() {
-        let wrappers = super::owned::lift_tasks(c, n, &mut child, *span, routed, ctx)?;
+        let wrappers = super::owned::lift_tasks(c, n, &mut child, *span, routed, ctx);
         ctx.extra_actions
             .extend(wrappers.into_iter().map(|a| (a, instance)));
     }

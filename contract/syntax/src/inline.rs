@@ -5,14 +5,10 @@
 //! Purely syntactic, so both type inference (which needs to see a handler's
 //! real call site through a prop) and lowering run on the same expansion.
 //!
-//! LLP 1017 P4a/P4b live here too: an `inject` is filled from the nearest
-//! enclosing component's `provide` section on the way down (the compiler's
-//! context — no runtime lookup, a missing provider a refusal; LLP
-//! 1035.005.000 D9), and a `slot` component's
-//! `children` node is replaced by the nodes indented under its use, inlined
-//! in the *use site's* scope — afresh at each `children` node, under the
-//! region arms around it, so each place a fill renders is its own instance
-//! with its own state (see [`Owner`]).
+//! LLP 1017 P4a/P4b: an `inject` reads the nearest enclosing `provide`
+//! at compile time. A missing provider is an error (LLP 1035.005.000 D9).
+//! Each `children` site inlines the fill in the caller's scope, under
+//! the arms around that site, with its own state (see [`Owner`]).
 
 use crate::ast::{
     Action, Attr, Binding, Component, Expr, File, MutationDecl, Node, Param, ResourceDecl, Stmt,
@@ -96,6 +92,8 @@ pub fn inline(file: &File) -> Result<Vec<Node>, SyntaxError> {
 pub struct Expanded {
     /// The root, with the children's declarations appended.
     pub root: Component,
+    /// Components whose tasks need a root timer at one or more uses.
+    pub misplaced_tasks: BTreeSet<String>,
     /// At-read instance expressions available for sharing during lowering.
     pub thunks: Vec<Thunk>,
     /// For each of `root.states`, what owns it.
@@ -537,6 +535,7 @@ fn expand_prepared(
         extra_resources: Vec::new(),
         extra_mutations: Vec::new(),
         extra_tasks: Vec::new(),
+        misplaced_tasks: BTreeSet::new(),
         owned: Vec::new(),
         requests: BTreeMap::new(),
         route_entry: None,
@@ -603,6 +602,7 @@ fn expand_prepared(
     let expanded = Expanded {
         root,
         thunks: ctx.thunks,
+        misplaced_tasks: ctx.misplaced_tasks,
         owners,
         instances: ctx.instances,
         body_instances: BTreeMap::new(),
@@ -679,6 +679,7 @@ struct Ctx<'a> {
     extra_mutations: Vec<MutationDecl>,
     /// Component-owned `task`s lifted into the root (`owned::lift_tasks`).
     extra_tasks: Vec<crate::ast::Task>,
+    misplaced_tasks: BTreeSet<String>,
     /// The component-owned resources among `extra_resources`.
     owned: Vec<OwnedRow>,
     /// `Expanded::requests`.

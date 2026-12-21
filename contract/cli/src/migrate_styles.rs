@@ -55,44 +55,26 @@ impl crate::CompileSession {
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
-                return Vec::new();
-            };
-            let Ok((mut file, sources)) = crate::sources::load_partial_in(
+            let source = crate::sources::read_entry_source(cx, &root, entry).ok()?;
+            let (mut file, sources) = crate::sources::load_partial_in(
                 cx,
                 entry,
                 &source.text,
                 &root,
                 &mut Default::default(),
-            ) else {
-                return Vec::new();
-            };
-            // Resources and mutations share the task placement diagnostic.
-            // Omit them here so a refusal cannot flag a valid task or hide nested uses.
+            )
+            .ok()?;
+            // A refused request stops expansion before the child's view.
             for child in file.components.iter_mut().skip(1) {
                 child.mutations.clear();
                 child.resources.clear();
             }
-            let Some((app, children)) = file.components.split_first() else {
-                return Vec::new();
-            };
+            let (app, children) = file.components.split_first()?;
             if children.iter().all(|c| c.tasks.is_empty()) {
-                return Vec::new();
+                return None;
             }
-            // Use the inliner's placement decision, including regions around slot fills.
-            // Several refused uses still require just one edit per declaration.
-            let (expanded, errors) = contract_syntax::inline::expand_checked(&file, true);
-            let sites: BTreeSet<_> = errors
-                .iter()
-                .filter(|e| e.id == "syntax-child-request-place")
-                .map(|e| e.span)
-                .collect();
-            let misplaced: BTreeSet<_> = expanded
-                .instances
-                .iter()
-                .filter(|i| i.span.is_some_and(|span| sites.contains(&span)))
-                .map(|i| &i.component)
-                .collect();
+            let (expanded, _) = contract_syntax::inline::expand_checked_for_verification(&file);
+            let misplaced = expanded.misplaced_tasks;
             let mut warnings = Vec::new();
             for child in children.iter().filter(|c| misplaced.contains(&c.name)) {
                 for task in &child.tasks {
@@ -118,8 +100,9 @@ impl crate::CompileSession {
                     ));
                 }
             }
-            warnings
+            Some(warnings)
         })
+        .unwrap_or_default()
     }
 
     /// Migrate one file in memory, resolving record shapes under this session's import policy.
