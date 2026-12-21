@@ -1379,11 +1379,8 @@ pub(crate) fn multicol_on_flex(
 }
 
 impl crate::Lowerer<'_> {
-    /// @ref LLP 1115 §3, LLP 1115.000 D3.5 — a link's unsaid colour is the
-    /// platform's link role (the tint on iOS, `linkColor` on macOS, the
-    /// accent on the web), as the UA's `a:link` is: a run with an `href` in
-    /// its paragraph, and a block `link` of text (a `tel:` or `mailto:`
-    /// value, a "Learn more"), which a hand-built screen draws in the tint.
+    /// @ref LLP 1115 §3, LLP 1115.000 D3.5 — the platform's link role
+    /// colours a run with an `href` in its paragraph and a block `link` of text.
     /// A `link` holding a row or a column, or given a `role`, is its
     /// author's row or button and keeps inheriting. Pushed before the
     /// author's rows, so a `color` on the link, the run or a class wins. A

@@ -1,13 +1,10 @@
-//! LLP 1115 §3, LLP 1115.000 D3.5: a link's unsaid colour is the platform's
-//! link role (`LinkText`: the tint on iOS, `linkColor` on macOS, the accent
-//! on the web). A run with an `href` in its paragraph is a link, and so is a
-//! block `link` of text. The author's `color` wins; a `link` that holds a
-//! row or a column, or has a `role`, is the author's row or button and keeps
-//! inheriting, as the bare node it is.
+//! A run with an `href` and a block `link` of text default to `LinkText`
+//! (LLP 1115 §3). An authored `color` wins. A `link` with a row, a column
+//! or a `role` inherits its colour.
 
+use crate::exact_runner::Kernel;
 use crate::exact_runner::{DataError, DataSource, Event, Runner, Value};
 use exact_kernel_style::style::roles::role;
-use crate::exact_runner::Kernel;
 use exact_kernel_style::{Color, ColorValue, StyleId, StyleMask};
 
 struct NoData;
@@ -181,7 +178,9 @@ fn an_href_that_turns_out_empty_is_not_a_link() {
     // The `href` row is still there: the node is HTML's `<a>` with no
     // `href`, laid out as one.
     assert_eq!(
-        node(&r, "block").props.str(exact_kernel_style::PropId::Href),
+        node(&r, "block")
+            .props
+            .str(exact_kernel_style::PropId::Href),
         Some("")
     );
     // A target arrives: the link's colour, with no author's row.

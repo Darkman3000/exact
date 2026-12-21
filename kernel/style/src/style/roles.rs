@@ -39,8 +39,8 @@ fn role_flat(text: &str) -> Option<u8> {
     COLOR_ROLES
         .iter()
         .position(|r| match exact {
-            // A CSS colour the browser draws in the accent is written under
-            // its own name, `var(--exact-linktext, …)`, and only so.
+            // A system colour that follows the app accent can also appear
+            // as a custom property, such as `var(--exact-linktext, …)`.
             Some(name) => {
                 r.name.eq_ignore_ascii_case(name)
                     && (!is_css_system(r) || (var.is_some() && web_accent(r)))
@@ -213,14 +213,9 @@ pub fn follows_accent(id: u8, macos: bool) -> bool {
     role_of(id).is_some_and(|r| if macos { r.macos } else { r.ios } == "@tint")
 }
 
-/// Whether the browser draws a role in the accent: CSS's `AccentColor`,
-/// and `LinkText` (LLP 1115.000 D3.5), so a link is one blue on the web,
-/// the plain button's and the tab bar's, where the browser's own
-/// `LinkText` is a second; and an Exact role that is the tint on iOS
-/// (`-exact-link`, and `-exact-symbol`, D3.9: the web draws a symbol nobody
-/// tinted in its accent). Each reads the nearest `accent-color`
-/// (`--exact-accent`, LLP 1116.001 D2), else the browser's accent. CSS's
-/// `ButtonText` is the tint on iOS and the browser's own keyword here.
+/// Whether the role follows the nearest authored accent on the web.
+/// CSS's `ButtonText` keeps its browser colour even though it uses the
+/// tint on iOS.
 pub fn web_accent(r: &ColorRole) -> bool {
     matches!(r.name, "AccentColor" | "LinkText") || (!is_css_system(r) && r.ios == "@tint")
 }
@@ -756,19 +751,10 @@ pub fn parse_platform(text: &str) -> Option<ColorValue> {
     Some(ColorValue::Platform(u16::try_from(table.len() - 1).ok()?))
 }
 
-/// A reference's CSS for the browser and for canonical text: a CSS system
-/// colour as is; an Exact role as `var(--exact-<role>, <fallback>)`, which a
-/// page's sheet may define (WebKit's own dynamic colour) and which reads
-/// back as the role; a `-exact-platform-color()` as its web colour, else its
-/// fallback, and on the wire as itself. A role the browser draws in the
-/// accent ([`web_accent`]) is the nearest `accent-color` for it,
-/// `var(--exact-accent, AccentColor)` (the custom property the web host
-/// writes beside `accent-color`), and its name on the wire; any other of
-/// them is that under its own name, `var(--exact-linktext,
-/// var(--exact-accent, AccentColor))`, a property no sheet defines, so it
-/// reads back as itself and not as `AccentColor`, which another platform
-/// resolves differently (the Mac's `linkColor` is not its accent, nor its
-/// symbols' colour).
+/// Write a colour for the browser or for the wire. The outer property in
+/// `var(--exact-<role>, <fallback>)` preserves the role on readback, even
+/// when several roles share the same accent. A platform colour uses its
+/// web value or fallback in the browser and keeps its name on the wire.
 #[track_caller]
 #[doc(hidden)]
 pub fn reference_css(out: &mut String, c: ColorValue, mode: ColorText) {
@@ -812,7 +798,11 @@ pub fn reference_css(out: &mut String, c: ColorValue, mode: ColorText) {
                     }
                     out.push_str(", ");
                 }
-                out.push_str("var(--exact-accent, AccentColor)");
+                // The browser's accent can lack contrast as text on its own canvas.
+                out.push_str(match r.name {
+                    "LinkText" | "link" => "var(--exact-accent, LinkText)",
+                    _ => "var(--exact-accent, AccentColor)",
+                });
                 if named {
                     out.push(')');
                 }
@@ -1067,15 +1057,13 @@ mod tests {
             ColorValue::parse_light_dark(&css),
             Some(ColorValue::Role(id))
         );
-        // The tint is the nearest accent for the browser, its name on the
-        // wire, and reads back as itself (LLP 1116.001 D2). A link is the
-        // accent there too, one blue (LLP 1115.000 D3.5), under its own
-        // name, so it is still `LinkText` when read back.
+        // An authored accent wins over the browser's default. Each role
+        // keeps its identity when read back from CSS or the wire.
         for (name, web) in [
             ("AccentColor", "var(--exact-accent, AccentColor)"),
             (
                 "LinkText",
-                "var(--exact-linktext, var(--exact-accent, AccentColor))",
+                "var(--exact-linktext, var(--exact-accent, LinkText))",
             ),
         ] {
             let tint = ColorValue::Role(role(name).unwrap());
@@ -1094,17 +1082,17 @@ mod tests {
         );
         assert_eq!(role("-exact-linktext"), None, "no author's spelling");
         assert_eq!(role("var(--exact-canvastext, CanvasText)"), None);
-        // An Exact role that is the tint on iOS is the accent for the browser
-        // too, under its own name: a link named by its role, and a symbol
-        // nobody tinted (LLP 1115.000 D3.9).
-        for name in ["-exact-link", "-exact-symbol"] {
+        for (name, fallback) in [
+            ("-exact-link", "LinkText"),
+            ("-exact-symbol", "AccentColor"),
+        ] {
             let tint = ColorValue::Role(role(name).unwrap());
             css.clear();
             reference_css(&mut css, tint, ColorText::Css);
             assert_eq!(
                 css,
                 format!(
-                    "var(--exact-{}, var(--exact-accent, AccentColor))",
+                    "var(--exact-{}, var(--exact-accent, {fallback}))",
                     &name["-exact-".len()..]
                 )
             );

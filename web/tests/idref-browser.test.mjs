@@ -517,6 +517,39 @@ component App:
   }
 }, 90000);
 
+test('default link text meets WCAG AA on each canvas and honours app colours', async () => {
+  const source = `component App:
+  view:
+    main background-color="Canvas":
+      link href="https://example.org/docs":
+        text "Read the docs" testId="docs"
+`;
+  function luminance(rgb) {
+    const [r, g, b] = rgb.match(/\d+/g).map(value => {
+      const c = Number(value) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  for (const scheme of ['light', 'dark']) {
+    await open(accepted(await publish('release', source, scheme)));
+    const [ink, canvas, accent, link] = await evaluate(`(() => {
+      const main = document.querySelector('main');
+      const colour = () => getComputedStyle(${query('docs')}).color;
+      const ink = colour();
+      main.style.setProperty('--exact-accent', '#123456');
+      const accent = colour();
+      main.style.setProperty('--exact-linktext', '#654321');
+      return [ink, getComputedStyle(main).backgroundColor, accent, colour()];
+    })()`);
+    const a = luminance(ink), b = luminance(canvas);
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    expect(ratio, `${scheme} link ${ink} on ${canvas}`).toBeGreaterThanOrEqual(4.5);
+    expect(accent).toBe('rgb(18, 52, 86)');
+    expect(link).toBe('rgb(101, 67, 33)');
+  }
+});
+
 test('a fixed manifest sets the document scheme before any script runs', async () => {
   const plain = 'component App:\n  view:\n    text "Hi"\n';
   const hover = `style B:
