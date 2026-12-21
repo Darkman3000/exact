@@ -522,15 +522,15 @@ fn snap_stop_changes_without_moving_the_area() {
     let plan = compile(
         r#"
 component App
-  state skip = false
+  state step = 0
   action toggle
-    skip = !skip
+    step = (step + 1) % 6
   view
     column
-      scroll width=300 height=100 scroll-snap-type="x mandatory" overflow-x="auto" overflow-y="hidden"
+      scroll testId="port" scroll-padding-left=(step == 5 ? 12 : 0) width=300 height=100 scroll-snap-type="x mandatory" overflow-x="auto" overflow-y="hidden"
         row width=600 height=100
           column width=300 scroll-snap-align="start" testId="first"
-          column width=300 scroll-snap-align="start" scroll-snap-stop=(skip ? "normal" : "always") testId="next"
+          column width=300 scroll-snap-align="start" scroll-margin-left=(step == 3 ? 6 : 0) scroll-snap-stop=(step == 1 ? "normal" : "always") testId="next"
       button "Toggle" press=toggle testId="toggle"
 "#,
     );
@@ -540,28 +540,29 @@ component App
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
-    let first = node_id(&mut engine, "first");
-    let next = node_id(&mut engine, "next");
-    let toggle = node_id(&mut engine, "toggle");
+    let [port, first, next, toggle] =
+        ["port", "first", "next", "toggle"].map(|key| node_id(&mut engine, key));
     let area = |scene: &Snapshot, id| scene.row::<exact_scene::SnapArea>(id).unwrap().0;
     assert_eq!(area(&scene, first).stop_always, 0);
     let mut expected = area(&scene, next);
-    assert_eq!(
-        (expected.stop_always, expected.x_align, expected.x),
-        (1, 1, 300.)
-    );
-    for stop in [0, 1] {
+    assert_eq!((expected.stop_always, expected.x_align), (1, 1));
+    assert_eq!(expected.x, 300.);
+    for step in 1..=6 {
         engine.post(exact_engine_api::Event::Press { node: toggle });
         assert_eq!(engine.run(), Verdict::Accepted);
         sync_snapshot(&mut engine, &mut scene);
-        expected.stop_always = stop;
+        expected.stop_always = u32::from(step != 1);
+        expected.x = if step == 3 { 294. } else { 300. };
+        expected.width = 600. - expected.x;
+        let (row, _) = scene.row::<exact_scene::SnapPort>(port).unwrap();
+        assert_eq!(row.padding_left, if step == 5 { 12. } else { 0. });
         assert_eq!(area(&scene, next), expected);
     }
 }
 
 #[test]
 fn horizontal_snap_reports_the_selected_page_with_or_without_explicit_overflow() {
-    use exact_engine_api::{scroll_observation, Event};
+    use exact_engine_api::{Event, scroll_observation};
     use exact_scene::{ScrollExtent, Target};
 
     for overflow in [r#"overflow-x="auto""#, ""] {

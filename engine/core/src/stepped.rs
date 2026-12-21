@@ -244,12 +244,12 @@ impl CoreSession {
         {
             self.counters.settlement_row_visits += 1;
         }
-        let (layout, extended) = match self
+        let (layout, extended, spacing) = match self
             .layout
             .output_and_extended(id, self.layout_links.borders)
         {
-            Some((l, e)) => (Some(l), e),
-            None => (None, None),
+            Some((l, e, spacing)) => (Some(l), e, spacing),
+            None => (None, None, false),
         };
         #[cfg(test)]
         let extended = extended.and_then(|mut e| {
@@ -264,37 +264,33 @@ impl CoreSession {
         });
         let node_entry = self.nodes.get(id);
         let extended = node_entry.and(extended);
-        let (same_row, ids) = match node_entry {
-            Some((text, properties)) => {
-                let mount_generation = self.arena.mount(id);
-                let number = self.arena.number(id);
-                (
-                    self.scene.reader.matches_row(
-                        id,
-                        mount_generation,
-                        number,
-                        text,
-                        properties,
-                        layout,
-                    ),
-                    Some((mount_generation, number)),
-                )
+        let base = &self.scene.reader;
+        let new = if let Some((text, properties)) = node_entry {
+            let mount_generation = self.arena.mount(id);
+            let number = self.arena.number(id);
+            let same = |row: &TextNode| {
+                row.mount_generation == mount_generation
+                    && row.number == number
+                    && row.layout == layout
+                    && row.text == *text
+                    && row.properties == *properties
+            };
+            if !spacing && base.with_row(id, same) == Some(true) && extended == base.extended(id) {
+                return Ok(false);
             }
-            None => (self.scene.reader.row_absent(id), None),
-        };
-        if same_row && extended == self.scene.reader.extended(id) {
-            return Ok(false);
-        }
-        let new = node_entry
-            .zip(ids)
-            .map(|((text, properties), (mg, num))| TextNode {
-                properties: properties.clone(),
-                mount_generation: mg,
-                number: num,
+            Some(TextNode {
                 id,
+                mount_generation,
+                number,
                 text: text.clone(),
+                properties: properties.clone(),
                 layout,
-            });
+            })
+        } else if base.current(id.slot) == Some(id) || base.extended(id).is_some() {
+            None
+        } else {
+            return Ok(false);
+        };
         let directed = new.as_ref().and_then(|n| n.layout?.parent).is_some();
         reader.set_directed(
             id,
@@ -310,10 +306,11 @@ impl CoreSession {
         )?;
         reader.set_extended(id, extended);
         pending.compose(
-            &self.scene.reader,
+            base,
             id,
             new,
             extended,
+            spacing,
             directed,
             #[cfg(debug_assertions)]
             &mut self.counters,

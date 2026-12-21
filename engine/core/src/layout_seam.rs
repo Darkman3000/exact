@@ -482,6 +482,7 @@ impl core::fmt::Debug for Shared {
 pub(crate) struct LayoutRow {
     #[cfg(exact_markdown_runs)]
     markdown: bool,
+    snap_spacing_changed: bool,
     formatted_time: bool,
     reads_body: bool,
     kind: LayoutKind,
@@ -661,17 +662,19 @@ impl LayoutSeam {
         Ok(self.row(id)?.parent)
     }
     pub(crate) fn output_and_extended(
-        &self,
+        &mut self,
         id: SlotId,
         borders: Option<BorderReader>,
-    ) -> Option<(LayoutOutput, Option<Extended>)> {
+    ) -> Option<(LayoutOutput, Option<Extended>, bool)> {
         #[cfg(test)]
         self.output_reads.set(self.output_reads.get() + 1);
-        let row = self.rows.get(id)?;
+        let row = self.rows.get_mut(id)?;
+        let spacing = core::mem::take(&mut row.snap_spacing_changed);
         let style = row.style.get();
         Some((
             row.output_with_style(&style),
             row.extended_with_style(&style, borders, self.body),
+            spacing,
         ))
     }
     pub fn output(&self, id: SlotId) -> Option<LayoutOutput> {
@@ -901,6 +904,7 @@ impl LayoutSeam {
         let row = LayoutRow {
             #[cfg(exact_markdown_runs)]
             markdown: false,
+            snap_spacing_changed: false,
             formatted_time: false,
             reads_body: false,
             kind,
@@ -1297,16 +1301,25 @@ impl LayoutSeam {
                     self.border_grid,
                 )?),
             };
-            let (changes, was, relayout) = {
+            let (changes, was, relayout, spacing) = {
                 let old = row.style.get();
                 if new == &*old {
                     continue;
                 }
-                let relayout = !new.layout_equal(&old);
+                // Snap rows also read spacing that never moves the layout box.
+                let snap = new.snap();
+                let changed = |edges: [StylePropId; 4]| {
+                    edges
+                        .into_iter()
+                        .any(|p| new.extension(p) != old.extension(p))
+                };
+                let spacing = (snap & 7 != 0 && changed(StylePropId::SCROLL_PADDING))
+                    || (snap >> 4 != 0 && changed(StylePropId::SCROLL_MARGIN));
                 (
                     new.inherited_changes(&old),
                     (old.inherits, old.named),
-                    relayout,
+                    !new.layout_equal(&old),
+                    spacing,
                 )
             };
             if changes != 0 {
@@ -1326,7 +1339,9 @@ impl LayoutSeam {
             };
             drop(borrowed);
             let new = shared.map_or_else(|| self.shared(fresh.unwrap(), None, retained, j), Ok)?;
-            self.edit(id, j)?.style = new;
+            let row = self.edit(id, j)?;
+            row.style = new;
+            row.snap_spacing_changed |= spacing;
             self.needs_flush |= relayout;
             self.sync_paragraph_runs(id, None, driver)?;
         }

@@ -498,32 +498,6 @@ impl ReaderProjection {
     pub(crate) fn for_each_node(&self, f: impl FnMut(&TextNode) -> bool) -> bool {
         self.nodes.for_each_while(f)
     }
-    pub(crate) fn matches_row(
-        &self,
-        id: SlotId,
-        mount_generation: u32,
-        number: u32,
-        text: &Text,
-        properties: &Properties,
-        layout: Option<crate::layout_seam::LayoutOutput>,
-    ) -> bool {
-        self.nodes
-            .at(id.slot, |h| {
-                let cur = self.nodes.read_row(h);
-                cur.id == id
-                    && cur.mount_generation == mount_generation
-                    && cur.number == number
-                    && cur.layout == layout
-                    && cur.text == *text
-                    && cur.properties == *properties
-            })
-            .unwrap_or(false)
-    }
-    pub(crate) fn row_absent(&self, id: SlotId) -> bool {
-        self.nodes
-            .at(id.slot, |h| self.nodes.read_row(h).id != id)
-            .unwrap_or(true)
-    }
     pub(crate) fn set_directed(
         &mut self,
         id: SlotId,
@@ -681,6 +655,9 @@ impl ReaderProjection {
         } else {
             *self.numbers.get(number.into())?
         };
+        self.with_row(id, read)
+    }
+    pub(crate) fn with_row<R>(&self, id: SlotId, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
         self.nodes.at(id.slot, |h| {
             let row = self.nodes.read_row(h);
             (row.id == id).then(|| read(&row))
@@ -916,6 +893,7 @@ impl Pending {
         id: SlotId,
         new: Option<Handle<TextNode>>,
         extended: Option<Extended>,
+        spacing: bool,
         directed: bool,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
@@ -950,9 +928,10 @@ impl Pending {
         };
         let promoted = old_directed && new.is_some() && !directed;
         let directed = directed || (old_directed && new.is_none());
-        let changed = old.as_ref().zip(new.as_ref()).is_some_and(|(old, new)| {
-            !original.as_ref().unwrap().identical(new) && new.read(|n| n != &**old)
-        });
+        let changed = spacing
+            || old.as_ref().zip(new.as_ref()).is_some_and(|(old, new)| {
+                !original.as_ref().unwrap().identical(new) && new.read(|n| n != &**old)
+            });
         let existed = old.is_some();
         drop(old);
         let edit = match (existed, new) {
