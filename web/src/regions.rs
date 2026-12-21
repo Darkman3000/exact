@@ -485,10 +485,37 @@ pub(crate) fn top(runner: &DevStyleSnapshot) -> Result<Value, String> {
     runner.route_top_value().ok_or_else(|| "region top".into())
 }
 
-pub(crate) fn fixed_entry(
-    runner: &DevStyleSnapshot,
-    opening: Option<String>,
-) -> Result<String, String> {
+pub(crate) fn fixed_reads(plan: &Plan, runner: &DevStyleSnapshot) -> Result<String, String> {
+    let ops = crate::routes::operations(plan);
+    if !ops.stack && !ops.depth {
+        return if ops.top {
+            fixed_entry(runner, None)
+        } else {
+            Ok(String::new())
+        };
+    }
+    let visits = crate::routes::split::selected_stack(plan, runner).ok_or("Missing route stack")?;
+    let mut js = String::new();
+    if ops.depth {
+        js.push_str(&format!("const visitCount={};", visits.len()));
+    }
+    if ops.stack {
+        let mut stack = String::new();
+        exact_data_seam::encoding::value_json(&Value::List(visits.clone()), &mut stack);
+        js.push_str(&format!(
+            "const nav={{stack:{}}};",
+            crate::sanitize::escape_inline_script(&stack)
+        ));
+        js.push_if(ops.top, "const routeTop=()=>nav.stack.at(-1);");
+    } else if ops.top {
+        js.push_str(&fixed_entry(runner, None)?);
+    } else {
+        js.push_str("let nav;");
+    }
+    Ok(js)
+}
+
+fn fixed_entry(runner: &DevStyleSnapshot, opening: Option<String>) -> Result<String, String> {
     let mut entry = String::new();
     exact_data_seam::encoding::value_json(&top(runner)?, &mut entry);
     let entry = crate::sanitize::escape_inline_script(&entry);

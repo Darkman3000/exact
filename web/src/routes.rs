@@ -583,6 +583,20 @@ pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
         || !plan.query_params.is_empty()
         || crate::url_inputs::needed(plan)
 }
+fn only_router(plan: &Plan) -> bool {
+    plan.resources.is_empty()
+        && plan.mutations.is_empty()
+        && plan.handlers.is_empty()
+        && plan.slots.len() == 1
+}
+
+// A URL shell can compute depth from the address. Reading the entries or
+// moving the stack during a local turn requires the session's router value.
+fn moving_stack(plan: &Plan) -> bool {
+    let ops = operations(plan);
+    (ops.moves || ops.store) && (ops.stack || ops.depth)
+}
+
 pub(crate) fn stateful(plan: &Plan) -> bool {
     !plan.resource_pages.is_empty()
         || (input(plan) && enabled(plan) || crate::resource::sources::platforms(plan))
@@ -593,7 +607,8 @@ pub(crate) fn stateful(plan: &Plan) -> bool {
         || crate::drawing::Drawings::any_surface(plan)
         || crate::window_mode::enabled(plan)
         || crate::app_data::esm::enabled(plan)
-        || enabled(plan) && operations(plan).depth && operations(plan).needs_stack
+        || plan.router.is_some() && moving_stack(plan)
+        || enabled(plan) && operations(plan).stack && (operations(plan).depth || only_router(plan))
         || (plan.router.is_some()
             && !expanded(plan)
             && !plan.resources.is_empty()
@@ -622,12 +637,7 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
             "Use a mutation refresh or add transactional scalar route actions",
         ));
     }
-    if !stateful(plan)
-        && (!plan.resources.is_empty()
-            || !plan.mutations.is_empty()
-            || !plan.handlers.is_empty()
-            || plan.slots.len() != 1)
-    {
+    if !stateful(plan) && !only_router(plan) {
         return Err(unsupported(
             "Routed state needs visit-owned history and retirement lowering",
             "Add an action handler or mark the root route `tab` for multi-screen push stacks",
@@ -955,7 +965,9 @@ fn record_key(plan: &Plan) -> serde_json::Value {
 pub(crate) use kept::scope_key;
 
 pub(crate) fn activated(plan: &Plan, development: bool) -> bool {
-    plan.router.is_some() && (development || enabled(plan)) && plan.facts.cold_region.is_none()
+    plan.router.is_some()
+        && (development || enabled(plan) || moving_stack(plan))
+        && plan.facts.cold_region.is_none()
 }
 
 pub(crate) fn dialog_or_popover(plan: &Plan, site: usize) -> bool {

@@ -20,8 +20,9 @@ pub(crate) struct Operations {
     pub(super) saved: bool,
     pub(super) store: bool,
     pub(crate) top: bool,
-    pub(super) depth: bool,
-    pub(super) needs_stack: bool,
+    pub(crate) depth: bool,
+    pub(crate) stack: bool,
+    pub(super) moves: bool,
 }
 
 pub(crate) fn operations(plan: &Plan) -> Operations {
@@ -36,7 +37,8 @@ pub(crate) fn operations(plan: &Plan) -> Operations {
             for f in calls.filter_map(|op| Stdlib::from_wire(op.args[0] as u8)) {
                 ops.top |= f == Stdlib::Top;
                 ops.depth |= f == Stdlib::Depth;
-                ops.needs_stack |= f == Stdlib::Stack || moves_router(f);
+                ops.stack |= f == Stdlib::Stack;
+                ops.moves |= moves_router(f);
                 ops.back |= f == Stdlib::Back;
                 ops.replace |= f == Stdlib::Replace;
                 ops.select |= f == Stdlib::Select;

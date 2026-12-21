@@ -481,6 +481,13 @@ pub(crate) struct ColdRegion {
 }
 
 impl<'p> Plan<'p> {
+    pub(crate) fn route_entry_type(&self) -> Option<TypesId> {
+        self.types
+            .iter()
+            .position(|ty| self.str(ty.name) == "Entry")
+            .map(|id| TypesId(id as u32))
+    }
+
     /// A Field operand is a position within the record's own field range.
     pub(crate) fn field_type(&self, ty: TypesId, position: usize) -> Option<TypesId> {
         let row = self.types.get(ty.0 as usize)?;

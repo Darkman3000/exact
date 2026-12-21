@@ -186,15 +186,12 @@ pub(crate) fn admit_stack_entry(plan: &mut Plan) -> Result<(), Box<exact_diag::D
 }
 
 pub(super) fn reads_entry_fragment(plan: &Plan, codes: Vec<Code>) -> bool {
-    let Some((entry, ty)) = plan
-        .types
-        .iter()
-        .enumerate()
-        .find(|(_, ty)| plan.str(ty.name) == "Entry")
-    else {
+    let Some(ty) = plan.route_entry_type() else {
         return false;
     };
-    let Some(fragment) = ty
+    let entry = ty.0 as usize;
+    let Some(fragment) = plan
+        .type_(ty)
         .fields
         .iter()
         .position(|id| plan.str(plan.fields[id.0 as usize].name) == "fragment")
