@@ -131,6 +131,22 @@ fn seeded_contrast_replaces_the_page_and_visible_label_colors() -> Result<()> {
                 if visible { colors.text } else { colors.paper }
             );
         }
+        // Switching contrast off must restore the top-down picture on the same DC.
+        page.labels.clear();
+        page.painted.frame = exact_windows::Frame {
+            width: 1,
+            height: 2,
+            pixels: vec![0xffff0000, 0xff0000ff],
+        };
+        let view = Viewport {
+            contrast: None,
+            ..view
+        };
+        SetStretchBltMode(surface.GetMemoryDC(), BLACKONWHITE);
+        let dc = compose(&page, view, &surface, &factory, &target)?;
+        assert_eq!(GetStretchBltMode(dc), BLACKONWHITE.0);
+        assert_eq!(GetPixel(dc, 0, 0), COLORREF(0xff));
+        assert_eq!(GetPixel(dc, 539, 619), COLORREF(0xff0000));
         Ok(())
     }
 }
