@@ -339,6 +339,19 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
+    // Once a region rules out root timers, every descendant needs moving.
+    // Reuse the walk only with the same inputs and remaining depth limits.
+    if matches!(ctx.mode, Expansion::Migration)
+        && children.is_empty()
+        && c.props.is_empty()
+        && c.injects.is_empty()
+        && ctx.gates.iter().any(Option::is_none)
+        && !ctx
+            .migration_rows
+            .insert((&c.name, ctx.depth, ctx.site_depth))
+    {
+        return None;
+    }
     // Renaming walks the child's authored tree while the caller's inline
     // frames remain live. Refuse an over-deep expansion before that walk.
     let Some(rename) = needs_rename(

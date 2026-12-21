@@ -1204,3 +1204,31 @@ component Label(shown: bool)
     .unwrap();
     assert!(!super::expand(&file).unwrap().decided_arms);
 }
+
+#[test]
+fn migration_checks_a_repeated_row_body_once_but_visits_both_slot_fills() {
+    let source = r#"component App:
+  view:
+    for k in [1, 2] key=k:
+      Panel():
+        Clock()
+        Clock()
+      Panel():
+        Bell()
+component Panel:
+  slot
+  view:
+    column:
+      children
+"#;
+    let clock = "component Clock:\n  task ring mount:\n    after(10, notify)\n  action notify:\n    let done = true\n  view:\n    text \"tick\"\n";
+    let file = crate::parse(&format!(
+        "{source}{clock}{}",
+        clock.replace("Clock", "Bell")
+    ))
+    .unwrap();
+    let (plan, errors) =
+        super::expand_with_sites(&file, (false, super::Expansion::Migration), None);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(plan.instances.len(), 5);
+}

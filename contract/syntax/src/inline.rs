@@ -514,6 +514,7 @@ fn expand_prepared(
         clock_readers: std::cell::OnceCell::new(),
         component_index,
         resolved_derives_cache: HashMap::new(),
+        migration_rows: BTreeSet::new(),
         records: &records,
         discarded_slots: &discarded_slots,
         counter: &mut counter,
@@ -629,14 +630,13 @@ struct Ctx<'a> {
     component_index: HashMap<&'a str, usize>,
     /// Per-component cached resolved derives so repeated uses don't re-resolve them.
     resolved_derives_cache: HashMap<&'a str, Rc<Vec<(&'a Binding, Expr)>>>,
-    /// The file's record constructors (`record_constructors`).
+    migration_rows: BTreeSet<(&'a str, u32, usize)>,
     records: &'a BTreeSet<String>,
     /// Slot components whose views cannot reach their supplied fill.
     discarded_slots: &'a BTreeSet<String>,
     counter: &'a mut u32,
     depth: u32,
-    /// The components whose views are being inlined, outermost first: a use
-    /// of one of them is recursion, which never terminates.
+    /// Active components, outermost first. Calling one again is recursion.
     path: Vec<String>,
     /// Emitted view/region sites above the node being expanded. A component
     /// use and a slot's `children` are replaced, so neither consumes a site.
