@@ -58,7 +58,7 @@ impl crate::CompileSession {
             let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
                 return Vec::new();
             };
-            let Ok((mut file, sources)) = crate::sources::load_partial_in(
+            let Ok((file, sources)) = crate::sources::load_partial_in(
                 cx,
                 entry,
                 &source.text,
@@ -67,35 +67,16 @@ impl crate::CompileSession {
             ) else {
                 return Vec::new();
             };
-            // Resources and mutations share the task placement diagnostic.
-            // Omit them here so a refusal cannot flag a valid task or hide nested uses.
-            for child in file.components.iter_mut().skip(1) {
-                child.mutations.clear();
-                child.resources.clear();
-            }
             let Some((app, children)) = file.components.split_first() else {
                 return Vec::new();
             };
             if children.iter().all(|c| c.tasks.is_empty()) {
                 return Vec::new();
             }
-            // Use the inliner's placement decision, including regions around slot fills.
-            // Several refused uses still require just one edit per declaration.
-            let (expanded, errors) = contract_syntax::inline::expand_checked(&file, true);
-            let sites: BTreeSet<_> = errors
-                .iter()
-                .filter(|e| e.id == "syntax-child-request-place")
-                .map(|e| e.span)
-                .collect();
-            let misplaced: BTreeSet<_> = expanded
-                .instances
-                .iter()
-                .filter(|i| i.span.is_some_and(|span| sites.contains(&span)))
-                .map(|i| &i.component)
-                .collect();
+            let misplaced = contract_syntax::inline::misplaced_tasks(&file);
             let mut warnings = Vec::new();
-            for child in children.iter().filter(|c| misplaced.contains(&c.name)) {
-                for task in &child.tasks {
+            for child in children {
+                for task in child.tasks.iter().filter(|t| misplaced.contains(&t.span)) {
                     let id = task.span.source_id as usize;
                     let path = sources.path(task.span);
                     if sources.origins[id] != crate::resolve::Origin::App
