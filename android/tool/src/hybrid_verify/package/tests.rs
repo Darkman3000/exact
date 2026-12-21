@@ -74,7 +74,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         fs::write(path, b"replacement").unwrap();
     }
     fs::write(resources.join(HYBRID_PLAN), bytes).unwrap();
-    assemble(&sdk, &stage, dir.path(), Some(&resources)).unwrap();
+    assert!(!assemble(&sdk, &stage, dir.path(), Some(&resources)).unwrap());
     let apk = dir.path().join("aligned.apk");
     let list = Command::new(&sdk.zip)
         .args(["list", "-v"])
@@ -108,7 +108,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     let signed = stage.join("signed.apk");
     fs::write(&signed, b"last good build").unwrap();
     fs::write(stage.join("app.json"), b"{").unwrap();
-    let error = package(&sdk, &stage, &stage, &signed, None, None).unwrap_err();
+    let error = package_hybrid_to(&stage, &stage, &signed, None, None).unwrap_err();
     assert!(error.contains("app.json"), "{error}");
     assert_eq!(fs::read(&signed).unwrap(), b"last good build");
     // Updating an archive can retain old code, even if the staged files have changed.
@@ -122,7 +122,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
             .status()
             .unwrap()
             .success());
-        let error = package(&sdk, &stage, &stage, &signed, None, None).unwrap_err();
+        let error = package_hybrid_to(&stage, &stage, &signed, None, None).unwrap_err();
         assert!(
             error.contains("unsigned.apk") && error.contains(entry),
             "{error}"
@@ -135,7 +135,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         stage.join("dex/classes3.dex"),
     )
     .unwrap();
-    let error = package(&sdk, &stage, &stage, &signed, None, None).unwrap_err();
+    let error = package_hybrid_to(&stage, &stage, &signed, None, None).unwrap_err();
     assert!(error.contains("contiguous"), "{error}");
     assert_eq!(fs::read(signed).unwrap(), b"last good build");
     assert_eq!(fs::read(stage.join("unsigned.apk")).unwrap(), original);
@@ -248,7 +248,7 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
         assemble(&sdk, &stage, dir, None)
     };
     let scratch = tempfile::tempdir().unwrap();
-    assemble_stage(scratch.path()).unwrap();
+    assert!(assemble_stage(scratch.path()).unwrap());
     let bytes = fs::read(scratch.path().join("payload/classes.dex")).unwrap();
     assert!(bytes.starts_with(b"dex\n"));
     // DEX 039 alone does not distinguish API 29 from higher minimums.
@@ -271,6 +271,6 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
     fs::remove_dir(stage.join("dex")).unwrap();
     fs::write(stage.join("app-classes.jar"), b"not a jar").unwrap();
     let other = tempfile::tempdir().unwrap();
-    let error = dex_source(&sdk, &stage, other.path()).unwrap_err();
+    let error = assemble_stage(other.path()).unwrap_err();
     assert!(error.contains("compile Android host DEX"), "{error}");
 }

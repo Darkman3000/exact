@@ -172,6 +172,48 @@ pub(crate) fn valid_shader_bundle() -> Vec<u8> {
 }
 
 #[test]
+fn seeded_host_jars_require_host_and_runtime_definitions_across_dex_files() {
+    let options = HybridVerifyOptions {
+        from_host_jars: true,
+        ..HybridVerifyOptions::for_host_pack(None)
+    };
+    let expected = resolve_expectations(&options).unwrap();
+    let tools = MockTools::plain(&expected.package, false);
+    let so = elf(PAGE);
+    let classes = [
+        "exact.android.ExactApplication",
+        "exact.android.ExactActivity",
+        "exact.android.Native",
+        "kotlin.jvm.internal.Intrinsics",
+    ];
+    let dex = classes.map(|class| minimal_dex(&format!("L{};", class.replace('.', "/"))));
+    let names = [
+        "classes.dex",
+        "classes2.dex",
+        "classes3.dex",
+        "classes4.dex",
+    ];
+    let verify = |omit| {
+        let mut entries: Vec<(&str, &[u8], u16)> = vec![
+            ("AndroidManifest.xml", b"manifest", 0),
+            ("resources.arsc", b"res", 0),
+            ("assets/app.plan", minimal_plan_bytes(), 0),
+            ("lib/arm64-v8a/libexact_android.so", &so, 0),
+        ];
+        let included = dex.iter().enumerate().filter(|(i, _)| Some(*i) != omit);
+        for (name, (_, bytes)) in names.into_iter().zip(included) {
+            entries.push((name, bytes, 0));
+        }
+        verify_hybrid_with(&build_zip(&entries, true), &options, &expected, &tools)
+    };
+    verify(None).unwrap();
+    for (i, class) in classes.iter().enumerate() {
+        let error = verify(Some(i)).unwrap_err();
+        assert!(error.contains(class), "{error}");
+    }
+}
+
+#[test]
 fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
     let so = elf(PAGE);
     let opts = HybridVerifyOptions {

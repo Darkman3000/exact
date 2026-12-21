@@ -89,6 +89,8 @@ pub struct HybridVerifyOptions {
     pub apk: PathBuf,
     #[cfg(any(windows, test))]
     pub expected_plan: Option<Vec<u8>>,
+    #[cfg(any(windows, test))]
+    pub from_host_jars: bool,
     pub app_dir: Option<PathBuf>,
     pub package_override: Option<String>,
     pub world_override: Option<Option<String>>,
@@ -985,6 +987,21 @@ pub(crate) fn verify_hybrid_with(
     let mut dex_classes = HashSet::new();
     for &(_, dex) in &dex_entries {
         game::collect_dex_classes(dex, &mut dex_classes)?;
+    }
+
+    // D8 can produce a valid DEX from one populated JAR and one empty JAR.
+    #[cfg(any(windows, test))]
+    if options.from_host_jars {
+        for class in [
+            "exact.android.ExactApplication",
+            HYBRID_ACTIVITY,
+            "exact.android.Native",
+            "kotlin.jvm.internal.Intrinsics",
+        ] {
+            if !dex_classes.contains(class) {
+                return Err(format!("Restage the host pack. DEX lacks {class}."));
+            }
+        }
     }
 
     crate::native_views::check_release_class(&dex_classes, modules, resource_inventory)?;
