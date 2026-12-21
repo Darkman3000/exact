@@ -1,13 +1,22 @@
 //! Only the latest track and the first completion of its current load matter.
 use display::{AudioEvent, AudioTrack};
-use std::{collections::VecDeque, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+    time::Instant,
+};
 
 #[cfg(windows)]
-pub fn button(value: windows::Media::SystemMediaTransportControlsButton) -> Option<&'static str> {
+pub fn button(
+    value: windows::Media::SystemMediaTransportControlsButton,
+    tracks: bool,
+) -> Option<&'static str> {
     use windows::Media::SystemMediaTransportControlsButton as Button;
     match value {
         Button::Play => Some("MediaPlay"),
         Button::Pause => Some("MediaPause"),
+        Button::Next if tracks => Some("MediaTrackNext"),
+        Button::Previous if tracks => Some("MediaTrackPrevious"),
         _ => None,
     }
 }
@@ -17,19 +26,63 @@ pub fn button(value: windows::Media::SystemMediaTransportControlsButton) -> Opti
 pub struct Status {
     paused: Option<bool>,
     posted: bool,
+    tracks: bool,
+    minimized: bool,
+    navigation: Option<Arc<()>>,
 }
 
 impl Status {
+    pub fn new(enabled: bool, count: usize) -> Self {
+        Self {
+            tracks: enabled && count > 1,
+            ..Self::default()
+        }
+    }
+
+    pub fn minimize(&mut self, minimized: bool) -> bool {
+        if !self.tracks || self.minimized == minimized {
+            return false;
+        }
+        self.minimized = minimized;
+        self.paused.is_some() && self.changed()
+    }
+
+    pub fn navigation(&self) -> Weak<()> {
+        self.navigation
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
+    }
+
     pub fn publish(&mut self, paused: Option<bool>) -> bool {
         if self.paused == paused {
             return false;
         }
         self.paused = paused;
+        self.changed()
+    }
+
+    fn changed(&mut self) -> bool {
+        // Retire outstanding skips even if a new session starts before
+        // the window consumes the coalesced update.
+        if self.minimized && self.paused.is_some() {
+            self.navigation.get_or_insert_with(Default::default);
+        } else {
+            self.navigation = None;
+        }
         !std::mem::replace(&mut self.posted, true)
     }
 
     pub fn take(&mut self) -> Option<Option<bool>> {
         std::mem::take(&mut self.posted).then_some(self.paused)
+    }
+
+    pub fn failed(&mut self) {
+        self.navigation = None;
+        // A decoder update posted during the native call gets a fresh route.
+        if self.posted {
+            self.changed();
+        }
     }
 }
 

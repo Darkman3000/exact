@@ -10,6 +10,119 @@ fn cold_viewport_answers_only_open_gates() {
 }
 
 #[test]
+fn only_unnamed_symbols_in_controls_are_decorative_by_default() {
+    let html = crate::expr_tests::build(
+        r#"component App:
+  view:
+    column:
+      text#label "More"
+      button aria-label="Add":
+        image#labelled "symbol:add"
+      button aria-labelledby="label":
+        image#referenced "symbol:more"
+      link href="https://example.com/":
+        row:
+          image#nested "symbol:add"
+          text "New"
+      row role="button" aria-label="Open":
+        image#widget "symbol:add"
+      button:
+        image#caption "symbol:add" alt="Add"
+      button:
+        image#reference "symbol:more" aria-labelledby="label"
+      button aria-label="Options":
+        image#authored "symbol:more" role="presentation"
+        image#title "symbol:more" title="More"
+        image#visible "symbol:more" aria-hidden=false
+      image#standalone "symbol:add"
+      image#named "symbol:add" alt="Add"
+"#,
+    )
+    .unwrap();
+    let symbol = |id: &str| {
+        let target = format!(r#"id="{id}""#);
+        html.split("<svg ")
+            .skip(1)
+            .map(|svg| svg.split_once('>').unwrap().0)
+            .find(|attrs| attrs.contains(&target))
+            .unwrap()
+    };
+    for id in ["labelled", "referenced", "nested", "widget"] {
+        assert!(symbol(id).contains(r#"aria-hidden="true""#), "{id}");
+    }
+    for id in [
+        "caption",
+        "reference",
+        "authored",
+        "title",
+        "standalone",
+        "named",
+    ] {
+        assert!(!symbol(id).contains("aria-hidden"), "{id}");
+    }
+    assert!(symbol("visible").contains(r#"aria-hidden="false""#));
+    assert!(symbol("named").contains(r#"role="img""#));
+    assert!(symbol("named").contains(r#"aria-label="Add""#));
+}
+
+#[test]
+fn symbol_needs_a_named_widget_to_hide() {
+    use crate::projection::props::artwork::{symbol_control, SymbolControl};
+    let raw = contract::compile(
+        r#"component App:
+  state on = false
+  action toggle:
+    on = !on
+  view:
+    column:
+      if on:
+        text "Changed"
+      button "Toggle" press=toggle
+      row role=(on ? "group" : "region") aria-label="Tools":
+        image "symbol:add"
+      row role=(on ? "group" : "button"):
+        image "symbol:add"
+"#,
+    )
+    .unwrap();
+    let plan = crate::plan::Plan::new(&raw);
+    let mut images = 0;
+    for (site, node) in plan.view_nodes() {
+        if node.node_type == exact_kernel_style::NodeType::Image as u8 {
+            let context = symbol_control(&plan, exact_plan::NodesId(site as u32));
+            assert!(matches!(context, SymbolControl::Outside));
+            images += 1;
+        }
+    }
+    assert_eq!(images, 2);
+}
+
+#[test]
+fn symbol_visibility_uses_each_initial_role() {
+    let page = crate::expr_tests::build(
+        r#"component App:
+  view:
+    column:
+      for kind in ["group", "button", "link"] key=kind:
+        row role=kind aria-label="Add":
+          image "symbol:add"
+"#,
+    )
+    .unwrap();
+    let hidden: Vec<_> = page
+        .split("<svg ")
+        .skip(1)
+        .map(|svg| {
+            svg.split_once('>')
+                .unwrap()
+                .0
+                .contains(r#"aria-hidden="true""#)
+        })
+        .collect();
+    assert_eq!(hidden, [false, true, true]);
+}
+
+#[test]
 fn native_shell_props_publish_the_authored_tree() {
     use crate::expr_tests::build;
 

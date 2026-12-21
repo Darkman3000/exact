@@ -1102,3 +1102,108 @@ fn duo_sheet_grabber_preserves_the_native_stop() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "../support/ui.rs"]
+mod drag_ui;
+
+#[test]
+#[ignore = "drag the native sheet handle and check its content during travel and release"]
+fn duo_sheet_drag_tracks_the_native_guide() -> Result<()> {
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "duo-lab",
+    )?;
+    let mut device = Simulator::named(&format!("duo-touch-{}", std::process::id()))?;
+    let steps = [
+        json!({"press":"Open the 300 / large sheet","wait-for-clock":"settle"}),
+        json!({"press":"Large","wait-for-clock":"settle"}),
+        json!({"sheet-drag":"0.68"}),
+        json!({"press":"Press behind the sheet"}),
+        json!({"press":"Large","wait-for-clock":"settle"}),
+        json!({"sheet-drag":"0.24"}),
+        json!({"sheet-drag":"0.68"}),
+        json!({"sheet-drag":"-0.68"}),
+    ];
+    let result = walk_with_capture(
+        &mut device,
+        &product,
+        "/safe-areas/sheet-detents",
+        &steps,
+        "",
+        &[],
+        |device, _, record, i, _| {
+            let Some(fraction) = steps.get(i).and_then(|s| s["sheet-drag"].as_str()) else {
+                return Ok(None);
+            };
+            let top = |step: usize| record["walk"][step]["sheetFrame"][1].as_f64().unwrap();
+            let y = top(i) + 7.;
+            let dy = (top(1) - top(2)) * fraction.parse::<f64>().unwrap();
+            let test = format!("testDuoMotion{i}");
+            let source = format!(
+                r#"import XCTest
+final class Observe: XCTestCase {{
+  @MainActor func {test}() throws {{
+    let app = XCUIApplication(bundleIdentifier: "{}")
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+    let origin = app.coordinate(withNormalizedOffset: .zero)
+    let grabber = origin.withOffset(CGVector(dx: app.frame.midX, dy: {y}))
+    grabber.press(
+      forDuration: 0.1, thenDragTo: grabber.withOffset(CGVector(dx: 0, dy: {dy})),
+      withVelocity: 510, thenHoldForDuration: 0.18)
+  }}
+}}"#,
+                product.identifier
+            );
+            drag_ui::run_xctest(device, &test, &source)?;
+            Ok(None)
+        },
+    );
+    device.delete()?;
+    let record = result?;
+    let states = record["walk"].as_array().unwrap();
+    let height = |i: usize| states[i]["sheetBounds"][3].as_f64().unwrap();
+    assert!(height(2) > height(1) + 100.);
+    for (i, stop) in [(3, 1), (4, 1), (5, 2), (6, 2), (7, 1), (8, 2)] {
+        assert_eq!(states[i]["sheetIdentity"], states[1]["sheetIdentity"]);
+        assert!(
+            (height(i) - height(stop)).abs() < 0.5,
+            "unexpected stop at step {i}"
+        );
+    }
+    for (i, taps) in [(3, "0"), (4, "1")] {
+        let labels = states[i]["labels"].as_array().unwrap();
+        for (id, value) in [
+            ("sheet-detents-taps", taps),
+            ("sheet-detents-selected", "large"),
+        ] {
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l["testId"] == id && l["text"] == value),
+                "step {i} {id}"
+            );
+        }
+    }
+    for i in [2, 5, 6, 7] {
+        let frames: Vec<GuideSample> =
+            serde_json::from_value(states[i]["sheetFrames"].clone()).unwrap_or_default();
+        let start = guide_at(&states[i]);
+        let end = guide_at(&states[i + 1]);
+        assert!(
+            frames.iter().copied().all(matches_guide)
+                && frames
+                    .last()
+                    .is_some_and(|[guide, _]| matches_guide([end, *guide]))
+                && frames
+                    .iter()
+                    .any(|[guide, _]| (guide[3] - start[3]).abs() > 20.
+                        && (guide[3] - end[3]).abs() > 20.),
+            "step {i} {start:?} -> {end:?}: {frames:?}"
+        );
+    }
+    Ok(())
+}

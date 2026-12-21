@@ -46,6 +46,23 @@ impl Model {
         let controls = &self.frame.controls;
         self.offsets
             .retain(|t, _| controls.iter().any(|c| c.target == *t && c.port.is_some()));
+        if let Some(e) = &self.suspended {
+            if !controls.iter().any(|c| {
+                c.kind == Kind::Field
+                    && !c.hidden
+                    && c.enabled
+                    && resumable(
+                        e.target,
+                        &e.value,
+                        e.sent,
+                        c.target,
+                        &c.title,
+                        self.frame.edit,
+                    )
+            }) {
+                self.suspended = None;
+            }
+        }
         if let Some(edit) = self.editor.as_mut() {
             if let Some(c) = controls
                 .iter()
@@ -257,11 +274,43 @@ impl Model {
             }
         }
     }
-    pub fn focus(&mut self, hit: Option<Hit>) {
-        if self.focused == hit {
+    pub fn window_focus(&mut self, active: bool) {
+        if active == self.window_active {
             return;
         }
-        if let Some(e) = self.editor.take() {
+        self.window_active = active;
+        if let Some(bridge) = &mut self.bridge {
+            bridge.window_focus(active);
+        }
+        if !active {
+            self.held = None;
+            self.suspended = self.change_focus(None).map(|mut e| {
+                e.mark = None;
+                Box::new(e)
+            });
+        } else if let Some(saved) = self.suspended.take() {
+            self.focus(Some(Hit::Control(saved.target)));
+            if let Some(editor) = &mut self.editor {
+                // Keep the new session. No provisional text or callbacks from
+                // the previous input method may reach it.
+                editor.value = saved.value;
+                editor.sent = saved.sent;
+                editor.cursor = saved.cursor;
+                editor.anchor = saved.anchor;
+                editor.scroll = saved.scroll;
+            }
+        }
+    }
+    pub fn focus(&mut self, hit: Option<Hit>) {
+        self.suspended = None;
+        self.change_focus(hit);
+    }
+    fn change_focus(&mut self, hit: Option<Hit>) -> Option<Editor> {
+        if self.focused == hit {
+            return None;
+        }
+        let old = self.editor.take();
+        if let Some(e) = &old {
             let _ = self.input.send(Action::Editor(e.target, e.session, false));
         }
         self.handoff = None;
@@ -292,6 +341,7 @@ impl Model {
                 });
             }
         }
+        old
     }
     pub fn thumb_rect(&self, p: &Placed) -> Option<Rect> {
         let c = &self.frame.controls[p.index];
@@ -627,4 +677,30 @@ fn keys_preserve_clusters_and_selection_edges() {
     }
     assert_eq!(key_range("", 0, 0, back, false), (0, 0));
     assert_eq!(key_range("z", 1, 1, delete, false), (1, 1));
+}
+
+// A frame that predates the last edit cannot invalidate its value.
+fn resumable(
+    saved: Target,
+    value: &str,
+    sent: u64,
+    current: Target,
+    title: &str,
+    edit: u64,
+) -> bool {
+    saved == current && (edit < sent || title == value)
+}
+
+#[test]
+fn seeded_keyboard_return_checks_field_and_value() {
+    let t = Target {
+        visit: 1,
+        node: 2,
+        generation: 3,
+    };
+    let current = |target, value, serial| resumable(t, "abc", 7, target, value, serial);
+    assert!(current(t, "abc", 7));
+    assert!(current(t, "ab", 6));
+    assert!(!current(t, "", 7));
+    assert!(!current(Target { generation: 4, ..t }, "abc", 6));
 }

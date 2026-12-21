@@ -45,6 +45,28 @@ extension FrameObserver {
       lazy var scroll =
         port
         ?? h.views.values.lazy.compactMap { $0 as? UIScrollView }.first
+      // A drag runs while XCTest holds the checkpoint. A tap runs after its release.
+      let awaitingDrag = walk.count > walkNext && steps[walkNext]["sheet-drag"] != nil
+      let samplingTap =
+        walk.count == walkNext && walkNext > 0
+        && steps[walkNext - 1]["sample-sheet-resize"] != nil
+      if awaitingDrag || samplingTap,
+        let nav = controller.presentedViewController as? UINavigationController,
+        let owner = nav.topViewController, let page = owner.viewIfLoaded,
+        let layer = page.layer.presentation(),
+        let port = owner.contentScrollView(for: .top)?.layer.presentation()
+      {
+        // The sheet scales in window coordinates. Both edges belong to the moving page.
+        let guide = layer.bounds.inset(by: page.safeAreaInsets)
+        let frame = port.convert(port.bounds, to: layer)
+        let checkpoint = walk.count - 1
+        var samples = walk[checkpoint]["sheetFrames"] as? [[[Double]]] ?? []
+        let sample = [rect(guide), rect(frame)]
+        if sample != samples.last {
+          samples.append(sample)
+          walk[checkpoint]["sheetFrames"] = samples
+        }
+      }
       if walk.count > walkNext {
         let permit = document("\(name).\(walkNext).advance")
         guard FileManager.default.fileExists(atPath: permit.path) else { return true }
@@ -137,19 +159,6 @@ extension FrameObserver {
         && CACurrentMediaTime() - walkStart < 0.6
       {
         return true
-      }
-      if walkNext > 0, steps[walkNext - 1]["sample-sheet-resize"] != nil,
-        let nav = controller.presentedViewController as? UINavigationController,
-        let owner = nav.topViewController, let page = owner.viewIfLoaded,
-        let layer = page.layer.presentation(),
-        let port = owner.contentScrollView(for: .top)?.layer.presentation()
-      {
-        // The sheet scales in window coordinates. Both edges belong to the moving page.
-        let guide = layer.bounds.inset(by: page.safeAreaInsets)
-        let frame = port.convert(port.bounds, to: layer)
-        var samples = walk[walkNext - 1]["sheetFrames"] as? [[[Double]]] ?? []
-        samples.append([rect(guide), rect(frame)])
-        walk[walkNext - 1]["sheetFrames"] = samples
       }
       if walk.count > 0 && steps[walk.count - 1]["wait-for-clock"] != nil
         && CACurrentMediaTime() - walkStart < 0.65

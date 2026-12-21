@@ -54,7 +54,7 @@ pub(super) enum Input {
     Map(Option<super::keyboard::Keyboard>),
     Compose(Box<zwp_text_input_v3::Event>),
     Modifiers(u32, u32, u32, u32),
-    Leave,
+    WindowFocus(bool),
     KeyDown(u32),
     PointerDown(f32, f32),
     PointerUp(f32, f32),
@@ -299,10 +299,7 @@ pub(super) fn run(
                         map.masks(d, l, k, g)
                     }
                 }
-                Input::Leave => {
-                    host.held = None;
-                    host.focus(None);
-                }
+                Input::WindowFocus(active) => host.window_focus(active),
                 Input::TouchDown(id, x, y) if host.touch.is_none() => {
                     host.touch = Some((id, x, y));
                     host.press(x, y, true);
@@ -527,7 +524,7 @@ dispatch!(wl_seat::WlSeat, (), |state, seat, event, handle| {
         (false, Some(gone)) => {
             gone.release();
             state.held = None;
-            state.input.push(Input::Leave);
+            state.input.push(Input::WindowFocus(false));
         }
         (false, None) => {}
     }
@@ -610,9 +607,10 @@ dispatch!(wl_keyboard::WlKeyboard, (), |state, _, event, _| {
         wl_keyboard::Event::RepeatInfo { rate, delay } => {
             state.repeat = crate::wayland::repeat_info(rate, delay, &mut state.held);
         }
+        wl_keyboard::Event::Enter { .. } => state.input.push(Input::WindowFocus(true)),
         wl_keyboard::Event::Leave { .. } => {
             state.held = None;
-            state.input.push(Input::Leave);
+            state.input.push(Input::WindowFocus(false));
         }
         _ => {}
     }

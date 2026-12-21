@@ -22,7 +22,7 @@ pub mod canvas;
 mod commands;
 #[cfg(all(feature = "commands", any(feature = "local", feature = "reads")))]
 pub mod data;
-#[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+#[cfg(feature = "wayland-desktop")]
 mod direct;
 #[cfg(feature = "transfers")]
 mod drag;
@@ -866,14 +866,16 @@ fn show<const MOTION: bool, H: Http + 'static>(
     let catalogue = vector::decode(&app)?;
     let mut options = Options::single(&app, &plan, entry, dev);
     options.motion::<MOTION>(&plan);
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     if !MOTION
         && !dev
         && options.entry.url() == "/"
         && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")
     {
         options.prepare_direct(&plan);
-        options.first = direct::First::lower(&plan);
+        if options.direct {
+            options.first = direct::First::lower(&plan);
+        }
     }
     let name = app.name.clone();
     let start = worker::work::<MOTION, _, H>(plan, options.reorder, catalogue, move |_| {
@@ -885,11 +887,11 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     first: Option<direct::First>,
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     direct: bool,
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     text_input: bool,
     #[cfg(feature = "transfers")]
     photos: api::photos::Photos,
@@ -981,7 +983,7 @@ fn window(
     options: Options,
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    #[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+    #[cfg(feature = "wayland-desktop")]
     if options.direct
         && !options.dev
         && options.gesture.is_none()
@@ -1467,4 +1469,19 @@ fn data_root() -> Result<std::path::PathBuf, String> {
         })
         .ok_or("set HOME or XDG_DATA_HOME to an absolute path")?;
     Ok(base.join("exact"))
+}
+
+#[cfg(all(test, feature = "wayland-desktop", feature = "commands"))]
+#[test]
+fn seeded_direct_admission_follows_the_window_policy() {
+    let plan = contract::compile("component Entry:\n  view:\n    text \"Welcome\"\n").unwrap();
+    let mut plain = Options::default();
+    plain.prepare_direct(&plan);
+    assert!(plain.direct);
+    let mut menu = Options {
+        commands: Some(commands::Policy::read(&plan)),
+        ..Default::default()
+    };
+    menu.prepare_direct(&plan);
+    assert!(!menu.direct);
 }
