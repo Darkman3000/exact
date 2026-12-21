@@ -699,3 +699,178 @@ fn optional_display_and_computed_position_select_independent_readers() {
         }
     }
 }
+
+fn rotation_gaps(p: &Plan, host: AdmissionHost) -> Vec<String> {
+    let links = Links {
+        property_mask: DYNAMIC.property_mask | COMPONENTS,
+        ..DYNAMIC
+    };
+    let report = links.admit_on(host, p, |_, _| {}).unwrap();
+    report.missing.into_keys().collect()
+}
+
+#[test]
+fn appkit_rotation_checks_keyed_field_reads() {
+    use exact_plan::bytecode::instructions;
+    use AdmissionHost::{AppKit, UIKit};
+    // `Tilt` is inlined, so its argument stays in the row as a derive. `Photo`
+    // has two callers and reads the argument through its prop.
+    let p = plan(
+        r#"type Card = {
+  id: string,
+  distance: number,
+}
+component App:
+  state cards = [Card(id="a", distance=-1), Card(id="b", distance=1)]
+  state on = true
+  view:
+    column:
+      row:
+        for card in cards key=card.id:
+          column:
+            text "Card" rotate=(card.distance < 0 && card.distance > -10 ? "-5deg" : "5deg")
+            Tilt(turned=(card.distance < 0 && card.distance > -10))
+            Photo(turned=(card.distance < 0 && card.distance > -10))
+      Photo(turned=on)
+component Tilt(turned: bool):
+  state visible = true
+  view:
+    if visible:
+      text "Tilt" rotate=(turned ? "-5deg" : "5deg")
+component Photo(turned: bool):
+  state visible = true
+  action flip:
+    visible = !visible
+  view:
+    column:
+      button "Flip" press=flip
+      if visible:
+        text "Photo" rotate=(turned ? "-5deg" : "5deg")
+"#,
+    );
+    assert_eq!(rotation_gaps(&p, AppKit), [""; 0]);
+    let keyed = |expr: &Code| p.code(*expr)[0] == Opcode::LoadItem as u8;
+    let direct = p
+        .bindings
+        .iter()
+        .find(|b| b.is_style(StyleId::Rotate) && keyed(&b.expr));
+    let inlined = p.derives.iter().find(|d| keyed(&d.body));
+    let argument = p.args.iter().find(|a| keyed(&a.expr));
+    for expr in [
+        direct.unwrap().expr,
+        inlined.unwrap().body,
+        argument.unwrap().expr,
+    ] {
+        let steps: Vec<_> = instructions(p.code(expr)).map(Result::unwrap).collect();
+        let field = steps.iter().rfind(|s| s.op == Opcode::Field).unwrap().pc;
+        let jump = steps
+            .iter()
+            .find(|s| s.op == Opcode::JumpIfFalse)
+            .unwrap()
+            .pc;
+        // Rewrite one instruction and decode the plan again, as a host would.
+        let rewrite = |pc: usize, bytes: &[u8]| {
+            let mut wrong = p.clone();
+            let at = expr.offset as usize + pc;
+            wrong.code.to_mut()[at..at + bytes.len()].copy_from_slice(bytes);
+            Plan::decode(&wrong.encode()).unwrap()
+        };
+        // The record has two fields. Each conditional jump skips the second item load.
+        let mut wrong = vec![rewrite(field + 1, &2u16.to_le_bytes())];
+        for op in [
+            Opcode::JumpIfFalse,
+            Opcode::JumpIfNone,
+            Opcode::Map,
+            Opcode::Filter,
+        ] {
+            let target = (field as u32).to_le_bytes();
+            wrong.push(rewrite(jump, &[&[op as u8][..], &target[..]].concat()));
+        }
+        for (wrong, host) in wrong.iter().flat_map(|w| [(w, AppKit), (w, UIKit)]) {
+            let gaps = rotation_gaps(wrong, host);
+            assert_eq!(gaps, ["value.style.rotate", "value.style.rotate_axis"]);
+        }
+    }
+}
+
+#[test]
+fn appkit_rotation_keeps_guards_it_does_not_type() {
+    // A card comes from a root list, a list inside the outer row or a match payload.
+    let keyed = |guard: &str, payload: &str| {
+        format!(
+            r#"type Pos = {{
+  x: number,
+  y: number,
+  z: number,
+  w: number,
+}}
+type Card = {{
+  id: string,
+  distance: number,
+  pos: Pos,
+}}
+type Group = {{
+  id: string,
+  cards: Card[],
+  limit: number,
+  on: bool,
+}}
+component App:
+  state turned = false
+  state spare = Card(id="s", distance=2, pos=Pos(x=0, y=0, z=0, w=0))
+  state chosen = some(Card(id="c", distance=-1, pos=Pos(x=1, y=2, z=3, w=-4)))
+  state cards = [Card(id="a", distance=-1, pos=Pos(x=1, y=2, z=3, w=-4))]
+  state groups = [Group(id="g", cards=[Card(id="b", distance=1, pos=Pos(x=1, y=2, z=3, w=4))], limit=0, on=true)]
+  view:
+    column:
+      for group in groups key=group.id:
+        row:
+          for card, i in cards key=card.id:
+            text "Card" rotate=({guard} ? "-5deg" : "5deg")
+          for card, i in group.cards key=card.id:
+            text "Inner" rotate=({guard} ? "-5deg" : "5deg")
+      match chosen:
+        some(card):
+          text "Chosen" rotate=({payload} ? "-5deg" : "5deg")
+        none:
+          text "None"
+"#
+        )
+    };
+    let settled = |flag: &str, guard: &str| {
+        format!(
+            r#"component App:
+  state turned = false
+  state step = 0
+  state names = ["A", "B"]
+  derive flag = {flag}
+  derive both = flag && turned
+  view:
+    text "Arrow" rotate=({guard} ? "-5deg" : "5deg")
+"#
+        )
+    };
+    // A join after either record enters the field read by an unconditional jump.
+    let join = "(turned ? spare : card).distance < 0";
+    for source in [
+        keyed(join, join),
+        keyed("card.pos.w < 0", "card.pos.w < 0"),
+        keyed("group.on && card.distance < group.limit", "turned"),
+        keyed("card.distance % 2 == 0", "card.distance + 1 < 0"),
+        keyed(r#"card.id + "x" == "ax""#, "turned"),
+        keyed("card.distance * i > 3", "turned"),
+        settled("step > 1", "turned && step % 2 == 0"),
+        settled("step % 2 == 0", "both"),
+        settled(r#"names.filter(s => s == "A").length > 0"#, "flag"),
+        settled(
+            r#"names.filter((s, i) => s == "B" && i == 1).length > 0"#,
+            "flag",
+        ),
+        settled("names.map(s => s.length).length > 0", "flag"),
+        settled(r#"names.indexOf("B") == 1"#, "flag"),
+        settled(r#"names.at(1) == some("B")"#, "flag"),
+    ] {
+        let gaps = rotation_gaps(&plan(&source), AdmissionHost::AppKit);
+        assert_eq!(gaps, [""; 0], "{source}");
+    }
+}

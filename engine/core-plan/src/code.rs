@@ -825,7 +825,7 @@ pub(crate) fn guard_slot<const COMPONENTS: bool>(
 
 pub(crate) use scalar::boolean_choice;
 #[cfg(not(exact_core_no_std))]
-pub(crate) use scalar::{frame_kind, scalar_choice};
+pub(crate) use scalar::{field_reads, frame_kind, scalar_choice};
 
 mod scalar;
 

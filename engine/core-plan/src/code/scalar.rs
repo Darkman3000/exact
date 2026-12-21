@@ -294,3 +294,50 @@ fn frame_input<const COMPONENTS: bool>(
     }
     (ops.next()?.ok()?.op == Op::Return && ops.next().is_none()).then_some(kind?)
 }
+
+// AppKit takes a guard's Boolean without typing its inputs, but each field read
+// still needs its record (LLP 1172.012 E1). No conditional jump can enter one:
+// `JumpIfFalse` pops its Boolean, `JumpIfNone` leaves `none`, and `Map` and
+// `Filter` leave a list. A field read directly after a keyed item or a match
+// payload must name a field of that record. A derive leads to its body and a
+// component prop to each caller's argument, read in that caller's frame.
+#[cfg(not(exact_core_no_std))]
+pub(crate) fn field_reads(p: &Plan, arm: Option<ArmsId>, expr: exact_plan::Code) -> bool {
+    let (mut bodies, mut seen) = (alloc::vec![(arm, expr)], BTreeSet::new());
+    while let Some((arm, expr)) = bodies.pop() {
+        let (code, mut fields) = (p.code_at(expr), None);
+        for step in instructions(&code).flatten() {
+            let (id, limit) = (step.args[0] as u32, fields.take());
+            match step.op {
+                Op::Field if limit.is_some_and(|len| id >= len) => return false,
+                Op::JumpIfFalse | Op::JumpIfNone | Op::Map | Op::Filter
+                    if code.get(id as usize) == Some(&(Op::Field as u8)) =>
+                {
+                    return false
+                }
+                // A frame without a declared record type leaves the read to the evaluator.
+                Op::LoadItem | Op::LoadBound => {
+                    let input = |owner, op, id| input_type::<true>(p, owner, op, id, false);
+                    frame_input::<true>(p, arm, step.op, step.args[0], input, |item| {
+                        let row = p.type_(item);
+                        fields = (row.kind == Kind::Record).then_some(row.fields.len);
+                        None
+                    });
+                }
+                Op::LoadDerive if seen.insert(id) => match p.component_prop(id) {
+                    Some((def, prop)) => bodies.extend(
+                        p.component_uses
+                            .iter()
+                            .filter(|u| u.def == def)
+                            .map(|u| (u.arm, p.arg(exact_plan::ArgsId(u.args.start + prop)).expr)),
+                    ),
+                    None => {
+                        bodies.push((p.derives[id as usize].owner, p.derives[id as usize].body))
+                    }
+                },
+                _ => {}
+            }
+        }
+    }
+    true
+}

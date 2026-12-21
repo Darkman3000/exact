@@ -164,6 +164,9 @@ fn rotation_on_node_with<const SELECT: u32>(
             .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
             && (!computed || (index == 0 && scalar_choice::<SELECT>(p, node.arm, &angle, calls)))
             && (!planar || rotation_choices::<SELECT>(p, &angle, true).is_some())
+            && (SELECT & BOUND_STYLE == 0
+                || host != AdmissionHost::AppKit
+                || crate::code::field_reads(p, node.arm, angle.expr))
     }) && axes.next().is_none()
 }
 
