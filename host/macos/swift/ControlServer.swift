@@ -205,10 +205,11 @@ final class MacControlServer {
       guard let id, op != "type" || value != nil,
         let ok = host.runNodeAction(op, id, value)
       else {
-        let kind = [
-          "type": "field ", "submit": "field ", "scroll": "scroll ",
-          "select": "select ", "toggle": "control ", "range": "range ",
-        ][op] ?? ""
+        let kind =
+          [
+            "type": "field ", "submit": "field ", "scroll": "scroll ",
+            "select": "select ", "toggle": "control ", "range": "range ",
+          ][op] ?? ""
         return ["ok": false, "error": "unknown \(kind)testId"]
       }
       if ok && op == "scroll" { _ = scriptAppScrollSettle(host, id) }

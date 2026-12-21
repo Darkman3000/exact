@@ -873,7 +873,9 @@ final class SessionView: SessionViewBase {
       if let snapshot, let node = snapshot.node(id),
         snapshot.acceptsTarget(id, generation: node.generation), !snapshot.inert(id),
         hasCommandPresentation(node, in: snapshot)
-      { return id }
+      {
+        return id
+      }
       if fallback == nil { fallback = id }
     }
     return fallback
