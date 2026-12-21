@@ -28,8 +28,8 @@ pub fn migrate_source(source: &str) -> Result<String, Vec<SyntaxError>> {
 }
 
 impl crate::CompileSession {
-    /// Locate child tasks that need a root timer. Resolve imports
-    /// against the proposed (path, original, migrated) edits for this walk only.
+    /// Project previews refer to original lines. A file rewrite reports
+    /// the saved locations. Edits supply (path, original, migrated).
     pub fn migration_task_warnings(
         &mut self,
         input: &Path,
@@ -47,7 +47,7 @@ impl crate::CompileSession {
             let mut originals = BTreeMap::new();
             for (path, before, after) in edits {
                 let path = crate::cx::contract_key(&path);
-                if before != after {
+                if selected.is_none() && before != after {
                     originals.insert(path.clone(), before);
                 }
                 cx.contract_overlays.insert(path, after.into());
@@ -182,20 +182,14 @@ fn original_location(before: &str, after: &str, mut error: SyntaxError) -> Synta
             t.kind == token.kind && t.text(text) == spelling
         };
         let mut candidates = old.iter().filter(|t| matches(t, before));
-        let indices: Vec<_> = new.iter().filter(|t| matches(t, after)).collect();
-        let original = if indices.len() == 1 && candidates.clone().count() == 1 {
-            candidates.next()
-        } else if token.kind == RawKind::Ident
-            && (spelling.starts_with("--") || spelling == "task")
-            && candidates.clone().count() == indices.len()
-        {
-            indices
-                .iter()
-                .position(|t| t.start == token.start)
-                .and_then(|i| candidates.nth(i))
-        } else {
-            None
-        };
+        let mut converted = new.iter().filter(|t| matches(t, after));
+        let declaration = token.kind == RawKind::Ident
+            && (spelling.starts_with("--") || matches!(spelling, "task" | "state"));
+        let count = converted.clone().count();
+        let original = converted
+            .position(|t| t.start == token.start)
+            .filter(|_| (declaration || count == 1) && candidates.clone().count() == count)
+            .and_then(|i| candidates.nth(i));
         if let Some(t) = original {
             error.span = Span::at(t.line, t.col, t.col + (at.end_col - at.col), 0);
             return error;

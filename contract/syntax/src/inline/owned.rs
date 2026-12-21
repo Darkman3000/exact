@@ -227,7 +227,7 @@ fn callback(
     name
 }
 
-/// Report a timer once at its declaration if any use needs a root task.
+/// Report misplaced timers and checks that fail on their inputs or actions.
 pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
     if file.components.iter().skip(1).all(|c| c.tasks.is_empty()) {
         return Vec::new();
@@ -239,8 +239,14 @@ pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
     }
     let mode = Expansion::Migration(BTreeSet::new());
     let (_, mut errors) = expand_with_sites(&file, (false, mode), None);
-    errors.retain(|e| e.id == "syntax-child-request-place");
-    errors.sort_by_key(|e| (e.span.source_id, e.span.line, e.span.col));
+    errors.retain(|e| {
+        matches!(
+            e.id,
+            "syntax-child-request-place" | "syntax-child-request-state"
+        )
+    });
+    errors.sort_unstable_by(|a, b| (a.span, &a.message).cmp(&(b.span, &b.message)));
+    errors.dedup();
     errors
 }
 
@@ -253,9 +259,8 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
-    if matches!(ctx.mode, Expansion::Migration(_)) {
-        // Keep walking nested uses without scheduling any timers.
-        if shown.is_none() {
+    let Some(shown) = shown else {
+        if matches!(ctx.mode, Expansion::Migration(_)) {
             let root = ctx.file.components[0].declared_name();
             let child = c.declared_name();
             for task in &c.tasks {
@@ -271,10 +276,8 @@ pub(super) fn lift_tasks(
                     task.span,
                 );
             }
+            return Some(Vec::new());
         }
-        return Some(Vec::new());
-    }
-    let Some(shown) = shown else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(
