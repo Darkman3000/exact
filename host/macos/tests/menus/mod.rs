@@ -9,6 +9,15 @@ fn menu_commands_follow_the_key_window() {
 }
 
 #[test]
+#[ignore = "opens Settings from a status popover and minimizes a native text file"]
+fn shelf_keeps_its_last_file_in_the_dock() {
+    let window = workspace_root()
+        .join("host/macos/tests/menus/shelf")
+        .visible_window("macos-shelf", include_str!("shelf/FileWindow.swift"));
+    assert!(window.home.path().join("closed-last-file").is_file());
+}
+
+#[test]
 #[ignore = "exercises native menu bar extras and the primary window while it is hidden"]
 fn status_items_follow_the_primary_window() {
     let app = tempfile::tempdir().unwrap();
