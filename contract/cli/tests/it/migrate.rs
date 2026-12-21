@@ -77,6 +77,55 @@ component Clock:
 }
 
 #[test]
+fn migration_keeps_both_clock_warnings_across_depths() {
+    let app = App::new("migrate-timer-depth");
+    let mut chain = "Frame".to_string();
+    let mut defs = String::new();
+    for i in 0..31 {
+        defs.push_str(&format!("component Layer{i}:\n  view:\n    {chain}()\n"));
+        chain = format!("Layer{i}");
+    }
+    for (first, second) in [("Frame", "Layer30"), ("Layer30", "Frame")] {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      if true:
+        Outer()
+      for row in [1,2] key=row:
+        Panel()
+component Outer:
+  state active = true
+  view:
+    Clock(on=active)
+component Panel:
+  view:
+    column:
+      {first}()
+      {second}()
+component Frame:
+  view:
+    Clock(on=true)
+component Clock(on: bool):
+  task pulse when on:
+    after(5, tick)
+  action tick:
+    let done = true
+  view:
+    text("clock")
+{defs}"#
+        );
+        let path = app.write("app.contract", &source);
+        let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for reason in ["place", "state"] {
+            let id = format!("[syntax-child-request-{reason}]");
+            assert!(warnings.iter().any(|w| w.contains(&id)), "{warnings:?}");
+        }
+    }
+}
+
+#[test]
 fn migrate_resolves_nested_record_copies_in_the_named_file() {
     let app = App::new("migrate-records");
     app.write("model.contract", "type Entry = { label: string }\n");
@@ -565,7 +614,9 @@ fn migration_refuses_properties_whose_value_or_read_would_move() {
         ),
         ("--ink=\"red\"", "text \"hi\" color=value", "computed style"),
     ] {
-        let source = format!("component App:\n  state value = \"red\"\n  view:\n    column {decl}:\n      {reader}\n");
+        let source = format!(
+            "component App:\n  state value = \"red\"\n  view:\n    column {decl}:\n      {reader}\n"
+        );
         let errors = contract::migrate_source(&source).unwrap_err();
         assert!(
             errors

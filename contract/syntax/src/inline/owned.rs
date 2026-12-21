@@ -265,13 +265,6 @@ pub(super) fn capture(mut body: Expr, ctx: &mut Ctx<'_>) -> Expr {
     body
 }
 
-/// Collect timer owners that must move and errors from lifting the remaining timers.
-pub fn misplaced_task_owners(file: &File) -> (BTreeSet<String>, Vec<SyntaxError>) {
-    let owners = std::cell::RefCell::default();
-    let (_, errors) = expand_with_sites(file, (false, Expansion::TaskPlacement(&owners)), None);
-    (owners.into_inner(), errors)
-}
-
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -282,10 +275,6 @@ pub(super) fn lift_tasks(
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
     let Some(shown) = shown else {
-        if let Expansion::TaskPlacement(owners) = ctx.mode {
-            owners.borrow_mut().insert(c.name.clone());
-            return Some(Vec::new());
-        }
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(
