@@ -18,7 +18,8 @@ use exact_gpu_device::{
 
 const ALIGN: usize = 256;
 
-type PrepareFn = fn(&mut super::Gpu, &mut Writer, &[Slot], &[Vec<Plan>], usize);
+type PrepareFn =
+    fn(&mut super::Gpu, &mut Writer, &[Slot], &[Vec<Plan>], usize, &dyn Fn(usize) -> bool);
 
 #[derive(Default)]
 pub(crate) struct ZeroBase {
@@ -65,18 +66,20 @@ impl super::Gpu {
         slots: &[Slot],
         planned: &[Vec<Plan>],
         now: usize,
+        blended: &dyn Fn(usize) -> bool,
     ) {
         self.zero_base.release_groups(w);
         let mut needed = Vec::new();
-        for plan in planned.iter().flatten() {
-            for batch in &plan.batches {
-                for &(start, end) in &batch.spans {
-                    // Plain passes draw whole spans. Depth sorting can draw each entry alone.
-                    if start > 0 && start < end {
-                        needed.push((plan.producer, start, end));
-                    }
-                    if batch.deferred {
-                        needed.extend((start.max(1)..end).map(|i| (plan.producer, i, i + 1)));
+        for (n, plans) in planned.iter().enumerate() {
+            let sorted = blended(n);
+            for plan in plans {
+                for batch in &plan.batches {
+                    for &(start, end) in &batch.spans {
+                        if sorted && batch.deferred {
+                            needed.extend((start.max(1)..end).map(|i| (plan.producer, i, i + 1)));
+                        } else if start > 0 && start < end {
+                            needed.push((plan.producer, start, end));
+                        }
                     }
                 }
             }

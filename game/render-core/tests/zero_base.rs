@@ -130,6 +130,13 @@ fn records(zero_base: bool, sorted: bool) -> Vec<u32> {
         nonzero, !zero_base,
         "unexpected base instance for sorted={sorted}"
     );
+    // Two pose generations share the original order. Only nonzero draws need a copy.
+    let extra = match (zero_base, sorted) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 3,
+    };
+    assert_eq!(bindings.len(), 2 + extra, "unused order bindings");
     assert_eq!(rows.len(), 4);
     rows
 }
