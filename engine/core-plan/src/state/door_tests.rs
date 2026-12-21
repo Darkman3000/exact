@@ -580,20 +580,24 @@ fn accepted_failures_exclude_a_retired_owner() {
 }
 
 #[test]
-fn accepted_failures_keep_their_component_captures() {
+fn accepted_replies_keep_their_component_captures() {
     let p = contract::compile(
         r#"component App:
   view:
     column:
       Row(label="A")
-      Row(label="B")
+      let second = "B"
+      let title = second
+      Row(label=title)
 component Row:
   props:
     label: string
   state message = ""
-  mutation saved as shape number
+  mutation saved as shape string then finish
     on failed(e):
       message = label + e.message
+  action finish:
+    message = label + (saved ?? "")
   action save:
     send saved = store()
   view:
@@ -603,14 +607,19 @@ component Row:
     )
     .unwrap();
     let mut s = boot(&p);
-    for name in ["B", "A"] {
+    for (name, reply, expected) in [
+        ("B", failure("B"), "BB"),
+        ("A", failure("A"), "AA"),
+        ("B", Ok(Value::str("ok")), "Bok"),
+    ] {
         s.dispatch(s.target(name).unwrap(), EventKind::Press, None)
             .unwrap();
         let cap = s.take_calls().pop().unwrap().capability;
-        s.deliver_answer_at(cap, failure(name), None).unwrap();
+        s.deliver_answer_at(cap, reply, None).unwrap();
+        let view = observed(&s, &[]);
+        assert!(view.contains(expected), "{view}");
     }
-    let view = observed(&s, &[]);
-    assert!(view.contains("AA") && view.contains("BB"), "{view}");
+    assert!(observed(&s, &[]).contains("AA"));
 }
 
 #[test]

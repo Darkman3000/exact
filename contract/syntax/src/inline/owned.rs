@@ -166,31 +166,37 @@ pub(super) fn lift(
     }
     let mut wrappers = Vec::new();
     for m in &c.mutations {
-        let refreshes = (m.refreshes.iter())
-            .map(|(r, at)| {
-                let device = || hoisted(name, r);
-                let root = owned.get(r).cloned().unwrap_or_else(device);
-                (root, *at)
-            })
-            .collect();
+        let mut decl = m.clone();
+        decl.name = owned[&m.name].clone();
+        for (resource, _) in &mut decl.refreshes {
+            *resource = owned
+                .get(resource)
+                .cloned()
+                .unwrap_or_else(|| hoisted(name, resource));
+        }
         let mut continuation = |(a, at): &(String, crate::Span), failed: bool| {
             let kind = if failed { "failedWrapper" } else { "then" };
             let wrapper = || lifted(&format!("@{kind}:{}", m.name), n);
-            let target = subst.get(a).cloned();
-            (
-                callback(a, *at, target, wrapper, failed, &mut wrappers),
-                *at,
-            )
+            let target = callback_target(subst.get(a), ctx);
+            let action = callback(a, *at, target, wrapper, failed, &mut wrappers);
+            (action, *at)
         };
-        ctx.extra_mutations.push(MutationDecl {
-            name: owned[&m.name].clone(),
-            refreshes,
-            then: m.then.as_ref().map(|a| continuation(a, false)),
-            failed: m.failed.as_ref().map(|a| continuation(a, true)),
-            ..m.clone()
-        });
+        decl.then = m.then.as_ref().map(|a| continuation(a, false));
+        decl.failed = m.failed.as_ref().map(|a| continuation(a, true));
+        ctx.extra_mutations.push(decl);
     }
     Some(wrappers)
+}
+
+// Only capture arguments. A wrapper still needs the action name at the root.
+fn callback_target(target: Option<&Expr>, ctx: &mut Ctx<'_>) -> Option<Expr> {
+    target.map(|e| match e {
+        Expr::Call(f, args, at) => {
+            let args = args.iter().cloned().map(|a| capture(a, ctx)).collect();
+            Expr::Call(f.clone(), args, *at)
+        }
+        other => other.clone(),
+    })
 }
 
 /// A lifted action takes its captured props before any argument from the
@@ -371,13 +377,7 @@ pub(super) fn lift_tasks(
         let gate = gated(shown.clone(), t.gate.as_ref().map(&mut resolve), t.span);
         let key = t.key.as_ref().map(&mut resolve);
         let delay = resolve(delay);
-        let target = child.map().get(action).map(|e| match e {
-            Expr::Call(f, args, at) => {
-                let args = args.iter().map(|a| capture(a.clone(), ctx)).collect();
-                Expr::Call(f.clone(), args, *at)
-            }
-            other => other.clone(),
-        });
+        let target = callback_target(child.map().get(action), ctx);
         let exprs = gate.iter().chain(&key).chain([&delay]).chain(&target);
         if let Some(read) = framed_read(ctx, exprs) {
             let name = c.declared_name();
