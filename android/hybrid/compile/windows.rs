@@ -307,11 +307,10 @@ pub fn stage(app: &Path, dir: &Path, plan: &Plan) -> Result<PathBuf> {
 pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
     use exact_core_plan::vocab::{NodeType, StyleId::*};
     let paragraphs = link::plan_uses_paragraphs(plan);
+    let parent = plan.layout_parents();
     if plan.nodes.iter().any(|node| {
         node.node_type == NodeType::Text as u8
-            && node
-                .parent
-                .is_some_and(|id| plan.node(id).node_type == NodeType::Text as u8)
+            && parent(&node).is_some_and(|id| plan.node(id).node_type == NodeType::Text as u8)
             && exact_core_plan::node_bindings(plan, &node).any(|b| b.is_style(BackgroundColor))
     }) {
         return Err("Android cannot paint a background on an inline text run. Set background-color on the paragraph instead.".into());
@@ -388,6 +387,10 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
                     Some(NodeType::View | NodeType::Text | NodeType::Image)
                 )))
             && exact_core_plan::node_bindings(plan, &n).all(|b| supported(b, button))
+    }) || !plan.looks.iter().all(|look| {
+        look.bindings
+            .iter()
+            .all(|id| supported(plan.binding(id), false))
     }) || !interactive::supported(plan)
         || !plan.resources.is_empty()
         || !plan.routes.is_empty()

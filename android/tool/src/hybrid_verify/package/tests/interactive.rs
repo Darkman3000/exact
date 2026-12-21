@@ -66,6 +66,7 @@ fn seeded_source_counter() {
     plan.handlers[0].event = EventKind::Longpress;
     assert!(check_resource_plan(None, &plan).is_err());
     for seed in [
+        "component App:\n  view:\n    column:\n      :hover:\n        opacity=0.5\n      text \"Example\"\n".to_owned(),
         COUNTER.replace("count = 0", "count = 0 persist"),
         COUNTER.replace("count + 1", "count + 1\n    blur()"),
         COUNTER.replace("width=220", "width=count"),
@@ -73,5 +74,24 @@ fn seeded_source_counter() {
     ] {
         let error = compile(&seed).unwrap_err();
         assert!(error.contains("host-pack"), "{error}\n{seed}");
+    }
+}
+
+#[test]
+fn seeded_conditional_inline_background() {
+    for branch in ["", "        text \"old\"\n      else:\n"] {
+        let source = format!(
+            "component App:\n  state count = 0\n  view:\n    text:\n      text \"Total \"\n      if count > 0:\n{branch}        text \"new\" background-color=\"#ffff00\"\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path();
+        fs::write(
+            app.join("app.json"),
+            r#"{"app":{"id":"com.exact.counter","name":"Counter"}}"#,
+        )
+        .unwrap();
+        fs::write(app.join("app.contract"), source).unwrap();
+        let error = android::compile(app, None, true).unwrap_err();
+        assert!(error.contains("inline text run"), "{error}");
     }
 }
