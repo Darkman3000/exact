@@ -351,12 +351,10 @@ pub fn active_split_layout(
         top_split = spec_width.map(|_| item);
     }
     let mut placeholder = None;
-    if let Some(top) = top_split.filter(|item| !has_modal && item.column < 2) {
+    if let Some(top) = top_split.filter(|item| has_placeholder && !has_modal && item.column < 2) {
         let next_col = top.column + 1;
         max_col = max_col.max(next_col);
-        if has_placeholder {
-            placeholder = Some((top.route, next_col));
-        }
+        placeholder = Some((top.route, next_col));
     }
     let num_cols = (usize::from(max_col) + 1).min(3);
     let columns = compute_column_rects(outlet_x, outlet_width, &col_specs[..num_cols], geom, rtl);
