@@ -1,0 +1,29 @@
+--- a/compare-tests.py
++++ b/compare-tests.py
+@@ -20,14 +20,6 @@
+     assert all(re.fullmatch("[a-f0-9]{40}", p) for p in pins.values())
+     assert pins["BASE_TREE"] != pins["PRODUCT_TREE"]
+     return pins
+-
+-
+-def both_revisions(script):
+-    assert hashlib.sha256(script).hexdigest() == "053dbf1b2b851ef9a60e68278caed58742bb58ad0e2379114e21555a498b94cb"
+-    # In the reverse diff, the base contains the proposed change.
+-    fetch = b'git fetch -q origin "$PRODUCT"'
+-    assert script.count(fetch) == 1
+-    return script.replace(fetch, b'git fetch -q origin "$BASE"\n' + fetch)
+
+
+ def examined(folder, pins):
+@@ -62,8 +54,9 @@
+     measurements = {}
+     order = env["ORDER"].split()
+     assert sorted(order) == ["change", "main"]
+-    script = runner / "two-pins.sh"
+-    script.write_bytes(both_revisions((runner / "check.sh").read_bytes()))
++    script = runner / "check.sh"
++    sha = hashlib.sha256(script.read_bytes()).hexdigest()
++    assert sha == "56617ff13abc5bf8eccfe21625d42ea2460de9d086bfa73414c980d93c715c81"
+     cpu = next(x.split(":", 1)[1].strip() for x in Path("/proc/cpuinfo").read_text().splitlines()
+                if x.startswith("model name"))
+     receipts = runner / "receipts"
