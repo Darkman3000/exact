@@ -1,79 +1,157 @@
 {
-  "first-tap": {
+  "the-switch": {
     "version": "26.5",
     "model": "iPhone 17",
     "visits": [
       {
-        "kit": "uikit",
-        "screen": "note",
-        "story": "add",
-        "point": "activation",
-        "choice": null,
+        "kit": "read-bound-release",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
         "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
         "film": true,
-        "visit": "visit-1-uikit-add-activation",
-        "args": [
-          "-screen",
-          "note"
-        ]
+        "visit": "visit-1-read-bound-release-pickup-tap"
       },
       {
-        "kit": "exact",
-        "screen": "note",
-        "story": "add",
-        "point": "activation",
-        "choice": null,
-        "trace": false,
-        "film": true,
-        "visit": "visit-2-exact-add-activation",
-        "args": []
-      },
-      {
-        "kit": "exact-traced",
-        "screen": "note",
-        "story": "add",
-        "point": "activation",
-        "choice": null,
+        "kit": "read-bound-traced",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
         "trace": true,
+        "choice": null,
+        "category": "large",
+        "args": [],
         "film": false,
-        "visit": "visit-3-exact-traced-add-activation",
-        "args": []
+        "visit": "visit-2-read-bound-traced-pickup-tap"
       },
       {
-        "kit": "exact-traced",
-        "screen": "note",
-        "story": "add",
-        "point": "center",
-        "choice": null,
+        "kit": "alpha-traced",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
         "trace": true,
+        "choice": null,
+        "category": "large",
+        "args": [],
         "film": false,
-        "visit": "visit-4-exact-traced-add-center",
-        "args": []
+        "visit": "visit-3-alpha-traced-remind-tap"
       },
       {
-        "kit": "exact",
-        "screen": "note",
-        "story": "add",
-        "point": "center",
-        "choice": null,
+        "kit": "alpha-release",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
         "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
         "film": true,
-        "visit": "visit-5-exact-add-center",
-        "args": []
+        "visit": "visit-4-alpha-release-remind-tap"
       },
       {
-        "kit": "uikit",
-        "screen": "note",
-        "story": "add",
-        "point": "center",
-        "choice": null,
+        "kit": "alpha-release",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
         "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
         "film": true,
-        "visit": "visit-6-uikit-add-center",
-        "args": [
-          "-screen",
-          "note"
-        ]
+        "visit": "visit-5-alpha-release-pickup-tap"
+      },
+      {
+        "kit": "alpha-traced",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": true,
+        "choice": null,
+        "category": "large",
+        "args": [],
+        "film": false,
+        "visit": "visit-6-alpha-traced-pickup-tap"
+      }
+    ]
+  },
+  "the-labels": {
+    "version": "26.5",
+    "model": "iPhone 17",
+    "visits": [
+      {
+        "kit": "alpha-traced",
+        "story": "choose",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": true,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": false,
+        "visit": "visit-1-alpha-traced-choose-tap"
+      },
+      {
+        "kit": "alpha-release",
+        "story": "choose",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-2-alpha-release-choose-tap"
+      },
+      {
+        "kit": "alpha-release",
+        "story": "pickup",
+        "point": "drag",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-3-alpha-release-pickup-drag"
+      },
+      {
+        "kit": "alpha-traced",
+        "story": "pickup",
+        "point": "drag",
+        "screen": "delivery",
+        "trace": true,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": false,
+        "visit": "visit-4-alpha-traced-pickup-drag"
+      },
+      {
+        "kit": "alpha-traced",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": true,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": false,
+        "visit": "visit-5-alpha-traced-remind-tap"
+      },
+      {
+        "kit": "alpha-release",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-6-alpha-release-remind-tap"
       }
     ]
   }

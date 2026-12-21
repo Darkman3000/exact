@@ -2,35 +2,13 @@
   "sources": [
     {
       "origin": {
-        "created_at": "2026-12-21T12:56:25Z",
-        "digest": "sha256:8841c8eaad4ca7e15e56fc043daa9f4d281836d860558279ba9747fb16288db4",
+        "created_at": "2026-12-21T14:41:12Z",
+        "digest": "sha256:03120e081c68e94768f760abe8e644cdb85f1d74cf3d03853aad265484b33e48",
         "expired": false,
-        "expires_at": "2026-12-28T12:56:24Z",
-        "id": 17439491834,
-        "name": "ordinary",
-        "size_in_bytes": 37630,
-        "workflow_run": {
-          "head_branch": "checks/how-a-page-settles-056e3a",
-          "head_repository_id": 1442385098,
-          "head_sha": "65ef8bdb060661f554d8a0e63ddbc6318e526b2f",
-          "id": 50805041577,
-          "repository_id": 1442385098
-        }
-      },
-      "pairs": {
-        "Ordinary.zip": "uikit.zip"
-      },
-      "local": "how-you-drag-a-page/ordinary.zip"
-    },
-    {
-      "origin": {
-        "created_at": "2026-12-21T14:35:50Z",
-        "digest": "sha256:dc017d1e62ddd320a52e87edb75271ba84e8f6c37d70b4368d08bd26b6308ff0",
-        "expired": false,
-        "expires_at": "2026-12-23T14:35:48Z",
-        "id": 17448440215,
-        "name": "release-4824",
-        "size_in_bytes": 2131338,
+        "expires_at": "2026-12-23T14:41:10Z",
+        "id": 17446908945,
+        "name": "release-4601",
+        "size_in_bytes": 4075200,
         "workflow_run": {
           "head_branch": "checks/turn-their-page-056e3a",
           "head_repository_id": 1442385098,
@@ -40,19 +18,20 @@
         }
       },
       "pairs": {
-        "note/Compose.zip": "exact.zip"
+        "read-bound/Loans.zip": "read-bound-release.zip",
+        "alpha/Loans.zip": "alpha-release.zip"
       },
-      "local": "the-phones-that-track-a-touch/release-4824.zip"
+      "local": "the-phones-that-track-a-touch/release-4601.zip"
     },
     {
       "origin": {
-        "created_at": "2026-12-21T15:18:00Z",
-        "digest": "sha256:fb22d6ba8bb6e6e7b46a8b70dca5fa06dd2e31546faa794638c80ae591cc0b7c",
+        "created_at": "2026-12-21T15:27:13Z",
+        "digest": "sha256:362f95838c8b0ec7d15d19eb775e6447bc4e79b5fb966f3c0929bbe4db113a29",
         "expired": false,
-        "expires_at": "2026-12-23T15:17:57Z",
-        "id": 17451725653,
-        "name": "traced-4824",
-        "size_in_bytes": 2138856,
+        "expires_at": "2026-12-23T15:27:11Z",
+        "id": 17452450891,
+        "name": "traced-4601",
+        "size_in_bytes": 4089704,
         "workflow_run": {
           "head_branch": "checks/turn-their-page-056e3a",
           "head_repository_id": 1442385098,
@@ -62,24 +41,29 @@
         }
       },
       "pairs": {
-        "note/Compose.zip": "exact-traced.zip"
+        "read-bound/Loans.zip": "read-bound-traced.zip",
+        "alpha/Loans.zip": "alpha-traced.zip"
       },
-      "local": "the-phones-that-track-a-touch/traced-4824.zip"
+      "local": "the-phones-that-track-a-touch/traced-4601.zip"
     }
   ],
   "extra": {},
   "outputs": {
-    "uikit.zip": {
-      "size": 30748,
-      "sha256": "36bc056fb76b2f29a8d5baa7c8a24925635e5a0af863bea41be5d244c0981d85"
+    "read-bound-release.zip": {
+      "size": 2014511,
+      "sha256": "90796b8791b3bb2362950c8fefaddc9498bef8c96f7a631168a4620b958544f7"
     },
-    "exact.zip": {
-      "size": 2128571,
-      "sha256": "8cca080783d1b9bf48fd343b7128e89aeb4b710c6e6de44cf06a0e1c61c7a157"
+    "alpha-release.zip": {
+      "size": 2054365,
+      "sha256": "01af0314b309a30e44b49d9ee5ef8d31c60d8cd968d7cdd6f2a5e9f1c52cea59"
     },
-    "exact-traced.zip": {
-      "size": 2135590,
-      "sha256": "0fa087c8739f05072b334a3229dcb71d9d14b90db6d559ce10a8c2e6448ececd"
+    "read-bound-traced.zip": {
+      "size": 2022510,
+      "sha256": "3027b368ca3ce6c9e69e33315c8375f160ce07ad109cace1b602a7acedb33115"
+    },
+    "alpha-traced.zip": {
+      "size": 2060593,
+      "sha256": "4c30dac367448ce6e88c130dac026a4e0a062cdc3513657f6cff3ebc31887c54"
     }
   }
 }
