@@ -5429,7 +5429,7 @@ dependencies = [
 [[package]]
 name = "ibex-aot"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 dependencies = [
  "ibex-bc",
  "ibex-value",
@@ -5440,7 +5440,7 @@ dependencies = [
 [[package]]
 name = "ibex-bc"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 dependencies = [
  "cc",
  "ibex-value",
@@ -5449,7 +5449,7 @@ dependencies = [
 [[package]]
 name = "ibex-compile"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 dependencies = [
  "ibex-bc",
  "ibex-value",
@@ -5467,7 +5467,7 @@ dependencies = [
 [[package]]
 name = "ibex-heap"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 dependencies = [
  "ibex-value",
  "libc",
@@ -5477,7 +5477,7 @@ dependencies = [
 [[package]]
 name = "ibex-seam"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 dependencies = [
  "cc",
  "ibex-heap",
@@ -5488,7 +5488,7 @@ dependencies = [
 [[package]]
 name = "ibex-standalone"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 dependencies = [
  "aes",
  "aws-lc-rs",
@@ -5564,7 +5564,7 @@ dependencies = [
 [[package]]
 name = "ibex-ts"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 dependencies = [
  "ibex-compile",
  "oxc_allocator",
@@ -5577,12 +5577,12 @@ dependencies = [
 [[package]]
 name = "ibex-value"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 
 [[package]]
 name = "ibex-vm"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 dependencies = [
  "cc",
  "getrandom 0.3.4",
@@ -5596,7 +5596,7 @@ dependencies = [
 [[package]]
 name = "ibex-web-core"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 dependencies = [
  "aes",
  "encoding_rs",
@@ -5617,7 +5617,7 @@ dependencies = [
 [[package]]
 name = "ibex-web-data"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#310ad08cac55d32bdbf3490d5ebf547ed71cc8fe"
+source = "git+https://github.com/expo/ibex3?branch=main#816ec6d9f0f56f184303d2b5fb46051831cc989a"
 
 [[package]]
 name = "icu_calendar"
