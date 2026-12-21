@@ -14,7 +14,15 @@
        func time() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 --- a/phone/paired.py
 +++ b/phone/paired.py
-@@ -14,7 +14,6 @@
+@@ -6,6 +6,7 @@
+ import plistlib
+ from pathlib import Path
+ import select
++import time
+ import shutil
+ import subprocess as sp
+ from tempfile import TemporaryDirectory
+@@ -14,7 +15,6 @@
  from watch import require
 
  WINDOW = HERE / "row-window"
@@ -22,7 +30,7 @@
 
 
  def build():
-@@ -26,11 +25,8 @@
+@@ -26,11 +26,8 @@
 
      clang("macosx", ["-mmacosx-version-min=15.0", HERE/"Window.m", "-o", WINDOW],
            "AppKit ScreenCaptureKit CoreGraphics CoreMedia CoreVideo")
@@ -36,3 +44,27 @@
 
 
  def digest(stream):
+@@ -53,8 +50,8 @@
+     url = f"devices://device/open?id={device}"
+     info = {}
+     try:
+-        def command(*args):
+-            return sp.run(args, check=True, capture_output=True, text=True, timeout=30).stdout.strip()
++        def command(*args, timeout=30):
++            return sp.run(args, check=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
+         developer = Path(os.environ.get("DEVELOPER_DIR") or command("xcode-select", "-p")).resolve()
+         if developer.suffix == ".app":
+             developer /= "Contents/Developer"
+@@ -68,7 +65,11 @@
+         info["path"] = str(app)
+         if app.name.lower().replace(" ", "") not in ("devicehub.app", "devices.app", "simulator.app"):
+             return None
+-        command("codesign", "--verify", "-R", "=anchor apple", app)
++        started = time.monotonic()
++        try:
++            command("codesign", "--verify", "-R", "=anchor apple", app, timeout=300)
++        finally:
++            info["signatureSeconds"] = time.monotonic() - started
+         plist = plistlib.loads((app/"Contents/Info.plist").read_bytes())
+         info["build"] = plist.get("CFBundleVersion")
+         bundle = plist["CFBundleIdentifier"]
