@@ -52,16 +52,13 @@ pub fn migrate(request: &Request) -> Outcome {
 }
 
 fn report(from_exact2: bool, checklist: Vec<String>) -> Outcome {
-    let text = checklist.join("\n");
-    Outcome::new(
-        json!({
-            "from_exact2": from_exact2,
-            "stability_inventory": null,
-            "os_support_policy": BETA_OS_SUPPORT_POLICY,
-            "checklist": checklist,
-        }),
-        text,
-    )
+    let result = json!({
+        "from_exact2": from_exact2,
+        "stability_inventory": null,
+        "os_support_policy": BETA_OS_SUPPORT_POLICY,
+        "checklist": checklist,
+    });
+    Outcome::new(result, checklist.join("\n"))
 }
 
 fn rewrite(request: &Request) -> Result<Vec<String>, String> {
@@ -73,13 +70,12 @@ fn rewrite(request: &Request) -> Result<Vec<String>, String> {
     let path = request.cwd.join(file);
     let before = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
     let mut session = contract::CompileSession::new();
-    let render = |error| format!("{file}:{error}");
     let after = session
         .migrate_path_source(&path, &before)
         .map_err(|errors| {
             errors
                 .into_iter()
-                .map(render)
+                .map(|error| format!("{file}:{error}"))
                 .collect::<Vec<_>>()
                 .join("\n")
         })?;
@@ -91,8 +87,9 @@ fn rewrite(request: &Request) -> Result<Vec<String>, String> {
         "migrated"
     };
     let mut checklist = vec![format!("{file}: {action}")];
-    if before.contains("task") {
-        checklist.extend(session.migration_task_warnings(&path, [(path.clone(), before, after)]));
+    if after.contains("task") {
+        session.set_contract_overlay(&path, after);
+        checklist.extend(session.migration_task_warnings(&path, []));
     }
     Ok(checklist)
 }

@@ -71,32 +71,32 @@ component Clock
     text "Clock"
 "#;
     std::fs::write(root.join("app.contract"), app).unwrap();
-    std::fs::write(root.join("clock.contract"), clock).unwrap();
+    let path = root.join("clock.contract");
+    std::fs::write(&path, clock).unwrap();
     std::fs::write(root.join("unrelated.contract"), app).unwrap();
-    let mut steps = Vec::new();
-    migration::migration_checklist(root, &mut steps).unwrap();
-    let warnings: Vec<_> = steps
-        .iter()
-        .filter(|s| s.contains("syntax-child-request-place"))
-        .collect();
-    assert_eq!(warnings.len(), 2, "{steps:?}");
-    for (site, child, task) in [
-        ("clock.contract:5:3", "Clock", "pulse"),
-        ("clock.contract:7:3", "Clock", "stop"),
-    ] {
-        assert!(
-            warnings.iter().any(|s| s.starts_with(site)
-                && s.contains(child)
-                && s.contains("Dashboard")
-                && s.contains(&format!("task {task} when visible"))
-                && s.contains("per instance")),
-            "{steps:?}"
+    let preview = crate::run(&["migrate".into(), "--from-exact2".into()], root);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), clock);
+    let args = ["migrate", "clock.contract", "--write"].map(String::from);
+    let written = crate::run(&args, root);
+    for (report, pulse) in [(preview, 5), (written, 6)] {
+        let text = report.text;
+        assert_eq!(
+            text.matches("syntax-child-request-place").count(),
+            2,
+            "{text}"
         );
+        for (line, task) in [(pulse, "pulse"), (pulse + 2, "stop")] {
+            let site = format!("clock.contract:{line}:3:");
+            assert!(
+                text.lines().any(|s| s.starts_with(&site)
+                    && s.contains("Clock")
+                    && s.contains("Dashboard")
+                    && s.contains(&format!("task {task} when visible"))
+                    && s.contains("per instance")),
+                "{text}"
+            );
+        }
     }
-    assert_eq!(
-        std::fs::read_to_string(root.join("clock.contract")).unwrap(),
-        clock
-    );
 }
 
 #[test]

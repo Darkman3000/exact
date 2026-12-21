@@ -34,9 +34,9 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             } else {
                 println!("{input}: no automatic migration edits");
             }
-            if before.contains("task") {
-                let edit = (input.into(), before, after);
-                for warning in session.migration_task_warnings(input.as_ref(), [edit]) {
+            if after.contains("task") {
+                session.set_contract_overlay(input, after);
+                for warning in session.migration_task_warnings(input.as_ref(), []) {
                     eprintln!("{warning}");
                 }
             }
