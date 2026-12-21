@@ -52,6 +52,15 @@ fn sharing_past_the_placement_budget_is_refused_not_dropped() {
         "a refused prop must not expand into unshared copies"
     );
 
+    // The rejected argument must not hide the clock in the next row use.
+    let rows = source(3_000)
+        .replace("  view\n    Counted(values=range(n))", "  state items = [1, 2]\n  view\n    for k in items key=k\n      Counted(values=range(n))\n      Counted(values=items)")
+        .replace("    text", "    column\n      Clock()\n      text");
+    let rows = format!("{rows}component Clock\n  task ping mount\n    every(1000, tick)\n  action tick\n    let done = true\n  view\n    text \"clock\"\n");
+    let warnings = super::migration_task_warnings(crate::parse(&rows).unwrap());
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].message.contains("`task ping`"));
+
     // An unrelated large expression that never reads the computed prop is not
     // subject to the prop-sharing placement budget.
     let literals = vec!["1"; 4_096].join(", ");

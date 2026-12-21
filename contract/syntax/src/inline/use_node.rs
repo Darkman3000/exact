@@ -414,6 +414,13 @@ fn prepare_use<'a>(
     bind_injects(c, *span, ctx, typed_props, |name, value| {
         child_subst.insert(name, value);
     });
+    // A row refuses every timer below it. Its placement scan needs no
+    // argument values, and a refusal to share one must not hide a timer.
+    if matches!(ctx.mode, Expansion::Migration(_)) && ctx.gates.contains(&None) {
+        for value in child_subst.values_mut() {
+            *value = absent(*span);
+        }
+    }
     // The child's own `state`, `derive`, and `action` (LLP 1017 P4c):
     // renamed apart with this use's number and lifted into the
     // root — a derive as an expression substituted at each read.
