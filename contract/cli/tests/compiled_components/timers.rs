@@ -2,10 +2,11 @@
 
 use super::super::*;
 
-fn texts<const N: usize>(r: &Runner<StubData>, ids: [&str; N]) -> [Option<String>; N] {
-    ids.map(|id| {
-        find_by_test_id(r, id)
-            .and_then(|v| (r.kernel().node(v).unwrap().props.str(PropId::Text)).map(str::to_owned))
+fn texts(r: &Runner<StubData>) -> [String; 2] {
+    ["a", "b"].map(|id| {
+        let view = find_by_test_id(r, id).unwrap();
+        let node = r.kernel().node(view).unwrap();
+        node.props.str(PropId::Text).unwrap().to_owned()
     })
 }
 
@@ -23,10 +24,7 @@ fn shared_def_timers_fire_per_instance_as_inline_does() {
       button "flip" press=flip testId="flip"
       Blink(label="a", on=on)
       Blink(label="b", on=!on)
-component Blink:
-  props:
-    label: string
-    on: bool
+component Blink(label: string, on: bool):
   state n = 0
   state done = false
   action tick:
@@ -50,13 +48,10 @@ component Blink:
             (1000., None),
         ],
     );
-    assert_eq!(
-        seen[0],
-        [Some("a 1 false".into()), Some("b 0 false".into())]
-    );
-    assert_eq!(seen[1][0].as_deref(), Some("a 2 true"));
+    assert_eq!(seen[0], ["a 1 false", "b 0 false"]);
+    assert_eq!(seen[1][0], "a 2 true");
     // At 1000 ms the fifth tick must beat the idle switch that disables it.
-    assert_eq!(seen[4][0].as_deref(), Some("a 5 true"));
+    assert_eq!(seen[4][0], "a 5 true");
 }
 
 /// Two instances of one shared def keep their own clocks: one started by a press fires
@@ -68,9 +63,7 @@ fn shared_def_timers_keep_each_instance_on_its_own_clock() {
     column:
       Blink(label="a")
       Blink(label="b")
-component Blink:
-  props:
-    label: string
+component Blink(label: string):
   state n = 0
   state running = false
   state done = false
@@ -90,13 +83,10 @@ component Blink:
 "#;
     let steps = [(30., Some("a-go")), (160., Some("b-go")), (450., None)];
     let seen = schedule(src, steps);
-    assert_eq!(seen[2], [Some("a 4 true".into()), Some("b 2 true".into())]);
+    assert_eq!(seen[2], ["a 4 true", "b 2 true"]);
 }
 
-fn schedule<const N: usize>(
-    src: &str,
-    steps: [(f64, Option<&str>); N],
-) -> [[Option<String>; 2]; N] {
+fn schedule<const N: usize>(src: &str, steps: [(f64, Option<&str>); N]) -> [[String; 2]; N] {
     let mut runs = shared_and_inline(src);
     steps.map(|(at, press)| {
         let [shared, inline] = runs.each_mut().map(|r| {
@@ -105,7 +95,7 @@ fn schedule<const N: usize>(
                 let button = find_by_test_id(r, id).unwrap();
                 r.dispatch(button, Event::Press).unwrap();
             }
-            texts(r, ["a", "b"])
+            texts(r)
         });
         assert_eq!(shared, inline, "shared and inline differ at {at} ms");
         shared
@@ -131,9 +121,7 @@ fn a_late_live_wake_fires_each_shared_instance_once_as_inline_does() {
     column:
       Beat(label="a")
       Beat(label="b")
-component Beat:
-  props:
-    label: string
+component Beat(label: string):
   state n = 0
   action tick:
     n = n + 1
@@ -152,13 +140,13 @@ component Beat:
         r.engine.post_deadline(arm, 450.);
         r.engine.run();
         r.advance(450.).unwrap();
-        seen.push((texts(&r, ["a", "b"]), r.timer_due_ms()));
+        seen.push((texts(&r), r.timer_due_ms()));
     }
     assert_eq!(
         seen[0], seen[1],
         "shared and inline differ after the wake at 450 ms"
     );
-    assert_eq!(seen[1].0, [Some("a 1".into()), Some("b 1".into())]);
+    assert_eq!(seen[1].0, ["a 1", "b 1"]);
     assert_eq!(seen[1].1, Some(500.));
 }
 
@@ -171,9 +159,7 @@ fn a_shared_instance_rekey_reads_its_delay_inside_the_turn_as_inline_does() {
     column:
       Bell(label="a")
       Bell(label="b")
-component Bell:
-  props:
-    label: string
+component Bell(label: string):
   state key = 0
   state ms = 100
   state rings = 0
@@ -200,20 +186,16 @@ component Bell:
             r.advance(at).unwrap();
             let button = find_by_test_id(&r, press).unwrap();
             let verdict = r.dispatch(button, Event::Press).is_ok();
-            trace.push((verdict, r.timer_due_ms(), texts(&r, ["a", "b"])));
+            trace.push((verdict, r.timer_due_ms(), texts(&r)));
         }
         r.advance(300.).unwrap();
-        trace.push((true, r.timer_due_ms(), texts(&r, ["a", "b"])));
+        trace.push((true, r.timer_due_ms(), texts(&r)));
         seen.push(trace);
     }
     assert_eq!(seen[0], seen[1], "shared and inline differ");
     assert_eq!(seen[1][0].1, Some(100.), "b's first deadline comes first");
     assert!(!seen[1][1].0, "a zero delay refuses the turn");
-    assert_eq!(
-        seen[1][2].2[0].as_deref(),
-        Some("a 1 1"),
-        "a rang at 280 ms"
-    );
+    assert_eq!(seen[1][2].2[0], "a 1 1", "a rang at 280 ms");
 }
 
 #[test]
@@ -254,8 +236,18 @@ fn simultaneous_tasks_reach_the_caller_in_use_order() {
     log = log + id
   view:
     column:
+      Tick(id="a", active=log == "")
+      Tick(id="b", active=log == "")
       Alarm(id="a", callback=add)
       Alarm(id="b", callback=add)
+component Tick(id: string, active: bool):
+  state n = 0
+  action tick:
+    n = n + 1
+  task beat when active:
+    every(100, tick)
+  view:
+    text n.toString() testId=id
 component Alarm(id: string, callback: action(string)):
   action ring:
     callback(id)
@@ -274,5 +266,7 @@ component Alarm(id: string, callback: action(string)):
         let mut runner = boot(contract::compile(input).unwrap()).unwrap();
         runner.advance(100.).unwrap();
         assert_eq!(runner.slot("log"), Some(&Value::str("aabb")));
+        // Both ticks precede the alarm that closes their gate.
+        assert_eq!(texts(&runner), ["1", "1"]);
     }
 }
