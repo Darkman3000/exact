@@ -75,10 +75,10 @@ impl CoreLeaf {
             // Regular, text-only NSPopUpButton. Small and mini add 40 and 32 pt.
             48 * 64
         } else {
-            // At the largest 53 pt body size, bold titles can need 56 pt
-            // beyond the text. Larger titles also grow the insets, by up
-            // to a third of the extra font size for Arabic and emoji.
-            let extra = font.size.units.saturating_sub(body).max(0) / 3;
+            // UIKit grows the title insets by about a third of the font
+            // difference. At 53 pt the arrow still needs room next to a
+            // small title, so save at most 8 pt from the 57 pt allowance.
+            let extra = ((font.size.units - body) / 3).max(-8 * 64);
             (body.min(53 * 64) + 4 * 64 + extra).max(40 * 64)
         };
         let m = Measurement {

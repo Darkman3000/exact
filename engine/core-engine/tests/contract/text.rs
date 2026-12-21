@@ -923,40 +923,35 @@ fn native_popup_fits_the_title_at_each_host_font_and_respects_fixed_sizes() {
       select font-size="1rem" align-self="flex-start" min-height=44 aria-label="Size":
         option "عربي" value="a"
       select font-size=17 align-self="flex-start" aria-label="Caption":
-        option "عربي" value="a"
+        option "Alpha" value="a"
       select font-size=52 align-self="flex-start" aria-label="Large":
         option "عربي" value="a"
       select font-size="1rem" width=164 height=40 aria-label="Fixed":
         option "Alpha" value="b"
 "#,
     );
-    // The title measures 2em on the grid. Only the indicator follows the host
-    // when the title font is fixed. AppKit keeps its opening font throughout.
-    let check = |scene: &Snapshot, body: f32, widths| {
-        let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        let [auto, caption, large, fixed] =
-            [0, 1, 2, 3].map(|i| scene.item(controls[i]).unwrap().node);
-        let (height, widths) = if cfg!(exact_host_appkit) {
-            (44., [80.; 3])
-        } else {
-            (body.max(44.), widths)
-        };
-        assert_eq!([auto.width, caption.width, large.width], widths);
-        assert_eq!(auto.height, height);
+    // The grid gives each glyph half an em. AppKit keeps its initial font.
+    let check = |scene: &Snapshot, ios| {
+        let ids = &scene.item(scene.tables().roots[0]).unwrap().children;
+        let [auto, caption, large, fixed] = [0, 1, 2, 3].map(|i| scene.item(ids[i]).unwrap().node);
+        let sizes = [auto.width, auto.height, caption.width, large.width];
+        let mac = [80., 44., 88., 80.];
+        assert_eq!(sizes, if cfg!(exact_host_appkit) { mac } else { ios });
         assert_eq!((fixed.width, fixed.height), (164., 40.));
     };
-    let initial = [72., 74., 144.];
-    check(&scene, 16., initial);
-    for (font, widths) in [
-        (53., [163., 91., 161.]),
-        (60., [177., 91., 161.]),
-        (40., [124., 78., 152.]),
+    let initial = [72., 44., 82.5, 144.];
+    check(&scene, initial);
+    for (font, expected) in [
+        (53., [163., 53., 91.5, 160. + 43. / 64.]),
+        (60., [177., 60., 91.5, 158. + 22. / 64.]),
+        (47., [145., 47., 85.5, 156. + 42. / 64.]),
+        (40., [124., 44., 82.5, 152.]),
         (16., initial),
     ] {
         let viewport = exact_engine_api::Viewport { font, ..VIEWPORT };
         assert_eq!(engine.resize(viewport), Verdict::Accepted);
         super::present(&mut engine, &mut scene);
-        check(&scene, font, widths);
+        check(&scene, expected);
     }
 }
 
