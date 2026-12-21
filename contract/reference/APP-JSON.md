@@ -348,6 +348,14 @@ Per-platform host settings, how people install the app and where its updates com
 
 Do not edit the four `toolchain` keys by hand.
 
+### macOS Dock visibility
+
+Set `host.macos.activationPolicy` to `regularWhenOpen` to put a menu bar app in the Dock and Cmd+Tab switcher when you open a document or Settings. Text files and minimized windows count. Panels and status popovers have no effect.
+
+The app leaves the Dock and switcher when you close the last window. This includes closing the main window when a status item keeps its session alive.
+
+The default, `regular`, keeps the app in the Dock. Use `accessory` to stay out of it at all times. Both `accessory` and `regularWhenOpen` exclude `navigate-new`.
+
 ### macOS window size
 
 All four dimensions in `host.macos.window` measure the content area in points. A standard title bar takes additional space above it.
