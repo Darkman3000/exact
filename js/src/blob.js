@@ -714,21 +714,16 @@
       var s = requests.get(input);
       if (!s) return null;
       var given = init || {},
-        options = Object.create(given);
-      var hasBody = given.body != null,
-        taking = !hasBody && s.body !== null,
-        givenCredentials = given.credentials,
-        keepalive = given.keepalive;
+        options = Object.create(given),
+        body = given.body,
+        taking = body == null && s.body !== null;
       if (taking && s.used) throw new TypeError("fetch(): the Request's body was already read");
-      Object.defineProperties(options, {
-        method: { value: given.method === undefined ? s.method : given.method, enumerable: true },
-        headers: { value: given.headers === undefined ? copyHeaders(s.headers) : given.headers, enumerable: true },
-        body: { value: hasBody ? given.body : s.body === null ? undefined : sliceBytes(s.body, 0, s.body.byteLength), enumerable: true },
-        signal: { value: given.signal === undefined ? s.signal : given.signal, enumerable: true },
-        cache: { value: given.cache === undefined ? s.cache : given.cache, enumerable: true },
-        credentials: { value: givenCredentials === undefined ? s.credentials : givenCredentials, enumerable: true },
-        redirect: { value: given.redirect === undefined ? s.redirect : given.redirect, enumerable: true },
-        keepalive: { value: keepalive === undefined ? s.keepalive : keepalive, enumerable: true },
+      if (taking) body = sliceBytes(s.body, 0, s.body.byteLength);
+      Object.defineProperty(options, "body", { value: body == null ? undefined : body, enumerable: true });
+      ["credentials", "keepalive", "method", "headers", "signal", "cache", "redirect"].forEach(function (name) {
+        var value = given[name];
+        if (value === undefined) value = name === "headers" ? copyHeaders(s.headers) : s[name];
+        Object.defineProperty(options, name, { value: value, enumerable: true });
       });
       // `take` uses the body, which fetch() calls once its checks have passed
       return {

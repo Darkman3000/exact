@@ -335,6 +335,7 @@ fn a_body_range_sends_that_part_of_the_file_and_only_its_path_and_range_cross() 
             .recv_timeout(Duration::from_secs(30))
             .unwrap();
         assert!(head.starts_with("PUT /upload "), "{head}");
+        assert_eq!(header(&head, "x-part").unwrap(), start.to_string());
         assert_eq!(
             header(&head, "content-length").unwrap(),
             expected.len().to_string()

@@ -162,4 +162,8 @@ test('the wasm prelude hands a page Blob or File body to the page, refuses FormD
     ['https://app.test/typed', 0, undefined, [['content-type', 'application/json']], undefined, typed],
   ]);
   expect(sent[1][1]).toBe(blob);
+  const part = { path: 'app:/data/movie', start: 5242880, end: 10485760 };
+  const init = { method: 'PUT', get exactBodyFrom() { return this === init ? part : undefined; } };
+  ctx.fetch(new Request('https://app.test/part'), init);
+  expect(sent.at(-1)[0].body_from).toEqual(part);
 });

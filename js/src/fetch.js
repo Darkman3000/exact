@@ -305,6 +305,8 @@
         );
       // A Request's body, used once the checks below pass (a report's request makes them for its caller's)
       var take = reporter ? reporter.take : null;
+      // File getters belong to the caller's options, even when a Request supplies defaults.
+      var files = init;
       if (env.blob) {
         try {
           var unwrapped = env.blob.unwrapRequest(url, init);
@@ -381,7 +383,7 @@
         call.socketConflict = true;
         return Promise.reject(new Error(SOCKET_AND_FETCH));
       }
-      var method = init && init.method ? String(init.method).toUpperCase() : "GET";
+      var method = String((init && init.method) || "GET").toUpperCase();
       var headers = new global.Headers(init && init.headers);
       var raw = init ? init.body : undefined,
         blob = pageBlob(raw) ? raw : undefined,
@@ -400,8 +402,8 @@
           if (type && !headers.has("content-type")) headers.set("content-type", type);
           extracted = { bytes: null, text: "" };
         }
-        bodyFrom = captureBodyFrom(init ? init.exactBodyFrom : undefined);
-        bodyTo = init ? init.exactBodyTo : undefined;
+        bodyFrom = captureBodyFrom(files ? files.exactBodyFrom : undefined);
+        bodyTo = files ? files.exactBodyTo : undefined;
       } catch (e) {
         return refusedWith(e);
       }

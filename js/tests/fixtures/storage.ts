@@ -705,7 +705,7 @@ async function work(_source:string, args:unknown[], store:Store, storage:Storage
     } catch (e:any) { return {text: e.name + " " + e.kind + " " + e.message}; }
   }
   if (op === "upload-part") {
-    const [path, start, end] = value.split(" "), fields = new Set(["path", "start", "end", "option"]);
+    const [path, start, end] = value.split(" "), fields = new Set(["path", "start", "end", "option", "method", "headers"]);
     const once = <T>(name: string, v: T) => {
       if (!fields.delete(name)) throw Error(name + " read twice");
       return v;
@@ -717,8 +717,13 @@ async function work(_source:string, args:unknown[], store:Store, storage:Storage
       toJSON() { throw Error("part serialized"); }
     });
     try {
-      const init = Object.defineProperty({ method: "PUT" }, "exactBodyFrom", { get: () => once("option", part) });
-      const r = await fetch("https://example.test/upload", init);
+      const init = {
+        get method() { return once("method", "PUT"); },
+        get headers() { return once("headers", { "x-part": start }); },
+        get exactBodyFrom() { return once("option", this === init ? part : undefined); }
+      };
+      const url = "https://example.test/upload";
+      const r = await fetch(end === undefined ? url : new Request(url), init);
       return {text: r.status + " " + await r.text()};
     } catch (e:any) { return {text: e.name + " " + e.kind + " " + e.message}; }
   }
