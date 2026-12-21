@@ -1,4 +1,4 @@
-name: Can Exact build each first route?
+name: Build the six first screens for the Duo
 'on':
   push:
     branches:
@@ -10,16 +10,16 @@ permissions: {}
 jobs:
   check:
     if: github.repository == 'expo/exact'
-    name: Check the six Notes screens
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    name: Sign Notes on ${{ matrix.build }}
+    runs-on: xcode-27
+    timeout-minutes: 240
     env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       REVIEW: f1b325f86434595fae11e1cf89154de4785922a2
       REVIEW_TREE: 04a7a247ddcd11a8bb3ff7089cc82558c1f34e04
-      ARM_REV: 191552e5ac0a9c262d8a56627e4273bc3a3b9b51
-      ARM_TREE: 007ca66e0df3d11d6dee1fdfcd51dffb28c386a6
+      ARM_REV: ${{ matrix.commit }}
+      ARM_TREE: ${{ matrix.tree }}
       CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
     - name: Read the public test and product at their pinned commits
       run: |
@@ -41,22 +41,35 @@ jobs:
       run: |
         set -euo pipefail
         rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
-          --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown
+          --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
         bun install --frozen-lockfile
         cargo fetch --locked
-        { df -h .; uname -m; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
-    - name: Compile each toolbar before asking for a Mac
+        { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
+    - name: Keep the signed apps for a cold launch
+      env:
+        EXACT_APPLE_OUTPUT: ${{ runner.temp }}/products
       run: |
         set -euo pipefail
         test -z "$(git status --porcelain -uall)"
-        python3 -I -B "$RUNNER_TEMP/cover-test/notes.py"
+        python3 -I -B "$RUNNER_TEMP/cover-test/release.py"
         test "$(git show -s --format='%H %T')" = "$ARM_REV $ARM_TREE"
         test -z "$(git status --porcelain -uall)"
-    - name: Keep the public compiler diagnostics
+    - name: Keep the apps and their build receipts
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: notes
+        name: ${{ matrix.build }}
         path: ${{ runner.temp }}/results
         if-no-files-found: error
         retention-days: 7
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+        - build: release
+          commit: 191552e5ac0a9c262d8a56627e4273bc3a3b9b51
+          tree: 007ca66e0df3d11d6dee1fdfcd51dffb28c386a6
+        - build: review
+          commit: f1b325f86434595fae11e1cf89154de4785922a2
+          tree: 04a7a247ddcd11a8bb3ff7089cc82558c1f34e04
