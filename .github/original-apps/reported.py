@@ -89,6 +89,11 @@ def release(folder, out, legacy):
     write(out / "bundle.json", {str(p.relative_to(app)): digest(p)
                                for p in app.rglob("*") if p.is_file()})
     write(out / "link-menu.json", {"present": "LinkMenu" in classes(exe.read_bytes())})
+    if legacy:
+        for file in ("link.map", "symbols.txt"):
+            shutil.copyfile(app.parent / file, out / file)
+        with (out / "segments").open("x") as sizes:
+            run("xcrun", "size", "-m", exe, stdout=sizes)
 
 
 def pager_recipe(out):
@@ -133,10 +138,13 @@ def compare(topic):
     verify(revision, pins[topic]["tree"])
 
     apps = [fixture(Path(os.environ['RUNNER_TEMP']) / "apps", *case) for case in cases(topic)]
+    if topic == "row":
+        apps.append(shutil.copytree("apps/hello", apps[0].parent / "hello"))
     failures = []
-    for arm, key in [("stock", "tree")] + ([("patched", "reporter")] if topic == "row" else []):
-        if key == "reporter":
-            run("git", "apply", "--index", "--whitespace=error-all", here / "reporter.patch")
+    for arm, key in [("stock", "tree")] + ([("optional", "optional")] if topic == "row" else []):
+        if key == "optional":
+            for name in ["reporter.patch", "optional-menu.patch"]:
+                run("git", "apply", "--index", "--whitespace=error-all", here / name)
         tree = pins[topic][key]
         verify(revision, tree)
         run("cargo", "build", "--locked", "-p", "exact-apple-tool", "--bin", "exact-apple-tool")

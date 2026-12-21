@@ -1,0 +1,42 @@
+diff --git a/apple/swift/LinkMenu.swift b/apple/swift/LinkMenu.swift
+index 67211d11eb..7de88af4c3 100644
+--- a/apple/swift/LinkMenu.swift
++++ b/apple/swift/LinkMenu.swift
+@@ -1,5 +1,7 @@
+ import UIKit
+
++@MainActor func isInMenuPreview(_ view: UIView) -> Bool { LinkMenu.holds(view) }
++
+ @MainActor
+ final class LinkMenu: UIContextMenuInteraction {
+   // Two different links can produce identical visible actions. The menu
+diff --git a/apple/swift/RowRecycle.swift b/apple/swift/RowRecycle.swift
+index 88653652c2..96f2da45ad 100644
+--- a/apple/swift/RowRecycle.swift
++++ b/apple/swift/RowRecycle.swift
+@@ -1,5 +1,7 @@
+ import UIKit
+
++@MainActor @inline(__always) private func isInMenuPreview<T: UIView>(_: T) -> Bool { false }
++
+ typealias RowRecyclePlan = [(old: UInt32, new: UInt32)]
+ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
+ private final class RecyclePool {
+@@ -52,7 +54,7 @@ extension SessionView {
+   func poolRemovedView(_ id: UInt32, _ view: UIView) -> Bool {
+     let vt = type(of: view)
+     let k = ObjectIdentifier(vt)
+-    guard isPoolableView(vt), (pool.views[k]?.count ?? 0) < 128, !LinkMenu.holds(view) else {
++    guard isPoolableView(vt), (pool.views[k]?.count ?? 0) < 128, !isInMenuPreview(view) else {
+       return false
+     }
+     resetRecycledCommon(id, view)
+@@ -134,7 +136,7 @@ extension SessionView {
+     detached.reserveCapacity(pairs.count)
+     for (old, new) in pairs {
+       var keptView: UIView?
+-      if let view = views[old], !LinkMenu.holds(view) {
++      if let view = views[old], !isInMenuPreview(view) {
+         views[old] = nil
+         containerAccess.remove(ObjectIdentifier(view))
+         resetRecycledCommon(old, view)

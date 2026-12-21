@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   release:
     if: github.repository == 'expo/exact'
-    name: Signed apps · ${{ matrix.topic }}
+    name: Optional menus · ${{ matrix.topic }}
     strategy:
       fail-fast: false
       max-parallel: 2
