@@ -247,13 +247,12 @@ type Slots = BTreeSet<Option<String>>;
 #[derive(Default)]
 pub(super) struct TaskScan {
     sites: BTreeSet<crate::Span>,
-    slots: BTreeMap<usize, Slots>,
+    slots: BTreeMap<(usize, u32), Slots>,
 }
 
 impl TaskScan {
-    // No descendant can recover a root lifetime. Visit each definition once,
-    // and follow only the fills its view renders. A repeated slot contributes
-    // the same declarations at both sites.
+    // A shorter path may reach tasks beyond a previous visit’s depth limit.
+    // Share each view’s rendered slots only at the same depth.
     pub(super) fn blocked(
         &mut self,
         file: &File,
@@ -271,22 +270,20 @@ impl TaskScan {
                 Node::Slot { name, .. } => {
                     slots.insert(name.clone());
                 }
+                Node::Use { .. } if depth > super::use_node::MAX_USE_DEPTH => continue,
                 Node::Use { name, children, .. } => {
                     let Some(&i) = index.get(name.as_str()) else {
                         continue;
                     };
                     let c = &file.components[i];
-                    if !self.slots.contains_key(&i) {
-                        if depth > super::use_node::MAX_USE_DEPTH {
-                            continue;
-                        }
-                        self.slots.insert(i, Slots::new());
+                    let key = (i, depth);
+                    if !self.slots.contains_key(&key) {
                         self.sites.extend(c.tasks.iter().map(|t| t.span));
                         let used = self.blocked(file, index, &c.view, depth + 1);
-                        self.slots.insert(i, used);
+                        self.slots.insert(key, used);
                     }
                     if c.slot {
-                        let used = &self.slots[&i];
+                        let used = &self.slots[&key];
                         pending.extend(children.iter().filter(|n| {
                             used.contains(&match n {
                                 Node::Section { name, .. } => Some(name.clone()),
@@ -587,18 +584,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migration_follows_each_timer_once_through_shared_rows() {
+    fn migration_retries_a_shared_row_reached_at_the_depth_limit() {
         let mut src =
-            "component App\n  view\n    for row in [1] key=row\n      Row0()\n".to_owned();
-        for i in 0..14 {
+            "component App\n  view\n    for row in [1] key=row\n      Row0()\n      Row32()\n"
+                .to_owned();
+        for i in 0..34 {
             let next = i + 1;
             src.push_str(&format!("component Row{i}\n  task pulse mount\n    every(100, tick)\n  action tick\n    let done = true\n  view\n    column\n      Row{next}()\n      Row{next}()\n"));
         }
-        src.push_str("component Row14\n  view\n    text \"end\"\n");
+        src.push_str("component Row34\n  view\n    text \"end\"\n");
         let file = crate::parse(&src).unwrap();
         let mut scan = TaskScan::default();
         expand_prepared(&file, (false, Expansion::Full), None, None, Some(&mut scan));
-        assert_eq!(scan.sites.len(), 14);
-        assert_eq!(scan.slots.len(), 15);
+        assert_eq!(scan.sites.len(), 34);
+        assert_eq!(scan.slots.len(), 36);
     }
 }
