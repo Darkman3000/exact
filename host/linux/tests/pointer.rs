@@ -463,3 +463,24 @@ fn wheel_pan_and_keys_chain_to_ancestors_not_overlapping_siblings() {
         assert_eq!(offsets(&host), expected, "{key}");
     }
 }
+
+#[test]
+fn wheel_starts_at_the_visible_position_after_resize() {
+    let mut host = support::boot(
+        r#"component App
+  view
+    scroll testId="port" width=100 height="100%"
+      text "Rows" height=200
+"#,
+        (100, 100),
+    );
+    host.wheel(5., 5., 48.).unwrap();
+    for (height, shown) in [(100, 48.), (180, 20.), (100, 48.), (180, 20.)] {
+        host.resize((100, height)).unwrap();
+        host.frame().unwrap();
+        assert_eq!(port(&host, "port").offset, shown);
+    }
+    host.wheel(5., 5., -12.).unwrap();
+    host.frame().unwrap();
+    assert_eq!(port(&host, "port").offset, 8.);
+}

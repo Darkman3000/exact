@@ -1271,7 +1271,7 @@ where
             let Some((_, y, _, _)) = self.snapshot.window_frame(scroller) else {
                 continue;
             };
-            let (within, offset) = (top - (y + clip.y), self.offset(scroller));
+            let (within, offset) = (top - (y + clip.y), self.offset(scroller, most));
             let wanted = if within < offset {
                 within
             } else if within + height > offset + clip.height {
@@ -1280,7 +1280,7 @@ where
                 offset
             };
             self.scroll_to(scroller, wanted, most);
-            top -= self.offset(scroller);
+            top -= self.offset(scroller, most);
         }
     }
 
@@ -1345,13 +1345,15 @@ where
         Some((clip, scroll_limit(&self.snapshot, &item.node)))
     }
 
-    fn offset(&self, scroller: u32) -> f32 {
-        self.scroll.get(&scroller).copied().unwrap_or(0.0)
+    // Layout can clamp a saved offset. Start input at the visible position
+    // and keep the saved offset until the scroller moves.
+    fn offset(&self, scroller: u32, most: f32) -> f32 {
+        self.scroll.get(&scroller).copied().unwrap_or(0.0).min(most)
     }
 
     fn scroll_to(&mut self, scroller: u32, wanted: f32, most: f32) {
         let next = wanted.clamp(0.0, most);
-        if next == self.offset(scroller) {
+        if next == self.offset(scroller, most) {
             return;
         }
         self.scroll.insert(scroller, next);
@@ -1369,20 +1371,13 @@ where
 
     fn scroll_step(&self, node: u32, by: impl FnOnce(f32) -> f32) -> Option<(f32, f32)> {
         let (clip, most) = self.port(node)?;
-        let before = self.offset(node);
+        let before = self.offset(node, most);
         let next = (before + by(clip.height)).clamp(0.0, most);
         (before != next).then_some((next, most))
     }
 
     fn room(&self, scroller: u32, by: f32) -> bool {
         self.scroll_step(scroller, |_| by).is_some()
-    }
-
-    /// Move `scroller` by `by` pixels, as far as its content goes.
-    fn scroll_node(&mut self, scroller: u32, by: f32) {
-        if let Some((_, most)) = self.port(scroller) {
-            self.scroll_to(scroller, self.offset(scroller) + by, most);
-        }
     }
 
     /// Bubble a key from the focused pane toward the page. Without focus, use the first visible port.

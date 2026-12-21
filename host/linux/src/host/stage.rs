@@ -213,7 +213,7 @@ where
         let wanted = match block.as_str() {
             Some("end") => end,
             Some("center") => (top + end) / 2.,
-            Some("nearest") => f64::from(self.offset(node)).clamp(top.min(end), top.max(end)),
+            Some("nearest") => f64::from(self.offset(node, most)).clamp(top.min(end), top.max(end)),
             _ => top + offset.as_number().unwrap_or(0.),
         };
         if wanted.is_finite() {

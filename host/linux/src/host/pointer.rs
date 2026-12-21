@@ -110,7 +110,7 @@ where
     ) -> Result<(), String> {
         if let Some((node, single)) = self.scroll_target((x, y), dy) {
             if let Some((_, most)) = self.port(node) {
-                let mut next = self.offset(node);
+                let mut next = self.offset(node, most);
                 for delta in std::iter::once(dy).chain(more) {
                     let before = next;
                     next = (before + delta).clamp(0., most);
@@ -154,7 +154,9 @@ where
             }
             Some((scroller, last)) => {
                 if let Some(scroller) = scroller {
-                    self.scroll_node(scroller, last - y);
+                    if let Some((next, most)) = self.scroll_step(scroller, |_| last - y) {
+                        self.scroll_to(scroller, next, most);
+                    }
                 }
                 contact.pan = Some((scroller, y));
             }
