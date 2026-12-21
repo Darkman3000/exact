@@ -257,6 +257,22 @@ pub(crate) fn compile_rust(
     io(fs::rename(lib, dir.join("host.so")), step)
 }
 
+/// Check the installed recipe without fetching the builder. Setup checks Hello itself.
+pub fn check_installed(root: &Path, app: Option<&Path>) -> Result<()> {
+    let example = root.join("examples/hello");
+    let app = app.unwrap_or(&example);
+    crate::check_plain_app(app)?;
+    let sdk = |dir: &Path| crate::minimum_sdk(&contract::Manifest::read(dir)?.json, false);
+    let api = sdk(&example)?;
+    if sdk(app)? != api {
+        return Err(format!(
+            "Select a host with the app's minimum SDK. This Android host requires API {api}."
+        ));
+    }
+    compile(app, Some(&root.join("android")), true).map(drop)
+        .map_err(|e| format!("{e} The installed host fits Hello with edited text. For a different plan, use --host-pack STAGE."))
+}
+
 pub fn compile(app: &Path, pack: Option<&Path>, relink: bool) -> Result<Plan> {
     let source = app.join("app.contract");
     let Ok(contract::PortCompiled::Ordinary(plan, _)) =
@@ -290,6 +306,22 @@ pub fn compile(app: &Path, pack: Option<&Path>, relink: bool) -> Result<Plan> {
     crate::hybrid_verify::check_resource_plan(pack, &plan)?;
     images(app, &plan, None)?;
     Ok(plan)
+}
+
+/// Validate before the CLI creates the output directory. Keep the checked plan
+/// for staging and the final APK comparison.
+#[cfg(windows)]
+pub fn prepare<'a>(
+    app: &'a Path,
+    pack: Option<&'a Path>,
+    relink: bool,
+) -> Result<impl FnOnce(&Path) -> Result<()> + 'a> {
+    let plan = compile(app, pack, relink)?;
+    Ok(move |apk| {
+        let dir = apk.parent().ok_or("Missing APK output directory")?;
+        let assets = relink.then(|| stage(app, dir, &plan)).transpose()?;
+        crate::package_hybrid_to(pack, app, apk, Some(&plan), assets.as_deref()).map(drop)
+    })
 }
 
 pub fn stage(app: &Path, dir: &Path, plan: &Plan) -> Result<PathBuf> {

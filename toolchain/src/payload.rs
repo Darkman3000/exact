@@ -296,16 +296,10 @@ pub fn verify_directory(
             "unsigned.apk",
             "unstripped/libexact_android.so",
         ] {
-            if !root
-                .join(name)
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.len() > 0)
-            {
-                return Err(bad(
-                    name,
-                    "missing Android host input",
-                    "rebuild the Windows Android kit",
-                ));
+            let entry = root.join(name).metadata();
+            if !entry.is_ok_and(|m| m.is_file() && m.len() > 0) {
+                let fix = "rebuild the Windows Android kit";
+                return Err(bad(name, "missing Android host input", fix));
             }
         }
     }
