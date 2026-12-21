@@ -92,20 +92,14 @@ export function probe() { return typeof fetch; }"#,
     let client = r#"export { fetch } from "exact:http";"#;
     app.write("api.ts", "export const fetch = 0;");
     app.write("list.json", "{}");
+    app.write("pkg/send.ts", client);
+    app.write("pkg/index.ts", "export const fetch = 0;");
     app.write("api/index.ts", client);
     app.write("list/index.ts", client);
     for path in ["http.ts", "save.mts", "load.cts"] {
         app.write(path, client);
     }
-    for (module, expected) in [
-        ("./api/", 0),
-        ("./api", 1),
-        ("./list", 1),
-        ("exact:http", 0),
-        ("./http", 0),
-        ("./save.mjs", 0),
-        ("./load.cjs", 0),
-    ] {
+    let check = |module, expected| {
         let source = format!(
             r#"export const grants = "net.fetch https://api.example.test";
 import {{ fetch }} from "{module}";
@@ -113,7 +107,22 @@ export function probe() {{ return typeof fetch; }}"#
         );
         app.write("app.ts", &source);
         assert_eq!(warnings(), expected, "{module}");
-    }
+    };
+    check("./api/", 0);
+    check("./api", 1);
+    check("./list", 1);
+    check("exact:http", 0);
+    check("./http", 0);
+    check("./save.mjs", 0);
+    check("./load.cjs", 0);
+    let metadata = "pkg/package.json";
+    let package = app.write(metadata, r#"{"module":"send.js","main":"index.ts"}"#);
+    check("./pkg", 0);
+    assert!(contract::source_graph(&path).consulted.contains(&package));
+    app.write(metadata, r#"{"module":"missing","main":"lib/../send"}"#);
+    check("./pkg", 0);
+    app.write(metadata, r#"{"main":"../http.ts"}"#);
+    check("./pkg", 1);
 }
 
 #[test]

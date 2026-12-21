@@ -3,7 +3,9 @@
 //! a view's rows are retained only if the expanded root places that view.
 
 use super::{Loader, Package};
-use crate::resolve::{lexical, resolve_view_in, resolve_within_in, Origin, Resolved};
+#[cfg(feature = "ts-imports")]
+use crate::resolve::{lexical, read_under_in};
+use crate::resolve::{resolve_view_in, resolve_within_in, Origin, Resolved};
 use contract_syntax::Span;
 #[cfg(feature = "ts-imports")]
 use oxc_ast::ast::{
@@ -55,8 +57,7 @@ impl Loader<'_, '_> {
         &mut self,
         module: &Path,
     ) -> Result<(), Vec<crate::CompileError>> {
-        let directory = module.parent().unwrap_or(self.app_root);
-        let names = imported(module, directory, &mut self.sources.fetch_grants)?;
+        let names = imported(module, self)?;
         self.load_packages(names)
     }
 
@@ -102,7 +103,7 @@ impl Loader<'_, '_> {
                     self.sources.manifest = Some(manifest);
                     self.sources.manifest_bytes = bytes;
                 }
-                if let Some(module) = ts_file(self.app_root, None) {
+                if let Some(module) = ts_entry(self.app_root) {
                     self.load_data_packages(&module)?;
                 }
             }
@@ -390,9 +391,16 @@ impl Loader<'_, '_> {
 #[cfg(feature = "ts-imports")]
 fn imported(
     module: &Path,
-    app: &Path,
-    grants: &mut Option<Box<crate::grants::FetchGrants>>,
+    loader: &mut Loader<'_, '_>,
 ) -> Result<BTreeMap<(PathBuf, String), ImportedNames>, Vec<crate::CompileError>> {
+    let app = module.parent().unwrap_or(loader.app_root);
+    let grants = &mut loader.sources.fetch_grants;
+    let root = app.canonicalize().ok();
+    let mut read = |path: &Path| {
+        let key = path.canonicalize().ok()?;
+        let root = root.as_ref().filter(|root| key.starts_with(root))?;
+        read_under_in(loader.cx.policy.as_mut(), root, &key).ok()
+    };
     let mut names = BTreeMap::<_, ImportedNames>::new();
     let mut seen = BTreeSet::new();
     let mut next = vec![module.to_path_buf()];
@@ -401,7 +409,7 @@ fn imported(
         {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let Some(text) = read(&file) else {
             continue;
         };
         let dir = file.parent().unwrap_or(app);
@@ -414,9 +422,14 @@ fn imported(
             if spec == "exact:http" {
                 *grants = None;
             } else if spec.starts_with('.') {
-                next.extend(
-                    ts_file(dir, Some(&spec)).filter(|p| p.extension().is_none_or(|e| e != "json")),
-                );
+                let base = lexical(&dir.join(&spec));
+                if base.starts_with(app) {
+                    let path = ts_file(&base, &spec, |manifest| {
+                        loader.sources.consulted.push(manifest.to_owned());
+                        read(manifest)
+                    });
+                    next.extend(path.filter(|p| p.extension().is_none_or(|e| e != "json")));
+                }
             } else if !spec.starts_with("exact:") && !spec.starts_with("node:") {
                 let package = names.entry((dir.to_path_buf(), spec)).or_default();
                 package.all |= bindings.all;
@@ -431,8 +444,7 @@ fn imported(
 #[cfg(not(feature = "ts-imports"))]
 fn imported(
     module: &Path,
-    _app: &Path,
-    _grants: &mut Option<Box<crate::grants::FetchGrants>>,
+    _loader: &mut Loader<'_, '_>,
 ) -> Result<BTreeMap<(PathBuf, String), ImportedNames>, Vec<crate::CompileError>> {
     match std::fs::metadata(module) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -451,32 +463,58 @@ fn imported(
     }
 }
 
-/// The app has its own entry order. For a relative import, follow the
-/// native bundler and keep a trailing slash distinct from a sibling file.
-fn ts_file(dir: &Path, import: Option<&str>) -> Option<PathBuf> {
+fn ts_entry(app: &Path) -> Option<PathBuf> {
+    let files = ["app", "app.ts", "app.tsx", "app.mts", "app.js", "app.mjs"];
+    files
+        .into_iter()
+        .chain(["app/index.ts", "app/index.js"])
+        .map(|name| app.join(name))
+        .find(|p| p.is_file())
+}
+
+/// A relative import tries files before a package entry or directory index.
+/// Keep the native bundler's field order even for imports ending in a slash.
+#[cfg(feature = "ts-imports")]
+fn ts_file(base: &Path, spec: &str, read: impl FnOnce(&Path) -> Option<String>) -> Option<PathBuf> {
     let extensions = ["tsx", "ts", "jsx", "js", "json"];
-    let (base, files, indexes): (_, &[&str], &[&str]) = match import {
-        None => (
-            dir.join("app"),
-            &["ts", "tsx", "mts", "js", "mjs"],
-            &["ts", "js"],
-        ),
-        Some(spec) => (lexical(&dir.join(spec)), &extensions, &extensions),
+    let index = |dir: &Path| {
+        extensions
+            .iter()
+            .map(|ext| dir.join(format!("index.{ext}")))
+            .find(|p| p.is_file())
     };
-    let sources: &[&str] = match base.extension().and_then(|ext| ext.to_str()) {
-        Some("js" | "jsx") => &["ts", "tsx"],
-        Some("mjs") => &["mts"],
-        Some("cjs") => &["cts"],
-        _ => &[],
+    let file = |path: &Path| {
+        let sources: &[&str] = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("js" | "jsx") => &["ts", "tsx"],
+            Some("mjs") => &["mts"],
+            Some("cjs") => &["cts"],
+            _ => &[],
+        };
+        std::iter::once(path.to_owned())
+            .chain(extensions.iter().map(|ext| path.with_added_extension(ext)))
+            .chain(sources.iter().map(|ext| path.with_extension(ext)))
+            .find(|p| p.is_file())
     };
-    let index = indexes.iter().map(|ext| base.join(format!("index.{ext}")));
-    let directory = import.is_some_and(|s| matches!(s.rsplit('/').next(), Some("" | "." | "..")));
-    std::iter::once(base.clone())
-        .chain(files.iter().map(|ext| base.with_added_extension(ext)))
-        .chain(sources.iter().map(|ext| base.with_extension(ext)))
-        .filter(|_| !directory)
-        .chain(index)
-        .find(|path| path.is_file())
+    if !matches!(spec.rsplit('/').next(), Some("" | "." | "..")) {
+        if let Some(path) = file(base) {
+            return Some(path);
+        }
+    }
+    if !base.is_dir() {
+        return None;
+    }
+    let Some(package) = read(&base.join("package.json"))
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return index(base);
+    };
+    ["module", "main"]
+        .into_iter()
+        .filter_map(|field| package[field].as_str().filter(|name| !name.is_empty()))
+        .map(|entry| lexical(&base.join(entry)))
+        .filter(|path| path.starts_with(base))
+        .find_map(|path| file(&path).or_else(|| index(&path)))
+        .or_else(|| index(base))
 }
 
 /// Runtime imports are expression and module nodes. TypeScript import types
