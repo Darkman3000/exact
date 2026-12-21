@@ -233,6 +233,15 @@ fn callback(
     name
 }
 
+/// Collect owners whose timers must move to the root, including nested slot fills.
+/// The migration file omits child requests so they cannot stop the walk.
+pub fn misplaced_task_owners(file: &File) -> BTreeSet<String> {
+    let mut misplaced = BTreeSet::new();
+    let flags = (false, Expansion::Full);
+    expand_prepared(file, flags, None, None, Some(&mut misplaced));
+    misplaced
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -242,6 +251,13 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
+    if let Some(owners) = &mut ctx.misplaced {
+        if shown.is_none() {
+            owners.insert(c.name.clone());
+        }
+        // Skip the callback and keep visiting nested uses.
+        return Some(Vec::new());
+    }
     let Some(shown) = shown else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;

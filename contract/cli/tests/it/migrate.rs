@@ -13,7 +13,7 @@ fn migrate(file: &std::path::Path) {
 }
 
 #[test]
-fn migration_distinguishes_a_conditional_mutation_from_a_misplaced_task() {
+fn migration_reports_each_nested_row_task_but_keeps_the_conditional_timer() {
     let app = App::new("migrate-child-tasks");
     let source = r#"component App:
   view:
@@ -37,9 +37,14 @@ component Field:
 
 component Result:
   resource label = load() as shape string
+  task expire mount:
+    after(500, clear)
+  action clear:
+    let done = true
   view:
     column:
       text(label)
+      Clock()
       Clock()
 
 component Clock:
@@ -53,8 +58,9 @@ component Clock:
 "#;
     let path = app.write("app.contract", source);
     let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("`task expire`"), "{warnings:?}");
+    assert!(warnings[1].contains("`task refresh`"), "{warnings:?}");
 }
 
 #[test]

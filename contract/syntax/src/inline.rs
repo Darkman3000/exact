@@ -34,6 +34,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
+pub use owned::misplaced_task_owners;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -226,12 +227,8 @@ pub fn expand_mapped(file: &File) -> Result<Expanded, SyntaxError> {
     first(expand_all(file, true))
 }
 
-fn first((expanded, mut errors): (Expanded, Vec<SyntaxError>)) -> Result<Expanded, SyntaxError> {
-    if errors.is_empty() {
-        Ok(expanded)
-    } else {
-        Err(errors.swap_remove(0))
-    }
+fn first((expanded, errors): (Expanded, Vec<SyntaxError>)) -> Result<Expanded, SyntaxError> {
+    errors.into_iter().next().map_or(Ok(expanded), Err)
 }
 
 /// Expand a verification program with its declaration identities and no caller locations.
@@ -339,7 +336,7 @@ pub fn expand_selective_sites(
             ascribe_use_args(&mut c.view, file, &declarations);
         }
     }
-    let (mut expanded, mut errors) = expand_prepared(&called, flags, Some(compiled), sites);
+    let (mut expanded, mut errors) = expand_prepared(&called, flags, Some(compiled), sites, None);
     expanded.body_instances = body_instances;
     ascribe_use_args(&mut expanded.root.view, file, &declarations);
     calls::hygiene(&mut expanded.root.actions, &records);
@@ -424,7 +421,7 @@ fn expand_with_sites(
     // Same-component calls first, each in its own component's scope (LLP
     // 1089 D7): lifting then substitutes caller and callee alike.
     let (called, mut called_errors) = calls::expand_file(file);
-    let (expanded, mut errors) = expand_prepared(&called, flags, compiled, None);
+    let (expanded, mut errors) = expand_prepared(&called, flags, compiled, None, None);
     called_errors.append(&mut errors);
     (expanded, called_errors)
 }
@@ -434,6 +431,7 @@ fn expand_prepared(
     (capture_callers, mode): (bool, Expansion),
     compiled: Option<&BTreeSet<String>>,
     compiled_sites: Option<&KeepSite<'_>>,
+    misplaced: Option<&mut BTreeSet<String>>,
 ) -> (Expanded, Vec<SyntaxError>) {
     let Some(source) = file.components.first() else {
         return (
@@ -537,6 +535,7 @@ fn expand_prepared(
         extra_resources: Vec::new(),
         extra_mutations: Vec::new(),
         extra_tasks: Vec::new(),
+        misplaced,
         owned: Vec::new(),
         requests: BTreeMap::new(),
         route_entry: None,
@@ -679,6 +678,7 @@ struct Ctx<'a> {
     extra_mutations: Vec<MutationDecl>,
     /// Component-owned `task`s lifted into the root (`owned::lift_tasks`).
     extra_tasks: Vec<crate::ast::Task>,
+    misplaced: Option<&'a mut BTreeSet<String>>,
     /// The component-owned resources among `extra_resources`.
     owned: Vec<OwnedRow>,
     /// `Expanded::requests`.
