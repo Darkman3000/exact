@@ -221,6 +221,7 @@ selection_flags! {
         replace_text: true,
         context_menus: true,
         multi_window: true => "macosHasMultiWindow",
+    named_sizes: true,
         host_commands: true,
         share: true,
         open_url: true,
@@ -626,6 +627,7 @@ pub(crate) fn select_with_modules(
     s.opening_cover = s.worker_engine
         && s.viewport
         && exact_core_plan::native_tables::opening_viewport_cover(plan);
+    s.named_sizes = !config.named_windows.is_empty();
     s.keep_running = config.window.keep_running;
     s.accessory = config.accessory;
     s.dock_when_open = config.dock_when_open;
