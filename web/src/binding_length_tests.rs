@@ -149,6 +149,130 @@ component App:
 }
 
 #[test]
+fn empty_selections_leave_only_the_literal_width() {
+    let app = r#"type Item = { size: string }
+component App:
+  state items = [Item(size="50%")]
+  state shown = false
+  action reveal:
+    items = [Item(size="75%")]
+    shown = true
+  view:
+    column:
+      button "Reveal" press=reveal
+      text "Visible" width=(shown ? (first(LIST)?.size ?? "75%") : "50%")
+"#;
+    for list in [
+        "shown ? [] : items",
+        "!shown ? items : []",
+        "items.slice(items.length, items.length)",
+        "items.slice(2, 1).map(item => item)",
+        "items.slice(0, 0)",
+        "items.filter(i => false)",
+    ] {
+        let (_temp, request) = fixture(&app.replace("LIST", list));
+        crate::prepare(&request).unwrap_or_else(|e| panic!("{list}: {e:?}"));
+    }
+    for list in [
+        "shown ? items : []",
+        "!shown ? [] : items",
+        "items.slice(0, 0).concat(items)",
+        "items.slice(-1, 2)",
+        "items.slice(0, 1)",
+        "items.filter(i => true)",
+    ] {
+        let (_temp, request) = fixture(&app.replace("LIST", list));
+        refused(&request, "replace the unbounded result with literal arms");
+    }
+}
+
+#[test]
+fn numeric_widths_keep_their_printed_calls_without_error_reporting() {
+    let app = r#"type Item = { size: string }
+component App:
+  state item = Item(size="50")
+  state values = [10]
+  action reveal:
+    item = Item(size="75")
+    values = [10, 20]
+  view:
+    column:
+      button "Reveal" press=reveal
+      text "Index" width=(values.map((v, i) => i).at(1) ?? 0)
+      text "Parsed" width=(parseNumber(item.size) ?? 0)
+      text "Choice" width=(item.size.toString() == "75" ? 75 : 50)
+"#;
+    let (_temp, request) = fixture(app);
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(!html.contains("reportError("));
+    assert!(html.contains("String(s0[0])"));
+}
+
+fn prepare_untracked_size(request: &crate::Build) -> crate::Prepared {
+    // Seed a field whose type the length printer does not track.
+    let entry = request.app.join("app.contract").canonicalize().unwrap();
+    let mut compiled = contract::compile_path_mapped_with_omissions(&entry, false).unwrap();
+    let plan = &mut compiled.0;
+    let field = plan
+        .fields
+        .iter()
+        .position(|field| plan.str(field.name) == "size")
+        .unwrap();
+    let shown = plan
+        .slots
+        .iter()
+        .find(|slot| plan.str(slot.name) == "shown")
+        .unwrap();
+    plan.fields[field].ty = shown.ty;
+    crate::prepare_checked(request, &mut Default::default(), Some(&compiled)).unwrap()
+}
+
+#[test]
+fn a_resource_that_handles_an_invalid_width_has_no_page_error() {
+    use crate::component_factories::component_dom;
+    let app = r#"routes nav:
+  home "/" render=build
+type Item = { size: string }
+type Reply = { value: string }
+source load() -> Reply[]:
+  url "https://example.com/items"
+component App:
+  resource items = load() as shape Reply[]
+  state shown = false
+  action reveal:
+    shown = true
+  view:
+    column:
+      button "Reveal" press=reveal
+      if shown:
+        text "Shown"
+      if failed(items):
+        text "Handled"
+      elif items.length > 0:
+        text "Visible" width=Item(size=(first(items)?.value ?? "0%")).size
+"#;
+    let (_temp, mut request) = fixture(app);
+    request.development = false;
+    let site = prepare_untracked_size(&request);
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    let js = component_dom::extract_scripts(html).replacen(
+        "(()=>{",
+        r#"(()=>{
+globalThis.self=globalThis;
+const location=new URL('https://example.org/'),history={replaceState(){}};
+const fetch=async()=>new Response('[{"value":"invalid"}]');
+globalThis.reportError=e=>{throw e};
+"#,
+        1,
+    );
+    component_dom::run(
+        &js,
+        "setImmediate(()=>{if(!walk(root).includes('Handled'))throw Error(walk(root))});",
+    );
+}
+
+#[test]
 fn a_length_without_a_declared_field_type_reports_rollback() {
     use crate::component_factories::component_dom;
     let app = r#"type Item = { size: string }
@@ -170,23 +294,7 @@ component App:
         let (_temp, mut request) =
             fixture(&format!("{app}        text \"Visible\" width={value}\n"));
         request.development = false;
-        // Seed a field whose type the length printer does not track.
-        let entry = request.app.join("app.contract").canonicalize().unwrap();
-        let mut compiled = contract::compile_path_mapped_with_omissions(&entry, false).unwrap();
-        let plan = &mut compiled.0;
-        let field = plan
-            .fields
-            .iter()
-            .position(|field| plan.str(field.name) == "size")
-            .unwrap();
-        let shown = plan
-            .slots
-            .iter()
-            .find(|slot| plan.str(slot.name) == "shown")
-            .unwrap();
-        plan.fields[field].ty = shown.ty;
-        let site =
-            crate::prepare_checked(&request, &mut Default::default(), Some(&compiled)).unwrap();
+        let site = prepare_untracked_size(&request);
         let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
         let js = component_dom::extract_scripts(html);
         component_dom::run(
