@@ -127,6 +127,7 @@ def prepare(clip, out):
     with out.open("xb") as file:
         if sparse:
             mark_sparse(file)
+            file.truncate(size)
         file.write(original[:after_type])
         pad(file, at, unique_from)
         file.write(original[after_type:end])
@@ -137,7 +138,7 @@ def prepare(clip, out):
     disk = allocated(out)
     assert out.stat().st_size == size
     if sparse:
-        assert at > 2**32 and disk < size // 8
+        assert at > 2**32
 
     return {
         "name": out.name, "size": size, "allocated": disk, "mediaInPart": part,

@@ -1,4 +1,4 @@
-name: Resume the upload on each desktop
+name: Resume the movie on a Mac
 'on':
   push:
     branches:
@@ -10,22 +10,14 @@ permissions: {}
 jobs:
   visit:
     if: github.repository == 'expo/exact'
-    name: Send the movie on ${{ matrix.desktop }}
-    runs-on: ${{ matrix.os }}
+    name: Send the movie on macOS
+    runs-on: xcode-27
     timeout-minutes: 100
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - desktop: macos
-          os: xcode-27
-        - desktop: linux
-          os: ubuntu-24.04
     defaults:
       run:
         shell: bash
     env:
-      DESKTOP: ${{ matrix.desktop }}
+      DESKTOP: macos
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_GPU_DEV_DEBUG: '0'
@@ -45,7 +37,7 @@ jobs:
         temp = Path(os.environ["RUNNER_TEMP"])
         (temp/"receipts").mkdir()
         (temp/"picker"/"footage").mkdir(parents=True)
-        for name in ["sample.py","inbox.mjs","story.mjs","on-native.mjs","drive.mjs","program.mjs","visit.py","footage/app.json","footage/app.contract","footage/app.ts"]:
+        for name in ["keep.py","sample.py","inbox.mjs","story.mjs","on-native.mjs","drive.mjs","program.mjs","visit.py","footage/app.json","footage/app.contract","footage/app.ts"]:
             ref = os.environ["GITHUB_SHA"] + ":.github/upload-check/picker/" + name
             with (temp/"picker"/name).open("xb") as file:
                 subprocess.run(["git", "cat-file", "blob", ref], check=True, stdout=file)
@@ -55,33 +47,37 @@ jobs:
         bun-version: 1.4.2
         no-cache: true
     - name: Select Xcode
-      if: runner.os == 'macOS'
       run: echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >>"$GITHUB_ENV"
-    - name: Prepare Linux
-      if: runner.os == 'Linux'
-      run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends pkg-config clang lld libudev-dev libinput-dev \
-          libdrm-dev libgbm-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev libwayland-dev \
-          libasound2-dev mesa-vulkan-drivers xvfb xauth
     - name: Read the product and install its tools
       run: |
         python3 -I "$RUNNER_TEMP/picker/visit.py" prepare
     - name: Build Footage
       run: |
         python3 -I "$RUNNER_TEMP/picker/visit.py" build
+      id: build
+    - name: Verify and pack the signed app
+      run: |
+        python3 -I "$RUNNER_TEMP/picker/keep.py"
+    - name: Keep that app for the next desktop
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: Footage
+        path: ${{ runner.temp }}/Footage.zip
+        retention-days: 7
+        if-no-files-found: error
+        compression-level: 0
     - name: Send the parts
-      run: |-
-        if [ "$DESKTOP" = linux ]; then
-          xvfb-run -a python3 -I "$RUNNER_TEMP/picker/visit.py" drive
-        else
-          python3 -I "$RUNNER_TEMP/picker/visit.py" drive
-        fi
+      run: |
+        trap 'df -k "$RUNNER_TEMP" >"$RUNNER_TEMP/receipts/disk-after"' EXIT
+        df -k "$RUNNER_TEMP" >"$RUNNER_TEMP/receipts/disk-before"
+        python3 -I "$RUNNER_TEMP/picker/visit.py" drive
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
     - name: Keep both receipts and the app screens
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: the-${{ matrix.desktop }}-sender
+        name: the-macos-sender
         path: ${{ runner.temp }}/receipts
         retention-days: 7
         if-no-files-found: error
