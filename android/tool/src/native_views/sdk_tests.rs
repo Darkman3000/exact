@@ -1,7 +1,7 @@
 use super::stage_android_native_views;
 use std::fs;
 
-fn app() -> (tempfile::TempDir, exact_plan::Plan) {
+pub(super) fn resource_app() -> (tempfile::TempDir, exact_plan::Plan) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("app");
     for slug in ["one", "two"] {
@@ -17,11 +17,6 @@ fn app() -> (tempfile::TempDir, exact_plan::Plan) {
             format!("package exact.local.{slug}\n"),
         )
         .unwrap();
-        fs::write(
-            module.join("android/SDK/build.gradle"),
-            "plugins { id 'java-library' }\n",
-        )
-        .unwrap();
     }
     fs::write(root.join("app.json"), r#"{"app":{"id":"dev.exact.sdk","name":"SDK"},"packages":["local/one","local/two"],"link":["local/one","local/two"]}"#).unwrap();
     fs::write(
@@ -35,18 +30,16 @@ fn app() -> (tempfile::TempDir, exact_plan::Plan) {
 
 #[test]
 fn seeded_external_sdk_requires_dependency_locks_before_gradle_runs() {
-    let (tmp, plan) = app();
+    let (tmp, plan) = resource_app();
     let root = tmp.path().join("app");
+    let sdk = root.join("modules/one/android/SDK");
+    fs::write(sdk.join("build.gradle"), "plugins { id 'java-library' }").unwrap();
     let out = tmp.path().join("out");
     for expected in ["gradle.lockfile", "gradle/verification-metadata.xml"] {
         let err = stage_android_native_views(&plan, &root, &out).unwrap_err();
         assert!(err.contains("local/one") && err.contains(expected), "{err}");
         assert!(!out.exists());
-        fs::write(
-            root.join("modules/one/android/SDK/gradle.lockfile"),
-            "empty=runtimeClasspath\n",
-        )
-        .unwrap();
+        fs::write(sdk.join("gradle.lockfile"), "empty=runtimeClasspath\n").unwrap();
     }
 }
 
@@ -81,15 +74,9 @@ fn repository(dir: &Path) {
     .unwrap();
     run(dir, "javac", &["-d", ".", "Leaf.java", "Scan.java"]);
     for name in ["Leaf", "Scan"] {
-        run(
-            dir,
-            "jar",
-            &[
-                "cf",
-                &format!("{name}.jar"),
-                &format!("vendor/{name}.class"),
-            ],
-        );
+        let jar = format!("{name}.jar");
+        let class = format!("vendor/{name}.class");
+        run(dir, "jar", &["cf", &jar, &class]);
     }
 }
 
@@ -105,8 +92,27 @@ fn sdk(dir: &Path, slug: &str) {
         format!(
             r#"
 plugins {{ id 'java-library' }}
-repositories {{ maven {{ url = uri('repo') }} }}
-dependencies {{ implementation 'example:Scan:1' }}
+repositories {{
+    maven {{
+        url = uri('repo')
+        metadataSources {{
+            gradleMetadata()
+            mavenPom()
+        }}
+    }}
+}}
+dependencies {{
+    implementation 'example:Scan:1'
+    if (project.name == 'two') {{
+        runtimeOnly 'example:Leaf:1@jar'
+    }}
+}}
+gradle.projectsEvaluated {{
+    tasks.exactExport.doLast {{
+        def graph = new groovy.json.JsonSlurper().parse(file('../graph.json'))
+        assert graph.dependencies*.module.sort() == ['example:Leaf', 'example:Scan']
+    }}
+}}
 tasks.compileJava.doLast {{ new File('{}').append('{slug}') }}
 "#,
             dir.join("compiled").display()
@@ -133,7 +139,18 @@ tasks.compileJava.doLast {{ new File('{}').append('{slug}') }}
             r#"<component group="example" name="{name}" version="1">"#
         ));
         let jar = fs::read(dir.join(format!("{name}.jar"))).unwrap();
-        for (ext, data) in [("pom", pom.as_bytes()), ("jar", &jar[..])] {
+        let mut files = vec![("pom", pom.as_bytes()), ("jar", &jar[..])];
+        if name == "Leaf" {
+            // Gradle selects the same file through module metadata and an explicit JAR.
+            let metadata = br#"{
+                "formatVersion":"1.1",
+                "component":{"group":"example","module":"Leaf","version":"1"},
+                "variants":[{"name":"runtime","attributes":{"org.gradle.usage":"java-runtime"},
+                    "files":[{"name":"Leaf-1.jar","url":"Leaf-1.jar"}]}]
+            }"#;
+            files.push(("module", metadata));
+        }
+        for (ext, data) in files {
             let file = format!("{name}-1.{ext}");
             fs::write(path.join(&file), data).unwrap();
             verification.push_str(&format!(
@@ -156,31 +173,25 @@ tasks.compileJava.doLast {{ new File('{}').append('{slug}') }}
 #[test]
 #[ignore = "requires a Gradle and JDK installation"]
 fn seeded_gradle_verifies_transitives_and_reuses_unchanged_library_builds() {
-    let (tmp, plan) = app();
+    let (tmp, plan) = resource_app();
     let dir = tmp.path();
     let root = dir.join("app");
     repository(dir);
     for slug in ["one", "two"] {
         sdk(dir, slug);
     }
-    for (iter, expected) in [("cold", "onetwo"), ("warm", "onetwo")] {
+    for iter in ["cold", "warm"] {
         let out = dir.join(iter);
         assert_eq!(stage_android_native_views(&plan, &root, &out).unwrap(), 2);
-        assert_eq!(
-            fs::read_dir(&out)
-                .unwrap()
-                .filter(|p| p
-                    .as_ref()
-                    .unwrap()
-                    .path()
-                    .extension()
-                    .is_some_and(|s| s == "jar"))
-                .count(),
-            4
-        );
-        assert_eq!(fs::read_to_string(dir.join("compiled")).unwrap(), expected);
-        assert!(!root.join("modules/one/android/SDK/build").exists());
-        assert!(!root.join("modules/one/android/SDK/.gradle").exists());
+        let jars = fs::read_dir(&out)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|s| s == "jar"));
+        assert_eq!(jars.count(), 4);
+        assert_eq!(fs::read_to_string(dir.join("compiled")).unwrap(), "onetwo");
+        let sdk = root.join("modules/one/android/SDK");
+        assert!(!sdk.join("build").exists());
+        assert!(!sdk.join(".gradle").exists());
         fs::write(
             root.join("modules/one/android/Read.kt"),
             "package exact.local.one\n// provider edit\n",
@@ -195,18 +206,6 @@ fn seeded_gradle_verifies_transitives_and_reuses_unchanged_library_builds() {
         "{err}"
     );
     assert!(!dir.join("bad").exists());
-}
-
-pub(super) fn resource_app() -> (tempfile::TempDir, exact_plan::Plan) {
-    let (tmp, plan) = app();
-    for slug in ["one", "two"] {
-        fs::remove_file(
-            tmp.path()
-                .join(format!("app/modules/{slug}/android/SDK/build.gradle")),
-        )
-        .unwrap();
-    }
-    (tmp, plan)
 }
 
 fn aar(root: &Path, owner: &str, namespace: &str, file: &str, value: &str, extra: &str) {

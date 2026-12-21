@@ -88,7 +88,7 @@ gradle.projectsEvaluated {
                 }
             }
             visit(cp.incoming.resolutionResult.root, [])
-            def dependencies = cp.incoming.artifacts.artifacts.collect { artifact ->
+            def dependencies = cp.incoming.artifacts.artifacts.collect(new LinkedHashSet()) { artifact ->
                 def id = artifact.id.componentIdentifier
                 if (!(id instanceof ModuleComponentIdentifier)) {
                     throw new GradleException("Expected a locked Maven dependency for $id. Put local binaries beside the Kotlin provider.")
