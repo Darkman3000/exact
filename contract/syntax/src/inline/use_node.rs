@@ -341,11 +341,7 @@ fn prepare_use<'a>(
     }
     // Below a row, panel or optional arm every descendant timer needs the root.
     // Follow forwarded children back to the caller who supplied the fill.
-    if matches!(ctx.mode, Expansion::Migration)
-        && c.props.is_empty()
-        && c.injects.is_empty()
-        && ctx.gates.iter().any(Option::is_none)
-    {
+    if matches!(ctx.mode, Expansion::Migration) && ctx.gates.iter().any(Option::is_none) {
         let mut nodes = children.as_slice();
         let mut outer = ctx.fill.as_deref();
         let mut caller = ctx.instance;
@@ -945,6 +941,8 @@ fn prepare_use<'a>(
         Cow::Borrowed(c.view.as_slice())
     };
     if let Err(e) = share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx) {
+        // An incomplete subtree says nothing about another caller’s props or providers.
+        ctx.checked_uses.clear();
         ctx.refuse(e.id, e.message, e.span);
         return None;
     }
