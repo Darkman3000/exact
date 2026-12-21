@@ -1,0 +1,123 @@
+shape Clip
+  path: string
+  name: string
+  size: number
+  caption: string
+  saved: bool
+
+shape Receipt
+  title: string
+  detail: string
+  meter: string
+  fraction: number
+
+component Footage
+  mutation clip as shape Clip
+  state entry = "2"
+  state showProgress = true
+  state path = ""
+  state size = 0
+  state part = ""
+  state progress = false
+  state attempt = 0
+  resource reply = sendPart(path, size, part, progress, attempt) as shape Receipt
+  derive busy = pending(clip) or pending(reply)
+
+  action choose
+    showPicker("file")
+  action picked(files: Picked[])
+    path = ""
+    send clip = selectClip(match first(files) { case some(f) => f.path, case none => "" }, match first(files) { case some(f) => f.name, case none => "" })
+  action reopen
+    path = ""
+    send clip = openClip()
+  action keep(from, bytes)
+    path = ""
+    send clip = keepClip(from, bytes)
+  action edit(value)
+    entry = value
+  action toggle(checked: bool)
+    showProgress = checked
+  action start(from, bytes)
+    path = from
+    size = bytes
+    part = entry
+    progress = showProgress
+    attempt = attempt + 1
+  action cancel
+    path = ""
+
+  view
+    main width="100%"
+      height="100%"
+      box-sizing="border-box"
+      overflow-y="auto"
+      padding=24
+      background-color="Canvas"
+      color="CanvasText"
+      font-family="system-ui"
+      column width="100%" max-width="30rem" gap=24
+        column gap=6
+          text "Send a clip" role="heading" aria-level=1 font-size="1.625rem" font-weight=600
+          text "Send one 5 MiB part at a time. The last part can be shorter."
+        row gap=8 flex-wrap="wrap"
+          button "Choose clip…" press=choose disabled=busy testId="choose"
+          button "Open saved clip" press=reopen disabled=busy testId="open"
+          input type="file" accept="video/*" id="file" change=picked display="none"
+        if pending(clip)
+          text "Opening clip…" role="status"
+        if failed(clip)
+          text "Couldn’t open this clip. Check the file and free space on this device." role="alert"
+        match clip
+          case none
+            text "To pick up after a break, keep a copy of your clip here."
+          case some(c)
+            column gap=6
+              if c.name != ""
+                text c.name role="heading"
+                  aria-level=2
+                  font-size="1.125rem"
+                  font-weight=600
+                  testId="name"
+              text c.caption testId="caption"
+              if c.saved
+                text "Saved on this device. You can quit and come back."
+              if c.path != "" and not c.saved
+                row
+                  button "Keep local copy" press=keep(c.path, c.size) disabled=busy testId="keep"
+                text "This replaces your last saved clip." font-size="0.875rem"
+            if c.path != ""
+              column gap=12
+                column gap=6
+                  text "Part number" id="part-label" font-weight=600
+                  input type="text"
+                    aria-labelledby="part-label"
+                    value=entry
+                    input=edit
+                    width="6rem"
+                    testId="number"
+                row align-items="center" gap=6
+                  input type="checkbox"
+                    checked=showProgress
+                    change=toggle
+                    aria-labelledby="meter-label"
+                    testId="progress"
+                  text "Show upload progress" id="meter-label"
+                row gap=8
+                  button "Send part" buttonStyle="filled"
+                    press=start(c.path, c.size)
+                    disabled=busy
+                    testId="send"
+                  if pending(reply) and path != ""
+                    button "Cancel" press=cancel testId="cancel"
+              if failed(reply)
+                text "The upload stopped. Check the connection, then send the part again." role="alert"
+              if pending(reply) and reply.title == "" and path != ""
+                text "Getting an upload link…" role="status"
+              if reply.title != "" and path != ""
+                column gap=6 role="status"
+                  text reply.title font-size="1.125rem" font-weight=600 testId="result"
+                  text reply.detail testId="detail"
+                  if reply.meter != ""
+                    progress value=reply.fraction max=1 aria-label="Bytes sent" width="100%"
+                    text reply.meter font-variant-numeric="tabular-nums" testId="bytes"

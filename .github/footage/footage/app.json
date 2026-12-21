@@ -1,0 +1,39 @@
+{
+  "name": "Footage",
+  "id": "org.example.footage",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "name": "Footage",
+    "id": "org.example.footage"
+  },
+  "rust": false,
+  "host": {
+    "macos": {
+      "minimumOS": "14.0",
+      "window": {
+        "width": 520,
+        "height": 680,
+        "minWidth": 340,
+        "minHeight": 400
+      }
+    },
+    "linux": {},
+    "windows": {
+      "window": {
+        "width": 520,
+        "height": 680,
+        "minWidth": 340,
+        "minHeight": 400
+      }
+    },
+    "web": {}
+  },
+  "deploy": {
+    "store": {
+      "macos": "0",
+      "linux": "0",
+      "windows": "0"
+    }
+  }
+}

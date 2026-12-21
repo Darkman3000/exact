@@ -1,0 +1,75 @@
+name: Pick a clip in Safari
+'on':
+  push:
+    branches:
+    - checks/the-safari-uploader-056e3a
+permissions: {}
+jobs:
+  build:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 80
+    defaults:
+      run:
+        shell: bash
+    name: Build the release uploader for Safari
+    env:
+      PRODUCT: c6cce10d23557f2c74efc2382a224c5dc3fca762
+      TREE: 814f8fb1c5be2dc3773cafd195a689752072f69e
+      BASE: /private/tmp/footage-test
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      EXACT_FEEDBACK: '0'
+    steps:
+    - name: Get the release and the test
+      run: |-
+        set -euo pipefail
+        umask 077
+        kit="$RUNNER_TEMP/test"
+        site="$RUNNER_TEMP/to-open"
+        mkdir "$kit" "$site"
+        git init -q
+        git remote add origin https://github.com/expo/exact.git
+        for pin in "$PRODUCT" "$GITHUB_SHA"; do
+          git fetch -q --filter=blob:none --no-tags origin "$pin"
+          test "$(git rev-parse FETCH_HEAD)" = "$pin"
+        done
+        git archive "$GITHUB_SHA:.github/footage" | tar -xf - -C "$kit"
+        git switch --detach "$PRODUCT"
+        test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+        git log -1 --format='%H %T' >"$site/product"
+        git log -1 --format='%H %T' "$GITHUB_SHA" >"$site/test"
+        (cd "$kit" && shasum -a 256 serve.mjs footage/*) >"$site/inputs.sha256"
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      with:
+        bun-version: 1.4.2
+        no-cache: true
+    - name: Build the site
+      run: |-
+        set -euo pipefail
+        umask 077
+        site="$RUNNER_TEMP/to-open"
+        rustup toolchain install
+        { sw_vers; rustc -Vv; xcodebuild -version; bun --version; } >"$site/host"
+        bun install --frozen-lockfile
+        cargo run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-darwin
+        cargo build --locked -p contract -p exact-web-js -p exact-js-bake
+        shasum -a 256 target/debug/{contract,exact-web-js,exact-js-bake} >"$site/compiler.sha256"
+        # Use the same source path when we open it so the static server can check the build.
+        mkdir "$BASE"
+        cp -R "$RUNNER_TEMP/test/footage" "$BASE/"
+        bun host/web-js/build.mjs "$BASE/footage" --production --render none --out "$site/page"
+        python3 -I -c "import sys,json; assert json.load(open(sys.argv[1]))['production']" "$site/page/app.version.json"
+        test "$(git rev-parse HEAD)" = "$PRODUCT" && test -z "$(git status --porcelain -uall)"
+        (cd "$site" && find page -type f | LC_ALL=C sort | xargs shasum -a 256 >page.sha256)
+    - name: Keep the page and its build record
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: footage
+        path: |-
+          ${{ runner.temp }}/to-open
+          !${{ runner.temp }}/to-open/page.lock
+        if-no-files-found: error
+        include-hidden-files: true
+        retention-days: 7
