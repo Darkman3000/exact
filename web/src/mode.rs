@@ -439,47 +439,6 @@ pub(crate) fn boundary_ink(
     String::new()
 }
 
-// A live template can add a link role absent from the initial markup.
-// Resolve its colours with the same theme and mode pins as the declaration.
-fn live_link(plan: &Plan) -> bool {
-    plan.view_nodes().any(|(site, node)| {
-        let Some(b) = style(plan, &node, StyleId::TextColor) else {
-            return false;
-        };
-        if !crate::regions::included(plan, node.parent, node.arm) {
-            return false;
-        }
-        let mut scope = Scope::at_arm(plan, node.arm);
-        scope.string_choices = true;
-        scope.swatch = Some((StyleId::TextColor, String::new()));
-        let mut link = false;
-        let choices = finite(plan, b.expr, &scope, &mut |value| {
-            for tuple in view_mode(plan, NodesId(site as u32), &scope)?.1 {
-                let (style, _) = read(plan, &b, value, tuple)?;
-                link |= exact_kernel_style::style::roles::web_link(style.text_color);
-            }
-            Ok(String::new())
-        });
-        link || choices.is_err()
-    })
-}
-
-pub(crate) fn scope_accent(plan: &Plan, census: &mut Census, id: StyleId, css: &mut String) {
-    if id != StyleId::AccentColor || !*census.link_ink.get_or_insert_with(|| live_link(plan)) {
-        return;
-    }
-    let (_, value) = css
-        .trim_end_matches(';')
-        .split_once(':')
-        .expect("accent colour");
-    // A reference to the inherited accent would form a cycle. At auto,
-    // clear the property so links use their system colour again.
-    if !value.contains("var(--exact-accent,") {
-        let tint = if value == "auto" { "initial" } else { value };
-        css.push_str(&format!("--exact-accent:{tint};"));
-    }
-}
-
 pub(crate) struct Declaration {
     pub text: String,
     pub root_height: bool,

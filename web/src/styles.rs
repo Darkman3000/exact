@@ -473,7 +473,7 @@ pub(crate) fn node_styles(
         } else {
             declaration(node.style, id, plan)
         };
-        let mut declaration = match declaration {
+        let declaration = match declaration {
             Ok(css) => css,
             Err(reason) => {
                 let owner =
@@ -486,7 +486,6 @@ pub(crate) fn node_styles(
                 continue;
             }
         };
-        crate::mode::scope_accent(plan, census, id, &mut declaration);
         if split_dyn.is_some_and(|s| s.contains(&id)) {
             dyn_css.push_str(&declaration);
         } else {

@@ -1,0 +1,833 @@
+=== accent
+component App:
+  view:
+    main accent-color="#123456":
+      text "Status" color="AccentColor"
+
+=== alpha
+component App:
+  view:
+    main color="#224466" accent-color="#12345680":
+      link href="https://example.org/docs":
+        text "Docs"
+
+=== auto
+component App:
+  view:
+    main color="#224466" accent-color="auto":
+      link href="https://example.org/docs":
+        text "Docs"
+
+=== block
+component App:
+  state flipped = false
+  action flip:
+    flipped = !flipped
+  view:
+    main accent-color=(flipped ? "#456789" : "#123456"):
+      link href="https://example.org/outer":
+        text "Outer"
+      column accent-color="#654321":
+        link href="https://example.org/inner":
+          text "Inner"
+        column accent-color="AccentColor":
+          link href="https://example.org/inherited":
+            text "Inherited"
+        link href="https://example.org/named" color="-exact-link":
+          text "Named"
+        link href="https://example.org/own" color="#224466":
+          text "Own"
+        column accent-color="auto":
+          link href="https://example.org/reset":
+            text "Reset"
+      button appearance="none" accent-color="#876543":
+        link href="https://example.org/tinted":
+          text "Tinted"
+      button "Flip" press=flip testId="flip"
+
+=== control
+component App:
+  view:
+    main:
+      button buttonStyle="plain":
+        text "Plain"
+      button role="tab" aria-selected=true:
+        text "Selected"
+      link role="tab" href="https://example.org/tab":
+        text "Tab"
+
+=== empty
+component App:
+  view:
+    main accent-color="#123456":
+      text "Status" color="#223344"
+
+=== empty_color
+component App:
+  state on = true
+  action flip:
+    on = !on
+  view:
+    main accent-color="#123456":
+      text "empty" color=(on ? "#123456" : "#654321")
+      button "Flip" press=flip
+
+=== fixed_prop
+component App:
+  view:
+    main accent-color="#123456":
+      Label(ink="#224466")
+component Label(ink: string):
+  view:
+    text "Status" color=ink
+
+=== inherit
+component App:
+  view:
+    main accent-color="#123456":
+      column accent-color="AccentColor":
+        link href="https://example.org":
+          text "inner"
+
+=== inline
+theme
+  AccentColor = "#123456"
+
+component App:
+  view:
+    main:
+      link href="https://example.org/outer":
+        text "Outer"
+      text "Accent" color="AccentColor"
+
+=== lane_live
+routes nav:
+  home "/" render=build
+  other "/other" render=build
+
+component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main accent-color="#123456":
+      if top(nav).name == "other":
+        link href=path("home"):
+          text "Home"
+      else:
+        button "Flip" press=flip
+        if on:
+          text "Hi"
+
+=== leaf
+component App:
+  view:
+    main accent-color="#123456":
+      link href="https://example.org" color="#223344":
+        text "own"
+
+=== link_as_tint
+component App:
+  view:
+    main accent-color="#123456":
+      column accent-color="LinkText":
+        link href="https://example.org":
+          text "inner"
+
+=== link_role
+component App:
+  view:
+    main color="#224466" accent-color="LinkText":
+      link href="https://example.org/docs":
+        text "Docs"
+
+=== live
+component App:
+  state dark = false
+  action flip:
+    dark = !dark
+  view:
+    main accent-color=(dark ? "#123456" : "#654321"):
+      link href="https://example.org/inner":
+        text "Inner"
+      button "Flip" press=flip
+
+=== live_reset
+component App:
+  state on = true
+  action flip:
+    on = !on
+  view:
+    main accent-color=(on ? "#123456" : "auto"):
+      link href="https://example.org":
+        text "owner"
+      button "Flip" press=flip
+
+=== mixed
+component App:
+  view:
+    main color="#224466" accent-color="light-dark(#123456, #654321)":
+      link href="https://example.org/docs":
+        text "Docs"
+
+=== mode
+component App:
+  state on = true
+  action flip:
+    on = !on
+  view:
+    main -exact-mode=(on ? "density=compact" : "density=roomy"):
+      column accent-color="ink":
+        link href="https://example.org":
+          text "owner"
+      button "Flip" press=flip
+--- app.forma
+forma pins
+
+axes
+  density = compact | roomy
+
+theme
+  ink = #112233 scheme=fixed
+    when density=roomy: #aabbcc
+
+=== modetoken
+component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main accent-color="#654321":
+      column -exact-mode=(on ? "density=roomy" : "density=compact"):
+        link color="ink" href="https://example.org/b":
+          text "Inner"
+      button "Flip" press=flip testId="flip"
+--- app.forma
+forma pins
+
+axes
+  density = compact | roomy
+
+theme
+  ink = #224466
+    when density=roomy: LinkText
+
+=== nakedcontrol
+component App:
+  state ink = "LinkText"
+  action flip:
+    ink = "#224466"
+  view:
+    main accent-color="#654321":
+      link href="https://example.org" color=(ink == "LinkText" ? "LinkText" : "#224466"):
+        text "Slot"
+      button "Flip" press=flip testId="flip"
+
+=== nakedslot
+component App:
+  state ink = "LinkText"
+  action flip:
+    ink = "#224466"
+  view:
+    main accent-color="#654321":
+      link href="https://example.org" color=ink:
+        text "Slot"
+      button "Flip" press=flip testId="flip"
+
+=== named
+component App:
+  view:
+    main:
+      link href="https://example.org/named" color="-exact-link":
+        text "Named"
+      link href="https://example.org/default":
+        text "Default"
+      link href="https://example.org/own" color="#224466":
+        text "Own"
+
+=== namediconhex
+component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main accent-color="#654321":
+      link aria-label="Home" href="https://example.org" color="inherit":
+        row:
+          Icon(ink=(on ? "#224466" : "#224466"))
+      Icon(ink="#770000")
+      button "Flip" press=flip testId="flip"
+
+
+component Icon(ink: string):
+  view:
+    svg width=16 height=16 viewBox="0 0 24 24" color=ink:
+      path d="M2 2h20v20H2z" fill="currentColor"
+
+=== namediconlink
+component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main accent-color="#654321":
+      link aria-label="Home" href="https://example.org" color="inherit":
+        row:
+          Icon(ink=(on ? "LinkText" : "#224466"))
+      Icon(ink="#770000")
+      button "Flip" press=flip testId="flip"
+
+
+component Icon(ink: string):
+  view:
+    svg width=16 height=16 viewBox="0 0 24 24" color=ink:
+      path d="M2 2h20v20H2z" fill="currentColor"
+
+=== namediconlinkfirst
+component App:
+  state on = true
+  action flip:
+    on = !on
+  view:
+    main accent-color="#654321":
+      link aria-label="Home" href="https://example.org" color="inherit":
+        row:
+          Icon(ink=(on ? "LinkText" : "#224466"))
+      Icon(ink="#770000")
+      button "Flip" press=flip testId="flip"
+
+
+component Icon(ink: string):
+  view:
+    svg width=16 height=16 viewBox="0 0 24 24" color=ink:
+      path d="M2 2h20v20H2z" fill="currentColor"
+
+=== nested
+component App:
+  view:
+    main accent-color="#123456":
+      link href="https://example.org/outer":
+        text "Outer"
+      column accent-color="#654321":
+        link href="https://example.org/inner":
+          text "Inner"
+        link href="https://example.org/own" color="#224466":
+          text "Own"
+        text "Named" color="-exact-link"
+        text "Accent" color="AccentColor"
+        text "Symbol" color="-exact-symbol"
+
+=== nestedslot
+component App:
+  state ink = "LinkText"
+  action flip:
+    ink = "#224466"
+  view:
+    main:
+      button appearance="none" accent-color="#654321":
+        link href="https://example.org" color=ink:
+          text "Slot"
+      button "Flip" press=flip testId="flip"
+
+=== nestedtoken
+component App:
+  view:
+    main -exact-mode="density=compact" accent-color="#123456":
+      link color="ink" href="https://example.org/a":
+        text "Outer"
+      column -exact-mode="density=roomy" accent-color="#654321":
+        link color="ink" href="https://example.org/b":
+          text "Inner"
+--- app.forma
+forma pins
+
+axes
+  density = compact | roomy
+
+theme
+  ink = #224466
+    when density=roomy: LinkText
+
+=== onlyhex
+theme
+  unused = "LinkText"
+
+component App:
+  state ink = "#224466"
+  derive other = "#112233"
+  action flip:
+    ink = other
+  view:
+    main accent-color="#654321":
+      link href="https://example.org" color=ink:
+        text "Only hex"
+      button "Flip" press=flip
+
+=== onlyhex2live
+theme
+  unused = "LinkText"
+
+component App:
+  state ink = "#224466"
+  derive other = "#112233"
+  action flip:
+    ink = other
+  view:
+    main accent-color=(ink == "#224466" ? "#654321" : "#123456"):
+      svg width=16 height=16 viewBox="0 0 24 24" color=ink:
+        path d="M2 2h20v20H2z" fill="currentColor"
+      button "Flip" press=flip
+
+=== onlyhexsvg
+theme
+  unused = "LinkText"
+
+component App:
+  state ink = "#224466"
+  derive other = "#112233"
+  action flip:
+    ink = other
+  view:
+    main accent-color="#654321":
+      svg width=16 height=16 viewBox="0 0 24 24" color=ink:
+        path d="M2 2h20v20H2z" fill="currentColor"
+      button "Flip" press=flip
+
+=== onlyhexsvgdirect
+theme
+  unused = "LinkText"
+
+component App:
+  state ink = "#224466"
+  derive other = "#112233"
+  action flip:
+    ink = "#112233"
+  view:
+    main accent-color="#654321":
+      svg width=16 height=16 viewBox="0 0 24 24" color=ink:
+        path d="M2 2h20v20H2z" fill="currentColor"
+      button "Flip" press=flip
+
+=== onlyhexsvgslot
+theme
+  unused = "LinkText"
+
+component App:
+  state ink = "#224466"
+  derive other = "unused"
+  action flip:
+    ink = other
+  view:
+    main accent-color="#654321":
+      svg width=16 height=16 viewBox="0 0 24 24" color=ink:
+        path d="M2 2h20v20H2z" fill="currentColor"
+      button "Flip" press=flip
+
+=== onlyhexsvgwithout
+component App:
+  state ink = "#224466"
+  derive other = "#112233"
+  action flip:
+    ink = other
+  view:
+    main accent-color="#654321":
+      svg width=16 height=16 viewBox="0 0 24 24" color=ink:
+        path d="M2 2h20v20H2z" fill="currentColor"
+      button "Flip" press=flip
+
+=== pinreverse
+component App:
+  view:
+    main -exact-mode="density=compact" accent-color="#123456":
+      link color="ink" href="https://example.org/a":
+        text "Outer"
+      column -exact-mode="density=roomy" accent-color="#654321":
+        link color="ink" href="https://example.org/b":
+          text "Inner"
+--- app.forma
+forma pins
+
+axes
+  density = compact | roomy
+
+theme
+  ink = LinkText
+    when density=roomy: #224466
+
+=== plain
+component App:
+  view:
+    main:
+      h1 "Links"
+      link href="https://example.org/docs":
+        text "Read the docs"
+
+=== platform
+component App:
+  view:
+    main accent-color="#123456":
+      column accent-color="-exact-platform-color(web LinkText, #112233)":
+        link href="https://example.org":
+          text "inner"
+
+=== platform_ink
+component App:
+  view:
+    main accent-color="#123456":
+      column accent-color="-exact-platform-color(web ButtonText, #112233)":
+        link href="https://example.org":
+          text "inner"
+
+=== platform_named
+component App:
+  view:
+    main accent-color="#123456":
+      column accent-color="-exact-platform-color(web red, #112233)":
+        link href="https://example.org":
+          text "inner"
+
+=== platform_tint
+component App:
+  view:
+    main accent-color="#123456":
+      column accent-color="-exact-platform-color(web AccentColor, #112233)":
+        link href="https://example.org":
+          text "inner"
+
+=== prop
+component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main accent-color="#654321":
+      Item(ink=(on ? "LinkText" : "#224466"))
+      button "Flip" press=flip testId="flip"
+
+
+component Item(ink: string):
+  view:
+    link color=ink href="https://example.org":
+      text "Prop"
+
+=== propfixed
+component App:
+  view:
+    main accent-color="#654321":
+      Item(ink="LinkText")
+
+
+component Item(ink: string):
+  view:
+    link color=ink href="https://example.org":
+      text "Prop"
+
+=== realinput
+theme
+  unused = "LinkText"
+
+component App:
+  state ink = "#224466"
+  action typed(value: string):
+    ink = value
+  view:
+    main accent-color="#654321":
+      link href="https://example.org" color=ink:
+        text "Only hex"
+      input aria-label="Color" value=ink input=typed
+
+=== realinputnotoken
+component App:
+  state ink = "#224466"
+  action typed(value: string):
+    ink = value
+  view:
+    main accent-color="#654321":
+      link href="https://example.org" color=ink:
+        text "Only hex"
+      input aria-label="Color" value=ink input=typed
+
+=== reset
+component App:
+  view:
+    main accent-color="#123456":
+      link href="https://example.org/outer":
+        text "Outer"
+      column accent-color="auto":
+        link href="https://example.org/inner":
+          text "Inner"
+
+=== root
+component App:
+  view:
+    main accent-color="#123456":
+      link href="https://example.org":
+        text "root"
+
+=== route
+routes nav:
+  home "/" render=build
+  other "/other" render=build
+
+component App:
+  view:
+    main accent-color="#123456":
+      if top(nav).name == "other":
+        link href=path("home"):
+          text "Home"
+      else:
+        text "No links"
+
+=== self
+component App:
+  view:
+    main:
+      link href="https://example.org" accent-color="#123456":
+        text "self"
+
+=== shared
+routes nav:
+  home "/" render=build
+  other "/other" render=build
+  three "/three" render=build
+  four "/four" render=build
+  five "/five" render=build
+  six "/six" render=build
+  seven "/seven" render=build
+  eight "/eight" render=build
+
+component App:
+  state ink = "LinkText"
+  action flip:
+    ink = "#224466"
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow accent-color="#654321":
+      if top(nav).name == "home":
+        link href="https://example.org" color=ink:
+          text "Slot"
+      else:
+        text "No links"
+      button "Flip" press=flip testId="flip"
+
+=== singleiconlinkfirst
+component App:
+  state on = true
+  action flip:
+    on = !on
+  view:
+    main accent-color="#654321":
+      link aria-label="Home" href="https://example.org" color="inherit":
+        row:
+          Icon(ink=(on ? "LinkText" : "#224466"))
+      button "Flip" press=flip testId="flip"
+
+
+component Icon(ink: string):
+  view:
+    svg width=16 height=16 viewBox="0 0 24 24" color=ink:
+      path d="M2 2h20v20H2z" fill="currentColor"
+
+=== slot
+component App:
+  state ink = "#224466"
+  action flip:
+    ink = "LinkText"
+  view:
+    main accent-color="#654321":
+      link href="https://example.org" color=ink:
+        text "Slot"
+      button "Flip" press=flip testId="flip"
+
+=== slot_token
+theme
+  tag = "LinkText"
+
+component App:
+  state ink = "#224466"
+  action flip:
+    ink = "tag"
+  view:
+    main accent-color="#654321":
+      link href="https://example.org" color=ink:
+        text "Slot"
+      button "Flip" press=flip testId="flip"
+
+=== standalone
+component App:
+  view:
+    main accent-color="#123456":
+      text "text" color="LinkText"
+
+=== state
+component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main accent-color="#654321":
+      link href="https://example.org" color=(on ? "LinkText" : "#224466"):
+        text "State"
+      button "Flip" press=flip testId="flip"
+
+=== staticroutebutton
+routes nav:
+  home "/" render=build
+  other "/other" render=build
+
+style Tint:
+  color="#213456"
+  :hover:
+    color="LinkText"
+
+component App:
+  view:
+    main accent-color="#123456":
+      if top(nav).name == "other":
+        button "Status" appearance="none" style=Tint
+      else:
+        text "No links"
+
+=== staticroutecontrol
+routes nav:
+  home "/" render=build
+  other "/other" render=build
+
+style Tint:
+  color="#213456"
+  :hover:
+    color="#113355"
+
+component App:
+  view:
+    main accent-color="#123456":
+      if top(nav).name == "other":
+        button "Status" appearance="none" style=Tint
+      else:
+        text "No links"
+
+=== symbol
+component App:
+  view:
+    main accent-color="#123456":
+      text "Status" color="-exact-symbol"
+
+=== symbol_inherit
+component App:
+  view:
+    main accent-color="#123456":
+      column accent-color="-exact-symbol":
+        link href="https://example.org":
+          text "inner"
+
+=== system
+component App:
+  view:
+    main color="#224466" accent-color="AccentColor":
+      link href="https://example.org/docs":
+        text "Docs"
+
+=== theme
+theme
+  ink = "#224466"
+component App:
+  view:
+    main accent-color="#123456":
+      text "Status" color="ink"
+
+=== theme_accent
+theme
+  ink = "AccentColor"
+
+component App:
+  view:
+    main accent-color="#123456":
+      link color="ink" href="https://example.org":
+        text "Link"
+
+=== theme_link
+theme
+  ink = "LinkText"
+
+component App:
+  view:
+    main accent-color="#123456":
+      link color="ink" href="https://example.org":
+        text "Link"
+
+=== theme_named
+theme
+  ink = "-exact-link"
+
+component App:
+  view:
+    main accent-color="#123456":
+      link color="ink" href="https://example.org":
+        text "Link"
+
+=== theme_root
+theme
+  ink = "LinkText"
+
+component App:
+  view:
+    main accent-color="#123456":
+      link color="ink" href="https://example.org":
+        text "root"
+
+=== theme_tint
+theme
+  ink = "LinkText"
+
+component App:
+  view:
+    main:
+      button appearance="none" accent-color="#654321":
+        link color="ink" href="https://example.org/tint":
+          text "Inside"
+
+=== tint
+component App:
+  view:
+    main:
+      button appearance="none" accent-color="#654321":
+        link href="https://example.org/tint":
+          text "Inside"
+
+=== token_no_link
+component App:
+  view:
+    main accent-color="#123456":
+      text "Status" color="ink"
+--- app.forma
+forma pins
+
+axes
+  density = compact | roomy
+
+theme
+  ink = #112233 scheme=fixed
+    when density=roomy: #aabbcc
+
+=== token_ref_no_link
+component App:
+  view:
+    main accent-color="#123456":
+      text "Status" color="var(--ink)"
+--- app.forma
+forma pins
+
+axes
+  density = compact | roomy
+
+theme
+  ink = #112233 scheme=fixed
+    when density=roomy: #aabbcc
+
+=== zero
+component App:
+  view:
+    main color="#224466" accent-color="#12345600":
+      link href="https://example.org/docs":
+        text "Docs"

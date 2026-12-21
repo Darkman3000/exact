@@ -220,18 +220,6 @@ pub fn web_accent(r: &ColorRole) -> bool {
     matches!(r.name, "AccentColor" | "LinkText") || (!is_css_system(r) && r.ios == "@tint")
 }
 
-/// The link fallback in both inline declarations and control state rules.
-/// Lowercase linktext lets Brotli reuse the property name.
-pub const WEB_LINK_ACCENT: &str = "var(--exact-accent, linktext)";
-
-/// A web link takes the browser's LinkText when no accent is set.
-pub fn web_link(color: ColorValue) -> bool {
-    let ColorValue::Role(id) = color else {
-        return false;
-    };
-    role_of(id).is_some_and(|r| matches!(r.name, "LinkText" | "link"))
-}
-
 /// Whether a role is the app's tint (`@tint` on a platform: `AccentColor`,
 /// `Highlight`), which a host reports app-wide, one tint per process.
 pub fn is_tint_role(id: u8) -> bool {
@@ -812,8 +800,9 @@ pub fn reference_css(out: &mut String, c: ColorValue, mode: ColorText) {
                 }
                 // The plain button and tab bar share an accent that can lack
                 // contrast for link text. Untinted symbols keep it (LLP 1115.000 D3.9).
-                out.push_str(if web_link(c) {
-                    WEB_LINK_ACCENT
+                // Lowercase linktext lets Brotli reuse the property name.
+                out.push_str(if matches!(r.name, "LinkText" | "link") {
+                    "var(--exact-accent, linktext)"
                 } else {
                     "var(--exact-accent, AccentColor)"
                 });

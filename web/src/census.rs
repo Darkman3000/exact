@@ -92,8 +92,6 @@ pub(crate) struct Census {
     pub root_height: bool,
     pub local_insets: u32,
     pub paired_paint: bool,
-    /// None until the first accent needs to check the live templates for link colours.
-    pub link_ink: Option<bool>,
     pub(crate) unreachable_destructive: BTreeSet<exact_plan::NodesId>,
     pub mounted_shadows: BTreeSet<usize>,
     pub literal_window: Option<u32>,

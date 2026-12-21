@@ -323,8 +323,7 @@ impl Site<'_> {
                     return Err("translate needs one or two lengths or percentages".into());
                 }
             }
-            let (mut css, themed) = crate::mode::leaf(plan, b, value, tuples, census)?;
-            mode::scope_accent(plan, census, style, &mut css.text);
+            let (css, themed) = crate::mode::leaf(plan, b, value, tuples, census)?;
             census.root_height |= document_root && css.root_height;
             census.paired_paint |=
                 css.paired && (!shadow_binding(b) || census.mounted_shadows.contains(&node_site));
