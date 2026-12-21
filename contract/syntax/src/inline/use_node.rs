@@ -179,6 +179,23 @@ pub(super) fn inline_use(
     let Node::Use { name, .. } = node else {
         unreachable!("inline_use only receives uses")
     };
+    if let Some(scan) = ctx
+        .misplaced_tasks
+        .as_mut()
+        .filter(|_| ctx.gates.contains(&None))
+    {
+        let slots = scan.blocked(
+            ctx.file,
+            &ctx.component_index,
+            std::slice::from_ref(node),
+            0,
+        );
+        let mut out = Vec::new();
+        for name in slots {
+            inline_fill(name.as_deref(), node.span(), ctx, &mut out)?;
+        }
+        return Ok(out);
+    }
     let Some(prepared) = prepare_use(node, subst, ctx) else {
         return Ok(Vec::new());
     };
@@ -299,6 +316,8 @@ fn split_slot_children(children: &[Node]) -> (Vec<Node>, BTreeMap<String, Vec<No
     (default_nodes, named)
 }
 
+pub(super) const MAX_USE_DEPTH: u32 = 32;
+
 /// Check a use, lift the callee's declarations into the root, and rename
 /// its view apart: `None` when the use is refused.
 #[inline(never)]
@@ -316,7 +335,7 @@ fn prepare_use<'a>(
     else {
         unreachable!("prepare_use only receives uses")
     };
-    if ctx.depth > 32 {
+    if ctx.depth > MAX_USE_DEPTH {
         ctx.refuse(
             "syntax-inline-depth",
             format!("component `{name}` nests too deeply (a cycle?)"),
@@ -845,7 +864,7 @@ fn prepare_use<'a>(
     } else {
         owner
     };
-    if !owned.is_empty() {
+    if !owned.is_empty() && ctx.misplaced_tasks.is_none() {
         let thens = super::owned::lift(
             c,
             n,
@@ -1199,24 +1218,8 @@ fn renders_fill(nodes: &[Node], rendered: &BTreeSet<String>) -> bool {
     while let Some(node) = pending.pop() {
         match node {
             Node::Children { .. } | Node::Slot { .. } => return true,
-            Node::Element { children, .. }
-            | Node::Let { body: children, .. }
-            | Node::WithStyle { body: children, .. }
-            | Node::Section { body: children, .. } => pending.extend(children),
-            Node::When {
-                then, otherwise, ..
-            } => pending.extend(then.iter().chain(otherwise)),
-            Node::Each { body, .. } => pending.extend(body),
-            Node::Match { some, none, .. } => pending.extend(some.1.iter().chain(none)),
-            Node::MatchArms { arms, .. } => {
-                pending.extend(arms.iter().flat_map(|arm| arm.body.iter()))
-            }
-            Node::Use { name, children, .. } => {
-                if !children.is_empty() && rendered.contains(name) {
-                    pending.extend(children);
-                }
-            }
-            Node::Empty(_) | Node::Hole(_) => {}
+            Node::Use { name, .. } if !rendered.contains(name) => {}
+            _ => pending.extend(node.child_lists().flatten()),
         }
     }
     false
