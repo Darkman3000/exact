@@ -1,4 +1,6 @@
 use crate::{bundle_error, BuildError, BuildRequest};
+use exact_js_admit::mounts::is_reserved_top_level;
+pub(super) use exact_js_admit::mounts::SourceMounts;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, CallExpression, ExportAllDeclaration, ExportFromDeclaration, Expression,
@@ -192,7 +194,7 @@ pub(super) fn stage(
         .map(|root| dependency_directory(root).canonicalize())
         .transpose()?;
 
-    let mounts = SourceMounts::load(&app, probes.as_deref_mut())?;
+    let mounts = load_mounts(&app, probes.as_deref_mut())?;
     let mut stager = Stager {
         app,
         dep_root,
@@ -714,18 +716,6 @@ impl Stager<'_> {
     }
 }
 
-fn is_reserved_top_level(rel: &Path) -> bool {
-    let Some(first) = rel.components().next() else {
-        return true;
-    };
-    let display = first.as_os_str().to_string_lossy();
-    matches!(
-        &*display,
-        "app.contract.d.ts" | "tsconfig.json" | "meta.json" | ".git"
-    ) || display.starts_with("__exact_")
-        || display.starts_with("app.bundle.")
-}
-
 fn normalize_within_dir(dir: &Path, sub: &str) -> Option<PathBuf> {
     let dir_norm = normalize_relative(dir)?;
     let sub_norm = normalize_relative(Path::new(sub))?;
@@ -733,101 +723,39 @@ fn normalize_within_dir(dir: &Path, sub: &str) -> Option<PathBuf> {
     joined.starts_with(&dir_norm).then_some(joined)
 }
 
-/// Keep the same mapping for staging and diagnostics even if app.json changes mid-build.
-#[derive(Debug, Default)]
-pub(super) struct SourceMounts(BTreeMap<String, PathBuf>);
-
-impl SourceMounts {
-    fn load(app: &Path, mut probes: Option<&mut BTreeSet<PathBuf>>) -> Result<Self, BuildError> {
-        let manifest = app.join("app.json");
+fn load_mounts(
+    app: &Path,
+    mut probes: Option<&mut BTreeSet<PathBuf>>,
+) -> Result<SourceMounts, BuildError> {
+    let manifest = app.join("app.json");
+    if let Some(paths) = &mut probes {
+        paths.insert(manifest.clone());
+    }
+    let bytes = match fs::read(manifest) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SourceMounts::default()),
+        Err(e) => return Err(bundle_error(format!("cannot read app.json: {e}"))),
+    };
+    let json: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| bundle_error(format!("repair app.json: {e}")))?;
+    if json["env"].as_array().is_some_and(|keys| !keys.is_empty()) {
         if let Some(paths) = &mut probes {
-            paths.insert(manifest.clone());
-        }
-        let bytes = match fs::read(manifest) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(bundle_error(format!("cannot read app.json: {e}"))),
-        };
-        let json: Value = serde_json::from_slice(&bytes)
-            .map_err(|e| bundle_error(format!("repair app.json: {e}")))?;
-        if json["env"].as_array().is_some_and(|keys| !keys.is_empty()) {
-            if let Some(paths) = &mut probes {
-                paths.extend([".env.local", ".env"].map(|file| app.join(file)));
-            }
-        }
-        let Some(sources) = json.pointer("/typescript/sources") else {
-            return Ok(Self::default());
-        };
-        let entries = sources.as_object().ok_or_else(|| {
-            bundle_error("app.json typescript.sources must map names to directories")
-        })?;
-        let mut mounts = BTreeMap::new();
-        for (alias, target) in entries {
-            let name = Path::new(alias);
-            if name.file_name() != Some(name.as_os_str())
-                || is_reserved_top_level(name)
-                || alias == "node_modules"
-            {
-                return Err(bundle_error(format!(
-                    "replace {alias:?} in app.json typescript.sources with a single unreserved directory name"
-                )));
-            }
-            let invalid = || {
-                bundle_error(format!(
-                    "app.json typescript.sources.{alias} must name a directory"
-                ))
-            };
-            let rel = target
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(invalid)?;
-            let joined = app.join(rel);
-            let root = match joined.canonicalize() {
-                Ok(path) if path.is_dir() => path,
-                // Watch the declared target even before the directory exists.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => normalize_lexically(&joined),
-                _ => {
-                    if let Some(paths) = probes {
-                        paths.insert(normalize_lexically(&joined));
-                    }
-                    return Err(invalid());
-                }
-            };
-            mounts.insert(alias.clone(), root);
-        }
-        Ok(Self(mounts))
-    }
-
-    pub(super) fn resolve(&self, rel: &Path) -> Option<(PathBuf, &Path)> {
-        let mut path = PathBuf::new();
-        let root = self.resolve_into(rel, &mut path)?;
-        Some((path, root))
-    }
-
-    fn resolve_into(&self, rel: &Path, out: &mut PathBuf) -> Option<&Path> {
-        if self.0.is_empty() {
-            return None;
-        }
-        let mut parts = rel.components();
-        let root = self.0.get(parts.next()?.as_os_str().to_str()?)?;
-        out.push(root);
-        out.push(parts.as_path());
-        Some(root)
-    }
-}
-
-fn normalize_lexically(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
+            paths.extend([".env.local", ".env"].map(|file| app.join(file)));
         }
     }
-    out
+    let Some(sources) = json.pointer("/typescript/sources") else {
+        return Ok(SourceMounts::default());
+    };
+    let entries = sources
+        .as_object()
+        .ok_or_else(|| bundle_error("app.json typescript.sources must map names to directories"))?;
+    SourceMounts::new(
+        app,
+        entries.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        None,
+        probes,
+    )
+    .map_err(bundle_error)
 }
 
 fn normalize_relative(path: &Path) -> Option<PathBuf> {

@@ -8,6 +8,7 @@
 mod analysis;
 mod lex;
 mod locals;
+pub mod mounts;
 use analysis::{
     brace_opens_object_literal, eval_const_string_expr, find_matching_rparen, inspect_bracket_key,
     is_assignment_target, is_computed_member_bracket, is_continuation,

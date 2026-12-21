@@ -56,8 +56,9 @@ impl Loader<'_, '_> {
     pub(super) fn load_data_packages(
         &mut self,
         module: &Path,
+        manifest: Option<&crate::Manifest>,
     ) -> Result<(), Vec<crate::CompileError>> {
-        let names = imported(module, self)?;
+        let names = imported(module, self, manifest)?;
         self.load_packages(names)
     }
 
@@ -104,7 +105,7 @@ impl Loader<'_, '_> {
                     self.sources.manifest_bytes = bytes;
                 }
                 if let Some(module) = ts_entry(self.app_root) {
-                    self.load_data_packages(&module)?;
+                    self.load_data_packages(&module, None)?;
                 }
             }
             let tags = self
@@ -392,13 +393,37 @@ impl Loader<'_, '_> {
 fn imported(
     module: &Path,
     loader: &mut Loader<'_, '_>,
+    manifest: Option<&crate::Manifest>,
 ) -> Result<BTreeMap<(PathBuf, String), ImportedNames>, Vec<crate::CompileError>> {
     let app = module.parent().unwrap_or(loader.app_root);
     let grants = &mut loader.sources.fetch_grants;
     let root = app.canonicalize().ok();
+    let sources = manifest
+        .or(loader.sources.manifest.as_ref())
+        .and_then(|m| m.json.pointer("/typescript/sources"))
+        .and_then(serde_json::Value::as_object);
+    let entries = sources
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.as_str(), v.as_str()));
+    let workspace = loader.cx.policy.as_ref().map(|p| p.root.as_path());
+    let mounts = exact_js_admit::mounts::SourceMounts::new(app, entries, workspace, None)
+        .map_err(|why| vec![super::name_error("contract-use-path", why, Span::default())])?;
+    // Keep import paths virtual. Only filesystem probes cross into a mount.
+    let mounted = |path: &Path| mounts.resolve(path.strip_prefix(app).ok()?);
     let mut read = |path: &Path| {
-        let key = path.canonicalize().ok()?;
-        let root = root.as_ref().filter(|root| key.starts_with(root))?;
+        let mapped = mounted(path);
+        let (actual, root) = match &mapped {
+            Some((file, root)) => (file.as_path(), *root),
+            None => (path, root.as_deref()?),
+        };
+        if mapped.is_some() || path.ends_with("package.json") {
+            loader.sources.consulted.push(actual.to_owned());
+        }
+        let key = actual.canonicalize().ok()?;
+        if !key.starts_with(root) {
+            return None;
+        }
         read_under_in(loader.cx.policy.as_mut(), root, &key).ok()
     };
     let mut names = BTreeMap::<_, ImportedNames>::new();
@@ -424,10 +449,12 @@ fn imported(
             } else if spec.starts_with('.') {
                 let base = lexical(&dir.join(&spec));
                 if base.starts_with(app) {
-                    let path = ts_file(&base, &spec, |manifest| {
-                        loader.sources.consulted.push(manifest.to_owned());
-                        read(manifest)
-                    });
+                    let path = ts_file(
+                        &base,
+                        &spec,
+                        |p| mounted(p).map(|(file, _)| file),
+                        &mut read,
+                    );
                     next.extend(path.filter(|p| p.extension().is_none_or(|e| e != "json")));
                 }
             } else if !spec.starts_with("exact:") && !spec.starts_with("node:") {
@@ -445,6 +472,7 @@ fn imported(
 fn imported(
     module: &Path,
     _loader: &mut Loader<'_, '_>,
+    _manifest: Option<&crate::Manifest>,
 ) -> Result<BTreeMap<(PathBuf, String), ImportedNames>, Vec<crate::CompileError>> {
     match std::fs::metadata(module) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -475,13 +503,19 @@ fn ts_entry(app: &Path) -> Option<PathBuf> {
 /// A relative import tries files before a package entry or directory index.
 /// Keep the native bundler's field order even for imports ending in a slash.
 #[cfg(feature = "ts-imports")]
-fn ts_file(base: &Path, spec: &str, read: impl FnOnce(&Path) -> Option<String>) -> Option<PathBuf> {
+fn ts_file(
+    base: &Path,
+    spec: &str,
+    mounted: impl Fn(&Path) -> Option<PathBuf>,
+    read: impl FnOnce(&Path) -> Option<String>,
+) -> Option<PathBuf> {
+    let exists = |path: &PathBuf| mounted(path).as_ref().unwrap_or(path).is_file();
     let extensions = ["tsx", "ts", "jsx", "js", "json"];
     let index = |dir: &Path| {
         extensions
             .iter()
             .map(|ext| dir.join(format!("index.{ext}")))
-            .find(|p| p.is_file())
+            .find(exists)
     };
     let file = |path: &Path| {
         let sources: &[&str] = match path.extension().and_then(|ext| ext.to_str()) {
@@ -493,14 +527,14 @@ fn ts_file(base: &Path, spec: &str, read: impl FnOnce(&Path) -> Option<String>) 
         std::iter::once(path.to_owned())
             .chain(extensions.iter().map(|ext| path.with_added_extension(ext)))
             .chain(sources.iter().map(|ext| path.with_extension(ext)))
-            .find(|p| p.is_file())
+            .find(exists)
     };
     if !matches!(spec.rsplit('/').next(), Some("" | "." | "..")) {
         if let Some(path) = file(base) {
             return Some(path);
         }
     }
-    if !base.is_dir() {
+    if !mounted(base).as_deref().unwrap_or(base).is_dir() {
         return None;
     }
     let Some(package) = read(&base.join("package.json"))

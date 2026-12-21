@@ -157,3 +157,58 @@ fn module_call_repairs_use_the_local_alias() {
         assert!(error.message.contains(repair), "{error:?}");
     }
 }
+
+#[test]
+fn a_mounted_http_client_shadows_the_local_directory() {
+    let files = crate::diagnostics::App::new("http-mount");
+    let path = files.write(
+        "app/app.contract",
+        r#"component App:
+  mutation saved as shape string
+  action save:
+    send saved = load()
+  view:
+    button press=save:
+      text "Save"
+"#,
+    );
+    files.write(
+        "app/app.ts",
+        r#"export const grants = "net.fetch https://api.example.test";
+import { send } from "./client";
+export function load(): string { return send(); }"#,
+    );
+    files.write(
+            "app/app.json",
+            r#"{"app":{"id":"org.example.session","name":"Session"},"typescript":{"sources":{"client":"../shared"}}}"#,
+        );
+    let pkg = files.write("shared/package.json", r#"{"main":"actions.js"}"#);
+    files.write("shared/actions.ts", r#"export { send } from "./send";"#);
+    let http = r#"import { fetch } from "exact:http";
+export function send() { return fetch("https://api.example.test", "POST"); }"#;
+    let plain = r#"export function send() { return "ok"; }"#;
+    for (mounted, local, warn) in [(http, plain, false), (plain, http, true)] {
+        files.write("shared/send.ts", mounted);
+        files.write("app/client/index.ts", local);
+        let report = contract::check_path(&path);
+        assert!(report.ok, "{:?}", report.diagnostics);
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.error.id == "grant-stateless-fetch"),
+            warn
+        );
+    }
+
+    assert!(contract::source_graph(&path)
+        .consulted
+        .contains(&pkg.canonicalize().unwrap()));
+    let policy = contract::WorkspacePolicy::new(path.parent().unwrap(), 16384, 262144).unwrap();
+    let entry = std::fs::read_to_string(&path).unwrap();
+    let limited = contract::check_path_source_with_policy(&path, &entry, &policy);
+    assert!(limited
+        .diagnostics
+        .iter()
+        .any(|d| d.error.id == "contract-use-path"));
+}
