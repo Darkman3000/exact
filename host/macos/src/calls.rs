@@ -101,18 +101,12 @@ pub(crate) fn emit(
         .any(|name| name == "discardDraft");
     if selected.worker_engine {
         header.push_str("bool exact_worker_settled(void *, bool);\n");
-        header.push_str("uint64_t exact_worker_refused_texts(void *);\n");
     }
     swift_sources!(swift; selected.worker_engine => [r#"@MainActor func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool {
   guard let session = host.session else { return false }
   return exact_worker_settled(session, includingModules)
 }
 "#] else "@inline(__always) func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool { true }\n");
-    // A worker refuses a date or time it cannot read before queueing it. The probe script
-    // judges a `type` step by this count once the worker has settled. Only an app with a date
-    // input links the count; the declaration above goes unused in other worker apps.
-    swift_sources!(swift; selected.worker_engine && selected.archive_plan.date_picker => [r#"@MainActor func macRefusedTexts(_ host: SessionView) -> UInt64? { host.session.map { exact_worker_refused_texts($0) } }
-"#] else "@inline(__always) func macRefusedTexts(_ host: SessionView) -> UInt64? { nil }\n");
     let store = selected.archive_plan.mac_store.is_some();
     writeln!(swift, "let macOpensStore = {store}").unwrap();
     let calls = selected.archive_plan.ibex_carrier || store;

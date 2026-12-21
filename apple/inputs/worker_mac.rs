@@ -824,8 +824,6 @@ type FrameReveals = (Acknowledgement, Vec<(u32, u32)>);
 #[derive(Default)]
 pub(super) struct Projection {
     pub(super) edits: BTreeMap<u32, (u32, u64)>,
-    #[cfg(any(not(exact_core_product), exact_date_input))]
-    refused_texts: u64,
     #[cfg(all(exact_host_appkit, exact_native))]
     clears_sent: u64,
     #[cfg(all(exact_host_appkit, exact_core_product))]
@@ -920,6 +918,23 @@ impl Frame {
     }
 }
 
+/// # Safety
+/// The picker row and UTF-8 buffer are readable for this call.
+#[cfg(all(exact_native, any(not(exact_core_product), exact_date_input)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_picker_accepts(
+    kind: u32,
+    bounds: *const exact_scene::FormControl,
+    bytes: *const u8,
+    len: usize,
+) -> bool {
+    let Some(kind) = exact_scene::Kind::of(kind) else {
+        return false;
+    };
+    exact_apple_session::captured_session::read(bytes, len)
+        .is_ok_and(|text| CoreEngine::picker_accepts(kind, text, &*bounds))
+}
+
 worker_ffi! {
     /// # Safety
     /// The AppKit thread supplies its live worker handle and uses the returned
@@ -966,21 +981,6 @@ impl Projection {
 }
 
 impl WorkerCore {
-    /// The engine refuses a date or time it cannot read when the input runs, after a worker
-    /// post has returned. A main-thread post reports that refusal to its caller and the session
-    /// continues. Check the text before it is queued and count a refusal for the host.
-    #[cfg(any(not(exact_core_product), exact_date_input))]
-    pub(super) fn reads_text(&mut self, input: &Event) -> bool {
-        let Event::Text { node, text } = input else {
-            return true;
-        };
-        if self.loaded.engine.reads_text(*node, text) {
-            return true;
-        }
-        self.meta.0.lock().unwrap().appkit.refused_texts += 1;
-        false
-    }
-
     // The one-in-flight rule keeps this table pinned until the presenter
     // finishes applying and acknowledges or refuses the revision.
     pub(super) fn prepare_frame(&mut self, revision: &Revision, scrolls_changed: bool) {
@@ -1105,14 +1105,6 @@ worker_ffi! {
     unsafe fn exact_worker_field_settled(&s, node: u32, generation: u32) -> bool {
         let meta = s.meta.0.lock().unwrap();
         !matches!(meta.appkit.edits.get(&node), Some(&(g, _)) if g == generation)
-    }
-
-    /// Text inputs the engine refused to read so far. Read it once the worker has settled.
-    /// # Safety
-    /// The main thread owns the live session.
-    #[cfg(any(not(exact_core_product), exact_date_input))]
-    unsafe fn exact_worker_refused_texts(&s) -> u64 {
-        s.meta.0.lock().unwrap().appkit.refused_texts
     }
 
     /// The store can be idle while an edit is still turning into a checkpoint.

@@ -442,25 +442,16 @@ where
         )
     }
 
-    /// Whether a `date` or `time` control at `node` can read `text` under its syntax and bounds,
-    /// as its dispatch decides. Any other node, or one not mounted, reads any text.
-    #[cfg(any(not(exact_core_product), exact_date_input))]
-    pub fn reads_text(&self, node: u32, text: &str) -> bool {
-        let Some(session) = self.session.as_ref() else {
-            return true;
-        };
-        let reader = session.reader();
-        let Some(id) = self.view.numbers.resolve(&reader, node) else {
-            return true;
-        };
-        match self.view.sites.site(session.core(), id) {
-            Some((kind @ (Kind::Date | Kind::Time), _)) => valid_date_or_time(
-                kind,
-                text,
-                reader.get(id).map(|row| row.properties).as_ref(),
-            ),
-            _ => true,
-        }
+    /// Check a displayed picker before posting to an asynchronous session. The scene
+    /// carries whole days or minutes, in the same units as the dispatch check.
+    #[cfg(all(exact_native, any(not(exact_core_product), exact_date_input)))]
+    pub fn picker_accepts(kind: Kind, text: &str, bounds: &exact_scene::FormControl) -> bool {
+        matches!(kind, Kind::Date | Kind::Time)
+            && accepts_time(kind, text, |id| match id {
+                PropId::Min if bounds.flags & (1 << 3) != 0 => Some(bounds.min as i64),
+                PropId::Max if bounds.flags & (1 << 4) != 0 => Some(bounds.max as i64),
+                _ => None,
+            })
     }
 
     /// Deliver `Event::Text` to a `date` or `time` control, matching UIKit's `input` then
@@ -482,6 +473,12 @@ where
             return Verdict::Dropped;
         }
         if !valid_date_or_time(kind, text, props.as_ref()) {
+            // Earlier work can narrow the bounds after AppKit checks the displayed picker.
+            // Drop the stale edit before calling a handler. A handler refusal stays fatal.
+            #[cfg(exact_host_appkit)]
+            if self.receiver.captured {
+                return Verdict::Dropped;
+            }
             return Verdict::CommitRefused;
         }
         let value = Value::str(text);

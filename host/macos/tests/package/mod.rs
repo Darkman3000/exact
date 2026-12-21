@@ -441,6 +441,7 @@ final class Typist: ExactNativeInstance {
             "type:label:blocked",
             "type:absent:blocked",
             "type:day:garbage",
+            "type:clock:24:00",
         ],
     );
     assert!(!probe_texts(&typed).contains(&"blocked"), "{typed}");
@@ -970,6 +971,7 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
   state query = ""
   state sent = 0
   state day = "2026-01-01"
+  state clock = "10:00"
   state rows = range(40)
   action edit(value: string):
     query = value
@@ -984,7 +986,8 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
         input value=query input=edit submit=send aria-label="Inert" testId="inert" width=120 height=24
       input value=query aria-label="Shown" testId="shown" width=120 height=24
       input value=query submit=send pointer-events="none" aria-label="Ghost" testId="ghost" width=120 height=24
-      input type="date" bind=day aria-label="Day" testId="day"
+      input type="date" bind=day min="2026-01-01" max="2026-12-31" aria-label="Day" testId="day"
+      input type="time" bind=clock min="09:00" max="17:00" aria-label="Clock" testId="clock"
       text `echo:${query}` testId="echo"
       text `Sent ${sent}` testId="sent"
       list virtualized=true width="100%" height=200:
@@ -1027,17 +1030,29 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
     assert_eq!(typed["script"]["steps"], 2, "{typed}");
     assert!(probe_texts(&typed).contains(&"echo:ok"), "{typed}");
 
-    // The engine reads a date after the post returns. A refusal adds no step or timing.
-    check_refusals(run, &["type:day:garbage", "type:day:2026-02-30"]);
-    let dated = run("type:day:garbage;type:day:2026-02-30;type:day:2026-03-04;type:query:ok");
+    let invalid = [
+        "type:day:garbage",
+        "type:day:2026-02-30",
+        "type:day:2025-12-31",
+        "type:day:2027-01-01",
+        "type:clock:24:00",
+        "type:clock:08:59",
+        "type:clock:17:01",
+    ];
+    let refused = check_refusals(run, &invalid);
+    for value in ["2026-01-01", "10:00"] {
+        assert!(probe_texts(&refused).contains(&value), "{refused}");
+    }
+    let dated = run("type:day:2026-03-04;type:day:garbage;type:clock:17:00;type:query:ok");
     assert_eq!(
         dated["script"]["missed"],
-        serde_json::json!(["type:day:garbage", "type:day:2026-02-30"]),
+        serde_json::json!(["type:day:garbage"]),
         "{dated}"
     );
-    assert_eq!(dated["script"]["steps"], 2, "{dated}");
-    assert!(probe_texts(&dated).contains(&"2026-03-04"), "{dated}");
-    assert!(probe_texts(&dated).contains(&"echo:ok"), "{dated}");
+    assert_eq!(dated["script"]["steps"], 3, "{dated}");
+    for value in ["2026-03-04", "17:00", "echo:ok"] {
+        assert!(probe_texts(&dated).contains(&value), "{dated}");
+    }
 
     // The host checks for an enabled handler before the worker accepts the post.
     let refusals = [

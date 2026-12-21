@@ -840,7 +840,8 @@ final class SessionView: SessionViewBase {
     guard let session, let snapshot, let node = snapshot.node(nodeId),
       node.kind == SceneKind.field.rawValue || node.kind == SceneKind.date.rawValue
         || node.kind == SceneKind.time.rawValue,
-      macFieldAllowsEditing(node.flags), acceptsMacEditor(node, snapshot)
+      macFieldAllowsEditing(node.flags), acceptsMacEditor(node, snapshot),
+      node.kind == SceneKind.field.rawValue || macPickerAccepts(node, snapshot, value)
     else { return false }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: nodeId, generation: node.generation)
@@ -857,7 +858,6 @@ final class SessionView: SessionViewBase {
     var stepsRun = 0
     var missedSteps: [String] = []
     var timeouts: [[String: Any]] = []
-    var typedText: (step: String, refused: UInt64)?
 
     func executeNext(_ deadline: DispatchTime? = nil) {
       var localDeadline = deadline
@@ -874,11 +874,6 @@ final class SessionView: SessionViewBase {
           }
           DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(2)) { executeNext(limit) }
           return
-        }
-        if let count = macRefusedTexts(self), let typed = typedText.take(), count != typed.refused {
-          stepsRun -= 1
-          timingsMs.removeLast()
-          missedSteps.append(typed.step)
         }
         guard let rawStep = steps.popFirst() else { break }
         localDeadline = nil
@@ -897,7 +892,6 @@ final class SessionView: SessionViewBase {
         func performAction() -> Bool {
           if op == "shortcut" { return parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]) }
           guard let id = targetId() else { return false }
-          if op == "type", let refused = macRefusedTexts(self) { typedText = (rawStep, refused) }
           switch op {
           case "press": return timed { performAccessiblePress(id) }
           case "submit": return timed { deliverAppFieldSubmit(self, id) }
