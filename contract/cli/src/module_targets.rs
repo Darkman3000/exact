@@ -145,6 +145,12 @@ pub(crate) fn check_target(
     })
 }
 
+pub(crate) fn split_refusal(target: &str, reads: bool) -> Option<String> {
+    (reads && !matches!(target, "ios" | "macos")).then(|| {
+        format!("`{target}` cannot report a separate detail pane. Remove `hasDetailPane` or target iOS or macOS.")
+    })
+}
+
 fn check_target_with(
     plan: &Plan,
     target: &str,
@@ -152,6 +158,14 @@ fn check_target_with(
     input: &Path,
     declaration: impl Fn(&str, &str) -> Option<Value>,
 ) -> Result<(), Vec<CompileError>> {
+    if let Some(message) = split_refusal(
+        target,
+        exact_core_plan::viewport_data::reads_split_detail(plan),
+    ) {
+        let mut error = name_error("route-split-field", message, Span::default());
+        error.file = Some(input.into());
+        return Err(vec![error]);
+    }
     let mut seen = BTreeSet::new();
     let mut reported = BTreeSet::new();
     let mut errors = Vec::new();

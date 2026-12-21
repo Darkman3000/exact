@@ -1,7 +1,8 @@
 //! Synchronous viewport resources observe the destination record at the host's sample.
 use super::{Plan, TypeKind, TypesId, Value};
 use alloc::vec::Vec;
-use exact_core::layout_seam::{LayoutEnv, SegmentRect, ViewportFold};
+use exact_core::layout_seam::{Constraints, LayoutEnv, SegmentRect, ViewportFold};
+use exact_core_eval::routes::{split_spec, ViewportGeometry};
 use exact_plan::Items;
 
 /// Complete host viewport sample observed synchronously by `exactViewport()`.
@@ -120,7 +121,37 @@ fn project_segments(plan: &Plan, list_ty: TypesId, fold: &ViewportFold) -> Optio
     Some(Value::List(Items::from(&stack[..active.len()])))
 }
 
+/// Split placement depends on the window sample. Only column frames need hinge bounds.
+#[inline]
+pub fn split_geometry(
+    viewport: Constraints,
+    fold: &ViewportFold,
+    preferences: u32,
+) -> ViewportGeometry {
+    let width = u32::try_from((viewport.width / 64).max(0)).unwrap_or(0);
+    let dual = fold.cols >= 2;
+    ViewportGeometry {
+        compact_split: !dual && preferences & (1 << 30) != 0,
+        ..ViewportGeometry::new(width, dual)
+    }
+}
+
+pub fn reads_split_detail(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|r| plan.str(plan.type_(r.ty).name) == exact_plan::SPLIT_DETAIL)
+}
+
+#[inline]
 pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
+    project_fields::<false>(plan, ty, sample)
+}
+
+pub fn project_fields<const SPLITS: bool>(
+    plan: &Plan,
+    ty: TypesId,
+    sample: &Sample,
+) -> Option<Value> {
     let record = plan.type_(ty);
     if record.kind != TypeKind::Record {
         return None;
@@ -178,6 +209,20 @@ pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
                 _ => Value::str("normal"),
             },
             "gpuTier" => Value::str("unknown"),
+            _ if SPLITS
+                && record.fields.len == 1
+                && plan.str(record.name) == exact_plan::SPLIT_DETAIL =>
+            {
+                let route = name.strip_prefix(exact_plan::SPLIT_DETAIL)?;
+                let split = plan
+                    .route_splits
+                    .iter()
+                    .find(|s| plan.str(plan.route(s.route).name) == route)?;
+                // Admission probes the empty sample before a window exists.
+                let space = Constraints::from_points(width, height).unwrap_or_default();
+                let geom = split_geometry(space, &sample.fold, sample.preferences);
+                Value::Bool(split_spec(split).is_open(geom))
+            }
             _ => return None,
         };
         value.conforms(plan, field.ty).then_some(value)

@@ -21,6 +21,14 @@ pub use exact_route::{
 };
 use exact_route::{loc, Tab};
 
+pub fn split_spec(s: &exact_plan::RouteSplitsRow) -> SplitSpec {
+    SplitSpec {
+        route: s.route.0 as usize,
+        width: s.width,
+        min_width: s.min_width,
+    }
+}
+
 /// Admit a document load or restore from outside the app on the web.
 /// A fragment belongs to the browser and is not passed here; supply the path and query.
 pub fn web_entry_url(plan: &Plan, raw: &str) -> Result<String, exact_location::Refusal> {
@@ -365,15 +373,7 @@ impl Routes {
             });
             detents.push(p.str(r.detents).to_owned());
         }
-        let splits = p
-            .route_splits
-            .iter()
-            .map(|s| SplitSpec {
-                route: s.route.0 as usize,
-                width: s.width,
-                min_width: s.min_width,
-            })
-            .collect();
+        let splits = p.route_splits.iter().map(split_spec).collect();
         let mut window_policies = alloc::vec![loc::WindowPolicy::Current; p.routes.len()];
         for w in &p.route_windows {
             if let Some(slot) = window_policies.get_mut(w.route.0 as usize) {

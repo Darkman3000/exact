@@ -673,7 +673,7 @@ fn emit_for_with_sites(
         if !p.mutation_failures.is_empty() {
             selectors.push_str(".with_failures()");
         }
-        development::layout_readers(&mut selectors, &admission);
+        development::layout_readers(&mut selectors, &admission, p);
         if terminal_surface && has("resource.exactSurface") {
             selectors.push_str(".with_terminal_surface()");
         }

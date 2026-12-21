@@ -633,6 +633,16 @@ component Recipe(name: string):
 - `notfound` is the screen for a path that no route matches (`notfound render=build MyNotFound` uses a custom component; without `notfound`, the compiler adds a "Page not found" screen). On the web, a `notfound` line needs `render=build`.
 - `render=build` on a route prerenders it as a static HTML page on the web (see [Resources and mutations](#resources-and-mutations) for `pages=`).
 
+### Read a split layout
+
+In `home "/" split Shortcuts width=280 empty=Inbox:`, `Shortcuts` is the root and `Inbox` fills the detail pane until you select a child route. On iOS and macOS, use the split's literal route name to read its layout.
+
+```contract
+text (hasDetailPane("home") ? "Choose an item" : "Open an item")
+```
+
+`hasDetailPane("home")` is true when this window gives the detail a separate column and false when the split collapses to a stack. Hiding the sidebar leaves it true. Each nested split has its own answer. The value updates with the panes, even when the window width stays the same. Other targets reject this read at build time.
+
 ### Move between screens
 
 A router is a value. An action moves to another screen by assigning a new router to `nav`.

@@ -60,6 +60,9 @@ pub use unsettled::is_literal;
 /// `routes.pages_args` holds a `Value::List` of strings. Authored identifiers exclude `@`.
 pub const STATIC_PAGES: &str = "@static";
 
+/// Compiler-owned viewport record and field prefix for a split route.
+pub const SPLIT_DETAIL: &str = "#splitDetail:";
+
 /// Prefix of the trailing argument that identifies a declared view event.
 pub const EVENT_MARKER: &str = "exact:event:";
 

@@ -74,6 +74,8 @@ Keep **two strictly layered crates**, inverting today's `location -> route` depe
 
 ### D2. Declarative `routes` lowering (co-sequenced with `LLP 1191` S4b per `LLP 1210.002` D2)
 
+For a declared `split`, `hasDetailPane("notes")` reads the current window's detail placement by literal route name (LLP 1212.000 D2). It has no router write or navigation event.
+
 Follow `LLP 1172.013` step 6's `routes` spelling — extending it only with explicit `redirect` rows, conditional `when` clauses on redirects/routes, and route-scoped typed query parameter declarations (each admitted through Contract's table per P17, with **no** `nav.query` verb sugar):
 
 ```text

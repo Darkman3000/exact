@@ -237,6 +237,9 @@ component App
             text "Two eggs, a cup of flour, a cup of milk." padding=16 testId="recipe-body"
 ```
 
+- For `home "/" split Shortcuts width=280 empty=Inbox`, `hasDetailPane("home")` reads
+  whether this window gives the detail its own column. Hiding the sidebar leaves
+  the column in place. Name each nested split separately. Only iOS and macOS support this read.
 - A window 900 px wide or more on the web shows the list beside its detail, as a split view
   does, with nothing to write: the first route's rows push (a `link`, or a `press` that writes the
   router) and draw the `forward-chevron`; a chevron on a row that only selects is decoration. A

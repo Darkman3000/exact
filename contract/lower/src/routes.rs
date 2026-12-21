@@ -496,6 +496,49 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    pub(crate) fn compile_detail_pane(
+        &mut self,
+        asm: &mut Asm,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Ty, LowerError> {
+        let route =
+            contract_types::routes::detail_pane(args, span, &self.types.shapes).map_err(|e| {
+                LowerError {
+                    id: e.id,
+                    message: e.message,
+                    span: e.span,
+                }
+            })?;
+        if self.in_early_root_slot_init {
+            return err(
+                "route-split-field",
+                "read `hasDetailPane` in a view or derive after launch",
+                span,
+            );
+        }
+        if let Some(sites) = &mut self.sites {
+            sites.split_detail.get_or_insert(span);
+        }
+        let name = format!("{}{route}", exact_plan::SPLIT_DETAIL);
+        let plan = self.b.plan();
+        let existing = plan.resources.iter().position(|r| plan.str(r.name) == name);
+        let resource = if let Some(index) = existing {
+            exact_plan::ResourcesId(index as u32)
+        } else {
+            let source = "exactViewport";
+            let boolean = self.ty_id(&Ty::Bool)?;
+            let ty = self.b.record(exact_plan::SPLIT_DETAIL, &[(&name, boolean)]);
+            let plan = self.b.plan();
+            if !plan.sources.iter().any(|s| plan.str(s.name) == source) {
+                self.b.source(source, &[], ty);
+            }
+            self.b.resource(&name, source, &[], ty, None)
+        };
+        asm.load_resource(resource).field(0);
+        Ok(Ty::Bool)
+    }
+
     pub(crate) fn compile_path(
         &mut self,
         asm: &mut exact_plan::asm::Asm,

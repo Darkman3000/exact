@@ -728,7 +728,7 @@ component App:
     main width="100%" height="100%":
       view testId="padded" padding-top="env(-exact-layout-margins-inset-top)" width="env(viewport-segment-width 0 0)" height=40:
         view testId="inner" height="calc(1rem + 3px)"
-      text `${vp.devicePosture}:${vp.horizontalViewportSegments}:${vp.safeAreaTop}:${vp.keyboardHeight}` testId="facts"
+      text `${vp.devicePosture}:${vp.horizontalViewportSegments}:${vp.safeAreaTop}:${vp.keyboardHeight}:${hasDetailPane("inbox")}` testId="facts"
       text "abcdefghijkl" font-size=3000000
       outlet
 
@@ -794,7 +794,7 @@ component NotFound:
     let committed_rects = engine.column_rects();
     let committed_inner = node_frame(&mut engine, &scene, "inner");
     let committed_facts = node_text(&mut engine, &scene, "facts");
-    assert_eq!(committed_facts, "folded:2:44:260");
+    assert_eq!(committed_facts, "folded:2:44:260:true");
     assert_eq!(committed_inner.1, 11.0, "layout margins top = 11");
     assert_eq!(
         (committed_rects[0].width_px, committed_rects[1].x_px),
@@ -828,7 +828,7 @@ component NotFound:
     followup.fold.segments[1].width = 11_000_000.0;
     assert_eq!(engine.resize_with_sample(followup), Verdict::Accepted);
     sync_snapshot(&mut engine, &mut scene);
-    assert_eq!(node_text(&mut engine, &scene, "facts"), "folded:2:44:260");
+    assert_eq!(node_text(&mut engine, &scene, "facts"), committed_facts);
     let inner = node_frame(&mut engine, &scene, "inner");
     assert_eq!(inner.1, 11.0);
     assert_eq!(inner.3, 19., "refused body font leaked into box math");
@@ -1445,6 +1445,7 @@ component App:
 
 #[path = "layout_env_1245/inspector.rs"]
 mod inspector;
+mod split_read;
 
 #[path = "layout_env_1245/container_units.rs"]
 mod container_units;

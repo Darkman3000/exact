@@ -1407,6 +1407,11 @@ fn fact_shape(
         }
         let name = plan.str(row.name);
         let ty = plan.type_(row.ty);
+        if source == exact_plan_analysis::viewport::SOURCE
+            && plan.str(ty.name) == exact_plan::SPLIT_DETAIL
+        {
+            continue;
+        }
         if ty.kind != exact_plan::TypeKind::Record {
             return Err(BakeError::Lint {
                 site: None,

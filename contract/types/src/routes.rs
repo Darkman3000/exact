@@ -224,6 +224,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             shapes.route_tabs.insert(row.name.clone());
         }
         if row.split {
+            shapes.route_splits.insert(row.name.clone());
             if row.notfound || row.presentation.is_some() {
                 return err(
                     "route-split-modal",
@@ -1204,6 +1205,24 @@ pub fn expand_path<'a>(
         }
     }
     Ok(parts)
+}
+
+/// Resolve the literal name against the split declarations in this program.
+pub fn detail_pane<'a>(
+    args: &'a [Expr],
+    span: Span,
+    shapes: &Shapes,
+) -> Result<&'a str, TypeError> {
+    if let [Expr::Str(name, _)] = args {
+        if shapes.route_splits.contains(name) {
+            return Ok(name);
+        }
+    }
+    err(
+        "route-split-field",
+        r#"`hasDetailPane` takes the literal name of a declared split, as in `hasDetailPane("home")`"#,
+        span,
+    )
 }
 
 /// Every query read in the app's executable expressions, before route selection.
