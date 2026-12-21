@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { countAlarms, watchAlarms } from "./both-rang.mjs";
 import { checkPage } from "./page.mjs";
 
 // Keep the single Clock exactly as posted. Read its visible value.
@@ -98,6 +99,13 @@ try {
       try { await visit(page,mark); }
       finally { trace.updates=await page.evaluate(()=>window.changes); }
     },{observe});
+  }
+  const published=join(out,"as-published");
+  await mkdir(published);
+  for(const role of ["alarms","inline"]) {
+    await checkPage(browser,published,role,countAlarms(2,0,"Listening…"),{javaScriptEnabled:false});
+    const shared=role==="alarms" && process.env.ARM!=="two";
+    await checkPage(browser,batch,role,countAlarms(shared?4:2,shared?1:2,"Done"),{observe:watchAlarms});
   }
 } finally {
   await browser.close();

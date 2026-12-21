@@ -8,7 +8,7 @@ const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const mime = {".html":"text/html; charset=utf-8",".js":"text/javascript",".mjs":"text/javascript",".css":"text/css",
   ".json":"application/json",".wasm":"application/wasm",".png":"image/png",".svg":"image/svg+xml"};
 
-export async function checkPage(browser, batch, role, use, {observe, viewport}={}) {
+export async function checkPage(browser, batch, role, use, {observe, viewport, javaScriptEnabled=true}={}) {
   const receipt = {browser: browser.version(), role, files:{}, requests:[], steps:[], errors:[]};
   const files = new Map();
   async function load(dir, prefix="") {
@@ -38,7 +38,7 @@ export async function checkPage(browser, batch, role, use, {observe, viewport}={
 
   const dest=resolve(batch,role);
   await mkdir(dest);
-  const opts={locale:"en-US",viewport:viewport??{width:390,height:640},serviceWorkers:"block"};
+  const opts={javaScriptEnabled,locale:"en-US",viewport:viewport??{width:390,height:640},serviceWorkers:"block"};
   receipt.context=opts;
   const context=await browser.newContext(opts);
   const page=await context.newPage();

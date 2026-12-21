@@ -1,0 +1,8 @@
+test "each copy rings once":
+  clock +599
+  expect text "rings" == "0"
+  clock +1
+  expect text "rings" == "2"
+  clock +2400
+  expect text "status" == "Done"
+  expect text "rings" == "2"

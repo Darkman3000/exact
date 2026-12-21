@@ -1,0 +1,42 @@
+{
+  "alarms": {
+    "verdict": "findings",
+    "exit_code": 1,
+    "tests": [
+      {
+        "carrier_asks": 0,
+        "failures": [
+          "expected text \"rings\" to be \"2\", got Some(\"1\")",
+          "expected text \"rings\" to be \"2\", got Some(\"1\")"
+        ],
+        "injected": [],
+        "inputs": [
+          "open /",
+          "clock +599",
+          "clock +1",
+          "clock +2400"
+        ],
+        "name": "each copy rings once"
+      }
+    ]
+  },
+  "inline": {
+    "verdict": "pass",
+    "exit_code": 0,
+    "tests": [
+      {
+        "carrier_asks": 0,
+        "failures": [],
+        "injected": [],
+        "inputs": [
+          "open /",
+          "clock +599",
+          "clock +1",
+          "clock +0",
+          "clock +2400"
+        ],
+        "name": "each copy rings once"
+      }
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+component App:
+  state rings = 0
+  state done = false
+  action listen:
+    rings = rings + 1
+  action finish:
+    done = true
+  task check mount:
+    after(3000, finish)
+  view:
+    column width="100%" box-sizing="border-box" padding=20 gap=12:
+      text "Two alarms" font-size=32 font-weight=700
+      text "This page shows the same alarm twice. Each copy should ring once."
+      Pair()
+        Alarm(ring=listen)
+      box display="flex" align-items="center" gap=8:
+        text rings.toString() font-size=44 font-weight=700 testId="rings"
+        text "of 2 rings" font-size=22
+      text (done ? "Done" : "Listening…") testId="status"
+component Pair:
+  slot
+  view:
+    column gap=8:
+      children
+      children
+component Alarm(ring: action()):
+  action sound:
+    ring()
+  task wake mount:
+    after(600, sound)
+  view:
+    column width="100%" box-sizing="border-box" align-items="center" padding=16 border-radius=12 background-color="-exact-secondary-background":
+      text "Alarm" color="-exact-label" font-weight=600 testId="alarm"

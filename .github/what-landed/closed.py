@@ -34,6 +34,11 @@ def run(test,args,*,cwd=ROOT,expected=0):
     assert result in (expected if isinstance(expected,tuple) else (expected,)), (test,result)
     return folder/"output",result
 
+def without_checkpoints(r):
+    return dict(verdict=r["verdict"],exit_code=r["exit_code"],tests=[
+        {k:v for k,v in test.items() if k!="checkpoint"} for test in r["result"]["tests"]])
+
+
 def main():
     exact_tree()
     report(OUT/"product.json",dict(commit=PINS[ARM][0],tree=PINS[ARM][1],
@@ -60,9 +65,28 @@ def main():
         result=json.loads(log.read_bytes())
         assert (result["verb"],result["verdict"],result["result"]["file"])==("check","pass","app.contract")
 
+    def alarms():
+        inline=HERE/"inline"
+        shutil.copytree(HERE/"alarms",inline)
+        code=(inline/"app.contract").read_text()
+        column="\n    column gap=8:"
+        box='\n    box display="flex" flex-direction="column" gap=8:'
+        assert code.count(column)==1
+        (inline/"app.contract").write_text(code.replace(column,box))
+
+        observed=json.loads((HERE/"heard.json").read_bytes())
+        for role in ("alarms","inline"):
+            app=HERE/role
+            shutil.copytree(app, OUT/("input-"+role))
+            log,status=run(role+"-test",[cli,"test","--json"],cwd=app,expected=(0,1))
+            result=json.loads(log.read_bytes())
+            actual=without_checkpoints(result)
+            two=role=="inline" or ARM=="two"
+            assert status==result["exit_code"] and actual==observed["inline" if two else "alarms"],result
+
     def browser():
         sites=OUT/"sites";sites.mkdir()
-        for role in ("report","app"):
+        for role in ("report","app","alarms","inline"):
             log,_=run(role+"-web",[cli,"build","web","--out",sites/role,"--json"],cwd=HERE/role)
             assert json.loads(log.read_bytes())["verdict"]=="pass"
         run("chrome",["node",HERE/"visit.mjs"])
@@ -73,10 +97,9 @@ def main():
         cases=json.loads((HERE/"observed.json").read_bytes())
         log,status=run("three-clocks",[cli,"test","--json"],cwd=HERE/"app",expected=(0,1))
         r=json.loads(log.read_bytes())
-        actual=dict(verdict=r["verdict"],exit_code=r["exit_code"],tests=[
-            {k:v for k,v in test.items() if k!="checkpoint"} for test in r["result"]["tests"]])
+        actual=without_checkpoints(r)
         assert status==r["exit_code"]
-        expected={"current":["old","new"],"scoped":["new"]}[ARM]
+        expected={"current":["old"],"scoped":["new"],"two":["new"]}[ARM]
         match,=[k for k in expected if actual==cases[k]]
         report(OUT/"clock.json",dict(matched=match,result=actual))
 
@@ -93,6 +116,7 @@ def main():
     tests=[
         ("original",original),
         ("who-ticks",samples),
+        ("one-ring-per-copy",alarms),
         ("screen",browser),
         ("lifetime",lambda:regressions("it",["child_state_lifetime::","migrate::","stack_depth::"],[
             "migration_distinguishes_a_conditional_mutation_from_a_misplaced_task",
