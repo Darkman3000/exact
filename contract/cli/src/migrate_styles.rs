@@ -27,8 +27,8 @@ pub fn migrate_source(source: &str) -> Result<String, Vec<SyntaxError>> {
 }
 
 impl crate::CompileSession {
-    /// Locate child timers that cannot run from the root. Resolve imports
-    /// against the proposed (path, original, migrated) edits for this walk only.
+    /// Locate child tasks against (path, original, migrated) edits.
+    /// A project preview names the original lines. A file rewrite names the saved lines.
     pub fn migration_task_warnings(
         &mut self,
         input: &Path,
@@ -50,7 +50,7 @@ impl crate::CompileSession {
             let mut originals = BTreeMap::new();
             for (path, before, after) in edits {
                 let path = crate::cx::contract_key(&path);
-                if before != after {
+                if selected.is_none() && before != after {
                     originals.insert(path.clone(), before);
                 }
                 cx.contract_overlays.insert(path, after.into());
