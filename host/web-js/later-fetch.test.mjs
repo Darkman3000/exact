@@ -13,7 +13,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 async function load() {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-later-fetch-'));
   writeFileSync(resolve(dir, 'ts-fetch.js'), runtimeSource('ts-fetch.js'));
-  writeFileSync(resolve(dir, 'admission.js'), `export { fetchTarget, ownWithout, redirectOf, socketProtocols } from ${JSON.stringify(pathToFileURL(resolve(ROOT, 'host/web-js/admission.js')).href)};
+  writeFileSync(resolve(dir, 'admission.js'), `export { fetchTarget, redirectOf, socketProtocols } from ${JSON.stringify(pathToFileURL(resolve(ROOT, 'host/web-js/admission.js')).href)};
 export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } }
 export const overlaying = { on: false }; export const inOverlay = what => new Error(what); export const signalDeadline = { arm: () => undefined };
 export const fetchWith = (grants, input, init) => {
@@ -24,7 +24,7 @@ export const fetchWith = (grants, input, init) => {
 };
 `);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n');
-  writeFileSync(resolve(dir, 'ts-body-from.js'), "export const fromFile = (input, init, redirect) => { globalThis.requested.push([String(input), init.method, init.exactBodyTo, redirect]); return 'written'; };\n");
+  writeFileSync(resolve(dir, 'ts-body-from.js'), "export const fromFile = (input, init, from, redirect) => { globalThis.requested.push([String(input), init.method, init.exactBodyTo, redirect, from]); return 'written'; };\n");
   return { dir, tsf: await import(pathToFileURL(resolve(dir, 'ts-fetch.js')).href) };
 }
 const turn = () => new Promise(r => setTimeout(r));
@@ -59,7 +59,7 @@ test("a later turn's fetch waits for the commit that asked its answer, as the re
       file.method = 'POST'; file.exactBodyTo = 'data/second.bin'; file.redirect = 'error';
       call.stood = true; call.waiting[0]();
       expect(await written).toBe('written');
-      expect(globalThis.requested.at(-1)).toEqual(['https://example.test/file', 'GET', 'data/first.bin', 'manual']);
+      expect(globalThis.requested.at(-1)).toEqual(['https://example.test/file', 'GET', 'data/first.bin', 'manual', undefined]);
 
       // A `Request` too, with the signal it was given.
       call = waiting();
