@@ -945,17 +945,21 @@ fn prepare_use<'a>(
     } else {
         Cow::Borrowed(c.view.as_slice())
     };
-    let provides = if placement_only {
-        // A refused prop must neither hide nested timers nor expand unshared.
+    // A refusal above a row must leave its view available for placement
+    // without copying the unshared argument into each descendant.
+    let skip_values = placement_only
+        || match share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx) {
+            Ok(()) => false,
+            Err(_) if matches!(ctx.mode, Expansion::Migration(_)) => true,
+            Err(e) => {
+                ctx.refuse(e.id, e.message, e.span);
+                return None;
+            }
+        };
+    let provides = if skip_values {
         child_subst.clear();
         Vec::new()
     } else {
-        if let Err(e) =
-            share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx)
-        {
-            ctx.refuse(e.id, e.message, e.span);
-            return None;
-        }
         c.provides
             .iter()
             .map(|b| (b.name.clone(), subst_expr(&b.expr, &mut child)))
