@@ -1,0 +1,59 @@
+{
+  "sources": [
+    {
+      "origin": {
+        "created_at": "2026-12-21T12:56:25Z",
+        "digest": "sha256:8841c8eaad4ca7e15e56fc043daa9f4d281836d860558279ba9747fb16288db4",
+        "expired": false,
+        "expires_at": "2026-12-28T12:56:24Z",
+        "id": 17439491834,
+        "name": "ordinary",
+        "size_in_bytes": 37630,
+        "workflow_run": {
+          "head_branch": "checks/how-a-page-settles-056e3a",
+          "head_repository_id": 1442385098,
+          "head_sha": "65ef8bdb060661f554d8a0e63ddbc6318e526b2f",
+          "id": 50805041577,
+          "repository_id": 1442385098
+        }
+      },
+      "pairs": {
+        "Ordinary.zip": "ordinary.zip"
+      },
+      "local": "how-you-drag-a-page/ordinary.zip"
+    },
+    {
+      "origin": {
+        "created_at": "2026-12-21T12:23:25Z",
+        "digest": "sha256:aab992626da5565fd475995860a7ac4e39ad1efc753b952057f1d76e13896503",
+        "expired": false,
+        "expires_at": "2026-12-28T12:23:24Z",
+        "id": 17437581632,
+        "name": "signed-4824",
+        "size_in_bytes": 2131920,
+        "workflow_run": {
+          "head_branch": "checks/turn-their-page-056e3a",
+          "head_repository_id": 1442385098,
+          "head_sha": "dbcb378d255eaf6b08172b96f7e0b87b4c8d7dc2",
+          "id": 50795106099,
+          "repository_id": 1442385098
+        }
+      },
+      "pairs": {
+        "note/Compose.zip": "note.zip"
+      },
+      "local": "the-actual-phone-examples/signed-4824.zip"
+    }
+  ],
+  "extra": {},
+  "outputs": {
+    "ordinary.zip": {
+      "size": 30748,
+      "sha256": "36bc056fb76b2f29a8d5baa7c8a24925635e5a0af863bea41be5d244c0981d85"
+    },
+    "note.zip": {
+      "size": 2129238,
+      "sha256": "4600267b1ed8e591ae63298106c3f6add6522cf4c953aa7f3310d71412c43c14"
+    }
+  }
+}

@@ -1,0 +1,99 @@
+name: Keep typing
+'on':
+  push:
+    branches:
+    - checks/the-caret-after-add-056e3a
+permissions: {}
+jobs:
+  kits:
+    if: github.repository == 'expo/exact'
+    defaults:
+      run:
+        shell: bash
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    name: Check the releases before the visit
+    permissions:
+      actions: read
+    steps:
+    - name: Read the pinned visit
+      run: |-
+        set -euo pipefail; umask 077
+        dest="$RUNNER_TEMP/check"; mkdir "$dest" "$dest/kit" "$dest/results"; cd "$dest"
+        git init -q recipe; cd recipe; git remote add origin https://github.com/expo/exact.git
+        git fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+        git log -1 --format="%H %T" FETCH_HEAD >../results/recipe
+        git archive "$GITHUB_SHA:.github/after-add" | tar -xf - -C ../kit
+        cd ../kit && find . -type f | LC_ALL=C sort | xargs shasum -a 256 >../results/test.sha256
+    - name: Select the sealed files
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: cd "$RUNNER_TEMP/check/kit" && python3 -I bring.py ../sealed
+    - name: Keep the checked files
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: sealed
+        path: ${{ runner.temp }}/check/sealed
+        compression-level: 0
+        if-no-files-found: error
+        retention-days: 7
+        include-hidden-files: true
+  caret:
+    if: github.repository == 'expo/exact'
+    defaults:
+      run:
+        shell: bash
+    needs: kits
+    name: Tap Add while writing a shopping list
+    runs-on: macos-26
+    timeout-minutes: 70
+    env:
+      IOS_VERSION: '26.5'
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+    - name: Read the pinned visit
+      run: |-
+        set -euo pipefail; umask 077
+        dest="$RUNNER_TEMP/check"; mkdir "$dest" "$dest/kit" "$dest/results"; cd "$dest"
+        git init -q recipe; cd recipe; git remote add origin https://github.com/expo/exact.git
+        git fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+        git log -1 --format="%H %T" FETCH_HEAD >../results/recipe
+        git archive "$GITHUB_SHA:.github/after-add" | tar -xf - -C ../kit
+        cd ../kit && find . -type f | LC_ALL=C sort | xargs shasum -a 256 >../results/test.sha256
+    - name: Get the releases
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: sealed
+        path: ${{ runner.temp }}/check/sealed
+    - name: Check what we’ll open
+      run: cd "$RUNNER_TEMP/check/sealed" && shasum -a 256 -c ../kit/inputs.sha256 >../results/checked
+    - name: Run the visit
+      run: |-
+        set -euo pipefail; umask 077; cd "$RUNNER_TEMP/check"
+        cat >visit <<'VISIT'
+        set -euo pipefail; cd "$1"; test -d kit
+        mkdir -m700 "$PWD/device-state"
+        export AGENT_DEVICE_HOME="$PWD/device-state" AGENT_DEVICE_NO_UPDATE_NOTIFIER=1
+        { sw_vers; xcodebuild -version; python3 --version; node --version; } >results/machine
+        grep -Fxq "Xcode ${IOS_VERSION}" results/machine
+        mkdir -p Observe.xcodeproj/xcshareddata/xcschemes
+        cp kit/project.pbxproj Observe.xcodeproj/
+        cp kit/scheme Observe.xcodeproj/xcshareddata/xcschemes/Observe.xcscheme
+        cp kit/caret.swift Observe.swift
+        exec python3 -EsBu "kit/writing.py"
+        VISIT
+        env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 CI=true \
+          PATH="$(dirname "$(command -v node)"):$(dirname "$(command -v python3)"):/usr/bin:/bin:/usr/sbin:/sbin" \
+          DEVELOPER_DIR="$DEVELOPER_DIR" IOS_VERSION="$IOS_VERSION" /bin/bash visit "$PWD"
+    - name: Keep the screen and its input log
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: at-the-edit-point
+        path: ${{ runner.temp }}/check/results
+        compression-level: 0
+        if-no-files-found: error
+        retention-days: 7
+        include-hidden-files: true

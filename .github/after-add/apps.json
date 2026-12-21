@@ -1,0 +1,32 @@
+{
+  "ordinary": {
+    "app": "Ordinary.app",
+    "exe": "Ordinary",
+    "files": {
+      "_CodeSignature/CodeResources": "acfaabc71105e4bfc4b464edd1e7aa1b7b7d1103ce1cad46a9464af921332791",
+      "Ordinary": "6f005dc76ce894198cca432f145fe126069d8363bf3d8e5850c5651417f61d76",
+      "Info.plist": "15620ed495314ddd1209e01b335bc370de92bb2f27ffb36f2a312bdded9b4a20"
+    },
+    "zip": "36bc056fb76b2f29a8d5baa7c8a24925635e5a0af863bea41be5d244c0981d85",
+    "id": "org.example.ordinary",
+    "uuid": "B4CCB10A-B330-3150-9B6D-C13AFE6EA982"
+  },
+  "note": {
+    "zip": "4600267b1ed8e591ae63298106c3f6add6522cf4c953aa7f3310d71412c43c14",
+    "id": "org.example.compose",
+    "app": "Compose.app",
+    "exe": "Compose",
+    "arch": "arm64",
+    "uuid": "F64204E3-8DB8-31EB-807B-346663F509A6",
+    "sdk": "/Users/runner/work/exact/exact/target/skelios/simulator-note-core-release/Compose.app/Compose:\nLoad command 11\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform IOSSIMULATOR\n    minos 26.0\n      sdk 27.2\n   ntools 1\n     tool LD\n  version 27106.1",
+    "size": "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 3620864\n\tSection __text: 3359596\n\tSection __stubs: 5820\n\tSection __objc_stubs: 11104\n\tSection __objc_methlist: 5396\n\tSection __const: 107840\n\tSection __swift5_entry: 8\n\tSection __objc_classname: 1263\n\tSection __objc_methname: 21811\n\tSection __objc_methtype: 8618\n\tSection __constg_swiftt: 3056\n\tSection __swift5_typeref: 3911\n\tSection __cstring: 19536\n\tSection __oslogstring: 37\n\tSection __swift5_protos: 8\n\tSection __swift5_proto: 176\n\tSection __swift5_types: 192\n\tSection __gcc_except_tab: 3344\n\tSection __unwind_info: 29224\n\tSection __eh_frame: 29060\n\ttotal 3610000\nSegment __DATA_CONST: 114688\n\tSection __const: 100368\n\tSection __objc_classlist: 192\n\tSection __objc_protolist: 240\n\tSection __objc_imageinfo: 8\n\tSection __objc_protorefs: 120\n\tSection __got: 5896\n\ttotal 106824\nSegment __DATA: 49152\n\tSection __objc_const: 10688\n\tSection __objc_selrefs: 5064\n\tSection __objc_data: 4664\n\tSection __data: 8944\n\tSection __thread_vars: 144\n\tSection __thread_data: 32\n\tSection __thread_bss: 64 (zerofill)\n\tSection __common: 56 (zerofill)\n\tSection __bss: 5568 (zerofill)\n\ttotal 35224\nSegment __LINKEDIT: 98304\ntotal 4298850304",
+    "plistName": "Compose",
+    "files": {
+      "hello.plan": "ae2de93449339ec1f648fb7ac81eb25685ec2f631448f84c7aad1d8c130e5be0",
+      "Compose": "bac71bfed8649bce10db224458de129c3720bf929decfb42cb841284d1bec670",
+      "Info.plist": "3404d044f08dcf41e0e48aef1b355601646e37b7536ac0e97348b24f0d3a8c2c",
+      "_CodeSignature/CodeResources": "7ce91accd689fdbd890b74d1b6614531cd250c03f897fdd63abad9986b1cf9c0"
+    },
+    "request": "b7f0c1e43fc47871b93bd916321b35509f4404e8e15961d59dba66cb57d738f9"
+  }
+}
