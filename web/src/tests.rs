@@ -216,17 +216,22 @@ fn refusal_precedes_existing_output_and_invalid_mount_changes() {
 #[test]
 fn shared_components_on_a_static_page_ship_no_script() {
     let source = r#"component App:
+  state visits = 0
+  action visit:
+    visits = visits + 1
   view:
     main:
-      Badge(label="First", open=false)
+      text visits.toString()
+      Badge(label="First", open=false, visit=visit)
       section:
-        Badge(label="Second", open=true)
-component Badge(label: string, open: bool):
+        Badge(label="Second", open=true, visit=visit)
+component Badge(label: string, open: bool, visit: action()):
   view:
     text label aria-hidden=!open aria-expanded=open aria-pressed=open
 "#;
     let (_temp, request) = crate::regressions_tests::fixture(source);
     let html = publish(&request.app, &request.out);
+    assert!(html.contains(">0</div>"));
     for (label, open) in [("First", false), ("Second", true)] {
         let (before, _) = html.split_once(&format!(">{label}</div>")).unwrap();
         let (_, tag) = before.rsplit_once('<').unwrap();
