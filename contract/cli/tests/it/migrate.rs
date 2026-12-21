@@ -44,7 +44,29 @@ component Result:
   view:
     column:
       text(label)
-      Clock()
+      Header():
+        @title:
+          Clock()
+        Unused()
+      Header():
+        @title:
+          Clock()
+
+component Header:
+  slot
+  slot title
+  view:
+    column:
+      @title
+      @title
+
+component Unused:
+  task silent mount:
+    after(200, stop)
+  action stop:
+    let done = true
+  view:
+    text("none")
 
 component Clock:
   state ticks = 0
@@ -57,6 +79,7 @@ component Clock:
 "#;
     let path = app.write("app.contract", source);
     let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+    // Header renders the title twice per use and never renders Unused.
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(warnings[0].contains("`task expire`"), "{warnings:?}");
     assert!(warnings[1].contains("`task refresh`"), "{warnings:?}");

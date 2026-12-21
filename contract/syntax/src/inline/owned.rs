@@ -241,6 +241,63 @@ pub fn misplaced_task_owners(file: &File) -> BTreeSet<crate::Span> {
     owners.into_inner()
 }
 
+// No descendant can restore a missing root gate. Compute which slots a
+// component renders once, then visit just those fills at each use. Walking
+// the rendered instances instead can double the work at each level.
+pub(super) fn blocked_tasks(nodes: &[Node], ctx: &Ctx<'_>, owners: &mut BTreeSet<crate::Span>) {
+    // Index zero stands for the caller whose fill was already in scope.
+    let mut slots = BTreeMap::from([(0, BTreeSet::new())]);
+    let mut pending: Vec<_> = nodes.iter().map(|node| (node, 0)).collect();
+    let mut outer = ctx.fill.as_deref();
+    loop {
+        while let Some((node, owner)) = pending.pop() {
+            match node {
+                Node::Use { name, children, .. } => {
+                    let Some(&i) = ctx.component_index.get(name.as_str()) else {
+                        continue;
+                    };
+                    let component = &ctx.file.components[i];
+                    let Some(rendered) = slots.get(&i) else {
+                        slots.insert(i, BTreeSet::new());
+                        if !component.tasks.is_empty() {
+                            owners.insert(component.span);
+                        }
+                        // Return to this use after its component's slots are known.
+                        pending.push((node, owner));
+                        pending.extend(component.view.iter().map(|n| (n, i)));
+                        continue;
+                    };
+                    if component.slot {
+                        for child in children {
+                            let slot = match child {
+                                Node::Section { name, .. } => Some(name.as_str()),
+                                _ => None,
+                            };
+                            if rendered.contains(&slot) {
+                                pending.push((child, owner));
+                            }
+                        }
+                    }
+                }
+                Node::Children { .. } | Node::Slot { .. } => {
+                    let slot = match node {
+                        Node::Slot { name, .. } => name.as_deref(),
+                        _ => None,
+                    };
+                    slots.entry(owner).or_default().insert(slot);
+                }
+                _ => pending.extend(node.children().map(|n| (n, owner))),
+            }
+        }
+        let Some(fill) = outer else { break };
+        for slot in std::mem::take(slots.entry(0).or_default()) {
+            let nodes = slot.map_or(Some(&fill.nodes), |s| fill.named.get(s));
+            pending.extend(nodes.into_iter().flatten().map(|n| (n, 0)));
+        }
+        outer = fill.outer.as_deref();
+    }
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
