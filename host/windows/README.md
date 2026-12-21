@@ -988,6 +988,10 @@ Keep the executable and plan together. Choose up to eight local
 the executable. Each opens in its own window. For example, to edit
 two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
 
+Use UTF-8 with or without a byte order mark. Notes keeps an existing
+mark on save and Save As. Heading navigation and text selection start
+at the first character after the mark. The 16 MiB limit includes it.
+
 From a note, choose **File → Open** or press Ctrl+O. The picker runs
 in a separate process. Choose another note or type a new name. Cancel
 to keep working in the current window. **File → Close** or Ctrl+W

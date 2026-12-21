@@ -899,7 +899,7 @@ final class SessionView: SessionViewBase {
           case "blur":
             _ = window?.makeFirstResponder(self)
             deliverMacNodeFocus(id, focused: false)
-          case "request-close": requestCloseAppDialog(self, id)
+          case "request-close": return requestCloseAppDialog(self, id)
           case "select", "range":
             guard let view = views[id], let value else { return false }
             return op == "select"

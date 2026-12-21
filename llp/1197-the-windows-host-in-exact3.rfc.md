@@ -5782,6 +5782,14 @@ Markdown file of at most 16 MiB without nulls, or a new path. Reject
 another editor holding the same sidecar lock. Load the field before
 its first frame and retain its mount across saves.
 
+Treat one leading UTF-8 byte order mark as part of the file encoding.
+Keep it out of the editor and preserve it on save, Save As and recovery.
+Compare the complete file for conflicts and count the mark toward the
+byte limit. If the body starts with a literal U+FEFF, write a mark
+before it even when the original had none. In that case remove the
+extra mark when the body no longer starts with U+FEFF.
+[Check first-heading navigation, recovery and reopening](../host/windows/form/tests/document.rs).
+
 Attach the native File menu only to a window with a document. Measure
 the client area after attaching it. Give the field and its text service
 first refusal on keys. For Open or Ctrl+O, start the same executable

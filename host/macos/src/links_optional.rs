@@ -804,8 +804,8 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
             "(host.dialogHostStorage as? MacDialogHost)?.presentedCount ?? 0", "0";
         "appOpenDialogsCount(_ host: SessionView) -> Int" =>
             "(host.dialogHostStorage as? MacDialogHost)?.openDialogCount ?? 0", "0";
-        "requestCloseAppDialog(_ host: SessionView, _ dialogId: UInt32)" =>
-            "(host.dialogHostStorage as? MacDialogHost)?.requestCloseDialog(dialogId)";
+        "requestCloseAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool" =>
+            "(host.dialogHostStorage as? MacDialogHost)?.requestCloseDialog(dialogId) ?? false", "false";
         "requestCloseTopmostAppDialog(_ host: SessionView)" =>
             "(host.dialogHostStorage as? MacDialogHost)?.requestCloseTopmost()";
         "isInsideOpenAppDialog(_ host: SessionView, _ nodeId: UInt32, _ snapshot: Snapshot) -> Bool" =>
