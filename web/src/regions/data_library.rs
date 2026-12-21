@@ -24,7 +24,7 @@ pub(super) const LIBRARY: &str = "regionLibrary";
 const VALUE: &str = "$v";
 /// A route's handle on the library, through which it reaches each moved `let`.
 const SHARED: &str = "$l";
-const HEAD: &str = "export default function(regionScript){";
+const HEAD: &str = "export default function(r){";
 
 /// One use of a binding of the activation's scope.
 pub(super) struct Use {
@@ -72,7 +72,7 @@ impl Activation {
             .flat_map(|(i, s)| s.names.iter().map(move |n| (n.as_str(), i)))
     }
 
-    /// Pass a hoisted function by value if nothing reassigns it. Other bindings
+    /// Pass the root or a hoisted function by value if nothing reassigns it. Other bindings
     /// may still be uninitialized when the library and route exchange handles.
     pub(super) fn context_fields(
         &self,
@@ -82,10 +82,10 @@ impl Activation {
         context
             .iter()
             .map(|(name, written)| {
-                let hoisted = declarations
+                let initialized = declarations
                     .get(name.as_str())
-                    .is_some_and(|&i| self.statements[i].hoisted);
-                if hoisted && !self.bound[name].iter().any(|u| u.write) {
+                    .map_or(name == "r", |&i| self.statements[i].hoisted);
+                if initialized && !self.bound[name].iter().any(|u| u.write) {
                     name.clone()
                 } else {
                     accessor((name, written))
@@ -168,7 +168,7 @@ fn inert(e: &ast::Expression, source: &str, bound: &BTreeSet<&str>) -> bool {
     }
 }
 
-/// Reads a route module (`export default function(regionScript){...}`) as the browser will.
+/// Reads a route module (`export default function(r){...}`) as the browser will.
 pub(super) fn read(source: &str) -> Result<Activation, String> {
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::mjs()).parse();
@@ -462,7 +462,7 @@ pub(super) fn share<'a>(
             &points,
             &cuts,
         );
-        let module = format!("export default function(regionScript,{LIBRARY}){{{head}{body}}}");
+        let module = format!("export default function(r,{LIBRARY}){{{head}{body}}}");
         let kept = activation.statements.len() + usize::from(!head.is_empty()) - cuts.len();
         if read(&module)?.statements.len() != kept {
             return Err(format!(

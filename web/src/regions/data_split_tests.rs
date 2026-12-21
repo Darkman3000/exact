@@ -237,7 +237,7 @@ fn data_split_failures(result: &Envelope, out: &Path) -> Result<Reading, Vec<Str
                 let export = if name.starts_with("$group:") {
                     super::super::data_arms::ARM_EXPORT
                 } else {
-                    "export default function(regionScript,regionLibrary){"
+                    "export default function(r,regionLibrary){"
                 };
                 if !module.starts_with(export) {
                     failures.push(format!("{url} does not receive the shared library"));
@@ -700,7 +700,7 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
 
 #[test]
 fn shared_start_keeps_global_reads_outside_the_loaders_scope() {
-    let start = "export default function(regionScript,regionLibrary){regionModule(regionScript)}";
+    let start = "export default function(r,regionLibrary){regionModule(r)}";
     let mut modules = BTreeMap::from([("home", start.to_owned()), ("item", start.to_owned())]);
     let mut library = String::new();
     super::share_start(&mut library, &mut modules).unwrap();
@@ -864,7 +864,7 @@ fn a_route_module_and_the_library_are_the_monolithic_activation() {
                 .and_then(|rest| rest.strip_suffix("})();"))
                 .unwrap();
             let route_body = module
-                .strip_prefix("export default function(regionScript,regionLibrary){")
+                .strip_prefix("export default function(r,regionLibrary){")
                 .and_then(|rest| rest.strip_suffix('}'))
                 .unwrap();
             let mut route = statements(route_body);
@@ -874,26 +874,27 @@ fn a_route_module_and_the_library_are_the_monolithic_activation() {
                 route[0]
             );
             route.remove(0);
-            let normal = |s: &String| {
-                unhandled(s)
-                    .replace(
-                        "regionScript.parentElement",
-                        "document.currentScript.parentElement",
-                    )
-                    .replace("regionScript.remove()", "document.currentScript.remove()")
-                    .trim_end_matches(';')
-                    .to_owned()
-            };
             let mut joined: Vec<String> = route
                 .iter()
                 .chain(&library)
                 .chain(&views)
-                .map(normal)
+                .map(|s| unhandled(s).trim_end_matches(';').to_owned())
                 .collect();
             let mut monolithic: Vec<String> = statements(body)
                 .iter()
                 .map(|s| s.trim_end_matches(';').to_owned())
                 .collect();
+            // The runtime now does these two operations once for all routes.
+            assert_eq!(
+                runtime
+                    .matches("const r=regionScript.parentElement,")
+                    .count(),
+                1
+            );
+            assert_eq!(runtime.matches("regionScript.remove();").count(), 1);
+            assert_eq!(runtime.matches("m.default(r,regionLibrary)").count(), 1);
+            joined.push("const r=document.currentScript.parentElement".into());
+            joined.push("document.currentScript.remove()".into());
             joined.sort();
             monolithic.sort();
             assert_eq!(joined, monolithic, "{app} {file}");

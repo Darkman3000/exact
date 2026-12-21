@@ -45,8 +45,8 @@ fn runtime(
     // Keep the capture listener installed between tasks. Read the last draft
     // after the last yield, before activation can publish a new field value.
     let argument = library.map_or("", |_| ",regionLibrary");
-    let remove = "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();";
-    let open = format!("m.default(regionScript{argument})");
+    let remove = "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();regionScript.remove();";
+    let open = format!("m.default(r{argument})");
     let (before, after) = if cooperative {
         let start = format!(";{YIELD_BOOT}{remove}const [match,resume]={open}??[];if(background&&match)await pause();const ");
         (start, "if(resume?.()===false)return;".to_owned())
@@ -55,19 +55,15 @@ fn runtime(
     };
     format!(
         concat!(
-            "{library}const regionLoaded=globalThis.__exactLoaded=new Map(),regionLoads=new Map();",
-            "function regionModule(name){{let load=regionLoads.get(name);if(!load){{",
-            "load=import(regionPaths[name]).then(m=>{{regionLoaded.set(name,m);return m}},",
-            "e=>{{regionLoads.delete(name);throw e}});regionLoads.set(name,load);}}return load}}",
+            "{library}const regionLoaded=globalThis.__exactLoaded=new Map(),regionLoads=Object.create(null);",
+            "function regionModule(name){{return regionLoads[name]??=import(regionPaths[name])",
+            ".then(m=>{{regionLoaded.set(name,m);return m}},e=>{{delete regionLoads[name];throw e}})}}",
             "let regionOpening=null;",
             "export default function(regionScript,routes,door){{",
             "const rs=(globalThis.navigation?navigation.currentEntry?.getState():history.state)?.router;",
-            "const stack=rs?.stack;",
-            "if(Array.isArray(stack))for(const e of stack)",
-            "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1]);",
-            "if(Array.isArray(rs?.tabs))for(const t of rs.tabs)",
-            "if(t?.[0]===rs.tab&&Array.isArray(t?.[1]))for(const e of t[1])",
-            "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1]);",
+            "function add(stack){{if(Array.isArray(stack))for(const e of stack)",
+            "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1])}}",
+            "add(rs?.stack);if(Array.isArray(rs?.tabs))for(const t of rs.tabs)if(t?.[0]===rs.tab)add(t?.[1]);",
             "{restore}return regionOpening??=Promise.all(routes.map(regionModule)).then({wait}([m])=>{{",
             "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling{before}",
             "now=door.values(),put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
@@ -139,14 +135,14 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     let names: Vec<_> = routes.iter().map(|(route, _)| *route).collect();
     format!(
         concat!(
-            "<script>{{const s=document.currentScript,r=s.parentElement,",
-            "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
-            ".catch(e=>{{d.held?.splice(0);console.error(e)}}),",
-            "d=e=>{{if(e.target.closest('a[href]'))return;",
-            "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values(){event}]);open();}};",
+            "<script>{{const s=document.currentScript,r=s.parentNode,d=e=>{{",
+            "if(e){{if(e.target.closest('a[href]'))return;",
+            "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values(){event}]);}}",
+            "Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
+            ".catch(e=>{{d.held=[];console.error(e)}})}};",
             "d.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
             "n=>[n,n.value,n.checked]);",
-            "d.held=[];r.addEventListener('click',d,true);open();}}",
+            "d.held=[];r.addEventListener('click',d,true);d()}}",
             "</script>"
         ),
         event = if mouse { ",e" } else { "" },
@@ -217,9 +213,9 @@ fn activation_body<'a>(html: &'a [u8], range: Range<usize>, file: &str) -> Resul
 fn route_module(body: &str, _census: &Census) -> String {
     #[cfg(test)]
     if _census.publication_work.evaluate_in_data_module {
-        return format!("export default function(regionScript){{{body}eval('0');}}");
+        return format!("export default function(r){{{body}eval('0');}}");
     }
-    format!("export default function(regionScript){{{body}}}")
+    format!("export default function(r){{{body}}}")
 }
 
 // The listener stays in each module and the capture and stamp functions can
@@ -363,10 +359,10 @@ pub(crate) fn split(
         let html = files.get_mut(&file).ok_or("Missing data split document")?;
         let route = plan.str(plan.routes[index].name);
         let Some(template) = templates.get(route) else {
-            // Its own script stands in for the boot the activation names.
+            // Give the inline activation the same root as the module.
             let body = activation_body(html, range.clone(), &file)?;
             let inline = format!(
-                "{}const regionScript=document.currentScript;{}{}",
+                "{}const r=document.currentScript.parentElement;document.currentScript.remove();{}{}",
                 crate::expr::SCRIPT_START,
                 select_waits(body, false)?,
                 SCRIPT_END
@@ -446,8 +442,8 @@ fn share_start(library: &mut String, modules: &mut BTreeMap<&str, String>) -> Re
     library.insert_str(0, &format!("regionLibrary.start={function};"));
     for module in modules.values_mut() {
         *module = concat!(
-            "export default function(regionScript,regionLibrary){",
-            "return regionLibrary.start.call(this,regionScript,regionLibrary)}"
+            "export default function(r,regionLibrary){",
+            "return regionLibrary.start.call(this,r,regionLibrary)}"
         )
         .into();
     }
