@@ -143,73 +143,134 @@ fn file_picker_copies_all_files_or_none() {
         .success());
 }
 
+/// The field fits the first box the worker gives it, even when the date wraps.
+/// An empty field still opens the calendar with no day selected.
 #[test]
 #[ignore = "presents the native calendar on an iOS Simulator"]
 fn empty_day_is_unselected_until_chosen() {
-    use exact_apple_tool::simulator::{simctl, Simulator};
+    use exact_apple_tool::{
+        run, run_swift_in,
+        simulator::{simctl, Simulator},
+        strings,
+    };
     let sim = Simulator::create().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("Calendar.app");
     fs::create_dir(&bundle).unwrap();
     let id = format!("org.exact.calendar.test-{}", std::process::id());
+    let languages = ["en", "de", "ar", "he", "ko", "ja", "th"];
     let info = serde_json::json!({
         "CFBundleExecutable": "Calendar",
         "CFBundleName": "Calendar",
         "CFBundleIdentifier": id,
         "CFBundleDevelopmentRegion": "en",
+        "CFBundleLocalizations": languages,
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": "1",
         "CFBundleVersion": "1",
         "UIDeviceFamily": [1,2],
-        "UILaunchScreen": {}
+        "UILaunchScreen": {},
+        "UIApplicationSceneManifest": {
+            "UISceneConfigurations": {
+                "UIWindowSceneSessionRoleApplication": [{"UISceneDelegateClassName": "CalendarScene"}]
+            }
+        }
     });
     let plist = bundle.join("Info.plist");
     fs::write(&plist, info.to_string()).unwrap();
-    assert!(Command::new("plutil")
-        .args(["-convert", "binary1"])
-        .arg(&plist)
-        .status()
-        .unwrap()
-        .success());
+    run(
+        "plutil",
+        &strings(&["-convert", "binary1", plist.to_str().unwrap()]),
+    )
+    .unwrap();
     let apple = exact_apple_tool::root().join("apple");
-    let main = dir.path().join("main.swift");
-    fs::write(&main, include_str!("CalendarProbe.swift")).unwrap();
     let picker = dir.path().join("DatePicker.swift");
+    let meter = dir.path().join("ButtonMetrics.swift");
+    let compile = strings(&[
+        "--sdk",
+        "iphonesimulator",
+        "swiftc",
+        "-target",
+        "arm64-apple-ios16.0-simulator",
+        "scene/PickerValue.swift",
+        "swift/PickerButton.swift",
+        "tool/tests/CalendarProbe.swift",
+        "-D",
+        "DATE_METRICS",
+        meter.to_str().unwrap(),
+        picker.to_str().unwrap(),
+        "-o",
+        bundle.join("Calendar").to_str().unwrap(),
+    ]);
+    let app = bundle.to_str().unwrap();
     let source = fs::read_to_string(apple.join("swift/DatePicker.swift")).unwrap();
-    let seed = source.replace("value.valid ? components : nil", "components");
-    assert_ne!(source, seed);
-    for (swift, expected) in [
-        (seed, "Unexpected selected day"),
-        (source, "Calendar checks passed"),
-    ] {
-        fs::write(&picker, swift).unwrap();
-        assert!(Command::new("xcrun")
-            .args([
-                "--sdk",
-                "iphonesimulator",
-                "swiftc",
-                "-target",
-                "arm64-apple-ios16.0-simulator"
-            ])
-            .arg(apple.join("scene/PickerValue.swift"))
-            .arg(apple.join("swift/PickerButton.swift"))
-            .arg(&picker)
-            .arg(&main)
-            .arg("-o")
-            .arg(bundle.join("Calendar"))
-            .status()
-            .unwrap()
-            .success());
-        assert!(Command::new("codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(&bundle)
-            .status()
-            .unwrap()
-            .success());
-        simctl(&["install", &sim.id, bundle.to_str().unwrap()]).unwrap();
-        let log = simctl(&["launch", "--console", &sim.id, &id]);
+    let edit = |text: &str, old: &str, new: &str| {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text.replace(old, new)
+    };
+    let metrics = fs::read_to_string(apple.join("glass/ButtonMetrics.swift")).unwrap();
+    let probe = "let button = UIButton(type: .system)";
+    let metrics = edit(
+        &metrics,
+        probe,
+        &format!("CalendarScene.didCapture()\n    {probe}"),
+    );
+    for seeded in [true, false] {
+        let (picker_source, button_source, expected) = if seeded {
+            (
+                edit(&source, "value.valid ? components : nil", "components"),
+                edit(
+                    &metrics,
+                    "symbol : .zero, width, title",
+                    "symbol : .zero, -1, title",
+                ),
+                "Unexpected selected day",
+            )
+        } else {
+            (source.clone(), metrics.clone(), "Calendar checks passed")
+        };
+        fs::write(&picker, picker_source).unwrap();
+        fs::write(&meter, button_source).unwrap();
+        run_swift_in(&apple, &compile, dir.path()).unwrap();
+        run("codesign", &strings(&["--force", "--sign", "-", app])).unwrap();
+        simctl(&["install", &sim.id, app]).unwrap();
+
+        let check = |args: &[&str], expected: &str| {
+            let mut command = vec!["launch", "--console", sim.id.as_str(), id.as_str()];
+            command.extend_from_slice(args);
+            let log = simctl(&command).map_err(|e| e.to_string())?;
+            if !log.lines().any(|line| line.trim() == expected) {
+                return Err(format!("Expected {expected}\n{log}"));
+            }
+            print!("{log}");
+            Ok(())
+        };
+        let result = check(&[], expected).and_then(|()| {
+            let cases = if seeded {
+                &languages[..1]
+            } else {
+                &languages[..]
+            };
+            for &language in cases {
+                let ok = format!("First dates fit in {language}");
+                check(
+                    &[
+                        "--first-fit",
+                        "-AppleLanguages",
+                        &format!("({language})"),
+                        "-AppleLocale",
+                        language,
+                    ],
+                    if seeded {
+                        "Date field would resize"
+                    } else {
+                        &ok
+                    },
+                )?;
+            }
+            Ok(())
+        });
         simctl(&["uninstall", &sim.id, &id]).unwrap();
-        let log = log.unwrap();
-        assert!(log.lines().any(|line| line.trim() == expected), "{log}");
+        result.unwrap();
     }
 }
