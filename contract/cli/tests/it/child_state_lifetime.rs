@@ -109,11 +109,12 @@ component App
   resource items = items() as shape P[]
   derive total = items.length * 10
   view
+    let next = total + 1
     column
       Counter(start=items.length, id="top-resource")
       Counter(start=total, id="top-derive")
       if total > 0
-        Counter(start=total + 1, id="when-derive")
+        Counter(start=next, id="when-derive")
         Counter(start=items.length + 1, id="when-resource")
       match picked
         case some(p)
@@ -598,7 +599,15 @@ component Clock(step: number):
       if on:
         text(n.toString(), testId="n")
 "#;
-    for src in [root, lifted] {
+    let local = lifted
+        .replace(
+            "    column:",
+            "    let show = on\n    let half = 5\n    let delta = half + half\n    column:",
+        )
+        .replace("if on:", "if show:")
+        .replace("step=10", "step=delta")
+        .replace("refresh mount:", "refresh when step > 0 key=step:");
+    for src in [root, lifted, &local] {
         let mut r = boot(src);
         r.advance_timed(2_500.0);
         assert_eq!(text(&r, "n"), "20");
@@ -660,24 +669,32 @@ component Clock(active: bool, step: number):
     assert_eq!(r.timer_due_ms(), None);
     assert_eq!(text(&r, "n"), "10");
 
-    let err = contract::compile(&src.replace("step=10", "step=step")).unwrap_err();
-    assert_eq!(err.id, "syntax-child-request-state", "{err}");
-    assert!(err.message.contains("reads `step`"), "{err}");
+    for arg in ["step", "value"] {
+        let call = format!("let value = step\n            Clock(active=enabled, step={arg})");
+        let err =
+            contract::compile(&src.replace("Clock(active=enabled, step=10)", &call)).unwrap_err();
+        assert_eq!(err.id, "syntax-child-request-state", "{err}");
+        assert!(err.message.contains("reads `step`"), "{err}");
+    }
 }
 
 #[test]
 fn a_childs_task_and_resource_share_its_root_state() {
-    let src = r#"type P = {
-  n: number,
-}
+    let src = r#"type P = { n: number }
 component App:
+  state on = true
+  action flip:
+    on = !on
   view:
+    let visible = on
+    let start = 1
     column:
-      if true:
-        Clock()
-component Clock:
-  state n = 0
-  resource rows = items() when n > 0 as shape P[]
+      if visible:
+        let first = start + 1
+        Clock(seed=start, limit=first)
+component Clock(seed: number, limit: number):
+  state n = seed
+  resource rows = items(limit) when n == limit as shape P[]
   action tick:
     n = n + 1
   task refresh mount:
@@ -689,6 +706,9 @@ component Clock:
     assert_eq!(text(&r, "size"), "0");
     r.advance_timed(1_000.0);
     assert_eq!(text(&r, "size"), "2");
+    r.act("flip", vec![]).unwrap();
+    assert!(texts(&r, "size").is_empty());
+    assert_eq!(r.timer_due_ms(), None);
 
     let ordinary = src.replace("  task refresh mount:\n    every(1000, tick)\n", "");
     let err = contract::compile(&ordinary).unwrap_err();
@@ -705,8 +725,9 @@ fn a_childs_task_cannot_use_an_enclosing_arms_state() {
 component Outer:
   state s = 10
   view:
-    Clock(step=s)
-component Clock(step: number):
+    let initial = s
+    Clock(step=s, seed=initial)
+component Clock(step: number, seed: number):
   state n = 0
   action tick:
     n = n + 1
@@ -721,6 +742,7 @@ component Clock(step: number):
         ("mount", "key=step"),
         ("mount:\n    every(1000", "when true:\n    after(step"),
         ("state n = 0", "state n = step"),
+        ("state n = 0", "state n = seed"),
     ] {
         let err = contract::compile(&src.replace(from, to)).err().expect(to);
         assert_eq!(err.id, "syntax-child-request-state", "{to}: {err}");

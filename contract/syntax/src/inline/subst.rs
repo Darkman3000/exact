@@ -199,19 +199,33 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
 pub(super) fn subst_request(
     r: &super::ResourceDecl,
     s: &mut Subst<'_, Expr>,
+    ctx: &mut super::Ctx<'_>,
 ) -> (Vec<Expr>, Option<crate::ResourcePages>) {
+    use super::owned::capture;
     let mut pages = r.pages.clone();
     if let Some(p) = &mut pages {
+        // A local supplied as a prop can itself read a name like `cursor`.
+        if !ctx.view_lets.is_empty() {
+            s.free();
+            let free = s.free.get_mut().unwrap();
+            for (_, value) in &ctx.view_lets {
+                value.free_names(free);
+            }
+        }
         p.cursor = s.enter(&p.cursor, &|n| r.args.iter().any(|a| occurs(a, n)));
     }
-    let args = r.args.iter().map(|a| subst_expr(a, s)).collect();
+    let args = r
+        .args
+        .iter()
+        .map(|a| capture(subst_expr(a, s), ctx))
+        .collect();
     if let Some(p) = &mut pages {
         s.leave();
         p.page = s.enter(&p.page, &|n| occurs(&p.next, n));
         if let Some(prev) = &mut p.prev {
             *prev = s.enter(prev, &|n| occurs(&p.next, n));
         }
-        p.next = subst_expr(&p.next, s);
+        p.next = capture(subst_expr(&p.next, s), ctx);
         if p.prev.is_some() {
             s.leave();
         }

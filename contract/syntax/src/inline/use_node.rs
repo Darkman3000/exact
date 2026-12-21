@@ -871,19 +871,15 @@ fn prepare_use<'a>(
             .extend(wrappers.into_iter().map(|a| (a, instance)));
     }
     for st in &c.states {
-        let expr = subst_expr(&st.expr, &mut child);
+        let state = Binding {
+            name: names[&st.name].clone(),
+            expr: super::owned::capture(subst_expr(&st.expr, &mut child), ctx),
+            span: st.span,
+        };
         if state_owner != owner {
-            super::owned::refuse_framed_state(c, &expr, st, ctx);
+            super::owned::refuse_framed_state(c, &state.expr, st, ctx);
         }
-        ctx.extra_states.push((
-            Binding {
-                name: names[&st.name].clone(),
-                expr,
-                span: st.span,
-            },
-            state_owner,
-            instance,
-        ));
+        ctx.extra_states.push((state, state_owner, instance));
     }
     ctx.extra_actions
         .extend(actions.into_iter().map(|a| (a, instance)));

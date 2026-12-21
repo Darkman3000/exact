@@ -517,6 +517,7 @@ fn expand_prepared(
         path: vec![source.name.clone()],
         site_depth: 0,
         provides: Vec::new(),
+        view_lets: Vec::new(),
         fill: None,
         arms: Vec::new(),
         gates: Vec::new(),
@@ -642,6 +643,7 @@ struct Ctx<'a> {
     /// Provided bindings in force, outermost component first, each already
     /// substituted into the scope of the component that provides it.
     provides: Vec<(String, Expr)>,
+    view_lets: Vec<(String, Expr)>,
     /// What fills `children` here: `Some` inside a slot view that can render
     /// the supplied nodes, `None` elsewhere.
     fill: Option<Rc<Fill>>,
