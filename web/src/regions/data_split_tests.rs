@@ -1235,7 +1235,15 @@ component App:
     let editor = r#"display == "other" && screen == "extensions""#;
     let mixed = r#"open && screen == "extensions" && (session.mode == "full" || session.active)"#;
     let optional = r#"(page == "home" && session.active) || open"#;
+    let shared = r#"(open && screen == "extensions") || (session.active && "extensions" == page)"#;
+    let distinct = r#"(open && screen == "extensions") || (session.active && page == "extra")"#;
     let deferred = [
+        (
+            "(open && editor) || (session.active && editor)",
+            "Both named",
+            20,
+        ),
+        (shared, "Shared access", 20),
         (mode, "Mode", 20),
         ("editor", "Derived editor", 20),
         ("session.active && editor", "Nested access", 20),
@@ -1250,6 +1258,7 @@ component App:
         (editor, "Editor", 20),
     ];
     let eager = [
+        (distinct, "Distinct", 20),
         (r#"open && display == "other""#, "Mutable", 20),
         (r#"open || top(nav).name == "extra""#, "Either", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),

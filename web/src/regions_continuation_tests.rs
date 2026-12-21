@@ -175,7 +175,9 @@ component App:
     let guard = plan
         .regions
         .iter()
-        .position(|region| direct_name_guard(&plan, region, false) == Some("detail"))
+        .position(|region| {
+            direct_name_guard(&plan, region.subject, region.arm, None) == Some("detail")
+        })
         .unwrap() as u32;
     let mut selected = plan.selection();
     selected.facts.route_arms = Some(BTreeMap::from([(SPARSE_NAME_GUARDS, 0)]));

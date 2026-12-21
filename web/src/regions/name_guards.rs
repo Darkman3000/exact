@@ -60,7 +60,7 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
                 continue;
             }
             let id = id as u32;
-            if let Some(name) = direct_name_guard(plan, region, false) {
+            if let Some(name) = direct_name_guard(plan, region.subject, region.arm, None) {
                 guards.by_name.entry(name.into()).or_default().push(id);
                 guards.names.insert(id, name.into());
             } else if let Some(short_circuit) = route_name_guard(plan, region.subject, false) {
@@ -92,12 +92,14 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
 /// A split needs only a necessary condition. Cold selection must prove the whole guard.
 pub(super) fn direct_name_guard<'a>(
     plan: &'a Plan,
-    region: &exact_plan::RegionsRow,
-    split: bool,
+    code: Code,
+    arm: Option<ArmsId>,
+    named: Option<&BTreeMap<u64, &'a str>>,
 ) -> Option<&'a str> {
     use crate::route_scroll::{entry_tabs, router_projection};
     use std::option::Option::{None, Some};
     use Opcode::*;
+    let split = named.is_some();
     let router = u64::from(plan.router?.0);
     let current = [(LoadSlot, router), (Call, Stdlib::Top as u64), (Field, 1)];
     let read = |code| {
@@ -121,13 +123,13 @@ pub(super) fn direct_name_guard<'a>(
         }
         Some(ops)
     };
+    let body = read(code)?;
     let stack_entry = |depth| {
         #[cfg(test)]
         if plan.facts.publication_work.item_frame_zero && depth != 0 {
             return None;
         }
-        let arm = region.arm?;
-        let each = crate::expr::Scope::at_arm(plan, arm).frame_region(depth)?;
+        let each = crate::expr::Scope::at_arm(plan, arm?).frame_region(depth)?;
         let row = plan.region(each);
         (row.kind == RegionKind::Each
             && (router_projection(plan, row.subject, Call, Stdlib::Stack as u64)
@@ -135,91 +137,58 @@ pub(super) fn direct_name_guard<'a>(
         .then_some(())
     };
 
-    // Follow each root Boolean at most once, even when several conditions reuse it.
-    let mut pending = vec![region.subject];
-    let mut seen = BTreeSet::new();
-    let mut page = None;
-    while let Some(code) = pending.pop() {
-        let body = read(code)?;
-        let Some(terms) = required_terms(&body, split) else {
-            continue;
-        };
-        for term in terms {
-            if let [(LoadDerive, id)] = term {
-                let d = &plan.derives[*id as usize];
-                if split && d.owner.is_none() && seen.insert(*id) {
-                    pending.push(d.body);
-                }
-                continue;
-            }
-            let ([entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)]) = term else {
-                continue;
-            };
-            let name = plan.strings.get(*n as usize)?;
-            #[cfg(test)]
-            if split && plan.facts.publication_work.any_route_test {
-                return Some(name);
-            }
-            if let (true, [(LoadItem, depth), (Field, 1)]) = (split, entry) {
-                if stack_entry(*depth).is_some() {
-                    return Some(name);
-                }
-            } else if entry == current
-                || (split
-                    && matches!(entry, [(LoadDerive, _), ..])
-                    && resolve(entry.to_vec())? == current)
-            {
-                page = Some(name);
-            }
-        }
-    }
-    page
-}
-
-// A false operand rules out an entire conjunction. For a disjunction discard
-// both alternatives, keeping any requirements outside its parentheses.
-fn required_terms(body: &[(Opcode, u64)], split: bool) -> Option<Vec<&[(Opcode, u64)]>> {
-    use std::option::Option::None;
-    use Opcode::*;
-    let mut groups = Vec::new();
-    let mut terms = Vec::new();
-    let mut start = 0;
+    // Both sides of && must hold. For || the alternatives must agree on the route.
+    let mut left = Vec::new();
+    let mut required = (None, None);
     for (i, part) in body.split(|op| split && op.0 == BindLocal).enumerate() {
-        let right = match (i, part) {
+        let part = match (i, part) {
             (0, first) => first,
-            (_, [(LoadLocal, 0), rest @ ..]) => {
-                let or = rest.first()?.0 == Not;
-                let [(JumpIfFalse, _), (DropLocal, _), right @ ..] = &rest[usize::from(or)..]
-                else {
-                    return None;
-                };
-                groups.push((start, or));
-                start = terms.len();
+            (_, [(LoadLocal, 0), (JumpIfFalse, _), (DropLocal, _), right @ ..])
+            | (_, [(LoadLocal, 0), (Not, _), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
+                left.push((part[1].0 == Not, required));
                 right
             }
             _ => return None,
         };
-        let mut parts = right.split(|op| op.0 == Jump);
-        let term = parts.next()?;
+        let mut ends = part.split(|i| i.0 == Jump);
+        let term = ends.next()?;
         if term
             .iter()
             .any(|i| matches!(i.0, JumpIfFalse | JumpIfNone | Map | Filter))
         {
             return None;
         }
-        terms.push(term);
-        for tail in parts {
+        required = (None, None);
+        if let [(LoadDerive, id)] = term {
+            required.1 = named.and_then(|names| names.get(id).copied());
+        } else if let [entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)] = term {
+            let name = plan.strings.get(*n as usize)?;
+            #[cfg(test)]
+            if split && plan.facts.publication_work.any_route_test {
+                return Some(name);
+            }
+            if let (true, [(LoadItem, depth), (Field, 1)]) = (split, entry) {
+                required.0 = stack_entry(*depth).map(|()| name);
+            } else if entry == current
+                || (split
+                    && matches!(entry, [(LoadDerive, _), ..])
+                    && resolve(entry.to_vec())? == current)
+            {
+                required.1 = Some(name);
+            }
+        }
+        for tail in ends {
             if !matches!(tail, [(LoadLocal, 0), (DropLocal, _)]) {
                 return None;
             }
-            let (base, or) = groups.pop()?;
-            start = base;
-            if or {
-                terms.truncate(base);
-            }
+            required = match left.pop()? {
+                (false, (item, page)) => (required.0.or(item), required.1.or(page)),
+                (true, other) if other == required => other,
+                _ => (None, None),
+            };
         }
     }
-    groups.is_empty().then_some(terms)
+    left.is_empty().then_some(required.0.or(required.1))?
 }
 
 pub(crate) fn unmatched_name_guard(plan: &Plan, id: u32) -> bool {

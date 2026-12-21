@@ -61,11 +61,28 @@ impl RouteTargets {
                 .iter()
                 .map(|r| plan.str(r.name).into())
                 .collect();
+            // Only a root condition has the same meaning at every use.
+            // Without a settlement order keep those conditions in the runtime.
+            let mut named = BTreeMap::new();
+            if let Ok(order) = crate::derive::reply_order(plan, false) {
+                for id in order {
+                    let d = &plan.derives[id];
+                    if d.owner.is_none() {
+                        if let Some(name) =
+                            super::direct_name_guard(plan, d.body, None, Some(&named))
+                        {
+                            named.insert(id as u64, name);
+                        }
+                    }
+                }
+            }
             for (id, row) in plan.regions.iter().enumerate() {
                 if row.kind != RegionKind::When {
                     continue;
                 }
-                if let Some(route) = super::direct_name_guard(plan, row, true) {
+                if let Some(route) =
+                    super::direct_name_guard(plan, row.subject, row.arm, Some(&named))
+                {
                     if names.contains(route) {
                         self.direct.insert(id, route.into());
                     }
