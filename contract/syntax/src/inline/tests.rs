@@ -1254,3 +1254,46 @@ component B:
         .collect();
     assert_eq!(visited, ["App", "Pair", "Twice", "A", "Pair", "Twice", "B"]);
 }
+
+#[test]
+fn migration_finds_a_timer_past_an_oversized_injected_expression() {
+    let reads = vec!["values.length"; 3_000].join(", ");
+    let mut file = crate::parse(&format!(
+        r#"component App:
+  state n = 3
+  state items = [1, 2]
+  view:
+    for i in items key=i:
+      column:
+        Holder(v=range(n))
+        Holder(v=items)
+component Holder(v: number[]):
+  provide:
+    values = v
+  view:
+    Shell()
+component Shell:
+  view:
+    Counted()
+component Counted:
+  inject:
+    values: number[]
+  view:
+    column:
+      text `${{[{reads}].length}}`
+      Clock()
+component Clock:
+  task refresh mount:
+    every(5, tick)
+  action tick:
+    let done = true
+  view:
+    text "Ready"
+"#
+    ))
+    .unwrap();
+    let (_, errors) = super::expand_checked(&file, true);
+    assert!(errors.iter().any(|e| e.id == "syntax-derive-size"));
+    let owners = super::misplaced_task_owners(&mut file);
+    assert!(owners.contains("Clock"), "{owners:?}");
+}
