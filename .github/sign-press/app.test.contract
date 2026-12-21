@@ -1,0 +1,90 @@
+test "Open the page with 0 rows twice in one visit":
+  at "/"
+  tap "page-0"
+  expect text "title" == "0 rows"
+  back
+  expect tree missing "title"
+  expect tree has "page-0"
+  tap "page-0"
+  expect text "title" == "0 rows"
+  back
+  expect tree missing "title"
+  expect tree has "page-0"
+
+test "Open the page with 100 rows twice in one visit":
+  at "/"
+  tap "page-100"
+  expect text "title" == "100 rows"
+  back
+  expect tree missing "title"
+  expect tree has "page-100"
+  tap "page-100"
+  expect text "title" == "100 rows"
+  back
+  expect tree missing "title"
+  expect tree has "page-100"
+
+test "Open the page with 300 rows twice in one visit":
+  at "/"
+  tap "page-300"
+  expect text "title" == "300 rows"
+  back
+  expect tree missing "title"
+  expect tree has "page-300"
+  tap "page-300"
+  expect text "title" == "300 rows"
+  back
+  expect tree missing "title"
+  expect tree has "page-300"
+
+test "Open the page with 600 rows twice in one visit":
+  at "/"
+  tap "page-600"
+  expect text "title" == "600 rows"
+  back
+  expect tree missing "title"
+  expect tree has "page-600"
+  tap "page-600"
+  expect text "title" == "600 rows"
+  back
+  expect tree missing "title"
+  expect tree has "page-600"
+
+test "Open the sheet with 0 rows twice in one visit":
+  at "/"
+  tap "sheet-0"
+  expect text "title" == "0 rows"
+  tap "close"
+  expect tree missing "title"
+  expect tree has "sheet-0"
+  tap "sheet-0"
+  expect text "title" == "0 rows"
+  tap "close"
+  expect tree missing "title"
+  expect tree has "sheet-0"
+
+test "Open the sheet with 100 rows twice in one visit":
+  at "/"
+  tap "sheet-100"
+  expect text "title" == "100 rows"
+  tap "close"
+  expect tree missing "title"
+  expect tree has "sheet-100"
+  tap "sheet-100"
+  expect text "title" == "100 rows"
+  tap "close"
+  expect tree missing "title"
+  expect tree has "sheet-100"
+
+test "Open the sheet with 300 rows twice in one visit":
+  at "/"
+  tap "sheet-300"
+  expect text "title" == "300 rows"
+  tap "close"
+  expect tree missing "title"
+  expect tree has "sheet-300"
+  tap "sheet-300"
+  expect text "title" == "300 rows"
+  tap "close"
+  expect tree missing "title"
+  expect tree has "sheet-300"

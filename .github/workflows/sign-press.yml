@@ -1,0 +1,51 @@
+name: Sign the seven routes
+'on':
+  push:
+    branches:
+    - checks/sign-press-cost-056e3a
+    paths:
+    - .github/workflows/sign-press.yml
+    - .github/sign-press/**
+permissions: {}
+jobs:
+  sign:
+    if: github.repository == 'expo/exact'
+    name: Sign PressCost for a cold launch
+    runs-on: xcode-27
+    timeout-minutes: 240
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      PRODUCT: 74b83119e4c2f63fa404d34333a45617213c5840
+      TREE: 998209b388355be7ab35a886b4072762070d56c4
+      EXACT_ROOT: ${{ github.workspace }}
+      CARGO_INCREMENTAL: '0'
+      EXACT_FEEDBACK: '0'
+    steps:
+    - name: Read the test and SDK at their pinned commits
+      run: |
+        set -euo pipefail
+        git clone --quiet --no-tags --no-checkout --single-branch --filter=blob:none https://github.com/expo/exact.git .
+        git fetch --quiet origin "$PRODUCT" "$GITHUB_SHA"
+        git merge-base --is-ancestor "$PRODUCT" "$GITHUB_SHA"
+        git diff --quiet "$PRODUCT" "$GITHUB_SHA" -- . ':(exclude).github/sign-press/' ':(exclude).github/workflows/sign-press.yml'
+        git checkout --quiet --detach "$PRODUCT"
+        test "$(git show -s --format='%H %T')" = "$PRODUCT $TREE"
+        mkdir "$RUNNER_TEMP/press-cost" "$RUNNER_TEMP/results"
+        git show -s --format='%H %T' >"$RUNNER_TEMP/results/product"
+        git show -s --format='%H %T' "$GITHUB_SHA" >"$RUNNER_TEMP/results/recipe"
+        for file in app.contract app.test.contract app.json sign.py; do
+            path="$GITHUB_SHA:.github/sign-press/$file"
+            copy="$RUNNER_TEMP/press-cost/$file"
+            git cat-file blob "$path" >"$copy"
+            test "$(git hash-object "$copy")" = "$(git rev-parse "$path")"
+        done
+    - name: Link the Core app and stamp the simulator host
+      run: python3 -I -B "$RUNNER_TEMP/press-cost/sign.py"
+    - name: Keep signed apps and build receipts
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: press-cost
+        path: ${{ runner.temp }}/results
+        if-no-files-found: error
+        retention-days: 7

@@ -1,0 +1,22 @@
+{
+  "name": "PressCost",
+  "short_name": "PressCost",
+  "id": "org.example.presscost",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#ffffff",
+  "background_color": "#ffffff",
+  "app": {
+    "id": "org.example.presscost",
+    "name": "PressCost"
+  },
+  "host": {
+    "ios": {
+      "minimumOS": "17.0",
+      "deviceFamily": [
+        "iphone",
+        "ipad"
+      ]
+    }
+  }
+}
