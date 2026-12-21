@@ -188,11 +188,13 @@ you change modes or select a different track. Next and Previous
 still work. A playback error stops even in repeat mode. Choose
 another track or press Play to retry.
 
-To change the order without interrupting playback, choose **Play next**
-beside a track. It moves to the spot marked **Up next**. Previous,
-Next and automatic playback follow the new order. **Restore order**
-returns to the order the files opened in and keeps the current track
-and time.
+To move a track, click or Tab to **Ctrl + ↑ ↓** beside its title.
+Press Ctrl+Up or Ctrl+Down once per position. The focus follows
+the track. You can even move the playing track without restarting it.
+To put another track immediately after it, choose **Play next**.
+Previous, Next and automatic playback follow the new order.
+**Restore order** returns to the opening order and keeps the current
+track and time.
 
 To keep this order, choose **Save playlist** and enter a new
 `.m3u8` name. Only the filenames in their current order go into the
@@ -888,6 +890,19 @@ reach the search controls.
 Click a folder to enter it or a file to see its byte count.
 Right-click a row to open a folder or preview a file. The menu also
 offers **Copy name** and **Refresh**. Files cannot change your files.
+
+To copy a list of names, select a row with an arrow. Hold Shift and
+press Up, Down, Home or End. Outside the filter, Ctrl+A selects all
+matching rows on the current page, up to 128. Check the count and
+choose **Copy names** or press Ctrl+C. Paste into a text editor to
+see one name per line in list order. Clipboard history can keep a
+copy. If the list exceeds 21,845 UTF-16 units including line breaks,
+select fewer rows.
+
+Press Escape or choose **Clear** to drop the range. A plain arrow
+returns to one row. Right-click selects only the row under the
+pointer. Filtering, changing pages and Refresh clear the range.
+While editing the filter, Ctrl+A and Ctrl+C act on its text.
 
 Select a file and choose **Preview** to read UTF-8 text up to 12 KiB
 or see a still PNG, JPEG or WebP. Choose an image up to 8 MiB,
