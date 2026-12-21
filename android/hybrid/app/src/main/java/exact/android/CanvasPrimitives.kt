@@ -230,7 +230,8 @@ internal class CanvasPrimitives(
             cRight = node.borderColorRight,
             cBottom = node.borderColorBottom,
             cLeft = node.borderColorLeft,
-            uniformRadiusPx = if (hasRadius && uniformRadius(node)) node.radiusTL * density else 0f,
+            radii = if (hasRadius) outerRadii(node) else null,
+            path = tmpPath,
             strokePaint = strokePaint,
             fillPaint = fillPaint,
         )
@@ -450,26 +451,28 @@ internal class CanvasPrimitives(
     private fun uniformRadius(n: SceneNode): Boolean =
         n.radiusTL == n.radiusTR && n.radiusTR == n.radiusBR && n.radiusBR == n.radiusBL
 
+    private fun outerRadii(n: SceneNode): FloatArray {
+        // Android squares every corner when one radius is infinite.
+        fun corner(index: Int, radius: Float) =
+            tmpRadii.fill(minOf(radius * density, Float.MAX_VALUE), index, index + 2)
+        corner(0, n.radiusTL)
+        corner(2, n.radiusTR)
+        corner(4, n.radiusBR)
+        corner(6, n.radiusBL)
+        return tmpRadii
+    }
+
     private fun roundPath(n: SceneNode, wPx: Float, hPx: Float, clip: RectF? = null): Path {
-        val inset = clip != null && (n.borderLeft > 0f || n.borderTop > 0f || n.borderRight > 0f || n.borderBottom > 0f)
-        val scale = if (inset) {
-            // Fit the outer corners before insetting each axis at the padding edge.
-            val horizontal = maxOf(n.radiusTL + n.radiusTR, n.radiusBL + n.radiusBR)
-            val vertical = maxOf(n.radiusTL + n.radiusBL, n.radiusTR + n.radiusBR)
-            minOf(density, wPx / horizontal, hPx / vertical)
-        } else density
-        fun corner(index: Int, radius: Float, x: Float, y: Float) {
-            val r = radius * scale
-            tmpRadii[index] = if (inset) (r - x * density).coerceAtLeast(0f) else r
-            tmpRadii[index + 1] = if (inset) (r - y * density).coerceAtLeast(0f) else r
+        val radii = outerRadii(n)
+        if (clip != null && (n.borderLeft > 0f || n.borderTop > 0f || n.borderRight > 0f || n.borderBottom > 0f)) {
+            insetRadii(
+                radii, wPx, hPx,
+                n.borderTop * density, n.borderRight * density, n.borderBottom * density, n.borderLeft * density,
+            )
         }
-        corner(0, n.radiusTL, n.borderLeft, n.borderTop)
-        corner(2, n.radiusTR, n.borderRight, n.borderTop)
-        corner(4, n.radiusBR, n.borderRight, n.borderBottom)
-        corner(6, n.radiusBL, n.borderLeft, n.borderBottom)
         tmpPath.rewind()
         val bounds = clip ?: tmpRectF.apply { set(0f, 0f, wPx, hPx) }
-        tmpPath.addRoundRect(bounds, tmpRadii, Path.Direction.CW)
+        tmpPath.addRoundRect(bounds, radii, Path.Direction.CW)
         return tmpPath
     }
 }
