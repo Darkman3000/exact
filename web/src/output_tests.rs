@@ -1,4 +1,15 @@
 #[test]
+fn cold_viewport_answers_only_open_gates() {
+    let source = include_str!("../tests/fixtures/viewport/gated.contract");
+    for (threshold, expected) in [("640", "0"), ("390", "390")] {
+        let html = crate::expr_tests::build(&source.replace("640", threshold)).unwrap();
+        let markup = html.rsplit_once("<script>").unwrap().0;
+        assert!(markup.contains(r#"data-testid="window">390<"#));
+        assert!(markup.contains(&format!(r#"data-testid="measured">{expected}<"#)));
+    }
+}
+
+#[test]
 fn native_shell_props_publish_the_authored_tree() {
     use crate::expr_tests::build;
 

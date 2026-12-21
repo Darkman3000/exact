@@ -2,9 +2,9 @@
 //! first-class typed AST, zero-silent-drop styles/@media/list/grid/chrome/a11y,
 //! shared view `let`, `out` retirement, hygienic `Outcome`, and zero-opcode exhaustive `match`.
 
-use crate::exact_runner::Kernel;
-use crate::exact_runner::{Event, FailureKind, Outcome, Response, Runner};
-use crate::{boot, text_of, view_id, EmptySource};
+use super::exact_runner::Kernel;
+use super::exact_runner::{Event, FailureKind, Outcome, Response, Runner};
+use super::{boot, text_of, view_id, EmptySource};
 use exact_kernel_style::{Display, PositionType, PropId, StyleId};
 use exact_plan::Plan;
 use std::path::{Path, PathBuf};

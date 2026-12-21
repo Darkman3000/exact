@@ -189,6 +189,7 @@ pub(crate) fn scoped(plan: &Plan) -> bool {
         && *plan.facts.binding_instances.get_or_init(|| {
             plan.slots.iter().any(|s| s.owner.is_some())
                 || retained_each(plan)
+                || plan.facts.tx_split && crate::list_window::enabled(plan)
                 || crate::leaf_updates::flat_controls(plan)
                     && !crate::leaf_updates::slots(plan).is_empty()
         })
@@ -1081,7 +1082,7 @@ pub(crate) fn dom(
 }
 #[cfg(test)]
 #[path = "binding_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) fn runtime(scoped: bool) -> Result<String, String> {
     if !scoped {
