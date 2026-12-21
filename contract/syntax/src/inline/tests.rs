@@ -1225,8 +1225,11 @@ component Twice:
 component Forward:
   slot
   view:
-    Twice():
-      children
+    column:
+      Twice():
+        children
+      Twice():
+        children
 component Clock:
   view:
     text "clock"
@@ -1248,4 +1251,40 @@ component Alarm:
         names,
         ["App", "Twice", "Forward", "Twice", "Clock", "Forward", "Twice", "Alarm"]
     );
+}
+
+#[test]
+fn a_refused_prop_does_not_hide_a_later_clock_at_the_same_site() {
+    let reads = vec!["values.length"; 3_000].join(", ");
+    let file = crate::parse(&format!(
+        r#"component App:
+  state items = [1, 2]
+  view:
+    for n in items key=n:
+      column:
+        Holder(values=range(n))
+        Holder(values=items)
+component Holder:
+  props:
+    values: number[]
+  view:
+    Counted(values=values)
+component Counted:
+  props:
+    values: number[]
+  view:
+    column:
+      text `${{[{reads}].length}}`
+      Clock()
+component Clock:
+  task refresh mount:
+    after(1, done)
+  action done:
+    let b = true
+  view:
+    text "ok"
+"#
+    ))
+    .unwrap();
+    assert_eq!(super::owned::misplaced_task_owners(&file).len(), 1);
 }

@@ -251,7 +251,7 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
 
 #[derive(Clone)]
 enum Expansion {
-    TaskOwners(Box<BTreeSet<(crate::Span, u32, usize)>>),
+    TaskOwners(Box<use_node::TaskSites>),
     Full,
     Typed,
     Pruned,

@@ -299,6 +299,8 @@ fn split_slot_children(children: &[Node]) -> (Vec<Node>, BTreeMap<String, Vec<No
     (default_nodes, named)
 }
 
+pub(super) type TaskSites = BTreeSet<(crate::Span, Option<u32>, u32, usize)>;
+
 /// Check a use, lift the callee's declarations into the root, and rename
 /// its view apart: `None` when the use is refused.
 #[inline(never)]
@@ -340,13 +342,23 @@ fn prepare_use<'a>(
         return None;
     }
     if let Expansion::TaskOwners(seen) = &mut ctx.mode {
-        // A row blocks every nested timer. At the same remaining depth a use
-        // can differ only when it forwards a slot from its own caller.
-        if ctx.gates.iter().any(Option::is_none)
-            && !Node::walk(children).any(|n| matches!(n, Node::Children { .. } | Node::Slot { .. }))
-            && !seen.insert((*span, ctx.depth, ctx.site_depth))
-        {
-            return None;
+        // A row blocks every nested timer. A closed fill belongs to its use
+        // site. Forwarding just `children` shares the caller's default fill.
+        if ctx.gates.iter().any(Option::is_none) {
+            let key = match children.as_slice() {
+                [Node::Children { .. }] => Some((c.span, Some(ctx.instance))),
+                _ if Node::walk(children)
+                    .any(|n| matches!(n, Node::Children { .. } | Node::Slot { .. })) =>
+                {
+                    None
+                }
+                _ => Some((*span, None)),
+            };
+            if key.is_some_and(|(site, caller)| {
+                !seen.insert((site, caller, ctx.depth, ctx.site_depth))
+            }) {
+                return None;
+            }
         }
     }
     // Renaming walks the child's authored tree while the caller's inline
@@ -934,6 +946,11 @@ fn prepare_use<'a>(
         Cow::Borrowed(c.view.as_slice())
     };
     if let Err(e) = share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx) {
+        // Another caller can supply a simpler prop. Retry this path, including
+        // its ancestors, since the refusal left their views incomplete.
+        if let Expansion::TaskOwners(seen) = &mut ctx.mode {
+            seen.clear();
+        }
         ctx.refuse(e.id, e.message, e.span);
         return None;
     }
