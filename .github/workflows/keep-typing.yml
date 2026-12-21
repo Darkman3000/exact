@@ -1,4 +1,4 @@
-name: Keep typing
+name: Tap the note after choosing Photo
 'on':
   push:
     branches:
@@ -39,15 +39,15 @@ jobs:
         if-no-files-found: error
         retention-days: 7
         include-hidden-files: true
-  caret:
+  first-tap:
     if: github.repository == 'expo/exact'
     defaults:
       run:
         shell: bash
     needs: kits
-    name: Tap Add while writing a shopping list
+    name: Tap the center of the note and try typing
     runs-on: macos-26
-    timeout-minutes: 70
+    timeout-minutes: 75
     env:
       IOS_VERSION: '26.5'
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -82,7 +82,7 @@ jobs:
         cp kit/project.pbxproj Observe.xcodeproj/
         cp kit/scheme Observe.xcodeproj/xcshareddata/xcschemes/Observe.xcscheme
         cp kit/caret.swift Observe.swift
-        exec python3 -EsBu "kit/writing.py"
+        exec python3 -EsBu "kit/writing.py" first-tap
         VISIT
         env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 CI=true \
           PATH="$(dirname "$(command -v node)"):$(dirname "$(command -v python3)"):/usr/bin:/bin:/usr/sbin:/sbin" \
@@ -91,7 +91,7 @@ jobs:
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: at-the-edit-point
+        name: first-tap
         path: ${{ runner.temp }}/check/results
         compression-level: 0
         if-no-files-found: error

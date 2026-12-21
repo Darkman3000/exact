@@ -1,0 +1,80 @@
+{
+  "first-tap": {
+    "version": "26.5",
+    "model": "iPhone 17",
+    "visits": [
+      {
+        "kit": "uikit",
+        "screen": "note",
+        "story": "add",
+        "point": "activation",
+        "choice": null,
+        "trace": false,
+        "film": true,
+        "visit": "visit-1-uikit-add-activation",
+        "args": [
+          "-screen",
+          "note"
+        ]
+      },
+      {
+        "kit": "exact",
+        "screen": "note",
+        "story": "add",
+        "point": "activation",
+        "choice": null,
+        "trace": false,
+        "film": true,
+        "visit": "visit-2-exact-add-activation",
+        "args": []
+      },
+      {
+        "kit": "exact-traced",
+        "screen": "note",
+        "story": "add",
+        "point": "activation",
+        "choice": null,
+        "trace": true,
+        "film": false,
+        "visit": "visit-3-exact-traced-add-activation",
+        "args": []
+      },
+      {
+        "kit": "exact-traced",
+        "screen": "note",
+        "story": "add",
+        "point": "center",
+        "choice": null,
+        "trace": true,
+        "film": false,
+        "visit": "visit-4-exact-traced-add-center",
+        "args": []
+      },
+      {
+        "kit": "exact",
+        "screen": "note",
+        "story": "add",
+        "point": "center",
+        "choice": null,
+        "trace": false,
+        "film": true,
+        "visit": "visit-5-exact-add-center",
+        "args": []
+      },
+      {
+        "kit": "uikit",
+        "screen": "note",
+        "story": "add",
+        "point": "center",
+        "choice": null,
+        "trace": false,
+        "film": true,
+        "visit": "visit-6-uikit-add-center",
+        "args": [
+          "-screen",
+          "note"
+        ]
+      }
+    ]
+  }
+}

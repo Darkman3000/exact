@@ -44,20 +44,26 @@ def sim(*args, **kw): return run("xcrun", "simctl", *args, **kw)
 
 @contextlib.contextmanager
 def phone(version, name="iPhone 17"):
-    read = lambda what: json.loads(sim("list", what, "--json"))[what]
-    model, = [m for m in read("devicetypes") if m["name"] == name]
-    os, = [v for v in read("runtimes") if v["name"] == "iOS " + version and v["isAvailable"]]
+    try:
+        available = sim("list", "--json", timeout=300)
+    except sp.TimeoutExpired:
+        log("waiting-for-simulator")
+        available = sim("list", "--json", timeout=300)
+    inventory = json.loads(available)
+    model, = [m for m in inventory["devicetypes"] if m["name"] == name]
+    os, = [v for v in inventory["runtimes"] if v["name"] == "iOS " + version and v["isAvailable"]]
     log("phone", model=model, runtime=os, created=True)
-    id = sim("create", "Test phone", model["identifier"], os["identifier"])
+    id = sim("create", "Test phone", model["identifier"], os["identifier"], timeout=300)
     assert re.fullmatch("[0-9A-Fa-f-]{36}", id)
     try:
-        sim("boot", id)
-        sim("bootstatus", id, "-b", timeout=300)
-        sim("status_bar", id, "override", "--time", "9:41")
+        sim("boot", id, timeout=300)
+        sim("bootstatus", id, "-b", timeout=600)
+        sim("status_bar", id, "override", "--time", "9:41", timeout=300)
         yield id
     finally:
         sim("shutdown", id, required=False)
-        sim("delete", id)
+        sim("delete", id, timeout=300)
+
 
 def match(path, info):
     files = {}
@@ -147,17 +153,3 @@ def film(id, name):
                 raise
         assert status in (0, 130, -signal.SIGINT) and file.stat().st_size > 1024, meter.read_text()
         log("recorded", name=name, hash=sha(file))
-
-cli = home / "tool/package/bin/agent-device.mjs"
-
-def use_gesture_tool():
-    with tarfile.open(sealed / "finger.tgz") as tar:
-        for item in tar.getmembers():
-            p = Path(item.name)
-            assert p.parts[0] == "package" and ".." not in p.parts and (item.isfile() or item.isdir())
-        tar.extractall(home / "tool", filter="data")
-    run("node", "--version")
-    assert "0.22.7" in run("node", cli, "--version")
-
-def gesture(id, *args, required=True):
-    return run("node", cli, *args, "--platform", "ios", "--udid", id, required=required, timeout=300)

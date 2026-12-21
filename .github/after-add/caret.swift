@@ -129,47 +129,142 @@ import XCTest
     try record("Menu closed", seen: true)
   }
 
-  func testScript() throws {
-    continueAfterFailure = false
-    let env = ProcessInfo.processInfo.environment
-    let id = try XCTUnwrap(env["ACCOUNT_APP"])
-    let visit = try XCTUnwrap(env["VISIT"])
-    let story = try XCTUnwrap(env["STORY"])
-    folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent(visit, isDirectory: true)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-    app = XCUIApplication(bundleIdentifier: id)
-    app.activate()
-    try check(app.wait(for: .runningForeground, timeout: 30) && add.waitForExistence(timeout: 30),
-              "Add should be on the first screen")
-    try check(label("kind") == "No attachment" && !board.exists, "Should start with a blank note")
-    try record("New note", ["bundle": id, "story": story], seen: true)
-    if story == "blank" {
-      try menu(nil)
-      try check(!board.exists, "Dismissing Add should leave the keyboard closed")
-      try menu("Photo")
-      try check(!board.exists, "Adding a photo should leave the keyboard closed")
-    } else {
-      if story == "dismiss" { try menu("Photo") }
-      let point = note.coordinate(withNormalizedOffset: .zero)
-        .withOffset(CGVector(dx: 16, dy: 16))
-      try check(app.state == .runningForeground && note.isHittable, "Can’t reach Note")
-      try record("Tap the field", ["at": String(describing: point.screenPoint)])
-      point.tap()
-      for letter in ["m", "return", "b", "r", "e", "a", "d"] { try key(letter) }
+
+  func hitField(_ site: String, step: String) throws {
+    let field = note
+    try check(until { field.exists && field.isHittable }, "Can’t reach Note")
+    if site == "activation" {
+      try record(step, ["site": "XCTest's own point"], seen: true)
+      note.tap()
+      return
+    }
+    let f = field.frame
+    let target: CGPoint
+    switch site {
+    case "center": target = CGPoint(x: f.midX, y: f.midY)
+    case "line": target = CGPoint(x: f.minX + 16, y: f.minY + 16)
+    case "bottom": target = CGPoint(x: f.midX, y: f.maxY - 12)
+    default: throw Missing(reason: "No point named " + site)
+    }
+    let origin = app.frame.origin
+    let at = app.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: target.x - origin.x, dy: target.y - origin.y))
+    let p = at.screenPoint
+    try check(f.contains(p) && app.frame.contains(p), "Tap must land inside the note")
+    try record(step, ["site": site, "x": p.x, "y": p.y], seen: true)
+    at.tap()
+  }
+
+  func writeANote(_ t: Ticket) throws {
+    try check(add.waitForExistence(timeout: 30) && label("kind") == "No attachment" &&
+      !board.exists && label("draft").map(normal) == "draft ·",
+      "The composer should be empty")
+    try record("New note", ["bundle": t.bundle, "story": t.story], seen: true)
+    switch t.story {
+    case "dismiss": try menu(nil)
+    case "add": try menu("Photo")
+    case "new", "caret": break
+    default: throw Missing(reason: "No story named " + t.story)
+    }
+    try hitField(t.point, step: "Tap the note")
+    let keyboard = board.waitForExistence(timeout: 4)
+    try record("After the tap", ["canType": keyboard], seen: true)
+    if !keyboard {
+      try hitField("line", step: "Try the first line")
+      try record("After retry", ["canType": board.waitForExistence(timeout: 4)], seen: true)
+      if !board.exists { return }
+    }
+    try key("m")
+    try read("m", step: "Typed a letter")
+    if t.story == "caret" {
+      for letter in ["return", "b", "r", "e", "a", "d"] { try key(letter) }
       try read("m\nbread", step: "Both lines")
-      let line = note.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0))
+      let right = note.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0))
         .withOffset(CGVector(dx: 0, dy: 16))
-      try record("Tap the first line", ["at": String(describing: line.screenPoint)])
-      line.tap()
+      try record("Tap the first line", ["at": String(describing: right.screenPoint)])
+      right.tap()
       try key("i")
       try read("mi\nbread", step: "Insertion point")
-      try menu(story == "dismiss" ? nil : story)
+      try menu(t.choice)
       try key("l")
       try read("mil\nbread", step: "Next letter")
       try key("k")
       try read("milk\nbread", step: "Finished the list")
     }
-    try record("Done")
   }
+
+
+  struct Ticket: Decodable {
+    let run: String
+    let index: Int
+    let visit: String
+    let bundle: String
+    let screen: String
+    let story: String
+    let point: String
+    let choice: String?
+  }
+
+  func validName(_ s: String) -> Bool {
+    !s.isEmpty && s.count < 120 && s.allSatisfy { "abcdefghijklmnopqrstuvwxyz0123456789-".contains($0) }
+  }
+
+  func testScript() throws {
+    continueAfterFailure = false
+    let fm = FileManager.default
+    let run = try XCTUnwrap(ProcessInfo.processInfo.environment["CHECK_RUN"])
+    guard validName(run) else { throw Missing(reason: "Bad run name") }
+    let inbox = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent(run, isDirectory: true)
+    try fm.createDirectory(at: inbox, withIntermediateDirectories: false)
+    let pid = ProcessInfo.processInfo.processIdentifier
+    func say(_ file: String, _ row: [String: Any]) throws {
+      try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+        .write(to: inbox.appendingPathComponent(file), options: [.atomic])
+    }
+    try say("ready.json", [
+      "run": run, "app": Bundle.main.bundleIdentifier ?? "", "pid": pid,
+      "test": Bundle(for: Self.self).executablePath ?? "",
+    ])
+
+    // The host gives us one ticket at a time so it can check the signed app
+    // that's actually on the screen and start a recording before our taps.
+    for i in 1...200 {
+      let input = inbox.appendingPathComponent("ask-\(i).json")
+      let limit = ProcessInfo.processInfo.systemUptime + 360
+      while !fm.fileExists(atPath: input.path) {
+        if ProcessInfo.processInfo.systemUptime > limit { throw Missing(reason: "No visit to run") }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+      }
+      let t = try JSONDecoder().decode(Ticket.self, from: Data(contentsOf: input))
+      guard t.run == run && i == t.index && validName(t.visit) else {
+        throw Missing(reason: "Wrong ticket")
+      }
+      var row: [String: Any] = ["run": run, "index": i, "visit": t.visit, "pid": pid]
+      if t.screen == "stop" {
+        try say("seen-\(i).json", row)
+        return
+      }
+      guard t.bundle.hasPrefix("org.example.") else { throw Missing(reason: "Unknown app") }
+      folder = inbox.appendingPathComponent(t.visit, isDirectory: true)
+      try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+      frame = 0
+      do {
+        app = XCUIApplication(bundleIdentifier: t.bundle)
+        try check(app.wait(for: .runningForeground, timeout: 30), "App should be in front")
+        switch t.screen {
+        case "note": try writeANote(t)
+        default: throw Missing(reason: "No screen named " + t.screen)
+        }
+        try record("Done")
+      } catch {
+        row["failed"] = String(describing: error)
+        try record("Check the screen", ["failure": row["failed"]!], seen: true)
+      }
+      row["frames"] = frame
+      try say("seen-\(i).json", row)
+    }
+    throw Missing(reason: "Too many visits")
+  }
+
 }
