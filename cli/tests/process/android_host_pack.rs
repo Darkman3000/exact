@@ -139,3 +139,90 @@ fn windows_preserves_last_apk_on_stale_plan() {
     );
     assert_eq!(std::fs::read(path).unwrap(), rebuilt);
 }
+
+#[cfg(windows)]
+#[test]
+fn kotlin_plan_requires_a_complete_compiler_and_jdk() {
+    use std::{fs, path::Path};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("app.json"),
+        include_bytes!("../../../apps/hello/app.json"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("app.contract"),
+        include_bytes!("../../../apps/hello/app.contract"),
+    )
+    .unwrap();
+    let sdk = root.join("sdk");
+    super::android::install(root, &sdk);
+    for name in [
+        "sdk/platforms/android-37/android.jar",
+        "pack/unsigned.apk",
+        "pack/unstripped/libexact_android.so",
+        "pack/kotlin/ExactActivity.kt",
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, []).unwrap();
+    }
+    let plan = |home: Option<&Path>, missing: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_exact"));
+        super::android::configure(&mut cmd, root);
+        cmd.current_dir(root)
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .env("ANDROID_HOME", &sdk)
+            .env_remove("KOTLIN_HOME");
+        if let Some(home) = home {
+            cmd.env("KOTLIN_HOME", home);
+        }
+        let output = cmd
+            .args([
+                "build",
+                "android",
+                "--host-pack",
+                "pack",
+                "--plan",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{json}");
+        let result = &json["result"];
+        if let Some(reason) = missing {
+            assert_eq!(result["state"], "blocked", "{json}");
+            assert!(
+                result["blockers"][0].as_str().unwrap().contains(reason),
+                "{json}"
+            );
+        } else {
+            assert_eq!(result["state"], "prepared", "{json}");
+        }
+        assert!(!root.join("jdk/invoked").exists());
+    };
+    let kotlin = root.join("Kotlin compiler");
+    let lib = kotlin.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    let jar = super::android::executable(&root.join("jdk/bin/jar"));
+    let compiler = lib.join("kotlin-compiler.jar");
+    let runtime = lib.join("kotlin-stdlib.jar");
+    fs::write(&compiler, []).unwrap();
+    fs::write(&runtime, []).unwrap();
+    let home = Some(kotlin.as_path());
+    plan(home, None);
+    plan(None, Some("KOTLIN_HOME"));
+    plan(Some(Path::new("Kotlin compiler")), Some("KOTLIN_HOME"));
+    for (file, reason) in [
+        (compiler, "KOTLIN_HOME"),
+        (runtime, "KOTLIN_HOME"),
+        (jar, "jar.exe"),
+    ] {
+        let hidden = file.with_extension("off");
+        fs::rename(&file, &hidden).unwrap();
+        plan(home, Some(reason));
+        fs::rename(hidden, file).unwrap();
+    }
+}

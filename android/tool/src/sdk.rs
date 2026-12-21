@@ -301,7 +301,7 @@ pub(super) fn check_rust_src_with(
     Ok(())
 }
 
-fn java_home() -> Result<PathBuf> {
+pub(super) fn java_home() -> Result<PathBuf> {
     let fix = "Java JDK 17 or newer is missing; set JAVA_HOME to a JDK 17 or newer";
     let mut candidates = Vec::new();
     if let Some(path) = env::var_os("JAVA_HOME") {

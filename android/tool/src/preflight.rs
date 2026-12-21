@@ -14,18 +14,52 @@ const STAGED_HOST: &str = "unstripped/libexact_android.so";
 
 const HOST_JARS: [&str; 2] = ["app-classes.jar", "kotlin-stdlib.jar"];
 
-fn use_host_jars(dir: &Path) -> bool {
-    // A broken link or unreadable directory must block fallback to stale classes.
-    let absent = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-    cfg!(windows) && dir.join("dex").symlink_metadata().is_err_and(absent)
+enum HostCode {
+    Dex,
+    Jars,
+    Kotlin(std::path::PathBuf),
+}
+
+fn host_code(dir: &Path) -> Result<HostCode> {
+    let absent = |name: &str| {
+        dir.join(name)
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    // Never fall back to another input when a higher priority set is incomplete.
+    if !cfg!(windows) || !absent("dex") {
+        return Ok(HostCode::Dex);
+    }
+    if !absent(HOST_JARS[0]) || !absent(HOST_JARS[1]) || absent("kotlin") {
+        return Ok(HostCode::Jars);
+    }
+    if !dir.join("kotlin/ExactActivity.kt").is_file() {
+        return Err("Missing kotlin/ExactActivity.kt in the Android host pack.".into());
+    }
+    let lib = std::env::var_os("KOTLIN_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join("lib"))
+        .filter(|lib| {
+            ["kotlin-compiler.jar", "kotlin-stdlib.jar"]
+                .iter()
+                .all(|jar| lib.join(jar).is_file())
+        })
+        .ok_or("Set KOTLIN_HOME to the absolute path of a Kotlin compiler distribution.")?;
+    Ok(HostCode::Kotlin(lib))
 }
 
 /// Inspect a trusted stage without invoking any tools or opening an output.
 pub fn check_stage(dir: &Path) -> Result<()> {
-    let code = if use_host_jars(dir) {
-        &HOST_JARS[..]
-    } else {
-        &["dex/classes.dex"]
+    let code: &[&str] = match host_code(dir)? {
+        HostCode::Dex => &["dex/classes.dex"],
+        HostCode::Jars => &HOST_JARS,
+        HostCode::Kotlin(_lib) => {
+            if !sdk::java_home()?.join("bin/jar.exe").is_file() {
+                return Err("Set JAVA_HOME to a JDK with bin/jar.exe.".into());
+            }
+            &[]
+        }
     };
     for file in ["unsigned.apk"].iter().chain(code).chain([&STAGED_HOST]) {
         if !dir.join(file).is_file() {

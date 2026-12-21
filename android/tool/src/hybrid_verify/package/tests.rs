@@ -201,13 +201,33 @@ fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
     for name in ["unsigned.apk", crate::STAGED_HOST] {
         fs::write(stage.join(name), b"fixture").unwrap();
     }
+    fs::create_dir(stage.join("kotlin")).unwrap();
+    if cfg!(windows) {
+        assert!(crate::check_stage(stage)
+            .unwrap_err()
+            .contains("ExactActivity.kt"));
+    }
+    fs::write(stage.join("kotlin/ExactActivity.kt"), b"fixture").unwrap();
+    if !cfg!(windows) {
+        assert!(crate::check_stage(stage)
+            .unwrap_err()
+            .contains("dex/classes.dex"));
+    }
     let app = stage.join("app-classes.jar");
     let runtime = stage.join("kotlin-stdlib.jar");
     fs::write(&app, b"classes").unwrap();
-    assert!(crate::check_stage(stage).is_err());
+    if cfg!(windows) {
+        assert!(crate::check_stage(stage)
+            .unwrap_err()
+            .contains("kotlin-stdlib.jar"));
+    }
     fs::write(&runtime, b"runtime").unwrap();
     fs::remove_file(&app).unwrap();
-    assert!(crate::check_stage(stage).is_err());
+    if cfg!(windows) {
+        assert!(crate::check_stage(stage)
+            .unwrap_err()
+            .contains("app-classes.jar"));
+    }
     fs::write(&app, b"classes").unwrap();
     assert_eq!(crate::check_stage(stage).is_ok(), cfg!(windows));
     fs::create_dir(stage.join("dex")).unwrap();
@@ -220,7 +240,10 @@ fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
     assert!(crate::check_stage(stage).is_err());
     fs::write(stage.join("dex/classes.dex"), b"prebuilt").unwrap();
     crate::check_stage(stage).unwrap();
-    assert!(!crate::use_host_jars(stage));
+    assert!(matches!(
+        crate::host_code(stage).unwrap(),
+        crate::HostCode::Dex
+    ));
     fs::remove_file(&app).unwrap();
     fs::remove_file(&runtime).unwrap();
     crate::check_stage(stage).unwrap();
@@ -305,11 +328,64 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
         .unwrap()
         .success());
     fs::remove_dir(target).unwrap();
-    assert!(!crate::use_host_jars(&stage));
+    assert!(matches!(
+        crate::host_code(&stage).unwrap(),
+        crate::HostCode::Dex
+    ));
     assert!(crate::check_stage(&stage).is_err());
     fs::remove_dir(link).unwrap();
     fs::write(stage.join("app-classes.jar"), b"not a jar").unwrap();
     let other = tempfile::tempdir().unwrap();
     let error = assemble_stage(other.path()).unwrap_err();
     assert!(error.contains("compile Android host DEX"), "{error}");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires ANDROID_HOME, JAVA_HOME and KOTLIN_HOME"]
+fn windows_compiles_selected_kotlin_in_private_storage() {
+    let sdk = Sdk::for_verification(None).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let stage = tmp.path().join("source pack");
+    prepare_stage(&sdk, &stage);
+    let src = stage.join("kotlin");
+    fs::create_dir(&src).unwrap();
+    let activity = src.join("ExactActivity.kt");
+    fs::write(
+        &activity,
+        "package exact.android\nclass ExactActivity : android.app.Activity()",
+    )
+    .unwrap();
+    fs::write(
+        src.join("ImageEventsStub.kt"),
+        "package exact.android\nconst val unused = 0",
+    )
+    .unwrap();
+    fs::write(src.join("Tier2HostStub.kt"), "package exact.android").unwrap();
+    fs::write(src.join("Tier2Shaper.kt"), "must not compile").unwrap();
+    fs::create_dir(src.join("optional")).unwrap();
+    fs::write(src.join("optional/Unused.kt"), "must not compile").unwrap();
+    crate::check_stage(&stage).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let compile = |dir: &Path| {
+        fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")).unwrap();
+        assemble(&sdk, &stage, &tool_path(dir)?, None)
+    };
+    assert!(compile(scratch.path()).unwrap());
+    let dex = scratch.path().join("payload");
+    let bytes = fs::read(dex.join("classes.dex")).unwrap();
+    let contains = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+    assert!(contains(b"Lexact/android/ExactActivity;"));
+    assert!(contains(b"Lkotlin/Unit;"));
+    assert!(!contains(b"ImageEventsStubKt"));
+    for path in ["classes", "app-classes.jar", "dex"] {
+        assert!(!stage.join(path).exists());
+    }
+    fs::write(stage.join("app-classes.jar"), b"partial").unwrap();
+    assert!(crate::check_stage(&stage).is_err());
+    fs::remove_file(stage.join("app-classes.jar")).unwrap();
+    fs::write(activity, "class {").unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let error = compile(other.path()).unwrap_err();
+    assert!(error.contains("compile Android host Kotlin"), "{error}");
 }
