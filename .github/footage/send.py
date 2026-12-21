@@ -1,5 +1,5 @@
 """Serve the release page, then read the bytes only that page sends."""
-import contextlib, hashlib, http.server, importlib.util, json, os, signal
+import contextlib, hashlib, http.client, http.server, importlib.util, json, os, signal
 import subprocess as sp, sys, time, threading
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -90,10 +90,17 @@ def main():
                      cwd=repo, stdin=sp.PIPE, stdout=sp.PIPE, stderr=e)
         try:
             assert p.stdout.readline().strip() == b"js", "see static.log"
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1",18744,timeout=600)) as c:
+                c.request("GET", "/", headers={"Accept":"text/html"})
+                reply = c.getresponse()
+                page = reply.read()
+                log("index", status=reply.status, sha256=hashlib.sha256(page).hexdigest())
+                assert reply.status==200 and page==(site_root/"index.html").read_bytes()
             exact = visit(site + "/", "app")
+            log("visits", reference=browser, app=exact, delivered=received)
         finally:
             p.stdin.close()
-            try: code = p.wait(timeout=5)
+            try: code = p.wait(timeout=30)
             except sp.TimeoutExpired:
                 p.terminate()
                 p.wait()
