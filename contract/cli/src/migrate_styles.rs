@@ -1,6 +1,7 @@
 //! Rewrite retired syntax, scoped CSS values and type-checked record copies.
 mod css;
 
+use crate::sources::{load_partial_in, read_entry_source};
 use contract_syntax::lex_raw::{scan_raw, RawKind};
 use contract_syntax::{Attr, Expr, File, Node, Span, SyntaxError, TemplatePart};
 use css::Scope;
@@ -35,17 +36,14 @@ impl crate::CompileSession {
         edits: impl IntoIterator<Item = (PathBuf, String, String)>,
     ) -> Vec<String> {
         let input = crate::cx::contract_key(input);
-        let (root, selected) = if input.is_dir() {
-            (input, None)
-        } else if let Ok(root) = crate::app_root(&input) {
-            (root, Some(input))
-        } else {
-            return Vec::new();
-        };
-        let entry = root.join("app.contract");
-        let selected = selected.as_deref();
-        let entry = selected.filter(|_| !entry.exists()).unwrap_or(&entry);
         self.with_cx(|cx| {
+            let (root, selected) = if input.is_dir() {
+                (input, None)
+            } else {
+                (crate::app_root(&input).ok()?, Some(input.as_path()))
+            };
+            let entry = root.join("app.contract");
+            let entry = selected.filter(|_| !entry.exists()).unwrap_or(&entry);
             let mut originals = BTreeMap::new();
             for (path, before, after) in edits {
                 let path = crate::cx::contract_key(&path);
@@ -54,18 +52,9 @@ impl crate::CompileSession {
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
-                return Vec::new();
-            };
-            let Ok((file, sources)) = crate::sources::load_partial_in(
-                cx,
-                entry,
-                &source.text,
-                &root,
-                &mut Default::default(),
-            ) else {
-                return Vec::new();
-            };
+            let src = read_entry_source(cx, &root, entry).ok()?.text;
+            let (file, sources) =
+                load_partial_in(cx, entry, &src, &root, &mut Default::default()).ok()?;
             let mut warnings = Vec::new();
             for mut warning in contract_syntax::inline::migration_task_warnings(file) {
                 let id = warning.span.source_id as usize;
@@ -87,8 +76,9 @@ impl crate::CompileSession {
                     warning.span, warning.id, warning.message
                 ));
             }
-            warnings
+            Some(warnings)
         })
+        .unwrap_or_default()
     }
 
     /// Migrate one file in memory, resolving record shapes under this session's import policy.

@@ -33,9 +33,13 @@ component Field:
       input(id="entry")
       button("Save", press=save)
       for row in [1, 2] key=row:
-        Result()
+        Result():
+          text(row)
+        Result():
+          Clock()
 
 component Result:
+  slot
   resource label = load() as shape string
   task update mount:
     after(10, selectResult)
@@ -44,8 +48,8 @@ component Result:
   view:
     column:
       text(label)
-      Clock()
-      Clock()
+      children
+      children
 
 component Clock:
   state ticks = 0

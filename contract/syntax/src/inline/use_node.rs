@@ -333,14 +333,24 @@ fn prepare_use<'a>(
         ctx.refuse("syntax-unknown-component", message, *span);
         return None;
     };
-    // A use of a component already being inlined above it never ends; with
-    // two such uses, expansion doubled for 32 levels before the depth bound.
+    // Reject recursion before repeated uses double at every level.
     if let Some(at) = ctx.path.iter().position(|c| c == name) {
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
-    // Renaming walks the child's authored tree while the caller's inline
-    // frames remain live. Refuse an over-deep expansion before that walk.
+    // Under a row or panel no descendant can lift a timer. At equal
+    // depth only a new slot fill can change which declarations we see.
+    if let Expansion::Migration(seen) = &mut ctx.mode {
+        let (site, caller) = if c.slot && !children.is_empty() {
+            (*span, ctx.instance)
+        } else {
+            (c.span, 0)
+        };
+        if ctx.gates.contains(&None) && !seen.insert((site, caller, ctx.depth, ctx.site_depth)) {
+            return None;
+        }
+    }
+    // Check depth before renaming with the caller's frames still live.
     let Some(rename) = needs_rename(
         &c.view,
         ctx.file,
