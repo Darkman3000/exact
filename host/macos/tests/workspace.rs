@@ -326,15 +326,18 @@ fn only_a_window_registry_with_declared_sizes_needs_the_name_lookup() {
         (include_str!("menus/links/app.contract"), 1),
     ] {
         let plan = contract::compile(source).unwrap();
-        let files = |config| {
-            let selected = select_for_plan(&plan, config, true);
-            host_sources(&selected, ".".as_ref(), false)
-        };
-        let mut paths = files(&sized);
-        let n = paths.len();
-        paths.retain(|p| !p.ends_with("NamedWindowSizes.swift"));
-        assert_eq!(n - paths.len(), extra);
-        assert_eq!(paths, files(&plain));
+        for release in [false, true] {
+            let files = |config| {
+                let selected = select_for_plan(&plan, config, release);
+                assert_eq!(selected.named_sizes, !config.named_windows.is_empty());
+                host_sources(&selected, ".".as_ref(), false)
+            };
+            let mut paths = files(&sized);
+            let n = paths.len();
+            paths.retain(|p| !p.ends_with("NamedWindowSizes.swift"));
+            assert_eq!(n - paths.len(), extra);
+            assert_eq!(paths, files(&plain));
+        }
     }
 }
 
