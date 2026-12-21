@@ -1,0 +1,45 @@
+import AppKit
+import ExactAppModules
+import NAMEReader
+
+import struct ExactModules.CallContext
+
+final class NAMEImpl: LocalNAME_TapView {
+  let box = NSView()
+  override var view: NSView { box }
+  override func destroy() { events.message("retired") }
+  override func update(_ props: Props) { precondition(props.class == "initial") }
+  override func perform(_ command: Command) throws {
+    switch command {
+    case .focus(let target): try emitChanged(target)
+    }
+  }
+}
+public final class NAMEModule: ExactModule {
+  public let pending = AsyncStream<CheckedContinuation<Double, Never>>.makeStream()
+
+  public override class var views: [String: ExactNativeFactory] {
+    [NAMEImpl.tag: NAMEImpl.factory { _, events in NAMEImpl(events: events) }]
+  }
+  func current(context: CallContext) -> AsyncStream<Task> {
+    AsyncStream { continuation in
+      continuation.yield(Task(title: "first"))
+      continuation.yield(Task(title: "last"))
+      continuation.finish()
+    }
+  }
+  func reading(context: CallContext, args: LocalNAME_ReadingArgs) async throws -> Reading {
+    guard args.`self` == -1 else { return Reading(self: args.`self`) }
+    let value = await withCheckedContinuation { pending.continuation.yield($0) }
+    precondition(Swift.Task.isCancelled)
+    return Reading(self: value)
+  }
+  func report(context: CallContext, args: LocalNAME_ReportArgs) async throws -> Report {
+    args.input
+  }
+  func echo(context: CallContext, args: LocalNAME_EchoArgs) async throws -> [UInt8] { args.value }
+  func read(context: CallContext, args: LocalNAME_ReadArgs) async throws -> String {
+    precondition(args.default != "retired", "retired operation invoked")
+    return readLabel() + args.default
+  }
+}

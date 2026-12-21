@@ -45,8 +45,9 @@ shutdown can still lose work.
 
 ## Follow the Windows colour scheme
 
-Enable `system-theme` for a packaged display. Files, Player, Sheet and
-Chat already enable it. Put the light colour first in `light-dark()`.
+Enable `system-theme` for a packaged display. The native form host,
+Files, Player, Sheet and Chat already enable it. Put the light colour
+first in `light-dark()`.
 For example, Sheet uses `background-color="light-dark(#f4f6f9, #171e28)"`.
 Check the foreground and background together. A local
 `color-scheme="light"` keeps a subtree light.
@@ -55,8 +56,11 @@ With the app open, change the Windows app mode in **Settings →
 Personalization → Colors**. The display follows the new mode without
 reloading the document. Windows draws the title bar. A dark input or
 textarea uses the desktop Field and FieldText colours. Changing the
-scheme keeps the native editor and its draft. Contrast themes need
-separate testing.
+scheme keeps the native editor and its draft. In Notes, try switching
+modes with a few words selected. The page, labels and editing surface
+should change together. Native toolbar buttons and menus keep the
+colours Windows gives them. In a contrast theme the form uses the
+system window and text colours.
 
 ## Adjust a value on a slider
 
@@ -114,6 +118,15 @@ If your product also has native bindings, pass their exact source names
 as the last argument and handle those names yourself. Keep application
 state in Contract. A call can start in a fresh interpreter. Closing a
 window retires pending replies.
+
+For a packaged document with several functions, list both sets of
+names in [build.rs](build.rs). Sheet uses
+`script("sheet", ["tableText"], ["calculate", "sortRows"])`.
+Keep all three names in the product's `SOURCES`. The document
+worker answers `tableText` from the snapshot and calls both exports
+in the same verified module. Use `array.at(index)` to read a
+computed index. To reorder a slice, use `splice` with the reordered
+elements. The compiler rejects writes through dynamic property keys.
 
 ## Play local audio and video
 
@@ -537,8 +550,12 @@ Copy and Save note take only the message text.
 
 Press Ctrl+F and type part of a message. The search covers the
 whole conversation, including text beyond the previews. It ignores
-case. Press Ctrl+A and Backspace to clear the field. Tab returns to
-the conversation.
+case. The count beside the field is the number of matching messages.
+Above the selected message, see a passage and its position among the
+matches in that message. Press Enter in the field or choose **Next**
+to see the next passage. At the last match, both wrap to the first.
+Copy and Save note still use the entire message. Press Ctrl+A and
+Backspace to clear the field. Tab returns to the conversation.
 
 Use Up and Down to move between matches. Home and End jump to the
 first and last match. F5 switches between all messages and assistant
@@ -561,7 +578,7 @@ Ctrl+F starts a new search.
 Choose **Show in chat** or press Ctrl+Enter outside the search field
 to read the messages around a match. Use Up and Down to browse the
 conversation. **Back to results** or Ctrl+Enter takes you back to the
-same match. Editing the search starts a new search with the same
+same passage. Editing the search starts a new search with the same
 reply filter.
 
 Ctrl+C copies the full selected message.
@@ -605,6 +622,21 @@ Select B2 and enter `=20+20` in **New value or formula**. Press Tab
 and Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its
 contents to type another. An empty input offers to clear the cell.
+
+To try sorting, open [Stock.tsv](../../apps/sheet/Stock.tsv).
+Select B2 and hold Shift while pressing Down four times. Choose
+**Sort rows**. Check that the panel says **Sort A2:G6 by B**. Leave
+the heading out of the selection. Choose **Ascending**. Vase and
+Bowl should come first in their original order. Tray stays last
+because its count is blank. Move across to G to check the batches.
+Ctrl+Z undoes the sort in one step.
+
+Select two or more cells in one column of a table without formulas.
+Sorting moves complete rows across all columns in that span. Numbers
+come first, then text, then blanks. The direction applies within
+the number and text groups. Equal keys keep their order. Press
+Escape to cancel. Editing the draft also cancels the choice.
+Sorting leaves the draft and the original file alone.
 
 To clear several cells, select a range, row or column. Choose **Clear**
 or press Delete in the grid. Ctrl+Z restores the whole selection,
@@ -891,6 +923,15 @@ Click a folder to enter it or a file to see its byte count.
 Right-click a row to open a folder or preview a file. The menu also
 offers **Copy name** and **Refresh**. Files cannot change your files.
 
+In a folder with more than 128 items, press End to select the last
+row on the first page. Press Down for the first row on the next page.
+Press Up to go back. Check the name before pressing Enter. The
+contents of the folder can change between pages.
+
+The arrows also cross pages after **Search folder**. While filtering
+one page or reading text search results, use Ctrl+Page Down and
+Ctrl+Page Up to change pages.
+
 To copy a list of names, select a row with an arrow. Hold Shift and
 press Up, Down, Home or End. Outside the filter, Ctrl+A selects all
 matching rows on the current page, up to 128. Check the count and
@@ -1024,8 +1065,10 @@ must assign the argument directly to the bound state, before any reset.
 
 ```text
   state query = ""
+  state cursor = 0
   action filterPage(value: string):
     query = value
+    cursor = 0
   view:
     column:
       input value=query input=filterPage inputmode="search" aria-label="Filter this page" maxlength=128 height=34
@@ -1093,7 +1136,7 @@ an active composition or a result over `maxlength` cancels the request.
 Build the [Notes document](../../apps/notes/document/app.contract) on Windows.
 
 ```powershell
-cargo build --release -p exact-windows-form --features format-bar
+cargo build --release -p exact-windows-form --features format-bar,note-search
 Copy-Item target/release/exact-windows-form.exe target/release/Notes.exe
 cargo run -p contract --bin contract -- build apps/notes/document/app.contract --target windows -o target/release/Notes.plan
 .\target\release\Notes.exe
@@ -1103,6 +1146,33 @@ Keep the executable and plan together. Choose up to eight local
 `.md` files or type a new name. You can also drop the files onto
 the executable. Each opens in its own window. For example, to edit
 two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
+
+### Search several notes
+
+Press Ctrl+Shift+F in the editor or choose **Search → Find in notes**.
+You can also run `.\Notes.exe --find-notes`. Select up to 32 existing
+Markdown files in one local folder. Search reads their saved contents
+once. It skips unreadable files and files over 16 KiB. Close the search
+window and repeat to pick up changes on disk.
+
+Press Ctrl+F and type part of a name or a phrase on one line. Press
+Enter in the search field to move to the results. Use Up, Down, Home
+and End. Check the file name and line, then choose **Open note**.
+The editor opens at the first matching line or at the start for a
+name match. An open editor keeps its lock. If another window holds
+the lock or the file changed, the search closes without opening a
+replacement. Close the other editor and search again.
+
+The optional `note-search` feature packages the
+[search view](../../apps/notes/document/search.contract) with Notes.
+For a picker in another packaged app, enable `picker-result` and call
+`run_picker(plan, calls, "accepted")` inside `run_desktop`. Start
+`accepted` as an empty string. Only the accept action should assign
+the chosen key and call `close()`. Treat a missing result as cancellation.
+Validate the returned key against the original choices before using it.
+The [Notes worker](form/src/collection.rs) keeps paths out of Contract.
+
+### Edit and save
 
 Use UTF-8 with or without a byte order mark. Notes keeps an existing
 mark on save and Save As. Heading navigation and text selection start

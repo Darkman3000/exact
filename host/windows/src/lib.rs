@@ -34,10 +34,14 @@ pub use playlist::PlaylistNames;
 mod win32;
 #[cfg(all(windows, feature = "file-picker"))]
 pub use choose::{choose, choose_file};
+#[cfg(all(windows, feature = "system-theme"))]
+pub use win32::app_dark_mode;
 #[cfg(all(windows, feature = "quads"))]
 pub use win32::run_animated;
 #[cfg(all(windows, feature = "file-picker"))]
 pub use win32::run_desktop;
+#[cfg(all(windows, feature = "picker-result"))]
+pub use win32::run_picker;
 #[cfg(windows)]
 pub use win32::{run, run_program, run_with_calls, with_window};
 

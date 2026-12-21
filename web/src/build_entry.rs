@@ -221,6 +221,10 @@ fn publish(
                         census.asset_cache = Some(std::sync::Arc::new(prepared.assets));
                     }
                     outcome.result["closure"] = prepared.closure;
+                    if let Some(maps) = prepared.app_source_maps {
+                        outcome.result["app_source_maps"] =
+                            serde_json::Value::Object(maps.into_iter().collect());
+                    }
                     for warning in &prepared.warnings {
                         if warning.id == crate::app_data::types::SKIPPED.name {
                             outcome

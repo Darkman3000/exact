@@ -129,7 +129,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 pub use admission::{check_session, check_source};
-pub use diagnostic::usage;
+pub use diagnostic::{build_usage, usage};
 pub use provenance::why;
 pub use tokens::{Design, SourceEdit, TokenEdit};
 
@@ -183,6 +183,7 @@ pub(crate) struct Prepared {
     assets: assets::Cache,
     inputs_sha256: String,
     app_data_wasm_sha256: Option<String>,
+    app_source_maps: Option<app_data::esm::PrivateMaps>,
     closure: serde_json::Value,
     control_needs: BTreeMap<String, control::Needs>,
     static_route_reasons: BTreeMap<String, native_route::Reason>,
@@ -558,10 +559,21 @@ fn prepare_inner(
     )?;
     let mut readers = markup::row::Readers::inspect(&readers_plan, map, app, &mut replies)?;
     let mut app_module = app_data::esm::AppModule::default();
+    let mut app_source_maps = recording
+        .filter(|r| r.app_source_maps)
+        .map(|_| BTreeMap::new());
     let mut type_warning = None;
     let app_data_wasm_sha256 =
         match resource::sources::preserve_viewport_rows(&mut compiled, |plan| {
-            app_data::specialize(plan, map, app, manifest, census.test_hooks, resolve)
+            app_data::specialize(
+                plan,
+                map,
+                app,
+                manifest,
+                census.test_hooks,
+                resolve,
+                app_source_maps.as_mut(),
+            )
         })? {
             Some(app_data::Input::Owned(module)) => {
                 app_module = module;
@@ -1118,7 +1130,7 @@ fn prepare_inner(
     if style_candidate && snapshot.is_none() && !base_live && !census.live_style {
         admission::admit_static(&plan, map, app, census)?;
     }
-    admission::images(&plan, map, &app, census);
+    admission::images(&plan, map, app, census);
     if census.refusals.is_empty() {
         census.finish(&plan, base_live || census.live_style)?;
     }
@@ -1172,6 +1184,7 @@ fn prepare_inner(
         receipt,
         enumerated_urls,
         app_data_wasm_sha256,
+        app_source_maps,
         lowering_witness,
     })
 }

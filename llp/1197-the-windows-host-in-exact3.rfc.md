@@ -93,6 +93,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   apartment. Closing the dialog must leave the apartment active
   so UI Automation can still reach the editing controls.
   [Check the handoff and final release](../host/windows/tests/desktop/mod.rs).
+  A packaged [picker](../host/windows/src/win32.rs) can return a
+  string to its caller. Opt in with `picker-result`. Name an initially
+  empty root string. Set it only in an accept action that closes the
+  window. Deliver it on a pointer release or a nonrepeated Enter or
+  Space activation after a successful close. A system close, Escape,
+  cancellation or an error cannot carry a choice. The caller checks
+  the key against its own offers before acting on it.
   In Chat and Sheet wait for the input request to succeed before
   calling the script. On failure offer a manual retry against the
   open snapshot. Preserve the draft and applied edits. Withhold
@@ -185,7 +192,15 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Match the row highlight by the same key. Filtering changes the row
   number. Hide the selection and its actions while the entry is filtered out.
   Arrow keys move one row. Home and End reveal the first and last
-  row on the page.
+  row on the page. In a name listing with one selected row and no
+  extra page filter, Down at the end or Up at the start can cross
+  one page. Request a fresh listing with the same search and order.
+  Reveal the first row going forward and the last going back. If
+  the folder shrinks past the requested page, use the last row
+  available. Keep the new keys even if an edit to the filter
+  cancels selection. Leave file contents alone. Require a fresh
+  Enter on the new page to open the selection.
+  [Check both directions, a late reply, an old Enter and a removal](../host/windows/tests/files/selection.rs).
   Focus **Open** for a folder and **Preview** for a file. Enter and
   the first shortcut menu command open the folder or toggle the file
   preview. Escape closes a preview and keeps the file selected.
@@ -357,10 +372,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   selection, full-message search and reply filtering in Contract.
   Key the results pane by query so the first match stays visible
   on a new search and after clearing the field. Retain the original
-  message number and body for each match. Let the reader open
+  message number and body for each match. Count nonoverlapping
+  occurrences only in the selected message. Show a short passage
+  around one occurrence at a time. Use the lowercase passage when
+  lowercasing changes the length in UTF-16 units. Advance with **Next**
+  or Enter in the field and wrap to the first passage. Let the reader open
   a match in the full thread by its original number. Keep the
   result position, query and reply filter while the reader moves
-  through the thread. Return to the same match. A new query ends
+  through the thread. Return to the same passage. A new query ends
   that visit and selects the first result. Allow clipboard writing
   and text export. Save only the selected body to a new Markdown
   file. Use the original message number in the suggested name.
@@ -667,8 +686,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 - **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
   UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
   snapshot. Keep the path out of the plan. Compile and check
-  [the calculation module](../apps/sheet/app.ts) against the remaining
-  Contract sources. Limit the grid to 512 rows, 26 columns and
+  [the calculation module](../apps/sheet/app.ts) against both
+  Contract sources `calculate` and `sortRows`. At build time, pass the
+  native names to the declaration generator and the exported names
+  to the bytecode builder. The document worker dispatches only the
+  declared snapshot and picture bindings to native code. Limit the
+  grid to 512 rows, 26 columns and
   6,144 cells including padding to the widest row.
   A formula can read numbers and cell references, never executable
   code or host services. Selection and formula display stay in Contract.
@@ -731,7 +754,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     or extend it down from the same first row. Visit new cells in
     row order. Count each read against the existing budget. Never
     publish a partial result after an error or use a summary to
-    cross the reference depth limit. [Check running totals and
+    cross the reference depth limit. A depth failure belongs to the
+    current path. Remove its pending cell marks as the path unwinds.
+    A shorter path can calculate those cells within the same read
+    budget. [Check running totals and
     averages](../host/windows/tests/sheet/app.rs) through row 512,
     an edit and undo.
   - Keep a replacement draft in a native textarea. Start at one
@@ -772,6 +798,20 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     remove earlier fills from the cleared cells. [Check](../host/windows/tests/sheet/app.rs)
     recalculation, undo and redo after clearing a column and undo
     after clearing a filled grid larger than the export limit.
+  - **Sort rows** takes two or more cells in one column of a
+    formula-free table. Show the full row span, key column and
+    endpoint values before asking for a direction. Include every
+    column in each record. The user excludes any heading. Keep the
+    draft separate. Escape, changing the selection or typing cancels
+    the choice. Request orders only during review.
+    Compare trimmed decimal literals by sign and digits, then
+    compare text in lowercase UTF-16 order. Keep blanks last and
+    preserve ties in both directions. Leave source strings intact.
+    Store the chosen permutation within the existing edit and text
+    budgets. Validate it on replay and resolve deferred fills before
+    moving rows. Invalidate from the first affected row. [Check
+    precision, offscreen cells, cancellation, undo and replay at
+    128 edits](../host/windows/tests/sheet/sort.rs).
   - **Fill down** or Ctrl+D in the grid copies the applied sources
     of the top row through a selection of at least two rows.
     **Fill right** or Ctrl+R copies the left column through at least
@@ -5781,6 +5821,14 @@ the field bounds and focus. A colour change invalidates the retained
 pixels even when geometry is unchanged. [Keep the draft](../host/windows/tests/window.rs)
 and the mounted editor across changes.
 
+The mixed form host subscribes to colour and text size changes
+on the same window settings object. Reread both settings on the
+window thread. Carry the mode in the viewport so the presenter
+rejects a stale frame even at unchanged dimensions. Resolve each
+native label and field with its scoped palette. System contrast
+colours take precedence. [Check the live selection and draft](../host/windows/form/tests/desktop/reflow.rs)
+as well as [local light overrides and transparent labels](../host/windows/form/tests/edits/mod.rs).
+
 1. **Preserve `LLP 1177` D6's per-control table:** Windows retains a per-control table rather than a platform-wide override. Because Windows lacks a lightweight windowless modern widget toolkit (Win32 `HWND`s carry legacy look and airspace limits; WinUI 3 XAML Islands require the ~54 MB Windows App Runtime), controls without a lightweight windowless system counterpart enter the table with Forma-spec painted controls (`LLP 1172.015` E15) as their candidate and `"no lightweight windowless system control"` as the reason, measured against a hand-built Fluent screen and the composition test. System dialogs (`IFileOpenDialog`/`IFileSaveDialog`, print, share), system tooltips (`TOOLTIPS_CLASS`), and owned top-level popup menus/flyouts stay open rows. A lightweight windowless OS control API or a failed `LLP 1115` comparison reverses any painted row.
 2. **Order Windows fidelity by what real users hit first:**
    - **Tier 1 (M3 Windows gate):** Light/dark theme + dark title bar, system accent (`UISettings.GetColorValue`) + Fluent colour tokens, High Contrast (`SPI_GETHIGHCONTRAST` / `GetSysColor`), `UISettings.TextScaleFactor` + Fluent type ramp, reduced motion (`SPI_GETCLIENTAREAANIMATION`), reduced transparency (`UISettings.AdvancedEffectsEnabled`, registry fallback), scrollbar auto-hide (`UISettings.AutoHideScrollBars`, registry fallback), caret width/blink and double-click metrics, DirectWrite (`D3`), Mica, DirectManipulation inertia, TSF text editing (`D2`), focus rings + access keys/keyboard cues/system menu/context-menu key (`Shift+F10` / `VK_APPS`), owned top-level popups extending outside window bounds, single-instance handoff + file-open args, Explorer drag-in and drag-out, notification-area status icon + acrylic flyout, global shortcuts, `keepRunning`, desktop utility overlays (`LLP 1185.003` D5), Restart Manager + orderly teardown, and UI Automation. (Toast notifications couple to D6's AppUserModelID + Start shortcut registration.)
@@ -5915,6 +5963,25 @@ each document. The plan has no file operations. Admit a regular UTF-8
 Markdown file of at most 16 MiB without nulls, or a new path. Reject
 another editor holding the same sidecar lock. Load the field before
 its first frame and retain its mount across saves.
+
+With `note-search`, start a separate process for **Find in notes**
+or `--find-notes`. Keep the native multi-select dialog, results and
+editor in one apartment. Accept up to 32 chosen files in one local
+folder. Follow the selected-document walk in D1. Read each regular
+UTF-8 Markdown file once on a worker, up to 16 KiB with its signature.
+Count unreadable, invalid and oversized files as skipped. Hold the
+open files for identity checks. Leave the parent folder and paths
+out of the [embedded plan](../apps/notes/document/search.contract).
+
+Search the file names and saved text locally in lowercase. Show an
+excerpt for each hit. Count lines only for the selected result to
+bound list steps. On **Open note**, resolve the key in this selection.
+Take the normal editing lease. Reopen the chosen path and require
+the same file identity and contents, including the signature. Never
+create a missing note from a search. Place the caret at the start of
+the matching line. [Check a changed result during a press and the
+last match in a full batch](../host/windows/form/tests/desktop/collection.rs)
+and [refuse a replacement with identical text](../host/windows/form/tests/document.rs).
 
 Treat one leading UTF-8 byte order mark as part of the file encoding.
 Keep it out of the editor and preserve it on save, Save As and recovery.

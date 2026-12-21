@@ -127,7 +127,15 @@ final class Snapshot {
   var raw: UnsafeMutableRawPointer? { Unmanaged.passUnretained(sideTexts).toOpaque() }
   var header = ExactSceneHeader()
   var all: [UInt32] = []
-  var entries: [ExactSceneEntry] = []
+  private var routes: [ExactSceneEntry] = []
+  var entryReads = 0
+  var entries: [ExactSceneEntry] {
+    get {
+      entryReads += 1
+      return routes
+    }
+    set { routes = newValue }
+  }
   var chromes: [UInt32: ExactSceneChrome] = [:]
   var chromeItems: [UInt32: ExactSceneChromeItem] = [:]
   var nodes: [UInt32: ExactSceneNode] = [:]
@@ -197,7 +205,11 @@ final class SessionView: UIView {
   var rotatingFrom: CGSize?
   var viewportCover = true
   var placed: (UIView, CGRect)?
-  func placement(_ id: UInt32) -> (UIView, CGRect)? { id == 100 ? placed : nil }
+  var placementReads = 0
+  func placement(_ id: UInt32) -> (UIView, CGRect)? {
+    placementReads += 1
+    return id == 100 ? placed : nil
+  }
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
   func accessibleContent(_ root: UInt32?) -> [Any] { [] }
   func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController
@@ -699,6 +711,28 @@ struct PrePushAndInsetProbeMain {
     check(
       altNav.view.frame == host.bounds,
       "full layoutEntries must still resize outlet nav to bounds")
+
+    // A route can itself be the outlet. Its frame already belongs to the controller.
+    let saved = snap.entries
+    let root = ExactSceneEntry(visit: 20, node: 100, outlet: 100)
+    snap.entries = [root]
+    host.entryByNode[100] = root
+    host.placed = (host, sentinel)
+    snap.header.whole = 1
+    let reads = snap.entryReads
+    let placements = host.placementReads
+    host.layoutEntries()
+    check(altNav.view.frame == host.bounds, "outlet applied its own route placement")
+    check(snap.entryReads == reads, "outlet layout copied the route table")
+    host.ownerViewport = true
+    settleWindowPlacement(host, from: host.bounds.size)
+    host.ownerViewport = false
+    check(host.placementReads == placements, "resize measured a route as its own outlet")
+    snap.header.whole = 0
+    host.entryByNode[100] = nil
+    snap.entries = saved
+    host.layoutEntries()
+    check(altNav.view.frame == sentinel, "outlet kept a retired route placement")
 
     // UIKit has the new bounds before the scene receives the window sample.
     let portrait = CGRect(x: 0, y: 0, width: 390, height: 844)

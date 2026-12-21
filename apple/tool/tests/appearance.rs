@@ -388,7 +388,12 @@ final class HoverEvent: UIEvent {
 }
 
 final class Snapshot {
-    let entries: [ExactSceneEntry] = []
+    var mounts: [UInt32: ExactSceneEntry] = [:]
+    var entryReads = 0
+    var entries: [ExactSceneEntry] {
+        entryReads += 1
+        return Array(mounts.values)
+    }
     let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
     deinit { raw.deallocate() }
     var nodesMap: [UInt32: ExactSceneNode] = [:]
@@ -484,6 +489,8 @@ final class SessionView: UIView {
     var navigation: [UInt32: UINavigationController] = [:]
     let dialogues = DialogStub()
     let modals = ProbeSheets()
+    var controllers = [UInt64: UIViewController]()
+    var entryByNode: [UInt32: ExactSceneEntry] { snapshot?.mounts ?? [:] }
     func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
         fatalError("unexpected sheet dismissal")
     }
@@ -1187,6 +1194,12 @@ final class SessionView: UIView {
         sheet.setNavigationBarHidden(true, animated: false)
         sheet.modalPresentationStyle = .pageSheet
         modals.navigation[1] = sheet
+        var entry = ExactSceneEntry()
+        entry.node = 20
+        entry.visit = 2
+        entry.modal_group = 1
+        s.mounts[20] = entry
+        controllers[2] = sheetVC
         s.add(20, parent: -1, kind: .box, flags: 0, frame: bounds)
         let (sBtn, sField, sLink, sUnder, sHover, _, sRestored) = mountControls(in: sheetContent, base: 20, s: s)
 
@@ -1194,6 +1207,20 @@ final class SessionView: UIView {
         rootVC.present(sheet, animated: false) {
             window.layoutIfNeeded()
             check(published().isEmpty, "the sheet exposed its presenter to accessibility")
+            s.mounts[20]!.order = 1 << 30
+            let caption = UIAccessibilityElement(accessibilityContainer: sheetContent)
+            let route = self.rootAccessibility { [rBtn, sBtn, caption] }
+            check(route.contains { $0 as? UIView === rBtn }, "an undimmed sheet hid the presenter")
+            check(!route.contains { $0 as? UIView === sBtn || $0 as? UIAccessibilityElement === caption },
+                  "the presenter repeated a sheet control or caption")
+            sheetContent.tag = 21
+            check(published().isEmpty, "a replaced sheet node exposed the route")
+            sheetContent.tag = 20
+            s.mounts[20]!.visit = 3
+            check(published().isEmpty, "a stale sheet exposed the presenter")
+            s.mounts[20]!.visit = 2
+            s.mounts[20]!.order = 0
+            check(published().isEmpty, "a raised sheet left the presenter accessible")
             check(!sheetContent.isDescendant(of: self), "sheet setup: expected sheet outside SessionView")
             let hitSheetBtn = window.hitTest(self.center(of: sBtn, in: window), with: nil)
             check(hitSheetBtn === sBtn || hitSheetBtn?.isDescendant(of: sBtn) == true,
@@ -1229,12 +1256,52 @@ final class SessionView: UIView {
                       "the sheet gradient disagreed with UIKit’s presentation override")
                 if owner === window { check(!dark, "the window overrode the sheet gradient") }
             }
-            sheet.dismiss(animated: false) {
-                check(published().contains(rBtn), "the dismissed sheet hid the route")
-                nav.willMove(toParent: nil)
-                nav.view.removeFromSuperview()
-                nav.removeFromParent()
-                report(failures)
+            func finish() {
+                sheet.dismiss(animated: false) {
+                    check(published().contains(rBtn), "the dismissed sheet hid the route")
+                    nav.willMove(toParent: nil)
+                    nav.view.removeFromSuperview()
+                    nav.removeFromParent()
+                    report(failures)
+                }
+            }
+            guard self.fault == "baseline" || self.fault == "only-top-sheet" else { return finish() }
+
+            let page = UIViewController()
+            let inner = UINavigationController(rootViewController: page)
+            inner.modalPresentationStyle = .pageSheet
+            let button = UIButton()
+            page.view.addSubview(button)
+            var innerEntry = ExactSceneEntry()
+            innerEntry.node = 30
+            innerEntry.visit = 3
+            innerEntry.modal_group = 2
+            innerEntry.order = 1 << 30
+            page.view.tag = 30
+            s.mounts[30] = innerEntry
+            self.controllers[3] = page
+            self.modals.navigation[2] = inner
+            sheet.present(inner, animated: false) {
+                // A live upper sheet cannot expose a route blocked by the lower sheet.
+                if self.fault == "only-top-sheet" { self.modals.navigation[1] = nil }
+                check(published().isEmpty, "the inner sheet bypassed the outer sheet")
+                self.modals.navigation[1] = sheet
+                s.mounts[20]!.order = 1 << 30
+                let innerCaption = UIAccessibilityElement(accessibilityContainer: button)
+                let reads = s.entryReads
+                let elements = self.rootAccessibility { [rBtn, sBtn, caption, button, innerCaption] }
+                check(s.entryReads == reads, "reading sheets copied the route table")
+                check(elements.filter { $0 as? UIView === rBtn }.count == 1,
+                      "two undimmed sheets lost or repeated the route")
+                check(!elements.contains { $0 as? UIView === sBtn || $0 as? UIView === button ||
+                    $0 as? UIAccessibilityElement === caption || $0 as? UIAccessibilityElement === innerCaption },
+                    "the route repeated an element from a nested sheet")
+                s.mounts[30]!.order = 0
+                check(published().isEmpty, "a blocking inner sheet exposed the route")
+                inner.dismiss(animated: false) {
+                    check(published().contains(rBtn), "the detached inner sheet still covered the route")
+                    finish()
+                }
             }
         }
     }
@@ -1354,6 +1421,7 @@ final class SessionView: UIView {
         device.install(&product)?;
         let expected = serde_json::json!({
             "baseline": [],
+            "only-top-sheet": ["the inner sheet bypassed the outer sheet"],
             "stale-gradient": ["the gradient reversed or missed the box"],
             "flush-gesture": ["gesture drew before the rest of the frame"],
             "omit-fade-shadow": ["the outer shadows did not follow the highlight opacity"],
