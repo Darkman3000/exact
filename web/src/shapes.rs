@@ -71,17 +71,17 @@ impl ViewFunctions {
         &mut self,
         plan: &Plan,
         scope: &crate::expr::Scope,
-        handler: &exact_plan::HandlersRow,
+        id: exact_plan::ActionsId,
         body: String,
     ) -> Result<String, String> {
         if !scope.flat || body.len() <= 64 {
             return Ok(body);
         }
-        let action = plan.action(handler.action);
+        let action = plan.action(id);
         let uses = self.action_uses.get_or_insert_with(|| {
             let mut uses = HashMap::new();
-            for h in plan.view_handlers() {
-                *uses.entry(plan.action(h.action).body).or_default() += 1;
+            for code in crate::commands::handler_roots(plan, |_| true) {
+                *uses.entry(code).or_default() += 1;
             }
             uses
         });

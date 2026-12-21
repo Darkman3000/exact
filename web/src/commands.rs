@@ -117,7 +117,7 @@ pub(crate) fn handler_body(
     (body, captures_row)
 }
 
-fn handler_roots(plan: &Plan, include: impl Fn(EventKind) -> bool) -> Vec<Code> {
+pub(crate) fn handler_roots(plan: &Plan, include: impl Fn(EventKind) -> bool) -> Vec<Code> {
     plan.view_handlers()
         .filter(|h| include(h.event))
         .map(|h| h.action)

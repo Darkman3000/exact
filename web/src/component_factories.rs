@@ -194,23 +194,21 @@ fn emit_action_prop_arg(
     index: usize,
     scope: &Scope,
     census: &mut Census,
-) -> String {
+) -> Result<String, String> {
     let ua = plan.component_use_action(act_id);
     let target = plan.action(ua.target);
+    let prop = plan.component_action_prop(ua.target);
+    if let (Some((_, index)), 0) = (prop, ua.curried.len) {
+        return Ok(format!("$f[{index}]"));
+    }
     let site = format!("use_action:{}:{index}", use_id.0);
-    let curried_count = ua.curried.len as usize;
-    let total_params = target.params.len as usize;
-    let remaining = total_params.saturating_sub(curried_count);
-    let rem_params: Vec<String> = (0..remaining)
-        .map(|i| format!("p{}", curried_count + i))
-        .collect();
-    let mut curried_vals = Vec::with_capacity(curried_count);
+    let mut action_scope = scope.clone();
+    action_scope.ordered = true;
+    let mut curried_vals = Vec::with_capacity(ua.curried.len as usize);
     for (ci, arg_id) in ua.curried.iter().enumerate() {
         let expr: Code = plan.arg(arg_id).expr;
         let arg_site = format!("{site}:c{ci}");
-        let mut expr_scope = scope.clone();
-        expr_scope.ordered = true;
-        let mut val = census.expression(plan, expr, &expr_scope, &arg_site);
+        let mut val = census.expression(plan, expr, &action_scope, &arg_site);
         if let Some(param_id) = target.params.iter().nth(ci) {
             let param = plan.param(param_id);
             let name = plan.str(param.name);
@@ -224,24 +222,21 @@ fn emit_action_prop_arg(
         }
         curried_vals.push(val);
     }
-    let call_body =
-        if let Some((_caller_def, caller_action_idx)) = plan.component_action_prop(ua.target) {
-            let mut passed = Vec::with_capacity(curried_count + remaining);
-            for ci in 0..curried_count {
-                passed.push(format!("p{ci}"));
-            }
-            passed.extend(rem_params.iter().cloned());
-            format!("$f[{caller_action_idx}]({});", passed.join(","))
-        } else {
-            let mut action_scope = scope.clone();
-            action_scope.ordered = true;
-            census.action_expression(plan, ua.target, &action_scope, &site)
-        };
-    let mut inner = call_body;
+    let params =
+        |start| crate::resource::comma((start..target.params.len).map(|i| format!("p{i}")));
+    let mut inner = match prop {
+        Some((_, index)) => format!("$f[{index}]({});", params(0)),
+        None => {
+            let body = census.action_expression(plan, ua.target, &action_scope, &site);
+            census
+                .view_functions
+                .hoist_action(plan, &action_scope, ua.target, body)?
+        }
+    };
     for (ci, val) in curried_vals.into_iter().enumerate().rev() {
         inner = format!("((p{ci})=>{{{inner}}})({val});");
     }
-    format!("({})=>{{{inner}}}", rem_params.join(","))
+    Ok(format!("({})=>{{{inner}}}", params(ua.curried.len)))
 }
 
 /// Emit one `component_uses` call site (`<= 96 B` for typical pure-display uses) with
@@ -320,11 +315,11 @@ pub(crate) fn emit_use_call(
     }
     if has_actions {
         let ids = uf.into_iter().flat_map(|f| f.action_args.iter());
-        let actions = crate::resource::comma(
-            ids.enumerate()
-                .map(|(i, id)| emit_action_prop_arg(plan, id, use_id, i, scope, census)),
-        );
-        call_args.push(format!("[{actions}]"));
+        let actions = ids
+            .enumerate()
+            .map(|(i, id)| emit_action_prop_arg(plan, id, use_id, i, scope, census))
+            .collect::<Result<Vec<_>, _>>()?;
+        call_args.push(format!("[{}]", actions.join(",")));
     }
     if has_slot {
         let slot_expr = match uf.and_then(|f| f.slot_arm) {
@@ -915,12 +910,17 @@ component Stepper
         let framed_src = r##"component App
   state picked = "none"
   action pick(tag: string, id: string)
-    picked = `${tag}:${id}`
+    picked = `Selected book from this shelf: ${tag}:${id}`
   view
     column
       text `picked:${picked}`
-      ItemCard(id="a", title="Alpha", onPick=pick("first"))
-      ItemCard(id="b", title="Beta", onPick=pick("second"))
+      Viewer(id="a", title="Alpha", onPick=pick("first"))
+      Viewer(id="b", title="Beta", onPick=pick("second"))
+
+component Viewer(id: string, title: string, onPick: action(string))
+  view
+    column
+      ItemCard(id=id, title=title, onPick=onPick)
 
 component Tag
   props
@@ -946,10 +946,9 @@ component ItemCard
 "##;
         let html = component_page(app_json, framed_src);
         let js = extract_scripts(&html);
-        assert!(
-            js.contains("function _c0(") && js.contains("function _c1("),
-            "expected both Tag and ItemCard factories (_c0, _c1) in emitted JS"
-        );
+        assert_eq!(js.matches("function _c").count(), 3);
+        assert_eq!(js.matches("Selected book").count(), 1);
+        assert!(js.contains("[$f[0]]"), "Viewer must pass onPick directly");
         assert!(
             js.contains("routeLocal(") && js.contains("routeWrite("),
             "expected per-instance local state runtime for framed ItemCard"
@@ -978,7 +977,7 @@ if (JSON.stringify(t1) !== JSON.stringify(['picked:none', 'Alpha', 'Toggle', 'op
 // Click second ItemCard Pick (curried action prop pick("second")("b") -> "second:b")
 buttons(root)[3].onclick(ev());
 const t2 = walk(root);
-if (JSON.stringify(t2) !== JSON.stringify(['picked:second:b', 'Alpha', 'Toggle', 'open:a', 'Pick', 'Beta', 'Toggle', 'Pick'])) {
+if (JSON.stringify(t2) !== JSON.stringify(['picked:Selected book from this shelf: second:b', 'Alpha', 'Toggle', 'open:a', 'Pick', 'Beta', 'Toggle', 'Pick'])) {
   throw new Error('after pick b mismatch: ' + JSON.stringify(t2));
 }
 "#,
