@@ -738,9 +738,8 @@ impl Ctx<'_> {
                 .is_none_or(|keep| keep(name, span, popover))
     }
 
-    // A framed child owns its state. An inlined child needs the arms around
-    // `children` on the stack when we lift its state (LLP 1017 P4c).
-    fn lifts_state(&self, children: &[Node]) -> bool {
+    // Lift state and timers at each `children` site, inside its enclosing arms.
+    fn lifts_per_use(&self, children: &[Node]) -> bool {
         if children.is_empty() {
             return false;
         }
@@ -762,7 +761,7 @@ impl Ctx<'_> {
                         };
                         if seen.insert((index, popover)) {
                             let c = &self.file.components[index];
-                            if !c.states.is_empty() {
+                            if !c.states.is_empty() || !c.tasks.is_empty() {
                                 return true;
                             }
                             pending.push((&c.view, popover));
@@ -992,7 +991,7 @@ fn inline_nodes(
                 args,
                 children,
                 span,
-            } if ctx.retained(name, *span, ctx.popover_child) && !ctx.lifts_state(children) => {
+            } if ctx.retained(name, *span, ctx.popover_child) && !ctx.lifts_per_use(children) => {
                 vnext::inline_compiled_use(name, args, children, *span, subst, ctx, &mut out)
             }
             Node::Use { .. } => {
