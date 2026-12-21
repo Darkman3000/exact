@@ -1,6 +1,6 @@
 --- a/host/apple/tests/ExactKitTests/RouteAllocationIOSTests.swift
 +++ b/host/apple/tests/ExactKitTests/RouteAllocationIOSTests.swift
-@@ -55,6 +55,29 @@
+@@ -55,6 +55,26 @@
              let frame = try XCTUnwrap(item.frame(in: window))
              let hit = try XCTUnwrap(window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil))
              XCTAssertTrue(hit.isDescendant(of: nav.navigationBar), "Toggle starts in the navigation bar before any interaction")
@@ -20,13 +20,10 @@
 +                "hitNavigationBar": hit.isDescendant(of: nav.navigationBar),
 +            ]
 +            let data = try JSONSerialization.data(withJSONObject: facts, options: .sortedKeys)
-+            for attachment in [XCTAttachment(data: data, uniformTypeIdentifier: "public.json"),
-+                               XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation,
-+                                             uniformTypeIdentifier: "public.png")] {
-+                attachment.name = "Before touching Toggle"
-+                attachment.lifetime = .keepAlways
-+                add(attachment)
-+            }
++            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
++            attachment.name = "Before touching Toggle"
++            attachment.lifetime = .keepAlways
++            add(attachment)
          }
          let toggle = try XCTUnwrap(session.presenter.views.values.first { $0.props["testId"] == "toggle" })
          session.presenter.press(toggle.id)

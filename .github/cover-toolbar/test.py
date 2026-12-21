@@ -1,4 +1,4 @@
-"""Run the release test and keep its geometry and screenshot together."""
+"""Measure the button where UIKit first lets the route test hit it."""
 import json
 import re
 import subprocess as sp
@@ -16,7 +16,7 @@ def receipt():
 
 def results(log, work):
     folders = re.findall(r"(?m)^[ \t]*(/[^\n\r]+\.xcresult)\s*$", log)
-    trace, shot = None, None
+    trace = None
     for i, path in enumerate(dict.fromkeys(folders)):
         tool = ["xcrun", "xcresulttool"]
         for section in ("summary", "tests"):
@@ -35,16 +35,11 @@ def results(log, work):
                 f = dest / item["exportedFileName"]
                 assert f.resolve().parent == dest.resolve()
                 data = f.read_bytes()
-                if data.startswith(b"\x89PNG\r\n\x1a\n"):
-                    assert shot is None
-                    shot = OUT / "toggle.png"
-                    shot.write_bytes(data)
-                else:
-                    assert trace is None
-                    trace = json.loads(data)
-                    assert trace["when"] == name
-                    (OUT / "window.json").write_bytes(data)
-    assert trace and shot, "No paired first-hit record. See the test results."
+                assert trace is None
+                trace = json.loads(data)
+                assert trace["when"] == name
+                (OUT / "window.json").write_bytes(data)
+    assert trace, "No first-hit record. See the test results."
     return trace
 
 

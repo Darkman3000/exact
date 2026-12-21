@@ -1,9 +1,9 @@
 {
   "191552e5ac0a9c262d8a56627e4273bc3a3b9b51": {
-    "host/apple/tests/ExactKitTests/RouteAllocationIOSTests.swift": "5ad3856b5ca1c18b559f5df4a07f1416c0fb5e44",
+    "host/apple/tests/ExactKitTests/RouteAllocationIOSTests.swift": "6b2b3856c4aa3979df3f790c96e6e0cae96f03b9",
     "host/apple/tests/fixtures/route-allocation.contract": "eadf552a38709cdc0abbaeb09efc84b318a32cf3"
   },
   "f1b325f86434595fae11e1cf89154de4785922a2": {
-    "host/apple/tests/ExactKitTests/RouteAllocationIOSTests.swift": "5ad3856b5ca1c18b559f5df4a07f1416c0fb5e44"
+    "host/apple/tests/ExactKitTests/RouteAllocationIOSTests.swift": "6b2b3856c4aa3979df3f790c96e6e0cae96f03b9"
   }
 }
