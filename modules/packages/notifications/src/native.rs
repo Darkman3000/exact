@@ -365,6 +365,11 @@ impl NativeNotificationsHost {
                 session_id: self.session_id,
             });
         }
+        if self.session_id != door.session_id || self.generation != door.generation {
+            return Err(DoorError::HandleMismatch {
+                reason: "Use the notification host for this session and generation".into(),
+            });
+        }
         let (ctx, admission) = door.admit_call(
             coords, PACKAGE_ID, operation, &args, owner, origin, false, true, false, None, None,
         )?;
@@ -391,6 +396,10 @@ impl NativeNotificationsHost {
         coords: &mut HostCoordinatorRegistry,
         woken: Woken,
     ) -> Woken {
+        // Request and lease numbers start over in each session.
+        if door.session_id != self.session_id {
+            return woken;
+        }
         let mut elsewhere = Vec::new();
         let mut pending: VecDeque<(u64, LeaseId)> = woken.into();
         while let Some((request_id, lease)) = pending.pop_front() {
@@ -440,19 +449,24 @@ impl NativeNotificationsHost {
         coords: &mut HostCoordinatorRegistry,
         request_id: u64,
     ) -> Option<Woken> {
-        self.queued.take(&request_id)?;
+        if door.session_id != self.session_id || !self.queued.remove(&request_id) {
+            return None;
+        }
         let woken = door.cancel_call(coords, request_id);
         Some(self.drain_woken(door, coords, woken))
     }
 
     /// Cancels every queued call, releasing any lease already granted to one, then tears
     /// the host down. Returns the calls those releases granted that other hosts queued,
-    /// for their hosts to run.
+    /// for their hosts to run. A door from another session leaves this host intact.
     pub fn destroy_through_door(
         &mut self,
         door: &mut ModuleDoor,
         coords: &mut HostCoordinatorRegistry,
     ) -> Woken {
+        if door.session_id != self.session_id {
+            return Vec::new();
+        }
         let mut woken = Vec::new();
         for request_id in std::mem::take(&mut self.queued) {
             woken.extend(door.cancel_call(coords, request_id));

@@ -146,15 +146,18 @@ fn seeded_refuses_invalid_triggers_bad_vapid_and_post_destroy_calls() {
     );
 }
 
-fn reminder_door(session: u64, binding: Binding) -> ModuleDoor {
+fn reminder_door(session: u64, binding: Binding, slices: &[&str]) -> ModuleDoor {
     let mut grants = SessionGrants::default();
     grants.allow_capability("notifications.deliver");
+    if slices.contains(&"push") {
+        grants.allow_capability("notifications.push");
+    }
     let mut door = ModuleDoor::new(session, 1, Target::Ios, vec![schema()], grants, false).unwrap();
     door.bind_package(
         PACKAGE_ID,
         "default",
         binding,
-        BTreeSet::from(["local".into()]),
+        slices.iter().map(|s| s.to_string()).collect(),
         true,
         PermissionState::Granted,
     )
@@ -222,25 +225,21 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
     ));
 
     // L1 double vs Real door-alphabet trace parity (LLP 1172.008 E12).
-    let mut door_l1 = reminder_door(1, Binding::Double);
+    let mut door_l1 = reminder_door(1, Binding::Double, &["local"]);
     let mut coords_l1 = HostCoordinatorRegistry::default();
     let mut host_l1 =
         L1SessionHost::new(PACKAGE_ID, "default", Binding::Double, NotificationsReducer);
 
-    let mut door_real = reminder_door(2, Binding::Real);
+    let mut door_real = reminder_door(2, Binding::Real, &["local"]);
     let mut coords_real = HostCoordinatorRegistry::default();
     let mut host_real = notes_host(2);
 
-    let args = BTreeMap::from([
-        ("id".into(), json!("note-remind-1")),
-        ("title".into(), json!("Review Beta Notes")),
-    ]);
     host_l1
         .call(
             &mut door_l1,
             &mut coords_l1,
             "scheduleLocal",
-            args.clone(),
+            reminder_args("note-remind-1"),
             1,
             CallOrigin::App,
             false,
@@ -248,16 +247,14 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
             None,
         )
         .unwrap();
-    let real_out = host_real
-        .call_through_door(
-            &mut door_real,
-            &mut coords_real,
-            "scheduleLocal",
-            args,
-            1,
-            CallOrigin::App,
-        )
-        .unwrap();
+    let real_out = schedule(
+        &mut host_real,
+        &mut door_real,
+        &mut coords_real,
+        "note-remind-1",
+        1,
+    )
+    .unwrap();
     assert_eq!(real_out, DoorCallOutcome::Settled(Json::Null, vec![]));
     compare_door_traces(door_l1.trace(), door_real.trace()).unwrap();
 
@@ -433,6 +430,17 @@ fn admit(
     (ctx.request_id, admission)
 }
 
+fn schedule(
+    host: &mut NativeNotificationsHost,
+    door: &mut ModuleDoor,
+    coords: &mut HostCoordinatorRegistry,
+    id: &str,
+    owner: u64,
+) -> Result<DoorCallOutcome, DoorError> {
+    let args = reminder_args(id);
+    host.call_through_door(door, coords, "scheduleLocal", args, owner, CallOrigin::App)
+}
+
 fn queue(
     host: &mut NativeNotificationsHost,
     door: &mut ModuleDoor,
@@ -440,17 +448,7 @@ fn queue(
     id: &str,
     owner: u64,
 ) -> u64 {
-    match host
-        .call_through_door(
-            door,
-            coords,
-            "scheduleLocal",
-            reminder_args(id),
-            owner,
-            CallOrigin::App,
-        )
-        .unwrap()
-    {
+    match schedule(host, door, coords, id, owner).unwrap() {
         DoorCallOutcome::Queued { request_id, .. } => request_id,
         other => panic!("expected queued reminder, got {other:?}"),
     }
@@ -460,21 +458,9 @@ fn queue(
 fn queued_calls_resume_once_cancel_cleanly_and_push_is_refused_in_real_host() {
     use exact_module_door::DoorTraceEvent;
 
-    let mut grants = SessionGrants::default();
-    grants.allow_capability("notifications.deliver");
-    grants.allow_capability("notifications.push");
-    let mut door = ModuleDoor::new(3, 1, Target::Ios, vec![schema()], grants, false).unwrap();
-    door.bind_package(
-        PACKAGE_ID,
-        "default",
-        Binding::Real,
-        BTreeSet::from(["local".into(), "push".into()]),
-        true,
-        PermissionState::Granted,
-    )
-    .unwrap();
+    let mut door = reminder_door(3, Binding::Real, &["local", "push"]);
     let mut coords = HostCoordinatorRegistry::default();
-    let mut host = NativeNotificationsHost::new(3, 1, vec!["https".into()], vec![]);
+    let mut host = notes_host(3);
     let (held, _) = admit(&mut door, &mut coords, "holder");
     let runs = queue(&mut host, &mut door, &mut coords, "runs", 1);
     let cancelled = queue(&mut host, &mut door, &mut coords, "cancelled", 1);
@@ -493,7 +479,7 @@ fn queued_calls_resume_once_cancel_cleanly_and_push_is_refused_in_real_host() {
     assert_eq!(door.leases.queued_len(), 0);
     assert_eq!(host.take_resumed(), vec![(runs, Ok(Json::Null))]);
     assert!(host.take_resumed().is_empty());
-    assert_eq!(host.scheduled_ids(), vec!["runs".to_string()]);
+    assert_eq!(host.scheduled_ids(), ["runs"]);
     let completed = |id: u64| {
         door.trace()
             .iter()
@@ -528,88 +514,51 @@ fn queued_calls_resume_once_cancel_cleanly_and_push_is_refused_in_real_host() {
 
 #[test]
 fn a_waiter_cancelled_or_destroyed_after_its_lease_is_granted_frees_the_lease() {
-    let mut door = reminder_door(3, Binding::Real);
+    let mut door = reminder_door(3, Binding::Real, &["local"]);
     let mut coords = HostCoordinatorRegistry::default();
-    let mut host = NativeNotificationsHost::new(3, 1, vec!["https".into()], vec![]);
-    // The holder settles, granting its lease to the waiter, and the waiter is cancelled
-    // before the woken list is drained. The successor that release wakes runs once.
-    let (holder, _) = admit(&mut door, &mut coords, "holder");
-    let waiter = queue(&mut host, &mut door, &mut coords, "cancelled", 1);
-    let successor = queue(&mut host, &mut door, &mut coords, "successor", 1);
-    let woken = door
-        .deliver_reply(&mut coords, holder, &Ok(Json::Null))
-        .unwrap();
-    assert_eq!(woken.iter().map(|w| w.0).collect::<Vec<_>>(), vec![waiter]);
-    assert_eq!(
-        host.cancel_queued(&mut door, &mut coords, waiter),
-        Some(vec![])
-    );
-    assert!(host.drain_woken(&mut door, &mut coords, woken).is_empty());
-    assert_eq!(host.take_resumed(), vec![(successor, Ok(Json::Null))]);
-    assert_eq!(host.scheduled_ids(), vec!["successor".to_string()]);
-    let (third, adm) = admit(&mut door, &mut coords, "third");
-    assert!(matches!(adm, Admission::Acquired(_)), "{adm:?}");
-    door.deliver_reply(&mut coords, third, &Ok(Json::Null))
-        .unwrap();
+    for destroy in [false, true] {
+        for shared in [false, true] {
+            let mut first = notes_host(3);
+            let mut second = notes_host(3);
+            let (holder, admission) = admit(&mut door, &mut coords, "holder");
+            assert!(matches!(admission, Admission::Acquired(_)));
+            let waiter = queue(&mut first, &mut door, &mut coords, "waiter", 1);
+            let next = if shared { &mut second } else { &mut first };
+            let successor = queue(next, &mut door, &mut coords, "next", 1);
+            let ready = door
+                .deliver_reply(&mut coords, holder, &Ok(Json::Null))
+                .unwrap();
+            assert!(matches!(ready.as_slice(), [(id, _)] if *id == waiter));
 
-    // Destroying the host between the holder's settlement and the drain frees it too.
-    let (holder, _) = admit(&mut door, &mut coords, "holder-2");
-    queue(&mut host, &mut door, &mut coords, "destroyed", 1);
-    let woken = door
-        .deliver_reply(&mut coords, holder, &Ok(Json::Null))
-        .unwrap();
-    assert_eq!(woken.len(), 1);
-    assert!(host.destroy_through_door(&mut door, &mut coords).is_empty());
-    assert!(host.drain_woken(&mut door, &mut coords, woken).is_empty());
-    assert!(host.take_resumed().is_empty());
-
-    let (after, adm) = admit(&mut door, &mut coords, "after-destroy");
-    assert!(matches!(adm, Admission::Acquired(_)), "{adm:?}");
-    door.deliver_reply(&mut coords, after, &Ok(Json::Null))
-        .unwrap();
-    // A successor queued by another host on the same door: the host that cancels the
-    // granted waiter, or is destroyed holding it, returns that wake instead of dropping
-    // it, and the other host runs the successor.
-    let ids = |woken: &[(u64, exact_module_door::lease::LeaseId)]| {
-        woken.iter().map(|w| w.0).collect::<Vec<_>>()
-    };
-    let mut first = NativeNotificationsHost::new(3, 1, vec!["https".into()], vec![]);
-    let mut second = NativeNotificationsHost::new(4, 1, vec!["https".into()], vec![]);
-    let (holder, _) = admit(&mut door, &mut coords, "holder-3");
-    let waiter = queue(&mut first, &mut door, &mut coords, "cancelled-3", 1);
-    let successor = queue(&mut second, &mut door, &mut coords, "successor-3", 1);
-    let woken = door
-        .deliver_reply(&mut coords, holder, &Ok(Json::Null))
-        .unwrap();
-    assert_eq!(ids(&woken), vec![waiter]);
-    let elsewhere = first.cancel_queued(&mut door, &mut coords, waiter).unwrap();
-    assert_eq!(ids(&elsewhere), vec![successor]);
-    assert!(first.drain_woken(&mut door, &mut coords, woken).is_empty());
-    assert!(first.take_resumed().is_empty());
-    assert!(second
-        .drain_woken(&mut door, &mut coords, elsewhere)
-        .is_empty());
-    assert_eq!(second.take_resumed(), vec![(successor, Ok(Json::Null))]);
-    let (third, adm) = admit(&mut door, &mut coords, "third-3");
-    assert!(matches!(adm, Admission::Acquired(_)), "{adm:?}");
-    door.deliver_reply(&mut coords, third, &Ok(Json::Null))
-        .unwrap();
-
-    let (holder, _) = admit(&mut door, &mut coords, "holder-4");
-    queue(&mut first, &mut door, &mut coords, "destroyed-4", 1);
-    let successor = queue(&mut second, &mut door, &mut coords, "successor-4", 1);
-    let woken = door
-        .deliver_reply(&mut coords, holder, &Ok(Json::Null))
-        .unwrap();
-    let elsewhere = first.destroy_through_door(&mut door, &mut coords);
-    assert_eq!(ids(&elsewhere), vec![successor]);
-    assert!(first.drain_woken(&mut door, &mut coords, woken).is_empty());
-    assert!(second
-        .drain_woken(&mut door, &mut coords, elsewhere)
-        .is_empty());
-    assert_eq!(second.take_resumed(), vec![(successor, Ok(Json::Null))]);
-    let (_, adm) = admit(&mut door, &mut coords, "after-destroy-4");
-    assert!(matches!(adm, Admission::Acquired(_)), "{adm:?}");
+            let elsewhere = if destroy {
+                first.destroy_through_door(&mut door, &mut coords)
+            } else {
+                first.cancel_queued(&mut door, &mut coords, waiter).unwrap()
+            };
+            assert!(first.drain_woken(&mut door, &mut coords, ready).is_empty());
+            if shared {
+                assert!(first.take_resumed().is_empty());
+                assert!(matches!(elsewhere.as_slice(), [(id, _)] if *id == successor));
+                assert!(second
+                    .drain_woken(&mut door, &mut coords, elsewhere)
+                    .is_empty());
+            } else {
+                assert!(elsewhere.is_empty());
+            }
+            let next = if shared { &mut second } else { &mut first };
+            if destroy && !shared {
+                assert!(next.take_resumed().is_empty());
+            } else {
+                assert_eq!(next.take_resumed(), [(successor, Ok(Json::Null))]);
+                assert_eq!(next.scheduled_ids(), ["next"]);
+            }
+            assert_eq!(door.pending_call_count(), 0);
+        }
+    }
+    assert!(matches!(
+        admit(&mut door, &mut coords, "after").1,
+        Admission::Acquired(_)
+    ));
 }
 
 #[test]
@@ -1164,7 +1113,7 @@ fn regression_tap_url_encoded_traversal_and_ipv6_ports() {
 
 #[test]
 fn queued_reminders_require_a_live_grant_and_resume_in_order() {
-    let mut door = reminder_door(9, Binding::Real);
+    let mut door = reminder_door(9, Binding::Real, &["local"]);
     let mut coords = HostCoordinatorRegistry::default();
     let mut host = NativeNotificationsHost::new(9, 1, vec![], vec![]);
     let (holder, _) = admit(&mut door, &mut coords, "hold");
@@ -1191,14 +1140,45 @@ fn queued_reminders_require_a_live_grant_and_resume_in_order() {
 }
 
 #[test]
-fn a_retired_reminder_releases_the_next_generation() {
-    let mut door = reminder_door(9, Binding::Real);
+fn reminders_with_the_same_request_number_stay_in_their_session() {
     let mut coords = HostCoordinatorRegistry::default();
-    let mut old = NativeNotificationsHost::new(9, 1, vec![], vec![]);
+    let mut pending = |session, id| {
+        let mut host = notes_host(session);
+        let mut door = reminder_door(session, Binding::Real, &["local"]);
+        let (holder, _) = admit(&mut door, &mut coords, "hold");
+        queue(&mut host, &mut door, &mut coords, id, 2);
+        let wake = door.complete_call(&mut coords, holder, false).unwrap();
+        (host, door, wake)
+    };
+    let (mut a, mut left, first) = pending(1, "note-42");
+    let (mut b, mut right, second) = pending(2, "note-91");
+    assert_eq!(first, second);
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        a.drain_woken(&mut right, &mut coords, second.clone()),
+        second
+    );
+    let foreign = schedule(&mut a, &mut right, &mut coords, "stray", 1);
+    assert!(matches!(foreign, Err(DoorError::HandleMismatch { .. })));
+    assert_eq!(a.cancel_queued(&mut right, &mut coords, second[0].0), None);
+    assert!(a.destroy_through_door(&mut right, &mut coords).is_empty());
+    assert!(a.drain_woken(&mut left, &mut coords, first).is_empty());
+    assert!(b.drain_woken(&mut right, &mut coords, second).is_empty());
+    assert_eq!(a.scheduled_ids(), ["note-42"]);
+    assert_eq!(b.scheduled_ids(), ["note-91"]);
+}
+
+#[test]
+fn a_retired_reminder_releases_the_next_generation() {
+    let mut door = reminder_door(9, Binding::Real, &["local"]);
+    let mut coords = HostCoordinatorRegistry::default();
+    let mut old = notes_host(9);
     let (holder, _) = admit(&mut door, &mut coords, "hold");
     let request_id = queue(&mut old, &mut door, &mut coords, "retired", 1);
     let ready = door.complete_call(&mut coords, holder, false).unwrap();
     door.advance_generation();
+    let stale = schedule(&mut old, &mut door, &mut coords, "late", 1);
+    assert!(matches!(stale, Err(DoorError::HandleMismatch { .. })));
     let mut current = NativeNotificationsHost::new(9, 2, vec![], vec![]);
     let next = queue(&mut current, &mut door, &mut coords, "current", 2);
     let more = old.drain_woken(&mut door, &mut coords, ready);
