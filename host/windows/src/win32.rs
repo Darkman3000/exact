@@ -147,9 +147,11 @@ unsafe fn window(
 
 /// Own the hidden top-level window for a custom message pump. The caller
 /// chooses the thread's DPI and apartment policy before the window is created.
+/// `size` includes the window frame in the caller's coordinate system.
 ///
 /// # Safety
-/// Keep the NUL-terminated UTF-16 name and caption valid until this returns.
+/// Reserve the class for this window alone. Keep the NUL-terminated UTF-16
+/// name and caption valid and unchanged until this returns.
 /// The procedure must handle creation through destruction without unwinding.
 /// The pump must return with no live callbacks borrowing its state.
 pub unsafe fn with_window_class(
