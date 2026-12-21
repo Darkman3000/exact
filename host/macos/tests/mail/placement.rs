@@ -1,24 +1,12 @@
 use super::exercise_list_fixture;
 
-#[test]
-#[ignore = "opens and follows list ends from scene placement requests on the AppKit worker"]
-fn list_placement_on_appkit() {
-    exercise_list_placement(true);
-}
-
-#[test]
-#[ignore = "checks list placement with the worker disabled"]
-fn list_placement_on_main() {
-    exercise_list_placement(false);
-}
-
-fn exercise_list_placement(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Placement",
-        include_str!("placement.contract"),
-        include_str!("PlacementWindow.swift"),
-    );
+list_window_tests! {
+    "Placement",
+    include_str!("placement.contract"),
+    include_str!("PlacementWindow.swift");
+    worker list_placement_on_appkit =>
+        "opens and follows list ends from scene placement requests on the AppKit worker",
+    main list_placement_on_main => "checks list placement with the worker disabled",
 }
 
 #[test]

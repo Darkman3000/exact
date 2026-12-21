@@ -1,4 +1,20 @@
 //! Bounded mail workload for the production AppKit presenter (LLP 1252).
+
+// Keep each list's app and Swift driver together across main and worker runs.
+macro_rules! list_window_tests {
+    ($case:literal, $app:expr, $window:expr; $($thread:ident $name:ident => $why:literal),+ $(,)?) => {
+        $(
+            #[test]
+            #[ignore = $why]
+            fn $name() {
+                exercise_list_fixture(list_window_tests!(@worker $thread), $case, $app, $window);
+            }
+        )+
+    };
+    (@worker worker) => { true };
+    (@worker main) => { false };
+}
+
 pub(super) mod clipboard;
 mod dialog;
 mod load;
@@ -324,91 +340,46 @@ fn exercise_scroll_actions(worker: bool) {
     );
 }
 
-#[test]
-#[ignore = "exercises AppKit route changes, Back and toolbar insets on the worker"]
-fn list_navigation_on_appkit() {
-    exercise_list_navigation(true);
+list_window_tests! {
+    "Navigation",
+    include_str!("navigation.contract"),
+    include_str!("NavigationWindow.swift");
+    worker list_navigation_on_appkit =>
+        "exercises AppKit route changes, Back and toolbar insets on the worker",
+    main list_navigation_on_main => "checks list navigation with the worker disabled",
 }
 
-#[test]
-#[ignore = "checks list navigation with the worker disabled"]
-fn list_navigation_on_main() {
-    exercise_list_navigation(false);
+list_window_tests! {
+    "Windows",
+    include_str!("windows.contract"),
+    include_str!("WindowsWindow.swift");
+    worker list_windows_on_appkit =>
+        "exercises AppKit list windows and sibling wakeups on the worker",
+    main list_windows_on_main => "checks list windows with the worker disabled",
 }
 
-#[test]
-#[ignore = "exercises AppKit list windows and sibling wakeups on the worker"]
-fn list_windows_on_appkit() {
-    exercise_list_fixture(
-        true,
-        "Windows",
-        include_str!("windows.contract"),
-        include_str!("WindowsWindow.swift"),
-    );
+list_window_tests! {
+    "Fullscreen",
+    include_str!("fullscreen.contract"),
+    include_str!("FullscreenWindow.swift");
+    main fullscreen_dialog_on_main =>
+        "returns from a native dialog without the route sheet implementation",
 }
 
-#[test]
-#[ignore = "checks list windows with the worker disabled"]
-fn list_windows_on_main() {
-    exercise_list_fixture(
-        false,
-        "Windows",
-        include_str!("windows.contract"),
-        include_str!("WindowsWindow.swift"),
-    );
+list_window_tests! {
+    "Fields",
+    include_str!("fields.contract"),
+    include_str!("FieldsWindow.swift");
+    worker list_fields_on_appkit => "exercises focus, blur and native field editing on the worker",
+    main list_fields_on_main => "checks the same AppKit editors with the worker disabled",
 }
 
-#[test]
-#[ignore = "returns from a native dialog without the route sheet implementation"]
-fn fullscreen_dialog_on_main() {
-    exercise_list_fixture(
-        false,
-        "Fullscreen",
-        include_str!("fullscreen.contract"),
-        include_str!("FullscreenWindow.swift"),
-    );
-}
-
-fn exercise_list_navigation(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Navigation",
-        include_str!("navigation.contract"),
-        include_str!("NavigationWindow.swift"),
-    );
-}
-
-#[test]
-#[ignore = "exercises focus, blur and native field editing on the worker"]
-fn list_fields_on_appkit() {
-    exercise_fields(true);
-}
-
-#[test]
-#[ignore = "checks the same AppKit editors with the worker disabled"]
-fn list_fields_on_main() {
-    exercise_fields(false);
-}
-
-#[test]
-#[ignore = "edits a toolbar search on the worker"]
-fn header_search_on_appkit() {
-    exercise_search(true);
-}
-
-#[test]
-#[ignore = "edits a toolbar search with the worker disabled"]
-fn header_search_on_main() {
-    exercise_search(false);
-}
-
-fn exercise_search(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Search",
-        include_str!("search.contract"),
-        include_str!("SearchWindow.swift"),
-    );
+list_window_tests! {
+    "Search",
+    include_str!("search.contract"),
+    include_str!("SearchWindow.swift");
+    worker header_search_on_appkit => "edits a toolbar search on the worker",
+    main header_search_on_main => "edits a toolbar search with the worker disabled",
 }
 
 #[test]
@@ -594,34 +565,12 @@ fn header_search_regions() {
     }
 }
 
-#[test]
-#[ignore = "grows a controlled editor on the worker"]
-fn growing_on_appkit() {
-    exercise_growth(true);
-}
-
-#[test]
-#[ignore = "grows a controlled editor on a direct session"]
-fn growing_on_main() {
-    exercise_growth(false);
-}
-
-fn exercise_growth(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Growing",
-        include_str!("growing.contract"),
-        include_str!("GrowingWindow.swift"),
-    );
-}
-
-fn exercise_fields(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Fields",
-        include_str!("fields.contract"),
-        include_str!("FieldsWindow.swift"),
-    );
+list_window_tests! {
+    "Growing",
+    include_str!("growing.contract"),
+    include_str!("GrowingWindow.swift");
+    worker growing_on_appkit => "grows a controlled editor on the worker",
+    main growing_on_main => "grows a controlled editor on a direct session",
 }
 
 #[test]
@@ -686,67 +635,29 @@ fn exercise_keys(worker: bool) {
     );
 }
 
-#[test]
-#[ignore = "drag a narrow divider with a worker list open"]
-fn list_pointer_on_appkit() {
-    exercise_pointer(true);
+list_window_tests! {
+    "Pointer",
+    include_str!("pointer.contract"),
+    include_str!("PointerWindow.swift");
+    worker list_pointer_on_appkit => "drag a narrow divider with a worker list open",
+    main list_pointer_on_main => "drag a narrow divider with a direct list open",
 }
 
-#[test]
-#[ignore = "drag a narrow divider with a direct list open"]
-fn list_pointer_on_main() {
-    exercise_pointer(false);
+list_window_tests! {
+    "Weights",
+    include_str!("weights.contract"),
+    include_str!("WeightsWindow.swift");
+    worker system_label_widths_on_appkit =>
+        "checks the advances of an unstyled system family on an AppKit worker",
+    main system_label_widths_on_main => "checks changes of backing scale in a direct AppKit window",
 }
 
-fn exercise_pointer(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Pointer",
-        include_str!("pointer.contract"),
-        include_str!("PointerWindow.swift"),
-    );
-}
-
-#[test]
-#[ignore = "checks the advances of an unstyled system family on an AppKit worker"]
-fn system_label_widths_on_appkit() {
-    exercise_weights(true);
-}
-
-#[test]
-#[ignore = "checks changes of backing scale in a direct AppKit window"]
-fn system_label_widths_on_main() {
-    exercise_weights(false);
-}
-
-fn exercise_weights(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Weights",
-        include_str!("weights.contract"),
-        include_str!("WeightsWindow.swift"),
-    );
-}
-
-#[test]
-#[ignore = "checks pinned grouped headings in a worker window"]
-fn section_headers_on_appkit() {
-    exercise_headers(true);
-}
-
-#[test]
-#[ignore = "checks pinned grouped headings with the worker disabled"]
-fn section_headers_on_main() {
-    exercise_headers(false);
-}
-
-fn exercise_headers(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Headers",
-        include_str!("headers.contract"),
-        include_str!("HeadersWindow.swift"),
-    );
+list_window_tests! {
+    "Headers",
+    include_str!("headers.contract"),
+    include_str!("HeadersWindow.swift");
+    worker section_headers_on_appkit => "checks pinned grouped headings in a worker window",
+    main section_headers_on_main => "checks pinned grouped headings with the worker disabled",
 }
 
 #[test]
@@ -785,25 +696,14 @@ fn list_shaped_text_on_appkit() {
     );
 }
 
-#[test]
-#[ignore = "runs the offscreen AppKit scroll position fixture on the worker"]
-fn authored_positions_on_worker() {
-    authored_positions(true);
-}
-
-#[test]
-#[ignore = "runs the offscreen AppKit scroll position fixture on the captured session"]
-fn authored_positions_on_main() {
-    authored_positions(false);
-}
-
-fn authored_positions(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Positions",
-        include_str!("positions.contract"),
-        include_str!("PositionsWindow.swift"),
-    );
+list_window_tests! {
+    "Positions",
+    include_str!("positions.contract"),
+    include_str!("PositionsWindow.swift");
+    worker authored_positions_on_worker =>
+        "runs the offscreen AppKit scroll position fixture on the worker",
+    main authored_positions_on_main =>
+        "runs the offscreen AppKit scroll position fixture on the captured session",
 }
 
 fn exercise_list_fixture(
@@ -1032,12 +932,14 @@ fn live_mail(app: &Path, out: &Path, mode: &str, worker: bool) {
         WindowMode::Live,
     );
     let bundle = home.path().join("MailBench.app");
-    assert!(Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&bundle)
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bundle)
+            .status()
+            .unwrap()
+            .success()
+    );
     if mode == "stage" {
         eprintln!("Staged MailBench.app in {}", home.keep().display());
         return;
@@ -1097,7 +999,9 @@ fn multiple_email_links_only_the_address_editor() {
         (r#"type="email" multiple=false"#, false),
         (r#"type="text""#, false),
     ] {
-        let src = format!("component App:\n  state to = \"\"\n  view:\n    input {attrs} bind=to aria-label=\"To\"\n");
+        let src = format!(
+            "component App:\n  state to = \"\"\n  view:\n    input {attrs} bind=to aria-label=\"To\"\n"
+        );
         let plan = contract::compile(&src).unwrap();
         let selected = exact_macos::select::select_for_plan(&plan, &config, true);
         let (_, links) = exact_macos::links::emit_links(&selected);
@@ -1120,25 +1024,14 @@ fn multiple_email_links_only_the_address_editor() {
     }
 }
 
-#[test]
-#[ignore = "exercises AppKit spring navigation and a text drop in a worker window"]
-fn spring_loaded_drop_on_appkit() {
-    exercise_spring_drop(true);
-}
-
-#[test]
-#[ignore = "exercises AppKit spring navigation and a text drop on the main thread"]
-fn spring_loaded_drop_on_main() {
-    exercise_spring_drop(false);
-}
-
-fn exercise_spring_drop(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Spring",
-        include_str!("spring.contract"),
-        include_str!("SpringWindow.swift"),
-    );
+list_window_tests! {
+    "Spring",
+    include_str!("spring.contract"),
+    include_str!("SpringWindow.swift");
+    worker spring_loaded_drop_on_appkit =>
+        "exercises AppKit spring navigation and a text drop in a worker window",
+    main spring_loaded_drop_on_main =>
+        "exercises AppKit spring navigation and a text drop on the main thread",
 }
 
 #[test]
@@ -1268,46 +1161,20 @@ component Cards:
     );
 }
 
-#[test]
-#[ignore = "records URL delivery after worker acknowledgement"]
-fn open_url_on_appkit() {
-    exercise_open_url(true);
+list_window_tests! {
+    "OpenURL",
+    include_str!("open_url.contract"),
+    include_str!("OpenURLWindow.swift");
+    worker open_url_on_appkit => "records URL delivery after worker acknowledgement",
+    main open_url_on_main => "records URL delivery on a direct session",
 }
 
-#[test]
-#[ignore = "records URL delivery on a direct session"]
-fn open_url_on_main() {
-    exercise_open_url(false);
-}
-
-fn exercise_open_url(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "OpenURL",
-        include_str!("open_url.contract"),
-        include_str!("OpenURLWindow.swift"),
-    );
-}
-
-#[test]
-#[ignore = "checks native sharing after a worker scene acknowledgement"]
-fn list_share_on_appkit() {
-    exercise_list_share(true);
-}
-
-#[test]
-#[ignore = "checks native sharing on a direct AppKit session"]
-fn list_share_on_main() {
-    exercise_list_share(false);
-}
-
-fn exercise_list_share(worker: bool) {
-    exercise_list_fixture(
-        worker,
-        "Share",
-        include_str!("share.contract"),
-        include_str!("ShareWindow.swift"),
-    );
+list_window_tests! {
+    "Share",
+    include_str!("share.contract"),
+    include_str!("ShareWindow.swift");
+    worker list_share_on_appkit => "checks native sharing after a worker scene acknowledgement",
+    main list_share_on_main => "checks native sharing on a direct AppKit session",
 }
 
 #[test]
@@ -1437,12 +1304,14 @@ pub fn entry(_: TokenStream, item: TokenStream) -> TokenStream {
         )
         .unwrap();
         if !dir.join("Cargo.lock").exists() {
-            assert!(Command::new("cargo")
-                .current_dir(dir)
-                .args(["generate-lockfile", "--offline"])
-                .status()
-                .unwrap()
-                .success());
+            assert!(
+                Command::new("cargo")
+                    .current_dir(dir)
+                    .args(["generate-lockfile", "--offline"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
         let exercise = r#"
 extension ExactMacAppDelegate {
