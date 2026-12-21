@@ -1209,6 +1209,7 @@ type Session = { active: bool, mode: string }
 component App:
   state session = Session(active=true, mode="full")
   state open = false
+  state roles = ["reader", "editor"]
   derive page = top(nav).name
   derive navigation = nav
   derive entry = top(navigation)
@@ -1235,7 +1236,12 @@ component App:
     let editor = r#"display == "other" && screen == "extensions""#;
     let mixed = r#"open && screen == "extensions" && (session.mode == "full" || session.active)"#;
     let optional = r#"(page == "home" && session.active) || open"#;
+    let allowed = r#"roles.filter(role => role == "editor").length > 0 && screen == "extensions""#;
+    let live = r#"screen == "generator" && roles.map(r => r == "editor" && open).filter(flag => flag).length > 0"#;
+    let other = r#"roles.filter(r => r == "reader" || screen == "extra").length > 0"#;
     let deferred = [
+        (allowed, "Allowed", 20),
+        (live, "Live", 20),
         (mode, "Mode", 20),
         ("editor", "Derived editor", 20),
         (mixed, "Mixed", 20),
@@ -1248,6 +1254,7 @@ component App:
         (editor, "Editor", 20),
     ];
     let eager = [
+        (other, "Across routes", 20),
         (r#"open && display == "other""#, "Mutable", 20),
         (r#"open || top(nav).name == "extra""#, "Either", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),
