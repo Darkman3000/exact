@@ -129,8 +129,7 @@ pub(super) fn direct_name_guard<'a>(
         if plan.facts.publication_work.item_frame_zero && depth != 0 {
             return None;
         }
-        let arm = region.arm?;
-        let each = crate::expr::Scope::at_arm(plan, arm).frame_region(depth)?;
+        let each = crate::expr::Scope::at_arm(plan, region.arm?).frame_region(depth)?;
         let row = plan.region(each);
         (row.kind == RegionKind::Each
             && (router_projection(plan, row.subject, Call, Stdlib::Stack as u64)
@@ -138,19 +137,15 @@ pub(super) fn direct_name_guard<'a>(
         .then_some(())
     };
 
-    // Keep the left requirement of &&. Neither side of || is required,
-    // so its result cannot supply a name to an enclosing conjunction.
+    // Both sides of && must hold. For || the alternatives must agree on the route.
     let mut left = Vec::new();
     let mut required = (None, None);
     for (i, part) in body.split(|op| split && op.0 == BindLocal).enumerate() {
         let part = match (i, part) {
             (0, first) => first,
-            (_, [(LoadLocal, 0), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
-                left.push(Some(required));
-                right
-            }
-            (_, [(LoadLocal, 0), (Not, _), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
-                left.push(None);
+            (_, [(LoadLocal, 0), (JumpIfFalse, _), (DropLocal, _), right @ ..])
+            | (_, [(LoadLocal, 0), (Not, _), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
+                left.push((part[1].0 == Not, required));
                 right
             }
             _ => return None,
@@ -185,8 +180,9 @@ pub(super) fn direct_name_guard<'a>(
                 return None;
             }
             required = match left.pop()? {
-                Some((item, page)) => (required.0.or(item), required.1.or(page)),
-                None => (None, None),
+                (false, (item, page)) => (required.0.or(item), required.1.or(page)),
+                (true, other) if other == required => other,
+                _ => (None, None),
             };
         }
     }
