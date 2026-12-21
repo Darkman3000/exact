@@ -472,3 +472,16 @@ fn literal_walk_checks_every_body_after_the_inline_stack_fills() {
         assert!(!is_literal(&plan, &bytes[..bytes.len() - 2]));
     }
 }
+
+#[test]
+fn an_action_prop_call_requires_a_framed_binding() {
+    let mut b = PlanBuilder::new(1, 2);
+    let mut call = Asm::new();
+    call.call_action_prop(exact_plan::ActionsId(0), 0);
+    let body = b.code(call);
+    b.action("tap", &[], &[], body);
+    assert!(matches!(
+        b.finish(),
+        Err(exact_plan::PlanError::BadCode { .. })
+    ));
+}

@@ -1,7 +1,59 @@
 package exact.android
 
+import android.content.res.Resources
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import com.sun.management.ThreadMXBean
+import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+
+internal fun testRoundedBoxClips() {
+    val primitives = CanvasPrimitives(
+        1f, TextMeasurer(1f), ExactVectorRenderer(Resources.getSystem().assets), ExactThemeState(),
+    )
+    val canvas = object : Canvas() {
+        var clips = 0
+        var borders = 0
+
+        override fun clipPath(path: Path): Boolean {
+            clips++
+            return true
+        }
+
+        override fun drawPath(path: Path, paint: Paint) {
+            borders++
+        }
+    }
+    val box = SceneNode(1).apply {
+        radiusTL = 32f
+        radiusBL = 32f
+        clipH = 64f
+        borderColorRight = 0xffff0000.toInt()
+    }
+    val heap = ManagementFactory.getPlatformMXBean(ThreadMXBean::class.java)
+    check(heap.isThreadAllocatedMemoryEnabled)
+    for (right in listOf(32f, 48f)) {
+        box.borderRight = right
+        box.clipW = 64f - right
+        fun batch(): Long {
+            canvas.clips = 0
+            canvas.borders = 0
+            val before = heap.currentThreadAllocatedBytes
+            repeat(1000) {
+                primitives.clipChildren(canvas, box, 64f, 64f, true)
+                primitives.drawBorders(canvas, box, 64f, 64f, true)
+            }
+            return heap.currentThreadAllocatedBytes - before
+        }
+        batch()
+        val bytes = minOf(batch(), batch(), batch())
+        requireHybridEquals(if (right == 32f) 1000 else 2000, canvas.clips, "clip count for right border $right")
+        requireHybridEquals(1000, canvas.borders, "draw count for right border $right")
+        requireHybridEquals(0L, bytes, "bytes allocated by 1000 clips and borders with right width $right")
+    }
+}
 
 internal fun SceneState.applyTextMetadata(tag: Int, traits: Int = 0, right: Float = 7f, id: Int = 1) {
     val buf = ByteBuffer.allocate(112).order(ByteOrder.LITTLE_ENDIAN)
@@ -176,6 +228,54 @@ internal fun testNativeViewAndVideoGeometryProjectionParity() {
     assertClose(100f, shown.heightDp, "displayed height")
     assertClose(shown.leftDp, video.leftDp, "video follows the displayed frame")
     assertClose(shown.widthDp, video.widthDp, "video follows the displayed width")
+
+    // A poster can occupy a painted box without mounting a video player.
+    val boxScene = buildScene(KIND_BOX)
+    val box = boxScene.nodes.getValue(3)
+    val scroller = boxScene.nodes.getValue(2)
+    scroller.scrollY = 65f
+    requireHybridEquals(null, ExactVideoHost.projectVideoGeometry(boxScene, box), "a box cannot play video")
+    val poster = requireNotNull(projectMediaGeometry(boxScene, box))
+    assertClose(-5f, poster.topDp, "poster tracks the scroll")
+    assertClose(25f, poster.localClipTopDp, "poster clips at the scroll edge")
+    scroller.scrollY = 160f
+    requireHybridEquals(null, projectMediaGeometry(boxScene, box), "fully clipped poster")
+
+    // At 420 dpi this top is exactly halfway between two pixels.
+    scroller.y = 212f
+    scroller.scrollY = box.y
+    box.height = 88.1f
+    requireHybridEquals(212f, projectMediaGeometry(boxScene, box)?.topDp, "preserve the unscaled origin")
+
+    // A poster is content of the box. Its own clip can be tighter than the scroll port.
+    box.clipEnabled = true
+    box.clipX = 4f
+    box.clipY = 7f
+    box.clipW = 116f
+    box.clipH = 60f
+    val inset = requireNotNull(projectMediaGeometry(boxScene, box))
+    assertClose(4f, inset.localClipLeftDp, "poster follows the box clip")
+    assertClose(67f, inset.localClipBottomDp, "poster respects the clipped bottom")
+
+    scroller.scrollY = 0f
+    val turn = GestureController.TransformState().apply { rotateDeg = 45f }
+    fun turnedPoster() = projectMediaGeometry(boxScene, box) { if (it == box.id) turn else null }
+    val turned = requireNotNull(turnedPoster())
+    assertClose(4f, turned.localClipLeftDp, "rotation preserves the poster's left inset")
+    assertClose(7f, turned.localClipTopDp, "rotation preserves the poster's top inset")
+    assertClose(120f, turned.localClipRightDp, "rotation preserves the poster's right edge")
+    assertClose(67f, turned.localClipBottomDp, "rotation preserves the poster's bottom edge")
+    box.clipW = 0f
+    requireHybridEquals(null, turnedPoster(), "an empty clip stays empty after rotation")
+    box.flags = FLAG_SCROLLS
+    box.scrollY = 12f
+    assertClose(12f, requireNotNull(turnedPoster()).localClipTopDp, "poster scrolls with box content")
+
+    scroller.scrollY = box.y
+    box.kind = KIND_VIDEO
+    val player = requireNotNull(ExactVideoHost.projectVideoGeometry(boxScene, box))
+    assertClose(0f, player.localClipTopDp, "the player ignores its own content clip")
+    requireHybridEquals(212f, player.topDp, "the player keeps the same fractional edge as the poster")
 
     // Incoming route native-view conflict detection matches outgoing conflict fencing.
     val pbScene = SceneState().apply {

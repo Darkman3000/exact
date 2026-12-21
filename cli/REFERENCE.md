@@ -15,6 +15,7 @@ Verbs:
   ops              Print the operation table and each operation's schemas.
   explain          Explain a diagnostic id, with a failing and a repaired example.
   fix              Apply the machine-applicable fixes in a file of records.
+  cache            Inspect and prune native development products.
   governs          Print the LLPs, properties, decisions and checks that govern a path.
   open             Open a URL in the app's session, starting the session if none runs.
   press            Press the node with a test id, as one turn.
@@ -49,7 +50,7 @@ Verbs:
   checkpoint       Read the session checkpoint.
   leases           List machine leases across sessions and worktrees.
   handles          List this session's long work and its verdicts.
-  test             Run authored Contract tests in fresh hostless sessions.
+  test             Run Contract tests in fresh sessions.
   verify           Check hostless app facts and print a receipt.
   update           Move the app's toolchain pin to the qualified release.
   dev              Preview the app with live reload and platform shortcuts.
@@ -58,6 +59,8 @@ Verbs:
   setup            Check host prerequisites.
   release          Inspect, sign or stage a mobile release.
   build            Build Web, Mac or Linux, stamp iOS, or export mobile packages.
+  keys             Create an offline trust root and release keys.
+  sign             Sign an approved update manifest offline.
   push             Check, stage or publish local updates.
   symbolicate      Resolve a release fault record offline against a sidecar symbol archive.
   migrate          Inspect an Exact 2 project or migrate one Contract file.
@@ -111,7 +114,7 @@ Run `exact --static-web build APP --out DIRECTORY` to publish a site. See the [w
 - [Requests, records and checkpoints](#requests-records-and-checkpoints): [`requests`](#requests), [`answer`](#answer), [`record`](#record), [`why`](#why), [`checkpoint`](#checkpoint), [`reopen`](#reopen), [`leases`](#leases), [`handles`](#handles)
 - [Studio scenarios](#studio-scenarios): [`studio declare`](#studio-declare), [`studio select`](#studio-select), [`studio deselect`](#studio-deselect), [`studio input`](#studio-input), [`studio edit`](#studio-edit), [`studio tick`](#studio-tick), [`studio show`](#studio-show)
 - [Test and verify](#test-and-verify): [`test`](#test), [`verify`](#verify)
-- [Build and release](#build-and-release): [`build`](#build), [`release`](#release), [`push`](#push), [`symbolicate`](#symbolicate)
+- [Build and release](#build-and-release): [`build`](#build), [`cache`](#cache), [`release`](#release), [`keys`](#keys), [`sign`](#sign), [`push`](#push), [`symbolicate`](#symbolicate)
 
 ## Help and feedback
 
@@ -826,7 +829,7 @@ exact feedback: Capture, audit, stage, and submit Authoring Diaries v2 feedback.
 
 Usage: exact feedback [action] [--kind <string>] [--area <string>] [--capability <string>] [--status <string>] [--code <string>] [--seam <string>] [--for <string>] [--cost-min <integer>] [--expected <string>] [--observed <string>] [--workaround <string>] [--detail <string>] [--summary <string>] [--receipt <string>] [--reason <string>] [--label <string>] [--staged <string>] [--repro-url <string>] [--repro-input <string>] [--agent <string>] [--endpoint <string>] [--id <string>] [--surface] [--include-surface] [--yes]
 
-Record feedback locally and preview it before sending (LLP 1172.025 A10).
+Record feedback locally and preview it before sending.
 Actions: status, begin, note, need, checkpoint, ack, audit, preview, stage,
 send, delete, ask, local, always, never, allow-source-disclosure,
 disallow-source-disclosure, cohort, reset-id, clear.
@@ -1258,9 +1261,9 @@ Usage: exact module <action> <name> [--receipt <string>] [--app <string>]
 
 `exact module new barcode` adds local/barcode to app.json and writes
 module.contract and web, iOS, Android and macOS providers in modules/barcode.
-`exact module install NAME` adds an editable Apple camera, contacts,
-reminders, speech or storage provider. Camera also supports the web.
-Storage also supports Android.
+`exact module install NAME` adds an editable Apple provider for camera, contacts,
+reminders, scanner, speech or storage. Camera runs on web and storage
+runs on Android.
 `exact module inspect ios` lists public members and grants.
 Add --receipt candidate.json to export a candidate for push.
 
@@ -1273,7 +1276,7 @@ Arguments:
 Global flags: --json, --strict, --help.
 Side effects: writes-files.
 Progress: none. Cancellation: instant.
-Refusals: the parser's.
+Refusals: check.finding, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -1375,23 +1378,25 @@ Its result, when it passes:
 ```text
 exact check: Check Contract files and host admission or emit editor grammars.
 
-Usage: exact check [host] [path] [--stdin-as <string>] [--stdin] [--overlays-stdin] [--grammar-textmate] [--grammar-treesitter]
+Usage: exact check [host] [path] [--sdk <string>] [--profile <string>] [--host-pack <string>] [--stdin-as <string>] [--release] [--unsigned] [--stdin] [--overlays-stdin] [--grammar-textmate] [--grammar-treesitter]
 
-Checks a Contract entry (default `app.contract`) and its imports. Reports parse,
-type, analysis, assertion and lowering diagnostics with `exact fix` edits.
-Check each host configured in app.json for app.contract. Name one host to
-check only it. With no host, --strict also checks preview admission.
-For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
+Checks the entry and imports. Omit the host to check configured hosts and
+add --strict for preview. Use --stdin with --stdin-as for editor buffers.
 
 Hosts: web, ios, macos, android, linux; optional (with none, checks Contract and configured hosts).
 Target: <path>, optional. Contract file to check (default app.contract).
 Arguments:
-  --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
+  --sdk <string>  optional. iOS SDK for dataActor.
+  --profile <string>  optional. Distribution profile for dataActor.
+  --host-pack <string>  optional. Host pack for dataActor.
+  --stdin-as <string>  optional. Virtual path for relative imports.
 Flags:
-  --stdin               Read the root Contract file from stdin.
-  --overlays-stdin      For web, read unsaved Contract buffers as JSON from stdin.
-  --grammar-textmate    Emit the P15 table-generated TextMate grammar JSON.
-  --grammar-treesitter  Emit the P15 table-generated Tree-sitter grammar.js.
+  --release             Check dataActor release eligibility.
+  --unsigned            Check an unsigned device build.
+  --stdin               Read Contract from stdin.
+  --overlays-stdin      Read web editor buffers as JSON from stdin.
+  --grammar-textmate    Emit TextMate grammar JSON.
+  --grammar-treesitter  Emit Tree-sitter grammar.js.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
@@ -1442,10 +1447,9 @@ exact fmt: Format a Contract source file without changing literal spelling.
 Usage: exact fmt [path] [--canonical] [--check] [--stdout]
 
 Formats a Contract source file (default `app.contract`) using the compiler's
-source-preserving formatter (LLP 1209.009 D3, LLP 1223.003 D2). Pass `--canonical`
-to normalize into canonical Contract Slate v1 syntax, `--check` to exit nonzero
-with `fmt.unformatted` if formatting would change the file, or `--stdout` to
-return formatted text.
+source-preserving formatter. Pass `--canonical` to normalize into canonical
+Contract Slate v1 syntax, `--check` to exit nonzero with `fmt.unformatted` if
+formatting would change the file, or `--stdout` to return formatted text.
 
 Hosts: none; it takes no host.
 Target: <path>, optional. Contract file to format (default app.contract).
@@ -4450,13 +4454,13 @@ Its result, when it passes:
 ### `test`
 
 ```text
-exact test: Run authored Contract tests in fresh hostless sessions.
+exact test: Run Contract tests in fresh sessions.
 
-Usage: exact test [file]
+Usage: exact test [host] [file]
 
-Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run.
+Defaults to app.test.contract. Reports failures, replies, checkpoints and refusals.
 
-Hosts: none; it takes no host.
+Hosts: web; optional (with none, runs hostless).
 Target: <file>, optional. Test file or standalone component file.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
@@ -4792,24 +4796,23 @@ Its result, when it passes:
 ```text
 exact build: Build Web, Mac or Linux, stamp iOS, or export mobile packages.
 
-Usage: exact build [host] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-profile <string>] [--sign-identity <string>] [--provisioning-profile <string>] [--device <string>] [--release] [--plan] [--unsigned] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
+Usage: exact build [host] [--store-input <string>] [--expect <string>] [--profile <string>] [--sdk <string>] [--out <string>] [--host-pack <string>] [--bundle-id <string>] [--version <string>] [--build-number <string>] [--notary-profile <string>] [--sign-identity <string>] [--provisioning-profile <string>] [--device <string>] [--release] [--plan] [--unsigned] [--link-resources] [--allow-unpinned-host-pack] [--export-host-pack] [--dmg]
 
-Use --release with play or app-store, --store-input, --expect and a fresh
---out. --plan checks inputs offline without signing. A blocked plan exits zero.
-Linux stamps a portable GTK 4 app. --release adds an unsigned x86-64
-Debian package. Set its version with --version.
-Xcode links Swift modules. Use --profile app-drop for an IPA or APK.
+For play or app-store use --release, --store-input, --expect and a fresh --out.
+--plan checks offline without signing and exits zero even if blocked.
+Linux emits a portable GTK 4 app. --release adds an unsigned x86-64 .deb
+with --version. Xcode links Swift modules. For IPA or APK use --profile app-drop.
 
 Hosts: web, ios, android, macos, windows, linux; optional (with none, builds for the web).
 Target: none.
 Arguments:
-  --store-input <string>  optional. Prepared Play module or App Store archive directory.
+  --store-input <string>  optional. Play module or App Store archive directory.
   --expect <string>  optional. Independently approved input.json SHA-256.
   --profile <string>  optional. app-store, play, enterprise, app-drop or direct.
-  --sdk <string>  optional. iOS device (default) or simulator.
+  --sdk <string>  optional. iOS device or simulator (default for dataActor).
   --out <string>  optional. Output directory.
-  --host-pack <string>  optional. Trusted iOS pack or macOS MacHostPack directory.
-  --bundle-id <string>  optional. Override CFBundleIdentifier.
+  --host-pack <string>  optional. Trusted iOS, macOS or Windows Android stage.
+  --bundle-id <string>  optional. Set CFBundleIdentifier.
   --version <string>  optional. Debian version or CFBundleShortVersionString.
   --build-number <string>  optional. Linux build number or CFBundleVersion.
   --notary-profile <string>  optional. Notarize a direct macOS release with this Keychain profile and verify the stapled ticket.
@@ -4817,9 +4820,10 @@ Arguments:
   --provisioning-profile <string>  optional. iOS development profile path for --sign-identity.
   --device <string>  optional. Check the iPhone UDID against the profile.
 Flags:
-  --release                   Request release packaging.
+  --release                   Package a release.
   --plan                      List host and blockers offline.
-  --unsigned                  Emit an unsigned .app.
+  --unsigned                  Unsigned .app.
+  --link-resources            Relink Android --host-pack labels and images on Windows.
   --allow-unpinned-host-pack  Allow another iOS host commit. ABI and digest checks still apply.
   --export-host-pack          Save this macOS Core archive and manifest in MacHostPack.
   --dmg                       Package a macOS release as a UDZO image.
@@ -5050,6 +5054,60 @@ Its result, when it passes:
 }
 ```
 
+### `cache`
+
+```text
+exact cache: Inspect and prune native development products.
+
+Usage: exact cache [action]
+
+Stats reports stored products and bytes. Verify checks each digest. Prune
+removes all stored products. Compiler workspaces and app bundles remain.
+Set EXACT_CACHE_TRACE=1 when building. Why shows the most recent traced lookup.
+
+Hosts: none; it takes no host.
+Target: <action>, optional. stats (default), why, verify or prune.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "bytes": {
+      "type": "integer"
+    },
+    "invalid": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "last_trace": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "products": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "products",
+    "bytes",
+    "invalid"
+  ],
+  "type": "object"
+}
+```
+
 ### `release`
 
 ```text
@@ -5156,26 +5214,109 @@ Its result, when it passes:
 }
 ```
 
+### `keys`
+
+```text
+exact keys: Create an offline trust root and release keys.
+
+Usage: exact keys <config> --out <string>
+
+Keep the new directory private and outside the app. Copy only delivery.json into the build. Back up root.pk8 offline.
+
+Hosts: none; it takes no host.
+Target: <config>, required. Bootstrap JSON without root_text or root_version.
+Arguments:
+  --out <string>  required. New directory for unencrypted keys.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: sign.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "bootstrap": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "bootstrap"
+  ],
+  "type": "object"
+}
+```
+
+### `sign`
+
+```text
+exact sign: Sign an approved update manifest offline.
+
+Usage: exact sign <manifest> --keys <string> --bootstrap <path> --sha256 <string> --sequence <integer> --commit <string>
+
+Verify the digest and the signed result, advance the sequence and write update.json beside the manifest. Use exact push to publish.
+
+Hosts: none; it takes no host.
+Target: <manifest>, required. Unsigned manifest.json.
+Arguments:
+  --keys <string>  required. Private release directory from exact keys.
+  --bootstrap <path>  required. The build's delivery.json.
+  --sha256 <string>  required. Approved manifest SHA-256 in lowercase hex.
+  --sequence <integer>  required. Sequence above the last signed release.
+  --commit <string>  required. Source revision for this manifest.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: sign.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "sequence": {
+      "type": "integer"
+    },
+    "update": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "update",
+    "sequence"
+  ],
+  "type": "object"
+}
+```
+
 ### `push`
 
 ```text
 exact push: Check, stage or publish local updates.
 
-Usage: exact push [--set <path>] [--fleet-sha256 <string>] [--profile <string>] [--bootstrap <path>] [--recovery <path>] [--candidate <path>] [--expect <string>] [--out <string>] [--check] [--publish] [--stage]
+Usage: exact push [--set <path>] [--ios-build <string>] [--fleet-sha256 <string>] [--profile <string>] [--bootstrap <path>] [--recovery <path>] [--candidate <path>] [--expect <string>] [--out <string>] [--check] [--publish] [--stage]
 
-Check before signing. Verify plan decoding separately for mobile pairs and release sets.
+Check before signing. Mobile decoding stays pending.
 
 Hosts: none; it takes no host.
 Target: none.
 Arguments:
-  --set <path>  optional. Release set JSON for --check or --publish.
-  --fleet-sha256 <string>  optional. Require this inventory digest and no exclusions.
-  --profile <string>  optional. Policy-only distribution profile.
+  --set <path>  optional. Release set JSON.
+  --ios-build <string>  optional. Check expressions for RECORD_SHA256:EXECUTABLE.
+  --fleet-sha256 <string>  optional. Pin this digest and require all routes.
+  --profile <string>  optional. Policy check only.
   --bootstrap <path>  optional. Binary delivery.json.
-  --recovery <path>  optional. Prior state, ExactModules.json or signed update.json.
-  --candidate <path>  optional. Next evolution, module receipt, manifest or signed update.json.
+  --recovery <path>  optional. Prior state, modules or signed update.json.
+  --candidate <path>  optional. Next state, modules, manifest or signed update.json.
   --expect <string>  optional. Comparison digest from --check.
-  --out <string>  optional. Staging directory or local origin.
+  --out <string>  optional. Stage or local origin.
 Flags:
   --check    Compare a pair or signed set.
   --publish  Switch to a checked set.
@@ -5251,6 +5392,20 @@ Its result, when it passes:
     "fleet_sha256": {
       "type": "string"
     },
+    "ios_expressions": {
+      "properties": {
+        "status": {
+          "enum": [
+            "checked",
+            "not checked"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
     "manifest_bytes": {
       "type": "integer"
     },
@@ -5307,7 +5462,7 @@ exact symbolicate: Resolve a release fault record offline against a sidecar symb
 Usage: exact symbolicate <fault> --symbols <path>
 
 Symbolicates a release FaultRecord JSON file offline against a digest-matched
-SymbolArchive JSON file (LLP 1209.004 D1, recorded Beta waiver).
+SymbolArchive JSON file.
 
 Hosts: none; it takes no host.
 Target: <fault>, required. Path to the release FaultRecord JSON file.

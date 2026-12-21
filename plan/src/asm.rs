@@ -9,7 +9,7 @@
 
 use crate::bytes::{SmallStack, Writer};
 use crate::generated::{Opcode, Operand, Stdlib};
-use crate::{DerivesId, MutationsId, ResourcesId, SlotsId, StrId, TypesId};
+use crate::{ActionsId, DerivesId, MutationsId, ResourcesId, SlotsId, StrId, TypesId};
 use alloc::vec::Vec;
 
 /// A forward-jump label.
@@ -187,6 +187,13 @@ impl Asm {
     /// Emit a command with `n` arguments from the stack.
     pub fn command(&mut self, name: StrId, n: u16) -> &mut Self {
         self.emit(Opcode::Command, &name.0.to_le_bytes());
+        self.w.u16(n);
+        self
+    }
+
+    /// Run the framed def's action prop `prop` with `n` arguments from the stack.
+    pub fn call_action_prop(&mut self, prop: ActionsId, n: u16) -> &mut Self {
+        self.emit(Opcode::CallActionProp, &prop.0.to_le_bytes());
         self.w.u16(n);
         self
     }

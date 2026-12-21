@@ -12,7 +12,7 @@ mod guards;
 #[path = "routes_sheets.rs"]
 mod sheets;
 pub(super) use guards::check_route_guards;
-pub use guards::{external_link, under_prefix};
+pub use guards::{external_conflict, external_link, host_serves, under_prefix};
 #[path = "routes_pages.rs"]
 mod pages;
 pub(super) use pages::pages_source;
@@ -106,6 +106,22 @@ pub fn check_table(file: &File, table: &exact_route::Table) -> Result<(), TypeEr
             message,
             routes.rows.get(e.route).map_or(routes.span, |r| r.span),
         );
+    }
+    // A route with `pages=` claims the pages of its list, which the pass with
+    // evaluated domains supplies.
+    if let Some(paths) = file
+        .vnext()
+        .map(|v| &v.external_paths)
+        .filter(|p| !p.is_empty())
+    {
+        for (row, route) in routes.rows.iter().zip(&table.routes) {
+            let values = route.allowed_values.as_deref();
+            let pages = row.fields.iter().any(|f| f.name == "pages");
+            let conflict = || guards::external_conflict(paths, &row.pattern, false, values, true);
+            if let Some(message) = pages.then(conflict).flatten() {
+                return err("route-pattern", message, row.span);
+            }
+        }
     }
     Ok(())
 }
@@ -1244,18 +1260,19 @@ pub fn check_reserved_paths(file: &File) -> Result<(), TypeError> {
                 continue;
             }
             let mut input = values.iter();
-            let mut literal = earlier.pattern.split('/');
+            let mut literal = earlier
+                .pattern
+                .split('/')
+                .map(|s| exact_route::loc::decode_url(s, false));
             let matches = pattern.split('/').all(|part| {
                 let Some(value) = literal.next() else {
                     return false;
                 };
                 if !part.starts_with(':') {
-                    return part == value;
+                    return exact_route::loc::decode_url(part, false) == value;
                 }
                 match input.next() {
-                    Some(Expr::Str(s, _)) => {
-                        exact_route::encode_route_segment(s).as_deref() == Ok(value)
-                    }
+                    Some(Expr::Str(s, _)) => *s == value,
                     Some(Expr::Number(n, _)) => n.to_string() == value,
                     Some(Expr::Bool(b, _)) => b.to_string() == value,
                     Some(Expr::NamedArg(..)) | None => false,
@@ -1354,8 +1371,7 @@ fn calls<'a>(file: &'a File, function: &str) -> Vec<&'a Expr> {
             statements(&action.body, &mut roots);
         }
         for task in &c.tasks {
-            roots.push(&task.timer.0);
-            roots.extend(task.gate.iter().chain(task.key.iter()));
+            roots.extend(task.inputs());
             roots.extend(task.options.iter().map(|o| &o.1));
         }
         for sequence in &c.sequences {

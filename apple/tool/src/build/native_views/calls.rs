@@ -3,10 +3,7 @@ use exact_module_schema::{codegen, FieldDecl, ModuleSchema, StreamContract, Type
 use std::fmt::Write;
 
 pub const WORKER: &str = "\
-void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
 bool exact_mac_calls_transfer(void *, void *);\n\
-bool exact_mac_calls_pump(void *, void *);\n\
-void exact_mac_calls_close(void *);\n\
 void *exact_ibex_local_bridge_create(void);\n\
 void exact_ibex_local_bridge_complete(void *, uint64_t, bool, const uint8_t *, size_t);\n\
 void exact_ibex_local_bridge_cancel(void *);\n\
@@ -98,9 +95,9 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     {
         return;
     }
-    let args = |name: &str| format!("{module}_{}Args", codegen::pascal_slug(name));
     for op in &schema.operations {
-        writeln!(out, "extension {}: Decodable {{}}", args(&op.name)).unwrap();
+        let arg = codegen::args_name(schema, op);
+        writeln!(out, "extension {arg}: Decodable {{}}").unwrap();
     }
     writeln!(out,r#"
 @MainActor public func {module}Invoke(_ instance: ExactModule, _ name: String, _ context: CallContext, _ bytes: Data, _ publish: @MainActor (Data) -> Bool = {{ _ in false }}) async throws -> Data {{
@@ -108,7 +105,8 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
   switch name {{"#).unwrap();
     for op in &schema.operations {
         let name = &op.name;
-        let arg = args(name);
+        let method = codegen::swift_member(name);
+        let arg = codegen::args_name(schema, op);
         let result = codegen::swift_type(&op.result, false);
         let input = input(schema, &op.args);
         let activation = if op.requires_user_activation {
@@ -122,7 +120,7 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
             r#"  case {name:?}:
 {activation}    let args = try JSONDecoder().decode({arg}.self, from: {input})
     try args.validate()
-    let call: (CallContext, {arg}) async throws -> {result} = provider.{name}(context:args:)"#
+    let call: (CallContext, {arg}) async throws -> {result} = provider.{method}(context:args:)"#
         )
         .unwrap();
         if op.result == TypeRef::Unit {
@@ -297,7 +295,19 @@ pub(crate) fn pump(modules: bool, js: bool, views: bool, hatches: bool, out: &mu
 }
 "#),
         (true,false) => out.push_str("@MainActor func pumpIbexCarrier(_ view: SessionView) -> Bool { view.pumpAppModules(); return false }\n"),
-        (false,true) => out.push_str("func pumpIbexCarrier(_ view: SessionView) -> Bool { IbexCarrierHost.attached(to: view)?.pumpSession(view.session) ?? false }\n"),
+        (false,true) => out.push_str(r#"
+@MainActor func pumpIbexCarrier(_ view: SessionView) -> Bool {
+  guard let session = view.session, let worker = IbexCarrierHost.attached(to: view) else { return false }
+  if !worker.pump(session) {
+    view.refuse("The app worker stopped. Reopen this screen.")
+  }
+  return false
+}
+extension SessionView {
+  @inline(__always) func transferIbexImports(_: UnsafeMutableRawPointer?) -> Bool { false }
+  @inline(__always) func dispatchIbexImports() {}
+}
+"#),
         (false,false) => {}
     }
 }

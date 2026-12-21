@@ -1,5 +1,6 @@
 //! Link app-owned Android providers from the resolved plan (LLP 1172.008.003 D2–D3).
 //! Kotlin checks the generated references against isolated provider sources.
+mod account;
 use crate::Result;
 use exact_module_schema::{local, BundleContribution, ModuleSchema, Target, TypeRef};
 use sha2::{Digest, Sha256};
@@ -83,7 +84,7 @@ fn codec(t: &TypeRef, value: Option<&str>, depth: usize) -> String {
     }
 }
 
-fn bindings(schema: &ModuleSchema, names: &BTreeSet<&str>) -> Result<String> {
+fn bindings(schema: &ModuleSchema, names: &BTreeSet<String>) -> Result<String> {
     let pkg = package(&schema.package_id)?;
     let mut src = format!("package {pkg}\n\nimport exact.android.ExactModuleContext\nimport exact.android.ExactCommand\nimport exact.android.app.Arguments\nimport exact.android.app.Answer\n\n");
     for shape in &schema.shapes {
@@ -156,10 +157,7 @@ fn bindings(schema: &ModuleSchema, names: &BTreeSet<&str>) -> Result<String> {
             });
             (fields, TypeRef::Unit)
         } else {
-            return Err(format!(
-                "{} has no Android operation {name}",
-                schema.package_id
-            ));
+            bail!("{} has no Android operation {name}", schema.package_id);
         };
         src.push_str(&format!(
             "        \"{name}\" -> {{\n            args.start({})\n",
@@ -260,9 +258,10 @@ pub fn stage_android_native_views(
     let orientation = crate::activity::orientation(app)?;
     protocol::validate(plan, &routes)?;
     let has_local = packages.values().any(|id| id.starts_with("local/"));
+    let has_account = plan.account_call().is_some();
     let folds = needs_window_extensions(plan);
     let needs_activity = orientation.is_some() || open_url.is_some() || folds;
-    if !has_views && !has_local && routes.is_empty() && !needs_activity {
+    if !has_account && !has_views && !has_local && routes.is_empty() && !needs_activity {
         return Ok(0);
     }
     let root = app.canonicalize().map_err(|e| e.to_string())?;
@@ -276,6 +275,12 @@ pub fn stage_android_native_views(
     }
     let tmp = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
     let dir = tmp.path();
+    let account = if has_account {
+        sources += 1;
+        account::stage(&root, plan, dir, &mut calls, &mut presentations)?
+    } else {
+        String::new()
+    };
     let mut permissions = BTreeSet::new();
     let mut libraries = libraries::Libraries::default();
     for (idx, (&ext, &id)) in packages.iter().enumerate() {
@@ -283,7 +288,7 @@ pub fn stage_android_native_views(
             continue;
         }
         if ext != id {
-            return Err(format!("invalid local Android binding for {id}"));
+            bail!("invalid local Android binding for {id}");
         }
         let mut schema = local::load(&root, id, Target::Android)?;
         let module = root.join("modules").join(local::slug(id)?);
@@ -345,8 +350,7 @@ pub fn stage_android_native_views(
             destroy.push_str(&format!("            if (m{idx}.isInitialized()) runCatching {{ m{idx}.value.destroy() }}\n"));
         }
         if !operations.is_empty() {
-            let names = operations.iter().map(String::as_str).collect();
-            let src = bindings(&schema, &names)?;
+            let src = bindings(&schema, &operations)?;
             write(dir, &format!("bindings_{idx}.kt"), &src)?;
             calls.push_str(&format!(
                 "        \"{id}\" -> {pkg}.invokeExact(context, operation, arguments, command) {{ bytes, latest -> emitSample(context, bytes, latest) }}\n"
@@ -366,7 +370,7 @@ pub fn stage_android_native_views(
     }
     if !calls.is_empty() {
         write(dir, "LocalValues.kt", include_str!("LocalValues.kt"))?;
-        write(dir, "calls.kt", &format!("{API}class GeneratedLocalCalls : ExactOperationEntry {{\n    override fun presentation(packageId: String, operation: String): Set<String>? = when (\"$packageId/$operation\") {{\n{presentations}        else -> null\n    }}\n    override suspend fun invoke(context: ExactModuleContext, packageId: String, operation: String, arguments: ByteArray, command: ExactCommand): ByteArray = when (packageId) {{\n{calls}        else -> error(\"Unknown local package\")\n    }}\n}}\n"))?;
+        write(dir, "calls.kt", &format!("{API}class GeneratedLocalCalls : ExactOperationEntry {{\n{account}    override fun presentation(packageId: String, operation: String): Set<String>? = when (\"$packageId/$operation\") {{\n{presentations}        else -> null\n    }}\n    override suspend fun invoke(context: ExactModuleContext, packageId: String, operation: String, arguments: ByteArray, command: ExactCommand): ByteArray = when (packageId) {{\n{calls}        else -> error(\"Unknown local package\")\n    }}\n}}\n"))?;
     }
     if has_local && views.is_empty() && calls.is_empty() {
         return Err("no supported Android call or view for the selected local package".into());

@@ -967,3 +967,162 @@ fn a_fitting_flex_label_defers_its_minimum_until_shrink() {
     assert!(result.is_err());
     assert_eq!(session.layout_output(text).unwrap(), prior);
 }
+
+fn symbol_button(
+    column: bool,
+    with_text: bool,
+    gap_px: f32,
+    sym_pt: f32,
+) -> (exact_core::CoreSession, SlotId, SlotId) {
+    use exact_core::scene_delta::StringProperty;
+    use exact_core::style_ir::FlexDirection;
+
+    let mut inputs = SessionInputs::from(1);
+    inputs.native_button_sizing = true;
+    let mut s = inputs.session();
+    s.set_layout_driver(Some(crate::driver_all_without_inline()));
+    let (button, img) = s
+        .turn(|t| {
+            let root = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(400 * 64, 400 * 64),
+                Default::default(),
+            )?;
+            let btn = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Button,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            if column {
+                t.set_style_value(
+                    btn,
+                    StylePropId::FLEX_DIRECTION,
+                    Some(StyleOperand::Value(StyleValue::FlexDirection(
+                        FlexDirection::Column,
+                    ))),
+                )?;
+            }
+            if gap_px > 0.0 {
+                t.set_style_value(
+                    btn,
+                    StylePropId::GAP,
+                    Some(StyleOperand::Value(StyleValue::Length(
+                        (gap_px * 64.0) as i32,
+                    ))),
+                )?;
+            }
+            let img = t.layout_node(
+                "",
+                Some(btn),
+                LayoutKind::Image,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            t.set_style_value(
+                img,
+                StylePropId::FONT_SIZE,
+                Some(StyleOperand::Value(StyleValue::Points(sym_pt.to_bits()))),
+            )?;
+            t.set_string_property(img, StringProperty::ImageSource, "symbol:sf/star")?;
+            if with_text {
+                t.layout_node(
+                    "Favorite",
+                    Some(btn),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+            }
+            Ok((btn, img))
+        })
+        .unwrap();
+    (s, button, img)
+}
+
+#[test]
+fn button_symbol_gap_and_icon_only_size_without_button_metrics() {
+    let measure = |column, with_text, gap_px, sym_pt| {
+        let (s, button, _) = symbol_button(column, with_text, gap_px, sym_pt);
+        let r = s.layout_output(button).unwrap().rect;
+        [r.width, r.height]
+    };
+
+    let row_no_gap = measure(false, true, 0.0, 20.0);
+    let row_with_gap = measure(false, true, 12.0, 20.0);
+    assert_eq!(
+        row_with_gap[0] - row_no_gap[0],
+        12 * 64,
+        "row gap widens button"
+    );
+    let col_no_gap = measure(true, true, 0.0, 20.0);
+    let col_with_gap = measure(true, true, 10.0, 20.0);
+    assert_eq!(
+        col_with_gap[1] - col_no_gap[1],
+        10 * 64,
+        "column gap tallens button"
+    );
+    assert!(
+        col_with_gap[1] > row_no_gap[1],
+        "column stacks symbol over title"
+    );
+    let icon_small = measure(false, false, 0.0, 20.0);
+    let icon_large = measure(false, false, 0.0, 36.0);
+    assert_eq!(
+        icon_large[0] - icon_small[0],
+        16 * 64,
+        "icon-only width follows symbol size"
+    );
+    assert!(
+        icon_large[1] > icon_small[1],
+        "icon-only height follows symbol size"
+    );
+}
+
+#[test]
+fn pending_button_symbols_keep_their_estimated_size() {
+    let size = |title, points| {
+        let (s, button, _) = symbol_button(false, title, 12., points);
+        let r = s.layout_output(button).unwrap().rect;
+        [r.width, r.height]
+    };
+    assert_eq!(
+        [size(true, 20.), size(false, 20.), size(false, 36.)],
+        [[120, 34], [44, 34], [60, 48]].map(|pair| pair.map(|px| px * 64))
+    );
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn appkit_uses_the_last_reported_face_until_the_next_measurement() {
+    use exact_core::scene_delta::StringProperty::ImageSource;
+
+    let (mut s, button, img) = symbol_button(false, true, 12., 20.);
+    let check = |s: &exact_core::CoreSession, width, height| {
+        let r = s.layout_output(button).unwrap().rect;
+        assert_eq!((r.width, r.height), (width * 64, height * 64));
+    };
+    s.turn(|t| t.set_intrinsic_size(img, Some((132., 38.))))
+        .unwrap();
+    for name in [
+        "symbol:star",
+        "symbol:sf/heart",
+        "symbol:sf/exact.unavailable",
+    ] {
+        s.turn(|t| t.set_string_property(img, ImageSource, name))
+            .unwrap();
+        check(&s, 132, 38);
+    }
+    s.turn(|t| t.set_intrinsic_size(img, Some((0., 0.))))
+        .unwrap();
+    check(&s, 88, 34);
+    s.turn(|t| t.set_string_property(img, ImageSource, "symbol:sf/star"))
+        .unwrap();
+    check(&s, 88, 34);
+    s.turn(|t| t.set_intrinsic_size(img, Some((132., 38.))))
+        .unwrap();
+    check(&s, 132, 38);
+}

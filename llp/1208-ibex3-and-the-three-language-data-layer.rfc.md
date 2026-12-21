@@ -90,13 +90,22 @@ Owning a Rust JS/TS VM changes how fast the *native engine boundary* can decode 
 - **Clean up `js/ibex`:** Commit `315a0e4860` added `js/ibex` and `loop/tables/units/js-ibex.toml` described as `ibex3`, but wired against the **stopped** `js/vm` (`LLP 1189`). Remove that `js/vm`-backed wrapper and its hourly unit, and wire `js/ibex` (and `game/native-ui`) to the real `ibex3` crate instead.
 - **Compliance baseline first (S0a):** Immediately run `ibex3` against `exact3/js/test262` (settled ES2024 denominator) and unmodified bundled `zod@4.6.7`, `effect@4.0.5`, and `convex@1.49.0` to produce an exact failure taxonomy and burn down compliance gaps in priority order rather than discovering them late during app integration.
 
-The TypeScript checker includes the declarations for `Object.hasOwn`, `String.prototype.replaceAll` and `Array.prototype.findLast`. Preserve public class fields when bundling for Ibex so the bundler need not synthesize computed property writes. The native realm exposes `btoa` for binary strings. Each code unit supplies one byte. A value above 255 raises `InvalidCharacterError`.
+The TypeScript checker includes the declarations for `Object.hasOwn`, `String.prototype.replaceAll` and `Array.prototype.findLast`. Preserve public class fields when bundling for Ibex so the bundler need not synthesize computed property writes.
+
+The native realm exposes `btoa` and `atob` as functions with one required argument. Both convert their input to a string. `btoa` encodes one byte per code unit and raises `InvalidCharacterError` for a value above 255. `atob` uses [forgiving-base64 decode](https://infra.spec.whatwg.org/#forgiving-base64-decode) and returns one code unit per byte. Invalid input raises `InvalidCharacterError`.
+
+Before admission, compare the native bundle with the compiler’s source byte limit. Allow for the whitespace removed from the export list. Check the final source again because rewriting a dependency read into a trap can increase its size. A refusal reports the byte count, the limit and the three largest contributing modules by emitted bytes. For a refused read in a mapped dependency, name the package and the source location (LLP 1192 D3).
 
 For hostless app calls, the CLI supplies a build function to the test file. The session and device libraries have no dependency on the build driver. Ibex resolves the entry in memory. A static dependency request after type erasure selects the same application build as native development. Use the plan’s declarations and expected sources, the application package search, grant checks, type checker and admitted bundle. Only the app build reads the imported files. For a standalone or type-only entry, `exact test` checks the source with the app grant parser and admission rules. It needs no external tools. A parse error or forbidden global remains a diagnostic. See LLP 1172.025.000 §1.2 for test isolation.
 
 Named sources receive only their declared arguments. No app links SQLite (LLP 1207 D4), so native and hostless builds refuse a `sqlite.open` grant in `app.ts` before running the source. Mobile and strict preview checks use the same parser to locate the grant declaration without invoking the TypeScript tools.
 
-Both builds carry the stateless grants in the app artifact covered by its digest. After the last Ibex section, the optional Exact section consists of `XG01` and one byte. Bit 0 grants `clock` and bit 1 grants `crypto.random`. Omit the section when neither is granted. The loader rejects an empty mask, unknown bits and any other trailing bytes before initialization. The template key includes the whole artifact. Only the Ibex sections go to the VM.
+Both builds carry the stateless grants in the app artifact covered by its digest. Two optional sections follow the last Ibex section, in order.
+
+- `XG01` carries one byte. Bit 0 grants `clock` and bit 1 grants `crypto.random`. Omit the section when neither is granted.
+- `XF01` carries a little-endian 32-bit byte count followed by the UTF-8 `net.fetch` grant lines separated by line feeds. Emit it only when the native bundle retains the `exact:http` import and has at least one such grant (LLP 1209.001 D1).
+
+Before initialization the loader rejects empty sections, unknown flag bits, invalid UTF-8, length mismatches and any other trailing bytes. A loader that knows only `XG01` rejects an artifact containing `XF01`. The template key includes the whole artifact. Only the Ibex sections go to the VM.
 
 ### D5. Eight-point production readiness bar
 

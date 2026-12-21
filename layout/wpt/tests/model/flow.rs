@@ -67,6 +67,40 @@ pub(super) fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
     Some(*id)
 }
 
+pub(super) fn local_absolute(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    i: usize,
+) -> bool {
+    let item = &computed[i].style;
+    // CSS Align 3 §4.4.1.2 can shift an overflowing box back toward the
+    // containing block. The solver represents center and unsafe center alike.
+    let style = &styles[i];
+    let known_alignment = [&style.abspos_align_self, &style.abspos_justify_self]
+        .into_iter()
+        .flatten()
+        .all(|s| {
+            matches!(s.as_str(), "auto" | "normal")
+                || s.starts_with("safe ")
+                || s.starts_with("unsafe ")
+        });
+    item.position == Position::Absolute
+        && item.inset.into_iter().all(LengthValue::is_nonneg_finite_px)
+        && (item.margin == [LengthValue::Auto; 4] || known_alignment)
+        && doc.elements[i].parent.is_some_and(|p| {
+            let parent = &computed[p].style;
+            parent.position == Position::Relative
+                && matches!(parent.display, Display::Block | Display::InlineBlock)
+                && parent
+                    .size
+                    .into_iter()
+                    .all(LengthValue::is_nonneg_finite_px)
+                && !parent.writing.mode.is_vertical()
+                && item.writing == parent.writing
+        })
+}
+
 fn text_only(children: &[Child]) -> bool {
     children.iter().all(|c| matches!(c, Child::Text(_)))
         && children
@@ -389,6 +423,9 @@ fn independent_text(
     if let Some(grids) = grid_labels::scroll_widths(doc, computed, body) {
         return Some(grids);
     }
+    if let Some(labels) = grid_labels::following_text(doc, styles, computed, body) {
+        return Some(labels);
+    }
     if let [ScriptAction::SetViewportSize {
         target: ElementRef::Id(target),
         deduction: Some((probe, _)),
@@ -602,6 +639,22 @@ fn independent_positions(
             && styles[i].display != Display::Inline
             && exact_layout_block::isolates_floats(&computed[i].style)
     };
+    // A body-level grid moves with its absolute descendants. The harness
+    // log may move it too, provided the log cannot supply a checked box.
+    let stable_log = grid_labels::static_checks(doc)
+        && !doc.rules.iter().any(|rule| rule.reads_later_siblings())
+        && doc.elements.iter().enumerate().all(|(i, node)| {
+            node.attrs.get("id").is_none_or(|id| id != "log")
+                || (node.attrs.len() == 1 && empty_log(doc, styles, body, i))
+        });
+    let moves_with_grid = |i| {
+        let parent = super::grid_area_parent(doc, i, Position::Absolute, |p| &computed[p].style);
+        parent.is_some_and(|p| {
+            doc.elements[p].parent == Some(body)
+                && styles[p].display == Display::Grid
+                && computed[p].style.position == Position::Relative
+        })
+    };
     computed
         .iter()
         .enumerate()
@@ -610,7 +663,9 @@ fn independent_positions(
                 item.style.float == FloatSide::None || doc.ancestors(i).any(isolates_floats)
             }
             Position::Absolute => {
-                doc.elements[i].parent == Some(body) && grid_labels::fixed_empty_grid(doc, i, item)
+                (doc.elements[i].parent == Some(body)
+                    && grid_labels::fixed_empty_grid(doc, i, item))
+                    || (stable_log && moves_with_grid(i))
             }
             Position::Sticky | Position::Fixed => false,
         })

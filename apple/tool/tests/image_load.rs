@@ -389,11 +389,14 @@ struct ImageLoadMain {
     let symBtn = SceneButton(type: .system)
     var symIds: [UInt32] = [100, 1]
     check(host.buttonSymbolUpdate(snap, &symIds, symBtn), "initial buttonSymbolUpdate must apply")
-    let initialImg = symBtn.image(for: .normal)
+    let initialImg = symBtn.symbolImage
     check(initialImg != nil, "initial buttonSymbolUpdate must install symbol image")
+    check(
+      symBtn.symbolConfig == nil && symBtn.symbolTint == nil,
+      "unstyled button symbol must defer sizing and tinting to UIButton.Configuration")
     symIds = [100, 1]
     check(!host.buttonSymbolUpdate(snap, &symIds, symBtn), "unchanged buttonSymbolUpdate must skip")
-    check(symBtn.image(for: .normal) === initialImg, "unchanged update replaced button symbol")
+    check(symBtn.symbolImage === initialImg, "unchanged update replaced button symbol")
     if #available(iOS 17.0, *) {
       host.traitOverrides.userInterfaceStyle = .light
       host.traitOverrides.legibilityWeight = .regular
@@ -403,6 +406,9 @@ struct ImageLoadMain {
     snap.styles[1] = ExactSceneImageStyle(tint: 1, light: 0x0000_FFFF, dark: 0xFF00_00FF)
     symIds = [100, 1]
     check(host.buttonSymbolUpdate(snap, &symIds, symBtn), "tint change must reload button symbol")
+    check(
+      symBtn.symbolTint != nil && symBtn.symbolImage?.renderingMode != .alwaysOriginal,
+      "monochrome tinted button symbol must keep template image and separate symbolTint")
     symIds = [100, 1]
     check(!host.buttonSymbolUpdate(snap, &symIds, symBtn), "repeat tinted symbol must skip")
     if #available(iOS 17.0, *) {
@@ -434,7 +440,10 @@ struct ImageLoadMain {
     snap.styles[1] = nil
     symIds = [100]
     check(host.buttonSymbolUpdate(snap, &symIds, symBtn), "removing symbol must clear image")
-    check(symBtn.image(for: .normal) == nil && symBtn.symbolKey == nil, "clear must reset state")
+    check(
+      symBtn.symbolImage == nil && symBtn.image(for: .normal) == nil && symBtn.symbolKey == nil
+        && symBtn.symbolTint == nil && symBtn.symbolConfig == nil,
+      "clear must reset state")
     symIds = [100]
     check(!host.buttonSymbolUpdate(snap, &symIds, symBtn), "repeat clear must stay silent")
 
@@ -468,6 +477,16 @@ struct ImageLoadMain {
     check(host.eventLog.count == 2, "source change to heart must fire load once, got \(host.eventLog.count)")
 
     // 3. A missing symbol is a failure. An explicit clear is silent.
+    snap.setSource(1, kind: 2, source: "")
+    host.imageFace(1)
+    snap.fonts[1] = heavy
+    host.imageFace(1)
+    snap.fonts[1] = nil
+    pump()
+    check(v1.image == nil, "empty symbol kept the previous glyph")
+    check(host.sizeReports.last!.first! == (1, 0, 0, ""), "empty symbol kept its natural size")
+    check(host.eventLog.count == 2, "empty symbol fired an image event")
+
     snap.setSource(1, kind: 2, source: "exact.nonexistent.symbol.zzzz")
     host.imageFace(1)
     check(host.eventLog.count == 2, "error must be deferred")
@@ -894,7 +913,7 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
         fs::write(
             &harness_path,
             format!(
-                "{}\n{}\n{}\nfinal class SceneButton: UIButton {{ var symbolKey: AnyHashable? }}\n{}",
+                "{}\n{}\n{}\nfinal class SceneButton: UIButton {{ var symbolImage: UIImage?; var symbolKey: AnyHashable?; var symbolTint: UIColor?; var symbolConfig: UIImage.SymbolConfiguration? }}\n{}",
                 exact_scene_images::SYMBOL_INK_SWIFT,
                 include_str!("../../image-pipeline/SymbolPaint.swift"),
                 include_str!("../../image-pipeline/ButtonSymbol.swift"),
@@ -1006,6 +1025,11 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
     assert!(
         res.status.success() && stdout.contains("IMAGE_LOAD_RUNTIME_PASSED"),
         "image_load test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("unknown system symbol exact.nonexistent.symbol.zzzz")
+            && !stderr.contains("unknown system symbol ;"),
+        "only nonempty missing symbols should be refused:\n{stderr}"
     );
 
     let res_no_hook = run(&bin_no_hook);

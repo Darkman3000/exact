@@ -374,6 +374,8 @@ pub struct TextSource {
     buttons: Option<Rc<ButtonMetrics>>,
     #[cfg(exact_switch_control)]
     pub switch_size: Option<[i32; 2]>,
+    #[cfg(all(exact_host_appkit, exact_select_control))]
+    pub popup_font: BodyFont,
 }
 
 impl TextSource {
@@ -508,13 +510,10 @@ impl SessionInputs {
             ..Self::from(id)
         })
     }
-    /// A session with every link: the border reader and the named styles' reader.
     pub fn session(self) -> CoreSession {
         self.with_links(Some(read_border), Some(named::NAMED_STYLES))
     }
-    /// A session with the links its product selected: the border reader where its plan
-    /// declares a border style, and the named styles' reader where it can name a text
-    /// style.
+    /// Link only the readers for the plan's borders and named text styles.
     pub fn with_links(
         self,
         borders: Option<BorderReader>,
@@ -528,14 +527,15 @@ impl SessionInputs {
             result.layout.markdown_runs = self.markdown_runs;
         }
         result.layout.border_grid = self.border_grid;
+        let platform = |f| Rc::new(HostText::Platform(points::PlatformText(f)));
         result.layout_links.text = TextSource {
-            host: self
-                .measure
-                .map(|f| Rc::new(HostText::Platform(points::PlatformText(f)))),
+            host: self.measure.map(platform),
             #[cfg(exact_button_metrics)]
             buttons: self.buttons,
             #[cfg(exact_switch_control)]
             switch_size: self.switch_size,
+            #[cfg(all(exact_host_appkit, exact_select_control))]
+            popup_font: self.body,
         };
         result.layout_links.native_button_sizing = self.native_button_sizing;
         result.set_layout_factory(self.driver);
@@ -713,18 +713,19 @@ impl CoreSession {
             .tight_text_width(id, max_width, precision)
     }
 
-    #[cfg(exact_native)]
+    #[cfg(any(
+        not(exact_core_product),
+        exact_native,
+        exact_button_metrics,
+        exact_canvas_images
+    ))]
     pub(crate) fn project_control_content(
         &mut self,
         id: SlotId,
         field: crate::scene_delta::StringProperty,
         value: Option<&Text>,
     ) -> Result<(), CoreFault> {
-        use crate::scene_delta::StringProperty::{Placeholder, Value};
-        #[cfg(exact_button_metrics)]
-        if field == crate::scene_delta::StringProperty::ImageSource
-            && self.layout_links.text.buttons().is_some()
-        {
+        if field == crate::scene_delta::StringProperty::ImageSource {
             if let Some(driver) = self.layout_links.driver.as_mut() {
                 self.layout.needs_flush |= match value {
                     Some(text) => text.with_str(|s| driver.set_button_symbol(id, s))?,
@@ -733,37 +734,43 @@ impl CoreSession {
             }
             return Ok(());
         }
-        if !matches!(field, Value | Placeholder)
-            || !self.layout.rows.get(id).is_some_and(|row| {
-                matches!(row.kind, LayoutKind::Field | LayoutKind::TextArea)
-                    && row.style.get().content_sized_field()
-            })
+        #[cfg(exact_native)]
         {
-            return Ok(());
-        }
-        if field == Value {
-            let text = match value {
-                Some(value) => value.clone(),
-                None => self.text("")?,
-            };
-            self.layout.set_text(
-                id,
-                &text,
-                &mut self.scratch.journal,
-                &mut self.layout_links.driver,
-            )?;
-        } else if let Some(driver) = self.layout_links.driver.as_mut() {
-            match value {
-                Some(text) => text.with_str(|s| driver.set_text_reservation(id, Some(s)))?,
-                None => driver.set_text_reservation(id, None)?,
+            use crate::scene_delta::StringProperty::{Placeholder, Value};
+            if !matches!(field, Value | Placeholder)
+                || !self.layout.rows.get(id).is_some_and(|row| {
+                    matches!(row.kind, LayoutKind::Field | LayoutKind::TextArea)
+                        && row.style.get().content_sized_field()
+                })
+            {
+                return Ok(());
             }
-            self.layout.needs_flush = true;
+            if field == Value {
+                let text = match value {
+                    Some(value) => value.clone(),
+                    None => self.text("")?,
+                };
+                self.layout.set_text(
+                    id,
+                    &text,
+                    &mut self.scratch.journal,
+                    &mut self.layout_links.driver,
+                )?;
+            } else if let Some(driver) = self.layout_links.driver.as_mut() {
+                match value {
+                    Some(text) => text.with_str(|s| driver.set_text_reservation(id, Some(s)))?,
+                    None => driver.set_text_reservation(id, None)?,
+                }
+                self.layout.needs_flush = true;
+            }
         }
+        #[cfg(not(exact_native))]
+        let _ = (id, value);
         Ok(())
     }
 
-    /// The menu shows a value when an option lacks a label or the selection has no match.
-    #[cfg(exact_select_control)]
+    /// UIKit can show a raw value. AppKit always presents a menu item.
+    #[cfg(all(exact_select_control, not(exact_host_appkit)))]
     pub(crate) fn reserve_select_value(
         &mut self,
         id: SlotId,

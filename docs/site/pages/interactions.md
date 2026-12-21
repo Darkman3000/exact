@@ -158,13 +158,15 @@ component Chapters:
 ```
 
 - Every host sends `scroll` and `scrollend`.
-- Android refuses `scrollIntoView` for an element. The list form, `scrollIntoView("list-id", key)`, scrolls to a row of a virtualized list on the web, iOS, macOS and Linux. Android accepts it, but does not scroll yet.
+- Use `scrollIntoView("end")` for the last element in this example. For a virtualized row, use `scrollIntoView("list-id", key)`. The Android presenter handles both.
 - `scrollBy("id", x, y)` works on the web, iOS and macOS.
 - There is no `scrollTo`.
 
 ### Pull to refresh
 
-`refresh` on a `list` or a `scroll` calls an action when the person pulls down, and `refreshing` shows the spinner while it is true. Only iOS draws pull to refresh. The web, macOS and Linux refuse it, and Android accepts it but draws nothing yet.
+On iOS, macOS and the web, set `refresh=reload` on a `list` or `scroll` to run `reload` when someone pulls down from the top and releases. Use a trackpad on macOS or a touch screen on the web. Set `refreshing` to `true` while the request runs and clear it on success or failure.
+
+Android has no pull-to-refresh control. Both `exact check android` and `exact build android` reject either attribute, even `refreshing=false`. For a screen shared with Android or Linux, omit both attributes and use a button such as `button "Refresh" press=reload`.
 
 ## Long and grouped lists
 
@@ -206,6 +208,38 @@ component Groceries:
 - Every host draws a virtualized list and sends `reachstart` and `reachend`.
 - iOS, macOS and Android draw swipe to delete. The web and Linux refuse it.
 - The web refuses a `list` with a `for` that is not virtualized.
+
+### Confirm before removing a row
+
+On the web, put one `dialog` beside the `column` of repeated rows because a dialog inside a row disappears without firing `close` when that row is removed. Save the order ID before calling `showModal` so the title and the action still refer to that order if the selection changes.
+
+```contract
+component Orders:
+  state orders: string[64] = ["A12", "B34"]
+  state pendingId = ""
+  state confirmed = false
+  action ask(id: string):
+    pendingId = id
+    showModal("remove")
+  action confirm:
+    confirmed = true
+  action finish:
+    if confirmed && orders.includes(pendingId):
+      orders = orders.filter(id => id != pendingId)
+    pendingId = ""
+    confirmed = false
+  view:
+    column:
+      column:
+        for id in orders key=id:
+          button `Remove order ${id}` press=ask(id)
+      dialog id="remove" role="alertdialog" aria-labelledby="question" close=finish:
+        text `Remove order ${pendingId}?` id="question"
+        button "Cancel" commandfor="remove" command="close"
+        button "Remove" press=confirm destructive=true commandfor="remove" command="close"
+```
+
+On confirmation, `finish` removes the order only if its ID is still in `orders`. Binding `finish` to `close` clears `pendingId` once after Remove, Cancel or Escape.
 
 ### Card insets
 

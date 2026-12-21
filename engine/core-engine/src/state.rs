@@ -1,8 +1,6 @@
 //! Cohesive owned state groups for [`CoreEngine`].
-//!
-//! Each group owns one concern and exposes focused methods borrowing only its own fields,
-//! preserving zero-indirection layout and compile-time `DATA`/`EDITS`/`ROUTES`/`SELECT`
-//! elimination in `#![no_std]` products.
+//! Methods borrow only their group's fields. Product selection removes unused
+//! state at compile time without adding indirection.
 
 use super::*;
 
@@ -70,6 +68,8 @@ pub enum HostCommand<Id = u32, Target = u32> {
     TextRange(Id, Box<TextRange>),
     RemoveAllRanges,
     Blur,
+    #[cfg(exact_field_commands)]
+    BlurField(Id),
     FocusWindow,
     HideWindow,
     SetWindowOpacity(u32),
@@ -130,6 +130,8 @@ pub(super) struct WindowState {
     pub(super) app: Option<alloc::sync::Arc<app::ExactApp>>,
     #[cfg(not(exact_core_no_std))]
     pub(super) seen_auth_epoch: u64,
+    #[cfg(all(not(exact_core_no_std), any(exact_data_actor, not(exact_core_product))))]
+    pub(super) navigation_epoch: u64,
     #[cfg(not(exact_core_no_std))]
     pub(super) is_primary: bool,
     /// Single-window app-level color-scheme preference (`0=system, 1=light, 2=dark`) when not
@@ -323,16 +325,16 @@ impl HostConfig {
     ) -> SessionInputs {
         let mut inputs =
             SessionInputs::with_column(scene_session, self.column).expect("kernel font column");
+        #[cfg(exact_apple_markdown)]
+        {
+            inputs.markdown_runs = Some(crate::carried::markdown::runs);
+        }
         #[cfg(not(exact_host_appkit))]
         {
             inputs.measure = Some(self.measure.clone());
         }
         #[cfg(exact_host_appkit)]
         {
-            #[cfg(exact_mac_markdown)]
-            {
-                inputs.markdown_runs = Some(crate::carried::markdown::runs);
-            }
             // Keep cached CoreText advances display independent. Only the
             // layout receipt belongs to this particular window's pixel grid.
             let measure = self.measure.clone();
@@ -775,32 +777,7 @@ where
     Self: DataPath,
 {
     fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
-        if self.session.is_some() {
-            return Err(Refusal {
-                reason: Reason::Table,
-                detail: "session is already open".into(),
-                fix: "call open",
-            });
-        }
-        if !DATA || kept.is_empty() || !exact_core_plan::kept::has_kept_declared(&self.plan) {
-            return self.open_with_seed(url, None);
-        }
-        let Some(decoded) = exact_core_plan::kept::KeptImage::decode(&self.plan, kept) else {
-            return self.open_with_seed(url, None);
-        };
-        match self.open_with_seed(url, Some(&decoded)) {
-            Ok(canonical) => {
-                // Keep previously stored entries in memory so subsequent take_kept() preserves
-                // other kept resources when a single resource updates, without marking dirty now.
-                self.kept = Some(Box::new(KeptStore {
-                    image: decoded,
-                    dirty: false,
-                    conditional: alloc::collections::BTreeMap::new(),
-                }));
-                Ok(canonical)
-            }
-            Err(_) => self.open_with_seed(url, None),
-        }
+        self.open_kept_scoped(url, kept, None)
     }
 
     fn take_kept(&mut self) -> Option<Vec<u8>> {

@@ -251,8 +251,13 @@ pub fn lift(
     unexpanded: BTreeSet<String>,
 ) -> (super::Expanded, Vec<SyntaxError>) {
     let compiled = (!unexpanded.is_empty()).then_some(&unexpanded);
-    let (mut expanded, errors) =
-        super::expand_prepared(&mut called, capture_callers, false, compiled, None);
+    let (mut expanded, errors) = super::expand_prepared(
+        &mut called,
+        (capture_callers, super::Expansion::Full),
+        compiled,
+        None,
+        None,
+    );
     expanded.unexpanded = unexpanded;
     (expanded, errors)
 }

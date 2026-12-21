@@ -75,3 +75,70 @@ fn edits_keep_only_the_last_turn_while_a_frame_waits() {
     host.frame().unwrap();
     assert_eq!(host.text("shown").as_deref(), Some("A🦊"));
 }
+
+#[test]
+fn split_hidden_column_does_not_paint_or_take_clicks_in_the_hinge() {
+    let source = r##"routes nav:
+  home "/" split Left width=240:
+    middle "/mid" split Mid width=300:
+      right "/mid/right" Right
+component App:
+  view:
+    main width="100%" height="100%":
+      outlet
+component Left:
+  action open:
+    nav = push(nav, "/mid")
+  view:
+    column position="absolute" inset=0 background-color="#aa2200":
+      scroll width="100%" height=120:
+        button "Left" testId="left" press=open width="100%" height=44
+        text "More" height=240
+component Mid:
+  view:
+    column position="absolute" inset=0 background-color="#003399"
+component Right:
+  view:
+    column position="absolute" inset=0 background-color="#00aa00"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let mut host = Host::boot(plan, "/mid/right", (), (), (1024, 200)).unwrap();
+    host.frame().unwrap();
+    host.engine.set_fold_geometry(true, 480, 32);
+    host.settle().unwrap();
+    let frame = host.frame().unwrap();
+    assert_eq!(frame.pixel(500, 150), Some(0xffffffff));
+    assert_eq!(frame.pixel(479, 150), Some(0xff003399));
+    assert_eq!(frame.pixel(512, 150), Some(0xff00aa00));
+    host.pointer_down(500., 20.).unwrap();
+    assert_eq!(host.focus(), None);
+    host.pointer_up(500., 20.).unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.url(), "/mid/right");
+
+    let left = host.find("left").unwrap();
+    host.stroke("Tab", Default::default(), false).unwrap();
+    host.frame().unwrap();
+    assert_eq!(host.focus(), None);
+    assert!(!host.snapshot().reading_order().contains(&left));
+    assert!(host.presented().unwrap().scrollers.is_empty());
+    host.wheel(500., 80., 30.).unwrap();
+    host.frame().unwrap();
+
+    host.engine.set_fold_geometry(false, 0, 0);
+    host.settle().unwrap();
+    assert_eq!(host.frame().unwrap().pixel(100, 150), Some(0xffaa2200));
+    assert_eq!(host.presented().unwrap().scrollers[0].offset, 0.);
+    assert!(host.snapshot().reading_order().contains(&left));
+    host.stroke("Tab", Default::default(), false).unwrap();
+    assert_eq!(host.focus(), Some(left));
+
+    // Removing the hinge and collapsing in one frame leaves the detail on top.
+    host.engine.set_fold_geometry(true, 480, 32);
+    host.settle().unwrap();
+    host.frame().unwrap();
+    host.engine.set_fold_geometry(false, 0, 0);
+    host.resize((599, 200)).unwrap();
+    assert_eq!(host.frame().unwrap().pixel(100, 150), Some(0xff00aa00));
+    assert!(host.snapshot().inert(left));
+}

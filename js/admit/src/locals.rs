@@ -2,8 +2,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
         AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
-        ForStatementInit, SimpleAssignmentTarget, Statement, UnaryOperator,
-        VariableDeclarationKind,
+        ForStatementInit, Statement, UnaryOperator, VariableDeclarationKind,
     },
     AstKind,
 };
@@ -238,20 +237,15 @@ fn numeric(expr: &Expression<'_>, numbers: Option<&HashSet<ReferenceId>>, depth:
     match expr.without_parentheses() {
         Expression::NumericLiteral(_) => true,
         Expression::Identifier(id) => known(id.reference_id.get()),
-        Expression::UpdateExpression(update) => match &update.argument {
-            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => known(id.reference_id.get()),
-            _ => false,
-        },
-        Expression::UnaryExpression(unary) => match unary.operator {
-            UnaryOperator::UnaryPlus => true,
-            UnaryOperator::UnaryNegation => operand(&unary.argument),
-            _ => false,
-        },
+        Expression::UpdateExpression(_) => true,
+        Expression::UnaryExpression(unary) => matches!(
+            unary.operator,
+            UnaryOperator::UnaryPlus | UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot
+        ),
         Expression::BinaryExpression(binary) => match binary.operator {
+            // Only binary `+` can concatenate strings.
             BinaryOperator::Addition => operand(&binary.left) && operand(&binary.right),
-            // With a number on the right, subtraction yields a number or throws.
-            BinaryOperator::Subtraction => operand(&binary.right),
-            _ => false,
+            operator => operator.is_arithmetic() || operator.is_bitwise(),
         },
         Expression::ConditionalExpression(cond) => {
             operand(&cond.consequent) && operand(&cond.alternate)
@@ -353,4 +347,30 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
         }
     }
     numbers
+}
+
+/// Check the complete emitted module, including code reached through imports.
+/// A local function with the same name has no access to a host global.
+pub fn check_actor_globals(src: &str) -> Result<(), String> {
+    let arena = Allocator::default();
+    let parsed = Parser::new(&arena, src, SourceType::mjs()).parse();
+    let built = SemanticBuilder::new().build(&parsed.program);
+    if !parsed.diagnostics.is_empty() || !built.diagnostics.is_empty() {
+        return Err("Cannot resolve the dataActor bundle. Check app.ts and its imports.".into());
+    }
+    let globals = built.semantic.scoping().root_unresolved_references();
+    for name in [
+        "fetch",
+        "WebSocket",
+        "EventSource",
+        "setTimeout",
+        "setInterval",
+        "clearTimeout",
+        "clearInterval",
+    ] {
+        if globals.contains_key(name) {
+            return Err(format!("dataActor cannot use the global `{name}`. Await a declared native operation instead."));
+        }
+    }
+    Ok(())
 }

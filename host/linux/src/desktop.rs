@@ -22,6 +22,8 @@ pub mod canvas;
 mod commands;
 #[cfg(all(feature = "commands", any(feature = "local", feature = "reads")))]
 pub mod data;
+#[cfg(feature = "wayland-desktop")]
+mod direct;
 #[cfg(feature = "transfers")]
 mod drag;
 #[cfg(feature = "providers")]
@@ -864,6 +866,17 @@ fn show<const MOTION: bool, H: Http + 'static>(
     let catalogue = vector::decode(&app)?;
     let mut options = Options::single(&app, &plan, entry, dev);
     options.motion::<MOTION>(&plan);
+    #[cfg(feature = "wayland-desktop")]
+    if !MOTION
+        && !dev
+        && options.entry.url() == "/"
+        && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")
+    {
+        options.prepare_direct(&plan);
+        if options.direct {
+            options.first = direct::First::lower(&plan);
+        }
+    }
     let name = app.name.clone();
     let start = worker::work::<MOTION, _, H>(plan, options.reorder, catalogue, move |_| {
         let http = open(&app)?;
@@ -874,6 +887,12 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
+    #[cfg(feature = "wayland-desktop")]
+    first: Option<direct::First>,
+    #[cfg(feature = "wayland-desktop")]
+    direct: bool,
+    #[cfg(feature = "wayland-desktop")]
+    text_input: bool,
     #[cfg(feature = "transfers")]
     photos: api::photos::Photos,
     entry: LaunchUrl,
@@ -964,6 +983,19 @@ fn window(
     options: Options,
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
+    #[cfg(feature = "wayland-desktop")]
+    if options.direct
+        && !options.dev
+        && options.gesture.is_none()
+        && std::env::var_os("EXACT_WAYLAND").is_some_and(|s| s == "direct")
+    {
+        if let Some(display) = wayland_client::Connection::connect_to_env()
+            .ok()
+            .and_then(direct::prepare)
+        {
+            return direct::run(display, &name, options, launch);
+        }
+    }
     gtk4::init().map_err(|e| e.to_string())?;
     glib::MainContext::default().block_on(session(name, options, launch))
 }

@@ -27,6 +27,34 @@ pub fn build_unmeasured(options: &Build) -> Envelope {
     build_recorded_with_measure(options, None, Measure::RawOnly)
 }
 
+/// Publish a development page with the state reader and app source interceptor.
+pub fn build_with_test_hooks(options: &Build) -> Envelope {
+    build_recorded_with_test_hooks(options, None, Measure::RawOnly)
+}
+
+pub fn build_recorded_with_test_hooks(
+    options: &Build,
+    recording: Option<&build_record::Recording<'_>>,
+    measure: Measure,
+) -> Envelope {
+    if !options.development {
+        return crate::usage("--test-hooks needs --dev");
+    }
+    if options.fragment.is_some() {
+        return crate::usage("--test-hooks needs a standalone page. Remove --fragment");
+    }
+    let mut census = census::Census::default();
+    census.test_hooks = true;
+    build_for(
+        options,
+        recording,
+        ColdEntries::Automatic,
+        drawing::Transport::Worker,
+        measure,
+        &mut census,
+    )
+}
+
 /// Only the publisher owns these files, under one run on one filesystem.
 #[derive(Default)]
 pub struct DevSession {
@@ -386,46 +414,5 @@ pub(super) fn compile_publication_warned(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn a_refused_session_overlay_never_publishes_the_valid_disk_source() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = temp.path().join("app");
-        fs::create_dir(&app).unwrap();
-        fs::write(
-            app.join("app.json"),
-            r#"{"name":"Preview","app":{"id":"test.preview","name":"Preview"}}"#,
-        )
-        .unwrap();
-        let entry = app.join("app.contract");
-        let good = "component App\n  view\n    text \"Ready\"\n";
-        let bad = "component App\n  view\n    text missing\n";
-        fs::write(&entry, good).unwrap();
-        let options = Build {
-            app,
-            out: temp.path().join("site"),
-            development: true,
-            fragment: None,
-        };
-        let mut session = contract::CompileSession::new();
-        session.set_contract_overlay(&entry, bad);
-        let refused = build_in_session(&options, &mut session, Measure::RawOnly);
-        assert_ne!(refused.exit_code, 0);
-        assert!(!options.out.exists());
-        fs::write(&entry, bad).unwrap();
-        let fresh = build_unmeasured(&options);
-        assert_eq!(
-            serde_json::to_value(refused.findings).unwrap(),
-            serde_json::to_value(fresh.findings).unwrap()
-        );
-        session.set_contract_overlay(&entry, good);
-        let repaired = build_in_session(&options, &mut session, Measure::RawOnly);
-        assert_eq!(repaired.exit_code, 0, "{:?}", repaired.findings);
-        assert!(fs::read_to_string(options.out.join("index.html"))
-            .unwrap()
-            .contains("Ready"));
-    }
-}
+#[path = "build_entry_tests.rs"]
+mod tests;

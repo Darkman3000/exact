@@ -2,10 +2,11 @@
 //! Exhaustive matches require a disposition for each new Opcode and Stdlib row.
 //! expr_tests.rs checks these against the runner and web/tests/expr-chrome.json.
 
+use crate::control_emission::choose;
+use crate::diagnostic::reject_if;
 use crate::plan::Plan;
 use crate::projection::props::idref::IdText;
 use crate::resource::{guarded, quote, slots, transactional};
-use exact_plan::bytecode::instructions;
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 
 #[path = "expr_alternatives.rs"]
@@ -16,7 +17,8 @@ mod analysis;
 mod calls;
 #[path = "expr_finite.rs"]
 mod finite_eval;
-pub(crate) use finite_eval::DeriveFacts;
+pub(crate) use finite_eval::StyleFacts;
+use finite_eval::StyleType;
 #[path = "expr_print.rs"]
 mod printer;
 #[path = "expr_script.rs"]
@@ -96,6 +98,7 @@ pub(crate) const fn opcode(op: Opcode) -> Disposition {
         | O::FailureMoreResource | O::MoreResource | O::RetryResource
         | O::CurrentResource => Elsewhere("the paginated source schedule and its host differential"),
         O::Command => Elsewhere("the declared browser command table, released after commit"),
+        O::CallActionProp => Elsewhere("the component factory callback, checked by the framed press fixture"),
         O::NativeProps => Refused(NATIVE),
     }
 }
@@ -146,7 +149,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::FormatDay => Lowered("$day({0},{1},{2},{3})"),
         F::FormatNumber => Lowered("$decimal({0})"),
         F::FormatDecimal | F::CalendarDiff => Refused(INTL),
-        F::T => Refused("the plan's localized strings are not carried to the page"),
+        F::T => Lowered("$t({0},{1},{2})"),
         F::PerformanceNow => Elsewhere("the elapsed time sampled once for an admitted timer action"),
         F::Frame | F::Measure | F::RangeFrame | F::ElementFromPoint | F::ElementsFromPoint => Refused(GEOMETRY),
         F::QuerySelectorAll => Elsewhere("a mounted data selector scoped to the action root"),
@@ -169,7 +172,7 @@ pub(crate) type RangeReads = std::rc::Rc<std::cell::RefCell<std::collections::BT
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
-    pub(crate) derive_body: bool,
+    pub(crate) pending_derives: Option<crate::derive::Pending>,
     pub(crate) gesture: bool,
     pub(crate) ordered: bool,
     pub(crate) page: bool,
@@ -189,6 +192,7 @@ pub(crate) struct Scope {
     pub alternatives: bool,
     pub(crate) lazy_conditions: bool,
     pub(crate) string_choices: bool,
+    pub(crate) validate_only: bool,
     pub(crate) optional_style: bool,
     pub(crate) finite_items: bool,
     credential_alternatives: Option<fn(&str) -> bool>,
@@ -252,7 +256,11 @@ impl Scope {
         if (self.instances || self.component_def.is_some())
             && plan.slots[id as usize].owner.is_some()
         {
-            format!("(routeLocal({index},k).value)")
+            if self.flat || self.component_def.is_some() {
+                format!("(routeLocal({index},k).value)")
+            } else {
+                format!("routeLocal({index},k).value")
+            }
         } else {
             format!("s{index}")
         }
@@ -297,7 +305,9 @@ impl Scope {
 struct Entry {
     js: String,
     template: Option<Box<finite_eval::Template>>,
-    unbounded_text: bool,
+    style_type: Option<StyleType>,
+    // This sequence has no elements on the current expression path.
+    empty: bool,
     condition_key: Option<String>,
     condition_taken: Option<bool>,
     subject: Option<std::rc::Rc<printer::Subject>>,
@@ -476,7 +486,8 @@ fn lower_checked(
     traps: &mut bool,
     mut navigation: Option<&mut Navigation<'_>>,
 ) -> Checked<Entry> {
-    let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
+    let (mut stack, mut locals) = (Vec::<Entry>::new(), Vec::<Entry>::new());
+    let mut choices: Vec<(Entry, _, _, _, _)> = vec![];
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
@@ -492,13 +503,11 @@ fn lower_checked(
     }
     let mut joins: Vec<Join> = vec![];
     // Open callbacks remember the caller's stack and the start of their statements.
-    let mut callbacks: Vec<(usize, Vec<Entry>, String, usize)> = vec![];
+    let mut callbacks: Vec<(usize, Vec<Entry>, String, usize, bool)> = vec![];
     let transactional = scope.turns || transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
-    let ops = instructions(plan.code(code))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("{e:?}"))?;
-    let action = plan.actions.iter().any(|a| a.body == code);
+    let ops = crate::plan::decode(plan, code).map_err(|e| format!("{e:?}"))?;
+    let action = plan.is_action_body(code);
     let format_numbers = !scope.gesture
         && ops
             .iter()
@@ -545,9 +554,7 @@ fn lower_checked(
                 let statement_branch = join.value.is_none();
                 match join.value {
                     Some(mut yes) => {
-                        if stack.len() != base + 1 {
-                            return Err("resource branch result shape".into());
-                        }
+                        reject_if(stack.len() != base + 1, "resource branch result shape")?;
                         let mut no = pop(&mut stack)?;
                         let arms =
                             yes_statements.len() + no_statements.len() + condition.printed_len();
@@ -565,6 +572,13 @@ fn lower_checked(
                             format!("(()=>{{{}}})()", condition.branch(&yes, &no))
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
+                        result.style_type = yes.join_type(&no);
+                        if scope.string_choices && (yes.empty || no.empty) {
+                            let empty = test.arm(yes.empty);
+                            result.empty = yes.empty && no.empty
+                                || choices.iter().any(|c| c.0.arm(true) == empty)
+                                || joins.iter().any(|j| j.test.arm(false) == empty);
+                        }
                         result.needs_resource_projection =
                             yes.needs_resource_projection || no.needs_resource_projection;
                         if staged {
@@ -595,12 +609,13 @@ fn lower_checked(
                     statements.push_str(&condition.branch(&yes_statements, &no_statements));
                 }
             } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
-                let (_, caller, call, start) = callbacks.pop().unwrap();
+                let (_, caller, call, start, filter) = callbacks.pop().unwrap();
                 let body = pop(&mut stack)?;
                 let at = locals.len() - 2;
-                if !stack.is_empty() {
-                    return Err("callback result".into());
-                }
+                reject_if(!stack.is_empty(), "callback result")?;
+                let item = &locals[at];
+                let style_type = if filter { item } else { &body }.style_type;
+                let empty = item.empty || filter && body.value == Some(Value::Bool(false));
                 locals.truncate(at);
                 stack = caller;
                 let result = if !scope.page
@@ -617,7 +632,11 @@ fn lower_checked(
                     statements.push_str(&format!("var {result}={call};"));
                     result
                 };
-                stack.push(entry(result, false));
+                stack.push(Entry {
+                    style_type,
+                    empty,
+                    ..entry(result, false)
+                });
             } else {
                 break;
             }
@@ -701,12 +720,8 @@ fn lower_checked(
                 }
                 Opcode::Unwrap => {
                     let mut value = pop(&mut stack)?;
-                    if scope.string_choices && value.lazy_derive.is_some() {
-                        if let Some(unfolded) =
-                            finite_eval::unfold_lazy_entry(plan, &value, scope, traps)?
-                        {
-                            value = unfolded;
-                        }
+                    if scope.string_choices {
+                        finite_eval::unfold(plan, &mut value, scope, traps)?;
                     }
                     value.option = false;
                     value.option_tag = None;
@@ -752,7 +767,8 @@ fn lower_checked(
                     None
                 }
                 Opcode::Map | Opcode::Filter => {
-                    let list = pop(&mut stack)?.js;
+                    let source = pop(&mut stack)?;
+                    let list = source.js;
                     // A materialized range must keep its original evaluation point.
                     let call = if scope.page {
                         format!("$each({list},{},", i.op == Opcode::Filter)
@@ -770,13 +786,21 @@ fn lower_checked(
                         format!("{list}.map(")
                     };
                     let at = locals.len();
-                    locals.push(entry(format!("a{at}"), false));
-                    locals.push(entry(format!("a{}", at + 1), true));
+                    locals.push(Entry {
+                        style_type: source.style_type,
+                        empty: source.empty,
+                        ..entry(format!("a{at}"), false)
+                    });
+                    locals.push(Entry {
+                        style_type: Some(StyleType::Number),
+                        ..entry(format!("a{}", at + 1), true)
+                    });
                     callbacks.push((
                         id as usize,
                         std::mem::take(&mut stack),
                         call,
                         statements.len(),
+                        i.op == Opcode::Filter,
                     ));
                     None
                 }
@@ -805,8 +829,8 @@ fn lower_checked(
                     }
                     Some(Entry {
                         option,
-                        unbounded_text: plan.type_(slot.ty).kind == TypeKind::String,
-                        slot: (option || scope.swatch.is_some()).then_some(id),
+                        slot: (option || scope.swatch.is_some() || scope.validate_only)
+                            .then_some(id),
                         ..entry(value, false)
                     })
                 }
@@ -820,7 +844,6 @@ fn lower_checked(
                     let ty = plan.derives[id as usize].ty;
                     Some(Entry {
                         option: is_option(ty),
-                        unbounded_text: plan.type_(ty).kind == TypeKind::String,
                         ..entry(format!("$p[{prop_idx}]"), false)
                     })
                 }
@@ -837,7 +860,11 @@ fn lower_checked(
                     // The root cannot change during a derive. Wait for the
                     // first taken read so empty lists and short circuits
                     // retain their refusal boundary.
-                    if scope.derive_body && !callbacks.is_empty() && d.owner.is_none() && !option {
+                    if scope.pending_derives.is_some()
+                        && !callbacks.is_empty()
+                        && d.owner.is_none()
+                        && !option
+                    {
                         let name = format!("$d{id}");
                         read = format!("({name}??={read})");
                         callback_reads.insert(name);
@@ -934,6 +961,8 @@ fn lower_checked(
                     }
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
                     let mut list = entry(format!("[{}]", items.join(",")), false);
+                    list.style_type = values.iter().find_map(|v| v.style_type);
+                    list.empty = i.op == Opcode::List && n == 0;
                     if scope.page && n > 0 {
                         list.js = format!("pageValue({})", list.js);
                         materialize(format!("$v{}", i.pc), &mut list, &mut statements);
@@ -945,7 +974,8 @@ fn lower_checked(
                         printer::check_list(plan, &mut list);
                         materialize(format!("$v{}", i.pc), &mut list, &mut statements);
                     }
-                    if scope.credential_alternatives.is_some()
+                    if scope.string_choices
+                        || scope.credential_alternatives.is_some()
                         || scope.finite_items && i.op == Opcode::List
                     {
                         list.value = values
@@ -1022,8 +1052,10 @@ fn lower_checked(
                     id_text: prove_id_text
                         .then(|| {
                             let arg = scope.command_args?.iter().nth(id as usize)?;
-                            let proof = Plan::new(plan);
-                            id_text(&proof, plan.arg(arg).expr, scope).map(Box::new)
+                            plan.with_dialog_arguments(|proof| {
+                                id_text(proof, plan.arg(arg).expr, scope)
+                            })
+                            .map(Box::new)
                         })
                         .flatten(),
                     ..entry(format!("p{id}"), false)
@@ -1078,19 +1110,11 @@ fn lower_checked(
                     let n = primitive_arity(i.op).expect("a primitive expression");
                     let mut args = stack.split_off(stack.len().checked_sub(n).ok_or("operands")?);
                     let join_choices = scope.string_choices && i.op == Opcode::Concat;
-                    if join_choices {
-                        for arg in &mut args {
-                            if arg.lazy_derive.is_some() {
-                                if let Some(unfolded) =
-                                    finite_eval::unfold_lazy_entry(plan, arg, scope, traps)?
-                                {
-                                    *arg = unfolded;
-                                }
-                            }
-                        }
-                    }
                     let mut value = if join_choices {
-                        finite_eval::concat_choices(&args[0], &args[1])
+                        for arg in &mut args {
+                            finite_eval::unfold(plan, arg, scope, traps)?;
+                        }
+                        finite_eval::concat_choices(&args[0], &args[1], scope)?
                             .unwrap_or_else(|| entry(primitive(i.op, &args, true), true))
                     } else if scope.string_choices && i.op == Opcode::Not {
                         match &args[0].negates {
@@ -1114,7 +1138,6 @@ fn lower_checked(
                     };
                     if scope.numeric_style.is_some() && i.op == Opcode::Concat {
                         value.template = finite_eval::Template::join(&args[0], &args[1]);
-                        value.unbounded_text = value.template.is_none();
                     }
                     if scope.credential_alternatives.is_some() && i.op == Opcode::Concat {
                         value =
@@ -1146,11 +1169,9 @@ fn lower_checked(
                     {
                         return Err("resource failure message is host-specific".into());
                     }
-                    let printed = Entry {
-                        projection: Some((record.js.clone(), id)),
-                        ..entry(format!("{}[{id}]", record.js), false)
-                    };
-                    Some(if scope.credential_alternatives.is_some() {
+                    let printed = record.project(plan, id);
+                    let project = record.value.is_some() || scope.credential_alternatives.is_some();
+                    Some(if project {
                         alternatives::attach(printed, alternatives::field(&record, id as usize))
                     } else {
                         printed
@@ -1178,7 +1199,7 @@ fn lower_checked(
                 }
                 Opcode::Call if scope.numeric_style.is_some() && id == Stdlib::ToString as u32 => {
                     let arg = pop(&mut stack)?;
-                    Some(finite_eval::Template::slot(arg.js))
+                    Some(finite_eval::Template::slot(arg))
                 }
                 Opcode::Call if scope.timer_clock && id == Stdlib::PerformanceNow as u32 => {
                     Some(entry("$clockAt".into(), true))
@@ -1240,11 +1261,7 @@ fn lower_checked(
                     })
                 }
                 Opcode::MoreResource | Opcode::RetryResource => {
-                    let demand = if i.op == Opcode::MoreResource {
-                        "more"
-                    } else {
-                        "retry"
-                    };
+                    let demand = choose(i.op == Opcode::MoreResource, "more", "retry");
                     statements.push_str(&format!("pageDemand({id},'{demand}');"));
                     None
                 }
@@ -1318,6 +1335,18 @@ fn lower_checked(
                     None
                 }
                 Opcode::Return => None,
+                // The use's callback for the prop runs the caller's action inside this turn.
+                Opcode::CallActionProp => {
+                    let (_, prop) = plan
+                        .component_action_prop(exact_plan::ActionsId(id))
+                        .filter(|(def, _)| scope.component_def.is_some_and(|d| d.0 == def.0))
+                        .ok_or("action prop outside its component")?;
+                    let at = (stack.len().checked_sub(i.args[1] as usize))
+                        .ok_or("action prop arguments")?;
+                    let args: Vec<String> = stack.split_off(at).into_iter().map(|v| v.js).collect();
+                    statements.push_str(&format!("$f[{prop}]({});", args.join(",")));
+                    None
+                }
                 Opcode::Command => {
                     let count = i.args[1] as usize;
                     let command = plan.str(exact_plan::StrId(id));
@@ -1392,6 +1421,7 @@ fn lower_checked(
                         | Opcode::MoreResource
                         | Opcode::RetryResource
                         | Opcode::Send
+                        | Opcode::CallActionProp
                         | Opcode::Command => {
                             statements.push(';');
                             None
@@ -1407,6 +1437,9 @@ fn lower_checked(
             },
         };
         if let Some(mut next) = next {
+            if scope.numeric_style.is_some() || scope.svg_length.is_some() {
+                next.style_input(plan, scope, i);
+            }
             if ordered && i.op == Opcode::LoadDerive && crate::derive::read_may_refuse(plan, id) {
                 materialize(format!("$v{}", i.pc), &mut next, &mut statements);
             }
@@ -1427,22 +1460,21 @@ fn lower_checked(
     }
     match (statements.is_empty(), stack.len()) {
         (true, 0)
-            if plan.actions.iter().any(|a| a.body == code)
-                && instructions(plan.code(code)).all(|i| {
-                    i.is_ok_and(|i| {
-                        matches!(
-                            i.op,
-                            Opcode::Bool
-                                | Opcode::Number
-                                | Opcode::Str
-                                | Opcode::Unit
-                                | Opcode::BindLocal
-                                | Opcode::LoadLocal
-                                | Opcode::DropLocal
-                                | Opcode::Pop
-                                | Opcode::Return
-                        )
-                    })
+            if action
+                && ops.iter().all(|i| {
+                    matches!(
+                        i.op,
+                        Opcode::Bool
+                            | Opcode::Number
+                            | Opcode::Str
+                            | Opcode::Unit
+                            | Opcode::BindLocal
+                            | Opcode::LoadLocal
+                            | Opcode::LoadParam
+                            | Opcode::DropLocal
+                            | Opcode::Pop
+                            | Opcode::Return
+                    )
                 }) =>
         {
             Ok(entry(String::new(), false))

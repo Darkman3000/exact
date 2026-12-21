@@ -513,6 +513,7 @@ impl CoreLayoutDriver {
         label: &mut String,
         first_caption_font: &mut Option<exact_core::layout_seam::FontSize>,
         symbol: &mut Option<SlotId>,
+        custom_caption: &mut bool,
     ) {
         let Some(children) = &owner.captions else {
             return;
@@ -523,6 +524,10 @@ impl CoreLayoutDriver {
             };
             if meta.style.display == exact_core::style_ir::Display::None {
                 continue;
+            }
+            #[cfg(exact_button_metrics)]
+            if leaf::button::has_custom_caption_style(&meta.style) {
+                *custom_caption = true;
             }
             if matches!(meta.kind, LayoutKind::Text | LayoutKind::AbsentText) {
                 let text = meta.text.trim();
@@ -537,9 +542,12 @@ impl CoreLayoutDriver {
                 }
             }
             if meta.kind == LayoutKind::Image && symbol.is_none() {
+                if !label.is_empty() {
+                    *custom_caption = true;
+                }
                 *symbol = Some(child);
             }
-            self.collect_button_caption(meta, label, first_caption_font, symbol);
+            self.collect_button_caption(meta, label, first_caption_font, symbol, custom_caption);
         }
     }
 
@@ -1123,7 +1131,12 @@ impl LayoutDriver for CoreLayoutDriver {
         Ok(Some(shared))
     }
 
-    #[cfg(exact_button_metrics)]
+    #[cfg(any(
+        not(exact_core_product),
+        exact_native,
+        exact_button_metrics,
+        exact_canvas_images
+    ))]
     fn set_button_symbol(&mut self, id: SlotId, source: &str) -> Result<bool, CoreFault> {
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
             return Ok(false);
@@ -1231,6 +1244,11 @@ impl LayoutDriver for CoreLayoutDriver {
     ) -> Result<(), CoreFault> {
         unmounted!(self, "set_text_runs");
         self.set_slot_text_runs(id, runs)
+    }
+
+    #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_canvas_images)))]
+    fn button_symbol_missing(&self, id: SlotId) -> bool {
+        self.intrinsic.get(&id) == Some(&(0., 0.))
     }
 
     fn set_intrinsic_size(
@@ -1363,11 +1381,11 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn glyph_lines(&self, id: SlotId) -> Option<String> {
-        self.encode_slot_glyph_lines(id, 0)
+        self.glyph_lines_styled(id, 0)
     }
 
     fn glyph_lines_styled(&self, id: SlotId, default_decorations: u8) -> Option<String> {
-        self.encode_slot_glyph_lines(id, default_decorations)
+        (self.inline.as_ref()?.glyph_lines)(self, id, default_decorations)
     }
 
     fn set_env_revision(&mut self, rev: u64) {
@@ -1375,7 +1393,7 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn tight_text_width(&mut self, id: SlotId, max_width: i32, precision: i32) -> Option<i32> {
-        self.compute_tight_text_width(id, max_width, precision)
+        (self.inline.as_ref()?.tight_width)(self, id, max_width, precision)
     }
 }
 

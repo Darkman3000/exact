@@ -249,7 +249,18 @@ impl Lowerer<'_> {
         locals: &mut u16,
         parameter: bool,
     ) -> Result<(), LowerError> {
-        if let Stmt::Command { args, span, .. } = stmt {
+        if let Stmt::Command { name, args, span } = stmt {
+            if let Some(&index) = self
+                .action_names
+                .get(name.as_str())
+                .filter(|&index| self.components.active_action_prop_types.contains_key(index))
+            {
+                for arg in args {
+                    expr::compile(self, asm, arg, scope, locals)?;
+                }
+                asm.call_action_prop(self.actions[index], arguments(args.len(), *span)?);
+                return Ok(());
+            }
             let shapes = &self.types.shapes;
             if shapes.named_origin_add(*span) && uses_write_id(rest, *span, shapes) {
                 self.origin_write(asm, args, *span, scope, *locals, true)?;

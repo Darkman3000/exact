@@ -9,6 +9,7 @@ use exact_apple_tool::{
     build::{scene_catalogue, CapturedInputs, CoreArchivePlan},
     selection,
 };
+use exact_core_plan::{presentation, BindingKey};
 use exact_plan::Plan;
 use exact_schema::{NodeType, PropId, StyleId};
 
@@ -24,6 +25,7 @@ macro_rules! selection_flags {
         #[derive(Clone, Debug, Default)]
         pub struct SelectedPlan {
             pub archive_plan: CoreArchivePlan,
+            release_links: Option<Result<String, String>>,
             pub(crate) account: Option<exact_apple_tool::build::account_origin::Account>,
             pub worker_font_weights: Vec<u32>,
             pub image_events: exact_apple_tool::build::ImageEvents,
@@ -49,6 +51,7 @@ macro_rules! selection_flags {
                     catalogue: "rust-vectors-admission-images".to_owned(),
                     piece: "inputs".to_owned(),
                     mac_store: None,
+                    data_actor: None,
                     mac_store_package: None,
                     mac_store_sources: Vec::new(),
                 },
@@ -75,12 +78,13 @@ macro_rules! selection_flags {
             pub(crate) fn capabilities(&self) -> std::collections::BTreeSet<&'static str> {
                 let CoreArchivePlan {
                     target: _, deployment_target: _, catalogue: _, piece: _,
-                    mac_store, mac_store_package, mac_store_sources, $($core,)*
+                    mac_store, mac_store_package, mac_store_sources, data_actor, $($core,)*
                 } = &self.archive_plan;
                 let mut flags = std::collections::BTreeSet::new();
                 let mut add = |name, enabled: bool| flags.extend(enabled.then_some(name));
                 $(add(stringify!($flag), self.$flag);)*
                 $(add(concat!("core.", stringify!($core)), *$core);)*
+                add("data_actor", data_actor.is_some());
                 add("image_load", self.image_events.load);
                 add("image_error", self.image_events.error);
                 add("captured_clock", self.captured.is_some_and(|c| c.clock));
@@ -109,9 +113,10 @@ selection_flags! {
         mac_reader: false,
         selection_events: true,
         mac_replacements: false,
-        mac_markdown: true,
+        markdown_runs: true,
         geometry_observers: true,
         host_requires_std: true,
+        paint_order: true,
         ibex_carrier: false,
         app_modules: false,
         app_module_views: false,
@@ -128,13 +133,15 @@ selection_flags! {
         file_picker: false,
         bound_path: true,
         date_picker: true,
-        select_control: false,
+        select_control: true,
         switch_control: false,
         grouped_rows: false,
         wall_clock: true,
         bundle_version: false,
         button_metrics: false,
+        sheet_return: false,
         root_settings: false,
+        shared_settings: false,
         timer_delays: true,
     }
     swift {
@@ -172,6 +179,7 @@ selection_flags! {
         image_edges: true,
         symbol_paint: true,
         field: true,
+        field_submit: true,
         recipient_fields: true,
         markdown_editor: true,
         textarea: true,
@@ -185,7 +193,7 @@ selection_flags! {
         transport: true,
         clock: true,
         frame_timers: true,
-        heading: true,
+        heading: true => "macosHasHeading",
         test_identifiers: true => "macosHasTestIdentifiers",
         router: true => "macosHasRouter",
         route_sheets: true,
@@ -226,6 +234,7 @@ selection_flags! {
         local_drops: true,
         spring_links: true,
         material: true => "macosHasMaterial",
+        button_face: true,
         box_shadow: true,
         gradient: true,
         text_selection: true,
@@ -258,6 +267,19 @@ selection_flags! {
 }
 
 impl SelectedPlan {
+    pub(crate) fn core_links(&mut self, plan: &Plan, development: bool) -> Result<String, String> {
+        if let Some(links) = self.release_links.take() {
+            return links;
+        }
+        self.archive_plan.emit_links(
+            plan,
+            self.tier2,
+            self.native_hints.then_some(self.scene_admission),
+            development,
+            &mut Vec::new(),
+        )
+    }
+
     pub(crate) fn mac_prefix(&self) -> &'static str {
         if self.worker_engine {
             "exact_worker_"
@@ -381,7 +403,9 @@ pub(crate) fn select_with_modules(
     s.form_controls = plan_uses_form_controls(plan);
     s.nav_chrome = selection::navigation_chrome(plan);
     s.hrefs = selection::hrefs(plan);
-    s.material = exact_core_link::plan_uses_material(plan);
+    s.button_face = exact_core_link::plan_uses_button_face(plan);
+    s.material =
+        exact_core_link::plan_uses_material(plan) || exact_core_link::plan_uses_glass_button(plan);
     s.box_shadow = exact_core_link::plan_uses_box_shadow(plan);
     s.fades = exact_core_link::plan_uses_animations(plan);
     (s.layout_transitions, s.transitions, s.transform) = selection::appkit::motion(plan);
@@ -399,11 +423,7 @@ pub(crate) fn select_with_modules(
         || s.screen_insets
         || selection::appkit_viewport(plan);
     s.mouse_press = plan.takes_mouse_record();
-    let has_style = |id: StyleId| {
-        plan.bindings
-            .iter()
-            .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == id as u16)
-    };
+    let has_style = |id| plan.bindings.iter().any(|b| b.is_style(id));
     s.wheel = handles(&[Wheel]);
     s.history_swipe = handles(&[Historyswipe]);
     s.pointer = s.wheel
@@ -414,7 +434,7 @@ pub(crate) fn select_with_modules(
     s.key_capture = handles(&[Keycapture]);
     s.field_keys = s.key_capture || handles(&[Key, Focus, Blur, Focusin, Focusout]);
     let text_input_has = |prop| node_has(plan, NodeType::TextInput, prop);
-    let markdown_reader = node_has(plan, NodeType::Text, PropId::Markup);
+    let markdown_reader = selection::markdown_labels(plan);
     s.markdown_editor = selection::markdown_editor(plan);
     s.focus_ring_override = config.store || exact_core_plan::uses_focus_ring_override(plan);
     s.growing_textarea = selection::growing_textarea(plan);
@@ -425,6 +445,8 @@ pub(crate) fn select_with_modules(
             .any(|(_, node)| node.node_type == kind as u8)
     };
     s.field = selection::native(plan, "Field");
+    // The engine's submit site is part of the native input layer.
+    s.field_submit = s.field && selection::field_submit(plan);
     s.text_selection = exact_core_plan::uses_text_selection(plan);
     s.range_frame = exact_core_plan::uses_range_frame(plan);
     s.replace_text = s.field && command("setRangeText");
@@ -458,7 +480,6 @@ pub(crate) fn select_with_modules(
         || s.image_events.any()
         || s.growing_textarea
         || s.focus_ring_override
-        || markdown_reader
         || s.markdown_editor
         || selection::shared_native_hints(plan)
         || text_input_has(PropId::Type)
@@ -467,12 +488,14 @@ pub(crate) fn select_with_modules(
         || s.tab_indices
         || s.return_presses
         || s.retain_focus
+        || s.field_submit
         || s.scene_admission
         || s.host_commands
         || s.visual_effects
         || s.snap
         || s.nav_chrome
         || s.material
+        || s.button_face
         || s.box_shadow
         || s.fades
         || s.transform
@@ -519,7 +542,7 @@ pub(crate) fn select_with_modules(
         literal_colours: true,
         debug_info: release,
         appkit_host: true,
-        mac_markdown: markdown_reader,
+        markdown_runs: markdown_reader,
         selection_events: selection_input,
         geometry_observers,
         host_requires_std: selection_input
@@ -537,9 +560,11 @@ pub(crate) fn select_with_modules(
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bound_path,
         date_picker: selection::date_picker(plan, false, false),
+        select_control: exact_core_link::plan_uses_select(plan),
         wall_clock: selection::reads_wall_clock(plan),
         bundle_version: exact_core_plan::host_facts::reads_bundle_version(plan),
         root_settings: plan.root_settings_required(),
+        shared_settings: s.multi_window && plan.root_settings_required(),
         timer_delays: plan.has_timer_delays(),
         mac_store: config.store.then(|| "store.rs".into()),
         mac_store_sources: if config.store && config.store_sources.is_empty() {
@@ -550,6 +575,11 @@ pub(crate) fn select_with_modules(
         ..Default::default()
     };
 
+    // Only a candidate for the minimal archive needs its engine links before
+    // Swift selects the session constructor. Keep them for the archive build.
+    if s.archive_plan.uses_no_std() {
+        s.release_links = Some(s.core_links(plan, false));
+    }
     s.no_std = s.archive_plan.uses_no_std();
     // Every selected entry must accept a WorkerSession. Companions with
     // direct engine access stay on the ordinary captured session.
@@ -590,10 +620,7 @@ pub(crate) fn select_with_modules(
     s.scroll_indicators = selection::scroll_indicators(plan);
     s.scroll_positions = has_props(&[PropId::ScrollLeft, PropId::ScrollTop]);
     s.pinned_headers = s.scroll && selection::pinned_headers(plan);
-    s.grouped_rows = plan
-        .bindings
-        .iter()
-        .any(|b| exact_core_plan::presentation::grouped_row(&b));
+    s.grouped_rows = presentation::has_grouped_rows(plan);
     s.native_chain = selection::native_chain(plan);
     s.opening_cover = s.worker_engine
         && s.viewport
@@ -618,7 +645,10 @@ pub(crate) fn select_with_modules(
     ]);
     s.vector_metrics = s.vectors && exact_core_plan::native_tables::bound_vector_metrics(plan);
     s.frame_timers = plan.timers.iter().any(|t| t.frame);
-    s.heading = selection::heading(plan);
+    let heading = exact_scene::Role::Heading.name();
+    s.heading = plan.bindings.iter().any(|b| {
+        b.is_prop(PropId::AccessibilityRole) && b.direct_text(plan).is_none_or(|r| r == heading)
+    });
     s.route_inspectors = !plan.route_inspectors.is_empty();
     s.route_sheets = s.router && selection::route_sheets(plan);
     if s.route_sheets {
@@ -643,8 +673,7 @@ pub(crate) fn select_with_modules(
     s.local_drops = selection::local_drops(plan);
     s.spring_links = has_prop(PropId::Springload);
     s.gradient = exact_core_link::plan_uses_gradient(plan);
-    s.paragraph_links =
-        markdown_reader && exact_core_plan::presentation::uses_paragraph_links(plan);
+    s.paragraph_links = markdown_reader && presentation::uses_paragraph_links(plan);
     s.inline_paragraphs = markdown_reader || selection::inline_paragraphs(plan);
     s.prewarm_reader = s.webview && config.prewarm_reader;
     s.reader_messages = crate::reader::listeners(plan, exact_plan::EventKind::Message);

@@ -66,6 +66,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | `camera` | iOS, macOS, web | `media.camera` | `NSCameraUsageDescription` |
 | `contacts` | iOS, macOS | `contacts.read` | `NSContactsUsageDescription` |
 | `reminders` | iOS 17+, macOS 14+ | `reminders.write` | `NSRemindersFullAccessUsageDescription` |
+| `scanner` | iOS, macOS | None for image bytes | None |
 | `speech` | iOS, macOS | `speech.recognize`, `media.microphone` | `NSSpeechRecognitionUsageDescription`, `NSMicrophoneUsageDescription` |
 
 Import the members you use, for example
@@ -89,6 +90,31 @@ call fails or the user declines.
 Run `exact check ios` or the corresponding host check, then rebuild the
 app. Exercise the prompt and denial paths on a device with the hardware
 you plan to use.
+
+## Port a label scanner
+
+Run `exact module install scanner`. If your old app passed a label photo
+to a server, keep the existing image picker and pass its encoded JPEG
+or PNG bytes to the new source instead. The scanner uses Apple Vision
+on the device. It never asks for camera access. Capture needs its own
+permission.
+
+```ts
+import { readBarcodes, recognizeText } from "local/scanner";
+
+export async function label(image: Uint8Array): Promise<string> {
+  const values = await readBarcodes({ image });
+  if (values.length > 0) return values[0];
+  return (await recognizeText({ image })).join(" ");
+}
+```
+
+Each call processes the first image with its orientation applied and
+limits the longer side to 4,096 pixels. No matches produce an empty
+array. An unreadable image fails the call. Display the result for review
+before saving it. To customize recognition, edit
+`modules/scanner/apple/Provider.swift` and rebuild the app. For example,
+turn on `usesLanguageCorrection` for prose. Keep it off for serial numbers.
 
 ## Keep files between launches
 
@@ -116,8 +142,55 @@ write each item under a unique name and list them with
 when the file was already absent.
 
 A name has 1 to 191 ASCII letters, digits, hyphens, underscores or dots.
-Start with a character other than a dot. Each directory belongs to
-one app. Store credentials with the account host.
+Start with a character other than a dot. Ordinary apps share one directory
+across logins. Keep credentials in the account host.
+
+### Files for a signed-in account on iOS
+
+In a standalone app with `partition account keep-sealed`, install storage
+and declare the same grant. Call the functions above from `app.ts` after
+sign-in. The host selects a directory for the current account. Signing out
+closes it and rejects pending operations from that login. Files stay on
+the device and reopen when the same account signs in again. A signed-out
+operation fails. Remove files before sign-out if the app must delete them.
+
+The account worker implements the standard `local/storage` interface.
+It uses separate `Files` and `FileCache` directories inside the partition.
+It does not run changes to the installed Swift provider or import files
+from the app-wide directory. Keep other local modules out of this product.
+
+### Import Exact 2 files on Apple platforms
+
+This example migrates two required files on an in-place upgrade with
+the same bundle ID and container. Quit other writers, including
+extensions. In the installed `modules/storage/apple/Provider.swift`,
+insert the following just before `return try files.locked(use)`.
+Set the list to your app's durable keys. Check the old app's configured
+data directory if it used a shared app group or a custom root.
+
+```swift
+if !cache {
+  let previous = base.appendingPathComponent("exact")
+    .appendingPathComponent(id).appendingPathComponent("data")
+  if FileManager.default.fileExists(atPath: previous.path) {
+    _ = try files.importIfAbsent(from: previous, keys: ["queue", "photo.jpg"])
+  }
+}
+```
+
+The example reads the default Exact 2 `storage.fs.directories.data`
+under Application Support. It copies flat files into a sibling staging
+directory and compares each copy byte for byte. An exclusive rename
+makes the whole set visible at once. If any required key is missing,
+unreadable or a symbolic link, the operation fails before activation.
+Surface that error and retry after repair. Creating the destination
+first, even by listing files, would skip the migration.
+
+The helper leaves the original directory intact. Once the new store
+exists it never overwrites it. Test upgrading a copy, writing another
+queue item and reopening the app. Verify that both items and the saved
+photo survive before retiring the old files. A reinstall that removes
+the old sandbox needs an export or backup.
 
 ## Tell a refresh from a relaunch
 
@@ -210,6 +283,100 @@ Keep subscriptions, published values and view bindings in Contract.
 
 To share state across calls on iOS, see [Keep a client for one iOS session](https://exact.expo.dev/docs/learn/typescript#keep-a-client-for-one-ios-session).
 
+## Cancel a thumbnail read when its key changes
+
+On iOS and macOS, key the row by photo ID and the read by size and URL.
+Resizing the window can then request a new thumbnail without replacing
+the row.
+
+Declare one operation in `modules/thumbnail/module.contract` and add
+`"local/thumbnail"` to `packages` in `app.json`.
+
+```text
+module:
+  async dimensions(url: string, size: number) -> string
+```
+
+A direct Contract call to this `async` operation needs a mutation. To
+use it as a read, expose a named source in `app.ts`.
+
+```ts
+import { dimensions } from "local/thumbnail";
+
+export async function readSize(url: string, size: number): Promise<string> {
+  return await dimensions({ url, size });
+}
+```
+
+In `app.contract`, declare the resource over `photos` in the root component.
+A component inside a `for` row cannot own this request. Changing a `task`
+key restarts its timer. It leaves any call the action already sent in flight.
+
+```contract
+type Window = {
+  width: number,
+}
+
+type Photo = {
+  id: number,
+  url: string,
+}
+
+component App:
+  state photos: Photo[2] = [Photo(id=1, url="a.jpg"), Photo(id=2, url="b.jpg")]
+  resource window = exactViewport() as shape Window
+  derive size = window.width < 600 ? 64 : 128
+  resource labels = readSize(p.url, size) for p in photos key=`${size}:${p.url}` as shape string
+  action remove(id: number):
+    photos = photos.filter(p => p.id != id)
+  view:
+    column:
+      for p, i in photos key=p.id:
+        row gap=12 align-items="center":
+          text p.url
+          text (match labels.at(i) { case some(label) => label, case none => "" })
+          button "Remove" press=remove(p.id) testId=`remove-${p.id}`
+      if failed(labels):
+        text "Could not read a thumbnail"
+```
+
+`labels` follows the order of `photos`, even when replies arrive out of
+order. Rows with the same URL and size share a read. Removing the last
+photo with that key retires its request. Scrolling the row out of view
+leaves it in `photos`, so the read continues.
+
+In `modules/thumbnail/apple/Thumbnail.swift`, supply your own async
+`readThumbnailSize(url:size:)` helper. Have it resolve the relative URL,
+decode off the main actor and return a label such as `64 × 48`.
+
+```swift
+import ExactAppModules
+import struct ExactModules.CallContext
+
+final class ThumbnailModule: ExactModule {
+  func dimensions(
+    context: CallContext, args: LocalThumbnail_DimensionsArgs
+  ) async throws -> String {
+    try Task.checkCancellation()
+    let label = try await readThumbnailSize(url: args.url, size: args.size)
+    try Task.checkCancellation()
+    return label
+  }
+}
+```
+
+Shrink the window from 900 to 480 points. When Exact commits the change,
+it retires the 128-pixel requests and asks for 64-pixel thumbnails.
+The Apple host calls `cancel()` on each old Swift task still running
+when it receives the notice. Cancellation is cooperative. The reader
+can stop early or finish anyway. If it returns after cancellation,
+the second `Task.checkCancellation()` throws.
+
+Return the label to Exact and let Contract display it. The host discards
+a cancelled task's result. Even if the reply races ahead of the host's
+cancellation notice, the engine rejects replies to retired requests.
+A late 128-pixel answer cannot overwrite the 64-pixel label.
+
 ## Implement the same member on each host
 
 The [Shop example](../apps/shop/modules/) contains complete providers
@@ -234,7 +401,7 @@ import against its own `packages` list in `app.json` and its own
 | Host | Provider entry | Libraries and resources |
 |---|---|---|
 | Web | Export operations from one `web/index.mjs`, `index.js` or `index.ts`. Each receives an options object and a context with an abort signal. Export `implementation(context)` for per-session state. | Use statically resolvable imports within the app. The publisher bundles lazy imports into the same content-addressed module. A second output such as an extracted CSS file requires separate packaging. |
-| iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. Keep the shared lock at `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. |
+| iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. Keep the shared lock at `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. |
 | Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. |
 | Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number` or `string` values, and view events take no payload or one of those types. A result can also be `unit` or a record of such fields. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` and needs a view). A view command must use `once` and take only required `bool`, `number` or `string` arguments, none named `target`. Streams and published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
 
@@ -522,6 +689,19 @@ Authorize the same capability in the app's `grants`. A declaration and a
 platform prompt serve different purposes. The person using the device
 can still deny access.
 
+On iOS, macOS and Android, check, module inspection and build preflight
+refuse `requires notifications.push` in a selected app-owned module.
+Registration events for these modules are deferred to 1.0. For one iOS
+registration result, remove the requirement, keep the app grant and call
+`subscribePush()` from [`@exact/notifications`](PACKAGES.md#exactnotifications).
+
+Local reminders need no push grant. On iOS and macOS, use `scheduleLocal`
+with `notifications.deliver` or request authorization directly from
+`UNUserNotificationCenter` in your provider. On Android, declare
+`android.permission.POST_NOTIFICATIONS` in the module's
+`android/AndroidManifest.xml`, approve it in the app's `android.permissions`
+and request it from a foreground `present` operation.
+
 For camera capture, supply a localized, nonblank purpose in
 `apple.permissions.NSCameraUsageDescription`. On Android, declare
 `android.permission.CAMERA` as a literal `uses-permission` in the package's
@@ -533,6 +713,28 @@ Ask for access from the foreground request. For example, call
 On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
+
+For Sign in with Apple on iOS, declare `requires signin.apple` in the
+provider's `module.contract` and add `"signin.apple"` to `grants` in
+`app.json`. When the app links that provider, Exact requests the
+[Sign in with Apple entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.applesignin)
+with the value `["Default"]`. Enable the capability for the app ID and
+use a provisioning profile that includes it when signing for a device.
+
+For these local iOS providers, use the bare grant in both `module.contract`
+and `app.json`. Put the purpose text in `apple.permissions`.
+
+| Grant | Purpose key |
+|---|---|
+| `device.photos-add` | `NSPhotoLibraryAddUsageDescription` |
+| `device.health-read` | `NSHealthShareUsageDescription` |
+| `device.health-write` | `NSHealthUpdateUsageDescription` |
+
+Use `device.photos-add` alone to save photos without requesting library
+read access. For HealthKit, the builder writes the selected descriptions
+to `Info.plist`. The app also needs the
+[HealthKit entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.healthkit),
+which the builder does not generate.
 
 Changing a selected purpose requires a new native release.
 
@@ -678,8 +880,7 @@ packages the current app. Launch the new artifact to exercise the change.
 
 This applies to eligible standalone Apple development builds and the
 Android host classes. Apple release builds and some host combinations
-retain the full build. See [LLP 1172.008.002](../llp/1172.008.002-reusing-the-native-host.rfc.md)
-for the measured scope.
+retain the full build.
 
 The [Stocktake example](../apps/stocktake/README.md) uses one shared Swift
 provider per module and two Android modules with the same external library.

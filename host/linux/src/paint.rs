@@ -36,6 +36,8 @@ pub struct Control {
     pub rect: Rect,
     /// What its clipping ancestors let through.
     pub clip: Rect,
+    /// Pointer input skips this control even when the keyboard can reach it.
+    pub pointer_ignored: bool,
 }
 
 /// A scrolling box: its port on the display, and its content's height and painted offset.
@@ -208,6 +210,9 @@ pub struct View<'a> {
     pub caret: Option<u32>,
     /// A field's text as last typed, until the engine publishes it.
     pub typed: &'a HashMap<u32, String>,
+    /// The captured slider and pointer fraction before release.
+    #[cfg(feature = "slider")]
+    pub slider: Option<(u32, f32)>,
     /// The picture the app last gave for each image source.
     pub pictures: &'a HashMap<String, Picture>,
     pub size: (u32, u32),
@@ -467,27 +472,25 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     };
     // Paint order often matches the side table. Leave a mismatched row
     // for a later node and use the ordinary lookup for the current node.
-    let mut fills = view.snapshot.rows::<Paint>().iter().peekable();
+    let scene = view.snapshot;
+    let mut fills = scene.rows::<Paint>().iter().peekable();
     let sample = &mut |id| {
         let paint = fills
             .next_if(|(&key, _)| key == u64::from(id))
             .map(|(_, row)| row)
-            .or_else(|| view.snapshot.row::<Paint>(id));
+            .or_else(|| scene.row::<Paint>(id));
         (effect(id), paint.map(|r| &r.0))
     };
-    for &root in view.snapshot.roots() {
+    for &root in scene.roots() {
         node::<HARDWARE>(
             view, &mut out, root, whole, false, navigation, native, &mut batch, sample, previous,
         );
     }
-    let dialogs = open_dialogs(view).into_iter().map(|id| (id, None));
-    let menus = view
-        .menus
-        .into_iter()
-        .flat_map(|m| &m.stack)
-        .map(|m| (m.root.node, Some(m)));
+    let dialogs = open_dialogs(view.companion).map(|id| (id, None));
+    let stack = view.menus.map_or(&[][..], |m| &m.stack);
+    let menus = stack.iter().map(|m| (m.root.node, Some(m)));
     for (id, menu) in dialogs.chain(menus) {
-        let Some(item) = view.snapshot.item(id) else {
+        let Some(item) = scene.item(id) else {
             if menu.is_some() {
                 break;
             }
@@ -495,10 +498,18 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         };
         let record = item.node;
         let (x, y) = if let Some(menu) = menu {
-            let Some(anchor) = out.controls.iter().find(|c| c.node == menu.opener.node) else {
-                break;
+            let opener = menu.opener.node;
+            let r = match out.controls.iter().find(|c| c.node == opener) {
+                Some(anchor) => anchor.rect,
+                // A menu lifted above a folded pane keeps its projected anchor.
+                None if scene.parent(id).is_none() && scene.navigation_covered(opener) => {
+                    let Some((x, y, w, h)) = scene.window_frame(opener) else {
+                        break;
+                    };
+                    Rect::snap(x, y, w, h)
+                }
+                None => break,
             };
-            let r = anchor.rect;
             let size = [record.width.round() as i32, record.height.round() as i32];
             let (x, y) = menu.place([r.x, r.y, r.w, r.h], size, view.size);
             (x as f32, y as f32)
@@ -515,7 +526,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             )
         };
         let from = Inherited {
-            palette: palette.at(view.snapshot, view.companion, view.snapshot.parent(id)),
+            palette: palette.at(scene, view.companion, scene.parent(id)),
             origin: (x - record.x, y - record.y),
             ..whole
         };
@@ -535,18 +546,13 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
 }
 
 /// The open dialogs' nodes, in the order they were opened.
-fn open_dialogs(view: &View<'_>) -> Vec<u32> {
-    let named = |id: &String| {
-        let mut nodes = view.companion.nodes.iter();
-        nodes
-            .find(|(_, m)| m.id.as_ref() == Some(id))
-            .map(|(&node, _)| node)
-    };
-    view.companion
-        .open_modals
-        .iter()
-        .filter_map(named)
-        .collect()
+pub(crate) fn open_dialogs(companion: &TerminalCompanion) -> impl Iterator<Item = u32> + '_ {
+    companion.open_modals.iter().filter_map(|id| {
+        companion
+            .nodes
+            .iter()
+            .find_map(|(&node, m)| (m.id.as_ref() == Some(id)).then_some(node))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -654,6 +660,50 @@ fn node<'scene, const HARDWARE: bool>(
         }
         Some(clip)
     };
+    #[cfg(feature = "slider")]
+    let delegated = if kind == Kind::Range && !delegated {
+        let position = view.slider.filter(|&(node, _)| node == id).map_or_else(
+            || {
+                view.snapshot
+                    .row::<Authored>(id)
+                    .map_or(0., |(row, _)| row.value.min(1_000_000) as f32 / 1_000_000.)
+            },
+            |(_, position)| position,
+        );
+        let disabled = flags & flag::DISABLED != 0;
+        let rail = palette.pick([0x909999ff, 0x899594ff]);
+        let accent = if disabled {
+            rail
+        } else {
+            palette.pick([0x0067c0ff, 0x60cdffff])
+        };
+        let track = slider_track(rect);
+        let done = pixel(position * track.w as f32);
+        let x = track.x + done;
+        let y = track.y + 2;
+        let clip = grid.clip(from.clip.within(rect));
+        for (part, color) in [
+            (track, rail),
+            (Rect { w: done, ..track }, accent),
+            (Rect::new(x - 9, y - 9, 18, 18), rail),
+            (Rect::new(x - 8, y - 8, 16, 16), palette.canvas()),
+            (Rect::new(x - 5, y - 5, 10, 10), accent),
+        ] {
+            let part = grid.rect(part);
+            let round = [(part.h / 2, part.h / 2); 4];
+            let ink = faded(color, alpha);
+            if !batch
+                .as_mut()
+                .is_some_and(|q| solid(q, part, round, clip, ink))
+            {
+                finish::<HARDWARE>(&mut out.frame, batch, native);
+                out.frame.fill(part, round, clip, ink);
+            }
+        }
+        true
+    } else {
+        delegated
+    };
     if kind.drawn_by_role() && !delegated {
         let idle = kind == Kind::Field && view.focus != Some(id) && view.caret != Some(id);
         let field = (idle && from.surface.is_some()).then(|| (palette, label_ink()));
@@ -683,6 +733,7 @@ fn node<'scene, const HARDWARE: bool>(
             node: id,
             rect,
             clip: from.clip.rect,
+            pointer_ignored: meta.is_some_and(|m| m.pointer_ignored),
         });
     }
     if !kind.drawn_by_role() && (!item.children.is_empty() || record.flags & flag::SCROLLS != 0) {
@@ -755,7 +806,7 @@ fn node<'scene, const HARDWARE: bool>(
     if view.focus == Some(id) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
         let (rect, radii, clip) = (grid.rect(rect), grid.radii(radii), grid.clip(from.clip));
-        if kind.drawn_by_role() {
+        if kind.drawn_by_role() && kind != Kind::Range {
             out.frame.invert(rect, radii, clip);
         } else {
             native.focus(&mut out.frame, rect, radii, clip, palette);
@@ -869,6 +920,17 @@ fn corners(paint: &Paint) -> Radii {
         (paint.bottom_left_x, paint.bottom_left_y),
     ]
     .map(|(rx, ry)| (pixel(rx), pixel(ry)))
+}
+
+#[cfg(feature = "slider")]
+pub(crate) fn slider_track(bounds: Rect) -> Rect {
+    let inset = (bounds.w / 2).min(12);
+    Rect::new(
+        bounds.x + inset,
+        bounds.y + bounds.h / 2 - 2,
+        bounds.w - inset * 2,
+        4,
+    )
 }
 
 fn solid(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32) -> bool {

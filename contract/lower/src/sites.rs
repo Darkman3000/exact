@@ -65,6 +65,9 @@ pub struct Sites {
     pub selections: Vec<crate::Selection>,
     /// The development evaluator's plan, absent when no choice needs it.
     pub selection_program: Option<exact_plan::Plan>,
+    /// Target checks need the original plan and locations when a literal
+    /// argument excludes an arm from the published plan.
+    pub unpruned: Option<Box<(exact_plan::Plan, Sites)>>,
     pub(crate) pending: Vec<crate::selection::Pending>,
     #[cfg(test)]
     pub(crate) authored_attribute_entries: usize,
@@ -85,6 +88,8 @@ pub struct Sites {
     region_tags: std::collections::BTreeMap<u32, u32>,
     /// One per plan node, in the `nodes` table's order.
     pub nodes: Vec<NodeSite>,
+    /// Ordinary views that request scrolling on every branch, in plan order.
+    pub scroll_boxes: Vec<exact_plan::NodesId>,
     /// The plan's slots: the declaring `state` or `mutation`.
     pub slots: Vec<Declared>,
     /// The plan's settled derives and executable instance expressions.
@@ -414,6 +419,7 @@ impl Sites {
             .then(Default::default),
             selections: Vec::new(),
             selection_program: None,
+            unpruned: None,
             attribute_arms: Vec::new(),
             arm_program: Vec::new(),
             pending: Vec::new(),
@@ -426,6 +432,7 @@ impl Sites {
             region_spans: Vec::new(),
             region_tags: ex.region_instances.clone(),
             nodes: Vec::new(),
+            scroll_boxes: Vec::new(),
             writes: Vec::new(),
             timers: root.tasks.iter().map(|task| task.span).collect(),
             sequences: root

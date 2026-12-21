@@ -31,9 +31,19 @@ The development host cannot do everything a built app can. `exact dev ios` stops
 
 For an HTTP data source or an `app.ts`, build a standalone Simulator app from the clone. Install the [TypeScript tools](../start.md#typescript-tools) first if the app uses `app.ts`.
 
+From the root of a fresh clone, prebuild the Simulator catalogue of Rust libraries. The first run can take several minutes.
+
+```sh
+cargo run --locked -p exact-apple-tool -- prebuild simulator
+```
+
+Then build your app from the same directory. You can reuse the catalogue across apps and edits as long as the Exact libraries and your build environment stay the same.
+
 ```sh
 cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.contract development
 ```
+
+If `apple.environment` reports a missing catalogue or a stale stamp, rerun the prebuild before building again. If the prebuild itself reports the same error, move `target/skelios/published/simulator/<hash>` aside and retry both commands. Use the hash after `inputs` in the message.
 
 ## App settings
 
@@ -83,6 +93,12 @@ This writes the stamped device bundle and `<AppName>.ipa` to `.exact/build/ios/d
 To [sign a development build for your iPhone](../../../@main/modules/AUTHORING.md#sign-a-development-build-for-your-iphone), replace `--profile app-drop --unsigned` with `--sign-identity <fingerprint> --provisioning-profile <path>`. The signed copy goes to `.exact/build/ios/device-signed/`. Physical iPhone verification is pending. Keep `--unsigned` for an external signer.
 
 The prebuilt host cannot take every app: features such as an `app.ts`, custom Swift files, collections, canvas worlds, gestures, `wakelock`, `copyText` or `delivery.json` require a native build. When stamping is refused, `exact build ios` stops with `build.stamp-refused` and names the blockers; run `exact build ios --plan --json` to inspect them in advance.
+
+A stamped app keeps one scene on iPad. When a button calls `openWindow`, the route opens in the current window. To try a second scene in the iPad Simulator, build a standalone `core` app from the root of the clone.
+
+```sh
+cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.contract core
+```
 
 To package the app for phones, the App Store or EAS Submit, follow [Export a mobile package](../../../@main/toolchain/guides/store.md#prepare-on-a-mac).
 

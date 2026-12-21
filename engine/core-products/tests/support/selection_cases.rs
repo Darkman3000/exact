@@ -12,7 +12,7 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
     active = !active
   view:
     column:
-      button "Toggle" press=toggle testId="apply"
+      button "Toggle" press=toggle user-select="none" testId="apply"
       column user-select="text" testId="owner":
         text "Body"
         for name in ["Caption", "Credit"] key=name:
@@ -41,6 +41,22 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
 "#,
         r#"user-select="none""#,
         r#"user-select="text""#,
+    ),
+    (
+        "rotation-query",
+        r#"component App:
+  state query = " "
+  derive blank = query.trim().isEmpty()
+  action toggle:
+    query = query.trim().isEmpty() ? "South" : " "
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      for name in ["North", "South"] key=name:
+        text name testId=name rotate=(blank == (name == "North") ? "90deg" : "none")
+"#,
+        "derive blank = query.trim().isEmpty()",
+        r#"derive blank = query == " ""#,
     ),
 ];
 
@@ -662,6 +678,31 @@ component App:
         " visibility=\"hidden\"",
         "",
     ),
+    (
+        "hidden-slot-text",
+        r##"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    scroll height=40:
+      column:
+        Panel():
+          if shown:
+            for i in range(2) key=i:
+              text "Reserved" font-size=16 height=24 aria-label="Private" background-color="#ffcccc" visibility="hidden"
+          button "Toggle" testId="apply" press=toggle
+        Panel():
+          text "Footer"
+component Panel:
+  slot
+  view:
+    column:
+      children
+"##,
+        " visibility=\"hidden\"",
+        "",
+    ),
     ("binding", "component App\n  state a = 40\n  action resize\n    a = 50\n  view\n    button \"Size\" press=resize testId=\"apply\" width=a\n", "width=a", "width=40"),
     (
         "display-toggle",
@@ -700,6 +741,17 @@ component App:
     ),
     ("flex", "component App\n  view\n    view display=\"flex\" width=80\n      view height=4\n", "flex", "block"),
     ("grid", "component App\n  view\n    view display=\"grid\" width=80\n      view height=4\n", "grid", "block"),
+    (
+        "grid-rem",
+        r#"component App:
+  view:
+    column font-size=10:
+      view display="grid" width=200 grid-template-columns="min(5rem, 50%)":
+        view height=20 testId="card"
+"#,
+        "5rem",
+        "85px",
+    ),
     (
         "adaptive-grid",
         r#"component App

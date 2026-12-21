@@ -138,11 +138,7 @@ pub(crate) fn inline_run(tag: &str, href: bool) -> &str {
     }
 }
 
-pub(crate) fn element<'a>(
-    plan: &exact_plan::Plan,
-    kind: NodeType,
-    props: &'a PropList,
-) -> Result<(&'a str, &'static str), String> {
+pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &'static str), String> {
     super::props::editor_scope(
         kind == NodeType::Control
             && !matches!(
@@ -151,17 +147,15 @@ pub(crate) fn element<'a>(
             ),
         props.contains(PropId::Editable),
     )?;
-    let Disposition::Element(tag, ns) = disposition(kind) else {
-        let why = match disposition(kind) {
-            Disposition::Behaviour(why) | Disposition::NotYet(why) => why,
-            Disposition::Element(..) => unreachable!(),
-        };
-        return Err(format!("{kind:?} projection: {why}"));
+    let (tag, ns) = match disposition(kind) {
+        Disposition::Element(tag, ns) => (tag, ns),
+        Disposition::Behaviour(why) | Disposition::NotYet(why) => {
+            return Err(format!("{kind:?} projection: {why}"));
+        }
     };
     if kind == NodeType::Image {
         let source = props.str(PropId::ImageSource).unwrap_or_default();
         if source.starts_with("symbol:") {
-            super::props::symbol(plan, source)?;
             return Ok(("svg", SVG));
         }
     }
@@ -241,23 +235,11 @@ fn changing_inputs(plan: &crate::plan::Plan, codes: Vec<exact_plan::Code>) -> bo
                     }))
     })
 }
-fn changing_control_membership(
-    plan: &crate::plan::Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> bool {
-    match (parent, arm) {
-        (Some(id), _) => {
-            let n = plan.node(id);
-            changing_control_membership(plan, n.parent, n.arm)
-        }
-        (_, Some(id)) => {
-            let r = plan.region(plan.arm(id).region);
-            changing_inputs(plan, vec![r.subject, r.key])
-                || changing_control_membership(plan, r.parent, r.arm)
-        }
-        _ => false,
-    }
+fn changing_control_membership(plan: &crate::plan::Plan, arm: Option<exact_plan::ArmsId>) -> bool {
+    plan.arm_path(arm).any(|(_, id)| {
+        let region = plan.region(id);
+        changing_inputs(plan, vec![region.subject, region.key])
+    })
 }
 
 pub(crate) fn needs_control(
@@ -272,11 +254,7 @@ pub(crate) fn needs_control(
         return false;
     }
     // A file change needs the real FileList, not the control writer's value snapshot.
-    if tag == "input"
-        && super::props::binding(plan, site, PropId::Type)
-            .and_then(|b| crate::routes::split::literal_value(plan, b.expr))
-            == Some("file")
-    {
+    if tag == "input" && super::props::direct(plan, site, PropId::Type) == Some("file") {
         return false;
     }
     if node.handlers.iter().any(|id| {
@@ -291,7 +269,7 @@ pub(crate) fn needs_control(
         return true;
     }
     tag == "select"
-        && (changing_control_membership(plan, node.parent, node.arm)
+        && (changing_control_membership(plan, node.arm)
             || changing_inputs(
                 plan,
                 crate::bindings::codes(plan, Some(exact_plan::NodesId(site as u32)), node.arm).0,
@@ -299,15 +277,11 @@ pub(crate) fn needs_control(
 }
 
 pub(crate) fn supplies_value(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
-    node.bindings.iter().any(|id| {
-        let binding = plan.binding(id);
-        binding.kind == exact_plan::BindingKind::Prop && binding.id == PropId::Value as u16
-    })
+    crate::plan::first_prop(plan, node, PropId::Value).is_some()
 }
 
 pub(crate) fn bound_value(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
-    node.bindings.iter().any(|id| {
-        let binding = plan.binding(id);
+    crate::plan::bindings(plan, node).any(|binding| {
         let property = PropId::from_wire(binding.id);
         binding.kind == exact_plan::BindingKind::Prop
             && matches!(property, Some(PropId::Value | PropId::Checked))
@@ -372,7 +346,7 @@ fn turned_textarea(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
         && (bound_value(plan, node)
             || reads_control(plan, node)
             || !plan.resources.is_empty()
-            || changing_control_membership(plan, node.parent, node.arm))
+            || changing_control_membership(plan, node.arm))
 }
 
 /// Whether the page links the control writer: it has a control that writes.
@@ -406,85 +380,156 @@ pub(crate) fn unread_control(plan: &crate::plan::Plan, site: usize, node: &Nodes
 
 pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
     plan.view_nodes().any(|(site, n)| {
-        crate::admission::repeated(plan, n.parent, n.arm)
-            && n.bindings.iter().any(|b| {
-                let b = plan.binding(b);
-                b.kind == exact_plan::BindingKind::Prop
-                    && (b.id == PropId::AlertPart as u16
-                        || (b.id == PropId::Id as u16
-                            && super::props::idref::repeated_id(plan, site).is_some()))
-            })
+        plan.repeated(n.arm)
+            && (super::props::has_prop(plan, site, PropId::AlertPart)
+                || crate::grouped::part(plan, site).label == Some(("id", site))
+                || super::props::has_prop(plan, site, PropId::Id)
+                    && super::props::idref::repeated_id(plan, site).is_some())
     })
 }
 
-/// Specialise the live DOM projection from the plan's selected operations.
-pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usize, String> {
-    let mut prefix = 0;
-    let dynamic = |b: exact_plan::BindingsRow, props: &[PropId]| {
-        b.kind == exact_plan::BindingKind::Prop
-            && props.iter().any(|id| b.id == *id as u16)
-            && !crate::expr::lower(plan, b.expr, &Default::default())
-                .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
-    };
-    let images = [PropId::ImageSource, PropId::Poster, PropId::HeadImage];
-    let links = [PropId::Href, PropId::HeadCanonical];
-    let image_values = plan.view_bindings().any(|b| dynamic(b, &images));
-    let media_values = plan.view_bindings().any(|b| dynamic(b, &[PropId::Src]));
-    let href_values = plan.bindings.iter().any(|b| dynamic(b, &links));
-    let mut helpers = String::new();
-    let dynamic_icons = html.contains("$symbolRow(");
-    if dynamic_icons {
-        helpers.push_str(&super::props::artwork::runtime(plan));
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LiveRows {
+    pub image: bool,
+    pub media: bool,
+    pub needs_href: bool,
+    pub motion: bool,
+    pub symbols: bool,
+    pub artwork: bool,
+    pub kept: bool,
+}
+
+impl LiveRows {
+    pub fn image(&mut self, value: &str) -> String {
+        self.image = true;
+        format!("$image({value})")
     }
-    if dynamic_icons || image_values && html.contains("$image(") {
-        helpers.push_str(&super::props::image_runtime(plan));
+
+    pub fn media(&mut self, value: &str) -> String {
+        self.media = true;
+        format!("$media({value})")
     }
-    if media_values && html.contains("$media(") {
-        helpers.push_str(&super::props::media_runtime(plan));
+
+    pub fn href(&mut self, value: &str) -> String {
+        self.needs_href = true;
+        format!("$href({value})")
     }
-    if href_values && html.contains("$href(") {
-        helpers.push_str(&super::props::href_runtime());
+
+    // A template can import a helper only if every opening session provides it.
+    pub fn common(self, other: Self) -> Self {
+        Self {
+            image: self.has_image() && other.has_image(),
+            media: self.media && other.media,
+            needs_href: self.needs_href && other.needs_href,
+            motion: self.motion && other.motion,
+            symbols: self.symbols && other.symbols,
+            artwork: self.has_artwork() && other.has_artwork(),
+            kept: false,
+        }
     }
-    if html.contains("$mcss(") && !html.contains("function $mcss(") {
-        helpers.push_str(crate::motion::DYNAMIC_STYLE_HELPER_JS);
+
+    fn has_image(self) -> bool {
+        self.image || self.symbols
     }
+
+    pub fn has_artwork(self) -> bool {
+        self.symbols || self.artwork
+    }
+
+    pub fn helpers(self, plan: &crate::plan::Plan, shared: Self, defer_art: bool) -> String {
+        let mut helpers = String::new();
+        if defer_art && self.has_artwork() {
+            helpers.push_str(super::props::artwork::METHODS);
+        }
+        if self.symbols && !shared.symbols {
+            helpers.push_str(&super::props::artwork::runtime(plan, defer_art));
+        }
+        if self.has_image() && !shared.has_image() {
+            helpers.push_str(&super::props::image_runtime(plan));
+        }
+        if self.media && !shared.media {
+            helpers.push_str(&super::props::media_runtime(plan));
+        }
+        if self.needs_href && !shared.needs_href {
+            helpers.push_str(&crate::sanitize::href_runtime_js(&[]));
+        }
+        if self.motion && !shared.motion {
+            helpers.push_str(crate::motion::DYNAMIC_STYLE_HELPER_JS);
+        }
+        helpers
+    }
+}
+
+/// Specialise the DOM writer before combining it with authored expressions.
+pub(crate) fn specialize(
+    plan: &crate::plan::Plan,
+    page: &mut super::Page,
+    dom: &mut String,
+) -> Result<(), String> {
+    runtime(plan, dom)?;
+    page.boot.rows = plan.facts.live_rows.take();
+    page.row_helpers = page.boot.rows.helpers(plan, LiveRows::default(), false);
+    Ok(())
+}
+
+pub(crate) fn insert_helpers(html: &mut String, helpers: &str) -> Result<(), String> {
     if !helpers.is_empty() {
-        let anchor = "<script>(()=>{";
+        let anchor = crate::expr::SCRIPT_START;
         if html
             .strip_prefix(anchor)
             .is_none_or(|body| body.starts_with(anchor))
         {
             return Err("Restore one standalone activation wrapper for URL helpers".into());
         }
-        html.insert_str(anchor.len(), &helpers);
-        prefix = helpers.len();
+        html.insert_str(anchor.len(), helpers);
     }
-    if html.contains("'data-symbol':") {
+    Ok(())
+}
+
+const ART: &str = "else if(row.attrs['data-symbol']){if(node.innerHTML!==row.attrs['data-symbol'])node.innerHTML=row.attrs['data-symbol'];}";
+const CREATE_NS: &str = "row.ns?document.createElementNS(row.ns,row.tag):";
+
+// Reserve the branch before focus guards and ranges rewrite child traversal.
+pub(crate) fn split_artwork(plan: &crate::plan::Plan) -> &'static str {
+    if !plan.facts.tx_split {
+        ""
+    } else if plan.facts.live_rows.borrow().has_artwork() {
+        ART
+    } else {
+        crate::region_tx::Writer::PAINT
+    }
+}
+
+pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), String> {
+    let artwork = plan.facts.live_rows.borrow().has_artwork();
+    if artwork && !plan.facts.tx_split {
+        let children = "else patch(node,row.children);";
         hook(
-            html,
-            "else patch(node,row.children);",
-            "else if(row.attrs['data-symbol']){if(node.innerHTML!==row.attrs['data-symbol'])node.innerHTML=row.attrs['data-symbol'];}else patch(node,row.children);",
+            dom,
+            children,
+            &format!("{ART}{children}"),
             "symbol contents",
         )?;
     }
-    let svg = html.contains("'data-symbol':")
+    let svg = artwork
         || plan.view_nodes().any(|(_, n)| {
             NodeType::from_wire(n.node_type)
                 .is_some_and(|kind| matches!(disposition(kind), Disposition::Element(_, SVG)))
         });
-    if svg {
+    if svg || plan.facts.tx_split {
         let from = "document.createElement(row.tag)";
-        hook(
-            html,
-            from,
-            "row.ns?document.createElementNS(row.ns,row.tag):document.createElement(row.tag)",
-            "SVG live projection",
-        )?;
+        let create = if svg {
+            CREATE_NS
+        } else {
+            crate::region_tx::Writer::MAKE
+        };
+        hook(dom, from, &format!("{create}{from}"), "SVG live projection")?;
     }
     let removes_attribute = |site, b: exact_plan::BindingsRow| match PropId::from_wire(b.id) {
         Some(PropId::AccessibilityRole) => {
-            crate::routes::split::literal_value(plan, b.expr).is_none()
-                && super::props::literal(plan, site, PropId::Type).as_deref() == Some("select")
+            crate::plan::literal_string(plan, b.expr).is_none()
+                && (crate::grouped::part(plan, site).wrapper.is_some()
+                    || super::props::literal(plan, site, PropId::Type).as_deref() == Some("select"))
         }
         Some(PropId::NavigationPresentation) => crate::routes::split::has_route_modal(plan),
         Some(id) if super::props::is_presence(id) => {
@@ -497,7 +542,7 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
     let mut presence = crate::routes::split::bound(plan);
     let mut muted = false;
     for (site, node) in plan.view_nodes() {
-        for b in node.bindings.iter().map(|id| plan.binding(id)) {
+        for b in crate::plan::bindings(plan, &node) {
             if b.kind == exact_plan::BindingKind::Prop {
                 muted |= b.id == PropId::Muted as u16;
                 presence = presence || removes_attribute(site, b);
@@ -513,7 +558,7 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
             "if((fresh&&!row.control)||node.getAttribute(name)!==String(value))",
         ]
         .into_iter()
-        .find(|guard| html.contains(guard))
+        .find(|guard| dom.contains(guard))
         .unwrap_or("if(node.getAttribute(name)!==String(value))");
         let set = "node.setAttribute(name,value);";
         let from = format!("{guard}{set}");
@@ -528,9 +573,9 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
             ""
         } else if !muted {
             "if(value===null)node.removeAttribute(name);else "
-        } else if !data.is_empty() && html.contains(data) {
+        } else if !data.is_empty() && dom.contains(data) {
             hook(
-                html,
+                dom,
                 data,
                 "if(value===null){if(node.hasAttribute(name))node.removeAttribute(name);if(name==='muted')node.muted=false;continue;}",
                 "media data attribute removal",
@@ -540,13 +585,13 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
             "if(value===null){node.removeAttribute(name);if(name==='muted')node.muted=false;}else "
         };
         hook(
-            html,
+            dom,
             &from,
             &format!("{remove}{guard}{write}"),
             "attribute projection",
         )?;
     }
-    Ok(prefix)
+    Ok(())
 }
 
 /// Element selection is fixed at build. An authored link still selects an
@@ -565,12 +610,7 @@ pub(crate) fn plan_element_in(
     scope: Option<&crate::expr::Scope>,
 ) -> Result<(String, &'static str), String> {
     let mut props = PropList::new();
-    for b in node
-        .bindings
-        .iter()
-        .map(|b| plan.binding(b))
-        .filter(|b| b.kind == exact_plan::BindingKind::Prop)
-    {
+    for b in crate::plan::bindings(plan, node).filter(|b| b.kind == exact_plan::BindingKind::Prop) {
         let id = PropId::from_wire(b.id).ok_or("unknown property")?;
         if id == PropId::Href {
             props.set(id, "".into());
@@ -579,15 +619,12 @@ pub(crate) fn plan_element_in(
             props.set(id, exact_kernel_style::PropValue::Bool(true));
         }
         if id == PropId::ImageSource {
-            if super::props::artwork::dynamic(plan, b.expr) {
+            let source = crate::lowering::text(plan, b.expr).ok().flatten();
+            if !plan.icons.is_empty() && source.is_none() {
                 return Ok(("img".into(), HTML));
             }
             let mut symbol = None;
-            if let Ok(crate::lowering::Body {
-                value: crate::lowering::Expr::Text(value),
-                ..
-            }) = crate::lowering::lower(plan, b.expr)
-            {
+            if let Some(value) = source {
                 symbol = value.starts_with("symbol:").then_some(value);
             } else if let Some(scope) = scope {
                 let mut other_source = false;
@@ -610,11 +647,8 @@ pub(crate) fn plan_element_in(
             }
         }
         if matches!(id, PropId::Type | PropId::SemanticTag) {
-            let value = match crate::lowering::lower(plan, b.expr) {
-                Ok(crate::lowering::Body {
-                    value: crate::lowering::Expr::Text(value),
-                    ..
-                }) => value,
+            let value = match crate::lowering::text(plan, b.expr) {
+                Ok(Some(value)) => value,
                 _ if id == PropId::Type
                     && node.node_type == NodeType::TextInput as u8
                     && plan.router.is_some() =>
@@ -638,11 +672,7 @@ pub(crate) fn plan_element_in(
     }
     if kind == NodeType::Image
         && props.str(PropId::ImageSource).is_none()
-        && node.bindings.iter().any(|id| {
-            let b = plan.binding(id);
-            b.kind == exact_plan::BindingKind::Style
-                && b.id == exact_kernel_style::StyleId::TintColor as u16
-        })
+        && crate::plan::first_style(plan, node, exact_kernel_style::StyleId::TintColor).is_some()
     {
         return Err(super::props::RASTER_TINT.into());
     }
@@ -657,7 +687,7 @@ pub(crate) fn plan_element_in(
     } else {
         kind
     };
-    let (tag, ns) = element(plan, kind, &props)?;
+    let (tag, ns) = element(kind, &props)?;
     Ok((tag.into(), if ns == SVG { SVG } else { HTML }))
 }
 

@@ -29,7 +29,9 @@ extension SessionView {
       }
     #endif
     let prevAnim = UIView.areAnimationsEnabled
-    let inheritResize = prevAnim && (animatingKeyboardResize(self) || resizingWindowOwner(self))
+    let inheritResize =
+      prevAnim
+      && (animatingKeyboardResize(self) || resizingWindowOwner(self) || animatingSheetResize(self))
     UIView.setAnimationsEnabled(false)
     defer { UIView.setAnimationsEnabled(prevAnim) }
     #if NOTES && DEVELOPMENT && !RESIDENT
@@ -160,7 +162,6 @@ extension SessionView {
       return parent === self ? -1 : Int64(parent.tag)
     }
     #if NAVIGATION
-      let applyStops = pendingSheetStops(self, revision)
       let removedEntries = Set(
         revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map(\.key))
       #if BACK_GUARDS
@@ -809,12 +810,6 @@ extension SessionView {
       recordMountedScrollOrigins(scrolls)
     #endif
     applySystemBars(self, revision)
-    #if NAVIGATION
-      if let applyStops {
-        UIView.setAnimationsEnabled(prevAnim)
-        applyStops()
-      }
-    #endif
     return autofocus
   }
   #if !APPEARANCE
@@ -852,6 +847,7 @@ extension SessionView {
       bindSpringLink(self, view, nil)
       bindDragLink(self, view, nil)
       bindLinkMenu(self, view, nil)
+      bindButtonMenu(self, view, nil)
       detachGestureBridge(id)
       retireTextSelection(self, view)
       retireVideo(self, view, keepingDisplay: departing)
@@ -1034,12 +1030,12 @@ extension SessionView {
       bindSpringLink(self, view, n)
       bindDragLink(self, view, n)
       bindLinkMenu(self, view, n)
+      bindButtonMenu(self, view, n)
       if !skipAccess { syncAccess(view, id, n, snapshot) }
     }
     style(id)
     if let label = views[id] as? UILabel { applyLabel(label, id) }
     applyForegroundBlur(self, id)
-    prepareButtonMaterialHook(self, id)
     controlFace(id)
     applyControlFace(self, id, n.kind)
     bindPressFeedback(self, id)
@@ -1338,7 +1334,6 @@ private func retireNativeView(_: some UIView, _: UIView) {}
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func affectsNativeRootScroll(_: some UIView, _: UIView) -> Bool { false }
 private func materialFace(_: some UIView, _: UInt32) {}
-private func prepareButtonMaterialHook(_: some UIView, _: UInt32) {}
 private func materialMountTargetHook(_: some UIView, _ view: UIView) -> UIView { view }
 private func retireMaterial(_: some UIView, _: UInt32, _: UIView, keepingDisplay: Bool) {}
 private func syncTabBarHostHook(_: some UIView) {}
@@ -1387,7 +1382,7 @@ private func listSizeHook(_: some UIView, _: UIScrollView, _: UInt32, _ size: CG
 }
 private func noteListPlacementsHook<T: UIView, R>(_: T, _: R) {}
 private func stageListPlacementsHook(_: some UIView) {}
-private func pendingSheetStops(_: some UIView, _: Revision) -> (() -> Void)? { nil }
+private func animatingSheetResize(_: some UIView) -> Bool { false }
 private func retireScrollEdgeHook(_: some UIView, _: UInt32, _: UIView?, _: Bool) {}
 @MainActor private func flushPendingBeginRefreshingHook(_: some UIView) {}
 private func refreshFaceHook(_: some UIView, _: UInt32) {}

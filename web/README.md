@@ -33,6 +33,21 @@ Insert `index.html` inside that element. The fragment emits no ids, head or
 document shell. Its host typography is scoped with `@scope (#left)`. Authored
 styles belong to the emitted elements. A second mount gets a different root id.
 
+For a browser test, build a standalone page with `--dev --test-hooks`.
+The page exposes its data and lets the runner replace replies. Serve it only
+to the test. Omit both flags when publishing. The build refuses this option
+with `--fragment`, `--embed` or `--agent-manifest`.
+
+- `globalThis.__exactTest.has(name)` checks for a root state, settled derive
+  or resource. `read(name)` returns a copy with named record fields or
+  `undefined` for an unknown name. A loading resource can hold a placeholder.
+- `pending()` counts resources awaiting a reply, including additional pages.
+  `persistKeys` maps persisted state names to the keys the page uses.
+- Before opening the page, install `globalThis.__exactSourceCall(name, args, run)`
+  to answer browser app source calls, including pages and saves. Return a
+  replacement value or promise, or return `run()` to call the app. Use the
+  browser's request controls for HTTP sources.
+
 The manifest supplies `name` and optional `lang` (English when absent).
 The compiler also requires its normal `app.id` and `app.name`. The document
 leaves colour scheme to the browser and uses system typography. The empty
@@ -206,6 +221,8 @@ buttons that can use it. An authored button color supplies its own ink.
 | `web.repeated-active-site` | For a repeated active site without per-instance lowering, move the named site outside its loop. Routed and live-resource rows can use keyed instances. The refusal carries the active site’s source range. |
 | `web.credential-in-address` | Give password, payment card and one-time-code fields their own actions and slots. Send them in request bodies and keep them out of route addresses, request URLs and URL-valued node properties. The refusal points to both the address and the credential field. |
 | `web.input-invalid` | Give every declared snapshot URL a matching route pattern besides notfound. Repair malformed JSON, a missing name, invalid lang, Contract source, unresolved source graph, an input outside the app tree or duplicate route output. Restore source text needed for development provenance. |
+| `web.input-invalid` (image alternative) | Describe the image with `alt` or `aria-label`. Both can read state. Whitespace alone does not count. To use a caption, set `aria-labelledby` to its fixed `id`. The caption text can change. For decoration, use `alt=""` or `aria-hidden=true`. A named control hides a bare symbol such as `image "symbol:add"` from assistive technology. An empty `alt` or `aria-label` conflicts with `role="img"`, `aria-hidden=false` or `tabindex`. |
+| `web.input-invalid` (unnamed dialog) | Give each `dialog` element and each element with a literal `dialog` or `alertdialog` role a nonblank `aria-labelledby`, `aria-label` or `title`. You can bind `aria-label` or `title` to state. To use a heading, reference its fixed `id` with `aria-labelledby`. A `dialog role="alertdialog"` with just `text "Discard changes?"` followed by `button "Cancel"` takes its name from the literal title. A blank `aria-label`, a `gap` on the dialog or a message after the button disables that fallback. |
 | `web.url-continuity` | Restore the removed page, or declare `redirect "<url>" -> <route>` for it in `routes`. A build with `--previous DIRECTORY` refuses a `pages=` URL the earlier build published unless this build publishes it, a literal route matches it or a declared redirect covers it. |
 | `web.environment`: inputs | Supply an existing readable app, manifest and source inputs. |
 | `web.environment`: output | Choose a new destination; restore parent-directory write access or disk space for staging, artifact writes and publication. Correct a system clock before the Unix epoch. |
@@ -229,6 +246,7 @@ buttons that can use it. An authored button color supplies its own ink.
 | `web.usage` | Use `exact --static-web build APP --out DIRECTORY`. Start fragment ids with an ASCII letter or `_`, then use ASCII letters, digits, `_` or `-`. |
 | `web.region-fallback` (warning) | The build published the full route session. To publish active regions, fix the reason given for refusing the region build. |
 | `web.share-target-get` (warning) | The static site receives shares by GET. Use distinct query parameter names for the shared title, text and URL. The web manifest omits file fields. |
+| `web.motion-ignored` (warning) | The app declares `-exact-exit-animation` or `-exact-layout-transition`, which the web does not play. A node with an exit is removed at once and a layout change is immediate. The notice gives each style's count in the source. See [elements and styles](ELEMENTS-AND-STYLES.md). |
 | `web.ts-check-skipped` (warning) | The build skipped checking `app.ts` against its Contract source signatures. Set `EXACT_TS_TOOLS_DIR` to the directory containing the TypeScript tools (esbuild and `tsc`), or install them in the versioned folder in `exact/ts-tools` under `$XDG_CACHE_HOME` or `$HOME/.cache`. |
 | `web.control-readonly` (warning) | The text field defaults to read-only because it has a bound `value`, no `input=` or `change=` handler and no `readonly=`. To allow edits, add one of those handlers or set `readonly=false`. |
 | `web.kept-values-disabled` (warning) | A routed publication with a sensitive field keeps no component values in browser history entries. The build checks for `type="password"` and for `autocomplete` tokens starting with `cc-` or matching `one-time-code`, `current-password`, `new-password`, `off`, `transaction-currency` or `transaction-amount`. It also treats a field as sensitive if it cannot rule out those values. |
@@ -405,7 +423,11 @@ account origin holds the tokens and sets an `HttpOnly` session cookie. The
 page asks `session` for the public account record and posts to `signIn` and
 `signOut` with an `X-Exact-Account` header. A successful sign-in may return a
 `location` on the account origin or the issuer's origin. The page follows it
-only over HTTPS or loopback HTTP.
+only over HTTPS or loopback HTTP. A successful sign-out may return a
+`location` on the account origin alone. After confirming sign-out and
+notifying the other tabs, only the initiating tab opens it. See
+[Continue sign-out at the provider](../docs/site/pages/sign-in.md#continue-sign-out-at-the-provider)
+for the server requirements.
 
 Requests to the account origin use `credentials: 'same-origin'` when the page
 shares that origin and `credentials: 'include'` otherwise. Declared requests
@@ -606,6 +628,11 @@ A bound length can choose between finite string alternatives and interpolate
 them into a calculation. Shared Boolean tests keep the same value throughout
 the interpolation. With K distinct tests, at most 2^K alternatives reach the
 length grammar, and each distinct reachable string is checked once.
+A string field of a live record, read directly or through a derive, an
+option or a list row, has no finite alternatives. `web.static-required`
+refuses that length at its property, even when a press first mounts the
+element. For a changing percentage, bind a numeric field with a fixed unit,
+as in `` width=`${item.percent}%` ``.
 The publisher keeps up to 16 distinct numeric stops for a bound length.
 Offsets, box dimensions, flex basis, flex factors and scale can also read
 continuous numbers. Each number must be finite. Offsets and scale allow

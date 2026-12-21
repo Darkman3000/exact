@@ -16,56 +16,15 @@ pub(crate) struct MountedIds {
     pub(super) by_site: std::cell::OnceCell<std::collections::BTreeMap<usize, Vec<MountedView>>>,
 }
 
-fn parent_arms(
-    plan: &Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> Vec<exact_plan::ArmsId> {
-    fn collect(
-        plan: &crate::plan::Plan,
-        parent: Option<exact_plan::NodesId>,
-        arm: Option<exact_plan::ArmsId>,
-        out: &mut Vec<exact_plan::ArmsId>,
-    ) {
-        if let Some(p) = parent {
-            let n = plan.node(p);
-            collect(plan, n.parent, n.arm, out);
-        } else if let Some(a) = arm {
-            let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
-            collect(plan, r.parent, r.arm, out);
-            out.push(a);
-        }
-    }
-    let mut out = vec![];
-    collect(plan, parent, arm, &mut out);
-    out
-}
 pub(crate) fn arms(plan: &Plan, site: usize) -> Vec<exact_plan::ArmsId> {
-    let n = plan.node(exact_plan::NodesId(site as u32));
-    parent_arms(plan, n.parent, n.arm)
-}
-pub(crate) fn site_scope(
-    plan: &Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> Scope {
-    site_scope_cached(plan, parent, arm, &mut [])
-}
-/// Sites in one analysis pass share a failure classification per match region.
-/// Keep the cache local to the pass so script emission still selects its helpers.
-pub(crate) fn site_scope_cached(
-    plan: &Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-    failures: &mut [Option<bool>],
-) -> Scope {
-    arm.or_else(|| parent.and_then(|node| crate::projection::enclosing_arm(plan, node)))
-        .map(|a| Scope::with_arm_cache(plan, a, failures))
-        .unwrap_or_default()
+    let node = plan.node(NodesId(site as u32));
+    let mut arms: Vec<_> = plan.arm_path(node.arm).map(|(id, _)| id).collect();
+    arms.reverse();
+    arms
 }
 pub(crate) fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
     let n = plan.node(exact_plan::NodesId(site as u32));
-    crate::admission::repeated(plan, n.parent, n.arm)
+    plan.repeated(n.arm)
 }
 pub(crate) fn repeated_id(plan: &Plan, site: usize) -> Option<String> {
     plan.facts
@@ -80,37 +39,27 @@ pub(crate) fn repeated_id(plan: &Plan, site: usize) -> Option<String> {
         })
 }
 
-pub(crate) fn instance_id(plan: &crate::plan::Plan, site: usize, name: &str) -> String {
-    let depth = arms(plan, site)
-        .iter()
-        .filter(|a| {
-            plan.regions[plan.arms[a.0 as usize].region.0 as usize].kind
-                == exact_plan::RegionKind::Each
-        })
-        .count();
-    format!(
-        "{}+encodeURIComponent(JSON.stringify($ids.slice(0,{depth})))",
-        crate::resource::quote(&format!("{name}@{site}:"))
-    )
+pub(crate) fn instance_id(plan: &Plan, from: usize, site: usize, name: &str) -> String {
+    let arm = plan.node(NodesId(site as u32)).arm;
+    if !plan.repeated(arm) {
+        return quote(name);
+    }
+    let keys = if arm == plan.node(NodesId(from as u32)).arm {
+        "$ids".to_owned()
+    } else {
+        format!("$ids.slice(0,{})", plan.repeat_regions(arm).count())
+    };
+    let prefix = quote(&format!("{name}@{site}:"));
+    format!("{prefix}+encodeURIComponent(JSON.stringify({keys}))")
 }
 fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
-    let n = plan.node(exact_plan::NodesId(site as u32));
-    if literal(plan, site, PropId::NavigationKey).is_some() {
-        return Some(site);
-    }
-    let mut parent = n.parent;
-    let mut arm = n.arm;
-    while parent.is_none() {
-        let a = arm?;
-        let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
-        parent = r.parent;
-        arm = r.arm;
-    }
-    route_owner(plan, parent?.0 as usize)
+    crate::mode::ancestry(plan, Some(NodesId(site as u32)))
+        .map(|id| id.0 as usize)
+        .find(|&id| literal(plan, id, PropId::NavigationKey).is_some())
 }
 fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
     let n = plan.node(exact_plan::NodesId(site as u32));
-    site_scope(plan, n.parent, n.arm)
+    Scope::at_arm(plan, n.arm)
 }
 // An injective template of the list key names one possible row. Other data
 // expressions cannot prove a unique target and retain the named refusal.
@@ -309,13 +258,16 @@ fn tab_panel_reference(plan: &Plan, site: usize) -> bool {
 }
 
 fn conditional(plan: &Plan, site: usize) -> bool {
-    arms(plan, site)
-        .iter()
-        .any(|&arm| plan.region(plan.arm(arm).region).kind != RegionKind::Each)
+    plan.arm_path(plan.node(NodesId(site as u32)).arm)
+        .any(|(_, id)| plan.region(id).kind != RegionKind::Each)
 }
 
+// `web_mounted_references` resolves the reference in the browser instead.
+const MOUNTED_FIX: &str =
+    "or set \"web_mounted_references\": true in app.json to resolve it after mount";
+
 fn conditional_target(name: &str) -> String {
-    format!("id reference {name:?} target is conditional; place the target outside the conditional")
+    format!("id reference {name:?} target is conditional; place the target outside the conditional, {MOUNTED_FIX}")
 }
 
 const DUPLICATE_DIALOG_FIX: &str = "For alternate layouts, put the conditional inside one dialog. If the dialogs can appear together, give each a distinct id.";
@@ -370,15 +322,9 @@ fn unique_constant(plan: &Plan, name: &str) -> Result<usize, String> {
     Ok(site)
 }
 
-fn parent(plan: &Plan, site: usize) -> Option<usize> {
+fn ancestors<'a>(plan: &'a Plan, site: usize) -> impl Iterator<Item = usize> + 'a {
     let node = plan.node(NodesId(site as u32));
-    let (mut parent, mut arm) = (node.parent, node.arm);
-    while parent.is_none() {
-        let region = plan.region(plan.arm(arm?).region);
-        parent = region.parent;
-        arm = region.arm;
-    }
-    parent.map(|parent| parent.0 as usize)
+    crate::mode::ancestry(plan, crate::mode::parent(plan, &node)).map(|id| id.0 as usize)
 }
 
 fn dialog_copy(plan: &Plan, source: usize, target: usize) -> Option<Vec<exact_plan::ArmsId>> {
@@ -407,7 +353,7 @@ fn native_dialog_command(
         [_] | [] | [_, _, _, ..] => false,
     };
     let visit_root = router_stack
-        && std::iter::successors(parent(plan, target), |&site| parent(plan, site)).any(|site| {
+        && ancestors(plan, target).any(|site| {
             arms(plan, site) == context
                 && binding(plan, site, PropId::NavigationKey).is_some_and(|key| {
                     !crate::active::access(plan, key.expr, exact_plan::Opcode::LoadItem).is_empty()
@@ -421,8 +367,7 @@ fn native_dialog_command(
             return Err(repeated_target(name));
         }
     }
-    let owner = std::iter::successors(parent(plan, source), |&site| parent(plan, site))
-        .find(|&site| has_tag(plan, site, "dialog"));
+    let owner = ancestors(plan, source).find(|&site| has_tag(plan, site, "dialog"));
     if owner != Some(target) {
         return Err(format!("id reference {name:?} is outside its dialog copy; put the command button inside the dialog whose id it names"));
     }
@@ -443,7 +388,7 @@ pub(crate) struct ComponentCopy {
     chain: Vec<serde_json::Value>,
 }
 
-fn component_copies<'a>(plan: &'a Plan<'_>) -> Result<&'a std::rc::Rc<[ComponentCopy]>, String> {
+fn component_copies<'a>(plan: &'a Plan<'_>) -> Result<&'a std::sync::Arc<[ComponentCopy]>, String> {
     if let Some(copies) = plan.facts.dialog_copies.get() {
         return Ok(copies);
     }
@@ -634,7 +579,7 @@ pub(super) fn expression(
         for name in text.split_ascii_whitespace() {
             let target = reference_target(plan, site, id, name)?;
             values.push(if repeated_id(plan, target).is_some() {
-                instance_id(plan, target, name)
+                instance_id(plan, site, target, name)
             } else {
                 quote(name)
             });
@@ -683,7 +628,7 @@ pub(super) fn expression(
                         })
                         .count();
                     if matches != 1 {
-                        return Err("id reference is not constant; use a literal id or the matching id of a target in the same keyed row".into());
+                        return Err(format!("id reference is not constant; use a literal id or the matching id of a target in the same keyed row, {MOUNTED_FIX}"));
                     }
                     retained()?
                 }

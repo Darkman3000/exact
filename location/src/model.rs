@@ -490,8 +490,8 @@ impl<'a> RouteIndex<'a> {
     }
 }
 
-fn valid_path_text(value: &str) -> bool {
-    !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\\'])
+pub(crate) fn valid_path_text(value: &str) -> bool {
+    !matches!(value, "" | "." | "..") && !value.contains(['/', '\\', '\0'])
 }
 
 fn row_path_captures_match<S: AsRef<str>>(row: &Route<'_>, segments: &[S]) -> bool {
@@ -548,7 +548,7 @@ pub struct PathPattern<'a> {
 
 /// Check disjointness of declared open URL patterns in source order.
 pub fn check_path_patterns(rows: &[PathPattern<'_>]) -> Result<(), Refusal> {
-    index_patterns(rows, false, |row| *row, |_| true, |_, _, _| {})
+    check_patterns(rows, false)
 }
 
 /// A plain literal needs no escaping in a route pattern (RFC 3986 §2.3).
@@ -574,7 +574,29 @@ pub fn overlapping_captures<'a>(patterns: impl Iterator<Item = &'a str>) -> bool
 
 /// Check that shared paths follow literal-first order.
 pub fn check_reserved_path_patterns(rows: &[PathPattern<'_>]) -> Result<(), Refusal> {
-    index_patterns(rows, true, |row| *row, |_| true, |_, _, _| {})
+    check_patterns(rows, true)
+}
+
+fn check_patterns(rows: &[PathPattern<'_>], reserved: bool) -> Result<(), Refusal> {
+    if !rows.iter().any(|r| r.pattern.contains('%')) {
+        return index_patterns(rows, reserved, |row| *row, |_| true, |_, _, _| {});
+    }
+    let mut keys = Vec::with_capacity(rows.len());
+    for &row in rows {
+        let key =
+            crate::url::web_path_key(row.pattern, true).ok_or_else(|| invalid_table(row.name))?;
+        keys.push((row, key));
+    }
+    index_patterns(
+        &keys,
+        reserved,
+        |(row, key)| PathPattern {
+            pattern: key,
+            ..*row
+        },
+        |_| true,
+        |_, _, _| {},
+    )
 }
 
 fn segment_overlaps(a: PathPattern<'_>, sx: &str, b: PathPattern<'_>, sy: &str) -> bool {
@@ -968,7 +990,7 @@ impl<'a> Routes<'a> {
                     if parts(row.pattern).any(|p| p.strip_prefix(':') == Some(name))
                         && !valid_path_text(s) =>
                 {
-                    Some("use a non-empty, non-dot path segment without separators")
+                    Some("exclude ., .., separators and NUL from path segments")
                 }
                 _ => None,
             };

@@ -106,7 +106,7 @@ fn video_controls_require_a_dedicated_development_host() {
 }
 
 #[test]
-fn origin_build_reports_audio_and_only_the_videos_that_request_controls() {
+fn origin_build_reports_unsupported_media_and_field_submits() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("app.contract"),
@@ -116,12 +116,18 @@ collection clips: Clip key id origin:
 
 component App:
   state shown = false
+  state draft = ""
+  action send:
+    draft = ""
   view:
     column:
       audio "assets/song.mp3" controls=true
       video "assets/clip.mp4" controls=false
       video "assets/clip.mp4" controls=shown
       video "assets/clip.mp4" controls=true
+      input bind=draft submit=send aria-label="Draft"
+      input bind=draft aria-label="Preview"
+      input bind=draft submit=send aria-label="Reply"
       list virtualized=true height=160 estimated-item-height=40:
         for c in clips:
           row height=40:
@@ -132,7 +138,7 @@ component App:
     let Err(super::BuildError::Presentation(failure)) =
         super::compile_presented_app(dir.path(), None)
     else {
-        panic!("the Origin build must refuse unsupported media before packaging");
+        panic!("the Origin build must refuse unsupported controls before packaging");
     };
     let sites = |key| {
         failure
@@ -145,6 +151,7 @@ component App:
     };
     assert_eq!(sites("node.Audio"), 1);
     assert_eq!(sites("host.macos.video-controls"), 2);
+    assert_eq!(sites("host.macos.field-submit"), 2);
 }
 
 #[cfg(target_os = "macos")]
@@ -351,6 +358,46 @@ fn bundle_plan_keeps_source_and_delivery_digests_distinct() {
         crate::bundle_plan::encode(&plan, Some(envelope)),
         (Vec::new(), format!("{:x}", Sha256::digest(envelope)))
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn delivery_records_the_host_features_a_plan_selects() {
+    let mut config = super::MacosAppConfig::defaults_for("linked");
+    let features = |source: &str, config: &super::MacosAppConfig| {
+        let plan = contract::compile(source).unwrap();
+        let selected = crate::select::select_for_plan(&plan, config, true);
+        crate::links::updates::host_features(&selected, &plan)
+    };
+    let has = |list: &[String], name: &str| list.iter().any(|n| n == name);
+    let text = features("component App:\n  view:\n    text \"Hello\"\n", &config);
+    let tooltip = features(
+        "component App:\n  view:\n    text \"Hello\" title=\"Greeting\"\n",
+        &config,
+    );
+    assert!(has(&tooltip, "tooltips") && !has(&text, "tooltips"));
+    for build in ["core.development", "core.debug_info", "styled_measure"] {
+        assert!(!has(&text, build) && !has(&tooltip, build), "{build}");
+    }
+
+    // A pan handler needs the engine's presentation table, which pointer input alone lacks.
+    let pointer = |event: &str, arguments: &str| {
+        let source = format!(
+            "component App:\n  state n = 0\n  action track({arguments}):\n    n = n + 1\n  view:\n    column width=200 height=200 {event}=track:\n      text \"Hello\"\n"
+        );
+        features(&source, &config)
+    };
+    let press = pointer("pointerdown", "");
+    let pan = pointer("pan", "dx: number, dy: number");
+    assert!(has(&press, "pointer") && has(&pan, "pointer"));
+    let tables = |list: &[String]| list.iter().filter(|n| n.starts_with("tables.")).count();
+    assert!(tables(&pan) > tables(&press), "{pan:?} {press:?}");
+
+    // A native store answers calls that the bytecode of a build without it must implement.
+    assert!(!has(&text, "store"));
+    config.store = true;
+    let stored = features("component App:\n  view:\n    text \"Hello\"\n", &config);
+    assert!(has(&stored, "store"), "{stored:?}");
 }
 
 #[cfg(target_os = "macos")]
@@ -601,6 +648,7 @@ fn missing_native_features_prevent_reuse() {
     assert!(!host.archive_plan.delivery_check);
     assert!(host.archive_plan.appkit_host);
     assert!(host.capabilities().contains("core.bound_path"));
+    assert!(host.capabilities().contains("core.select_control"));
     assert!(host.capabilities().contains("vector_metrics"));
     let mut app = host.clone();
     app.dialog_commands = false;
@@ -872,4 +920,29 @@ fn seeded_macos_account_retires_the_view_before_another_login() {
     assert_eq!(run("unsigned"), Some(0));
     assert_eq!(run("swap"), Some(0));
     assert_eq!(run("keep-old-view"), Some(2));
+}
+
+#[test]
+fn a_hidden_sheet_property_still_requires_a_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("app.contract"),
+        r#"component App
+  view
+    column
+      Panel(shown=false)
+component Panel(shown: bool)
+  view
+    if shown:
+      column navigationDetent="medium large":
+        text "Options"
+    else:
+      text "Ready"
+"#,
+    )
+    .unwrap();
+    let error = super::compile_presented_app(dir.path(), None)
+        .err()
+        .expect("the sheet property needs a dialog");
+    assert!(error.to_string().contains("navigationDetent"), "{error}");
 }

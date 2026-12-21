@@ -23,20 +23,25 @@ pub(super) fn attach(
     player: &MediaPlayer,
     load: u64,
     mailbox: Arc<Mutex<State>>,
+    opened: std::sync::Weak<std::sync::mpsc::SyncSender<()>>,
     wake: Arc<dyn Fn() + Send + Sync>,
     finish: Arc<dyn Fn(AudioEvent) + Send + Sync>,
 ) -> Result<()> {
     player.SetIsVideoFrameServerEnabled(true)?;
     player.SetIsMuted(true)?;
     let reject = finish.clone();
+    let opening = mailbox.clone();
     player.MediaOpened(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
         move |sender, _| {
-            if sender.as_ref().is_none_or(|player| {
-                dimensions(player)
-                    .and_then(|_| player.SetIsMuted(false))
-                    .is_err()
-            }) {
+            if sender
+                .as_ref()
+                .is_none_or(|player| dimensions(player).is_err())
+            {
                 reject(AudioEvent::Error);
+            } else if opening.lock().unwrap().validated(load) {
+                if let Some(signal) = opened.upgrade() {
+                    let _ = signal.try_send(());
+                }
             }
             Ok(())
         },
@@ -50,9 +55,12 @@ pub(super) fn attach(
             let Ok(mut slot) = reader.try_lock() else {
                 return Ok(());
             };
-            if !mailbox.lock().unwrap().wants_frame(load) {
+            let state = mailbox.lock().unwrap();
+            if !state.wants_frame(load) {
                 return Ok(());
             }
+            let epoch = state.epoch();
+            drop(state);
             let mut copy = || -> Result<Picture> {
                 if slot.is_none() {
                     *slot = Some(Readback::open(dimensions(player)?)?);
@@ -61,13 +69,21 @@ pub(super) fn attach(
             };
             let result = copy();
             drop(slot);
+            let mut state = mailbox.lock().unwrap();
+            if epoch != state.epoch() || !state.wants_frame(load) {
+                return Ok(());
+            }
             match result {
                 Ok(frame) => {
-                    if mailbox.lock().unwrap().frame(load, frame) {
+                    if state.frame(load, frame) {
+                        drop(state);
                         wake();
                     }
                 }
-                Err(_) => finish(AudioEvent::Error),
+                Err(_) => {
+                    drop(state);
+                    finish(AudioEvent::Error)
+                }
             }
             Ok(())
         },

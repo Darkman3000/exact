@@ -14,6 +14,7 @@ pub struct SourceLinks {
     pub(crate) host_facts: Option<exact_core_data::host_facts::Project>,
     page: bool,
     pub(crate) accounts: bool,
+    pub(crate) public_account: bool,
     pub(crate) members: bool,
     pub(crate) paginated: bool,
     pub(crate) failures: bool,
@@ -91,6 +92,14 @@ impl SourceLinks {
         }
     }
 
+    /// Activity-scoped account calls bypass the sealed partition's answer cache.
+    pub const fn with_public_account(&self) -> Self {
+        Self {
+            public_account: true,
+            ..*self
+        }
+    }
+
     const fn select(mut self) -> Self {
         use exact_core_data::{paginated, sends_link, MEMBER_READS, READS};
         self.lower = match (self.failures, self.paginated) {
@@ -131,6 +140,7 @@ pub const READS: &SourceLinks = &SourceLinks {
     host_facts: None,
     page: false,
     accounts: false,
+    public_account: false,
     members: false,
     paginated: false,
     failures: false,
@@ -280,7 +290,7 @@ pub type RegionShape =
 /// The entries that keep a keyed region's rows one occurrence at a time.
 #[derive(Clone, Copy)]
 pub struct KeptLinks {
-    pub(crate) fns: state::rows::Fns,
+    pub(crate) fns: &'static state::rows::Fns,
     /// The root's keyed region, when it is the root's only content.
     pub rows: fn(&dyn core::any::Any) -> Option<u32>,
     pub occurrences: RegionOccurrences,
@@ -297,16 +307,9 @@ pub type RegionOccurrences =
 pub type RegionOccurrence =
     fn(
         &dyn core::any::Any,
-        &Plan,
-        u32,
-        &str,
-        &exact_core::keyed::instances::Context<exact_plan::Value>,
+        &exact_core_regions::template::Occurrence<'_>,
         &mut dyn exact_core_eval::Scope,
-        &exact_core::keyed::instances::Instances<exact_plan::Value>,
-        &exact_core::keyed::instances::LocalWrites<exact_plan::Value>,
         &mut exact_core::keyed::instances::Instances<exact_plan::Value>,
-        &exact_core_regions::template::Keyed,
-        usize,
         &mut exact_core_regions::template::Hook<'_>,
     ) -> Result<exact_core_regions::template::Rendered, exact_core_eval::Trap>;
 
@@ -365,10 +368,7 @@ pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
     interval: exact_core_regions::template::interval,
     lower: regions::lower::<REGION_ROWS>,
     render: |program, p, scope, live, locals, hook| {
-        let forest: &exact_core_regions::template::Forest = program
-            .downcast_ref()
-            .ok_or(exact_core_eval::Trap::Malformed { pc: 0 })?;
-        forest.render(p, scope, live, locals, hook)
+        forest(program)?.render(p, scope, live, locals, hook)
     },
     descriptions: None,
     kept: None,
@@ -376,26 +376,13 @@ pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
 /// The region link with kept rows, for a plan with a keyed region.
 pub const KEYED_REGIONS: regions::RegionLinks = regions::RegionLinks {
     kept: Some(KeptLinks {
-        fns: state::rows::FNS,
+        fns: &state::rows::FNS,
         rows: |program| forest(program).ok()?.rows_region(),
         occurrences: |program, p, region, scope, kept| {
             forest(program)?.occurrences(region, p, scope, kept)
         },
-        occurrence: |program,
-                     p,
-                     region,
-                     path,
-                     context,
-                     scope,
-                     previous,
-                     writes,
-                     live,
-                     keyed,
-                     index,
-                     hook| {
-            forest(program)?.occurrence(
-                region, path, context, p, scope, previous, writes, live, keyed, index, hook,
-            )
+        occurrence: |program, row, scope, live, hook| {
+            forest(program)?.occurrence(row, scope, live, hook)
         },
     }),
     ..REGIONS
@@ -417,6 +404,14 @@ pub const STATEFUL: u32 = 4;
 
 pub const STYLED: u32 = 8;
 pub const BOUND_STYLE: u32 = 16;
+/// A binding implies a style unit. The two bits encode no styles, literal
+/// styles, bound styles with position, or other bound styles, in that order.
+pub const STYLE_MASK: u32 = STYLED | BOUND_STYLE;
+// A computed position uses the evaluator. A bare binding flag on a
+// property-specific reader does not select the position proof.
+pub(crate) const fn positions(select: u32) -> bool {
+    select == u32::MAX || select & (STATEFUL | STYLE_MASK) == STATEFUL | BOUND_STYLE
+}
 pub const MOUNTED_STYLE: u32 = 32;
 pub const BORDERS: u32 = 64;
 pub const PROPERTY_WORDS: u32 = 128;
@@ -443,7 +438,9 @@ pub const CLIPBOARD_WRITER: u32 = 4;
 /// This bit controls admission only. The style link selects
 /// STYLED at this position in the engine mask.
 pub const WAKELOCK: u32 = 8;
-/// Admission only. BOUND_STYLE takes this position in the executable selection.
+/// A plain text root has no styles. For products with a style binder the
+/// same property bit selects computed position instead of the text driver.
+pub const POSITION_CHOICES: u32 = BOUND_STYLE;
 pub const TEXT_ROOT: u32 = 16;
 /// The hostless test driver supplies image failures. MOUNTED_STYLE uses this bit at runtime.
 pub const IMAGE_ERRORS: u32 = 32;

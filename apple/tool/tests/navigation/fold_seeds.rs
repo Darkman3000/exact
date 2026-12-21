@@ -12,7 +12,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 70] {
+) -> [(PathBuf, &'static str, bool); 82] {
     [
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
@@ -242,8 +242,8 @@ pub fn viewport_seeds(
         ),
         (
             "fitted_strip",
-            "if leavingFit && canRestoreStrip",
-            "if leavingFit && false",
+            "bounds.width >= contentSize.width && newValue.width",
+            "bounds.width > contentSize.width && newValue.width",
             "sidebar resize expected 0.0",
         ),
         (
@@ -278,8 +278,8 @@ pub fn viewport_seeds(
         ),
         (
             "fitting_inspector",
-            "let clamped = prior.atBottom",
-            "let clamped = prior.bottom",
+            "clamped || atExpected",
+            "!(prior.top && prior.atBottom) && (clamped || atExpected)",
             "a fitting inspector lost the reader",
         ),
         (
@@ -313,6 +313,72 @@ pub fn viewport_seeds(
             "an append during resize restored the previous reader",
         ),
         (
+            "return_drag",
+            "moved(old.y",
+            "!scroll.isDragging && moved(old.y",
+            "returned to clamp during dragging",
+        ),
+        (
+            "return_glide",
+            "moved(old.y",
+            "!scroll.isDecelerating && moved(old.y",
+            "returned to clamp during decelerating",
+        ),
+        (
+            "return_bounce",
+            "moved(old.y, current.y, -inset.top, size.height + inset.bottom - port.height)",
+            "true",
+            "edge bounce replaced the saved row",
+        ),
+        (
+            "return_tracking",
+            "scroll.isDragging || scroll.isDecelerating,",
+            "(inspector && scroll.isTracking) || scroll.isDragging || scroll.isDecelerating,",
+            "returned to clamp during tracking",
+        ),
+        (
+            "return_detached",
+            "views[id] === scroll",
+            "true",
+            "a detached list replaced the saved row",
+        ),
+        (
+            "swipe_window",
+            "bounds.width >= contentSize.width && newValue.width",
+            "bounds.width == contentSize.width && newValue.width",
+            "compact gallery at width 382.0 expected 190.0, got 276.0",
+        ),
+        (
+            "swipe_drag",
+            "if strip && moved(old.x",
+            "if strip && !scroll.isDragging && moved(old.x",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "swipe_glide",
+            "if strip && moved(old.x",
+            "if strip && !scroll.isDecelerating && moved(old.x",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "swipe_bounce",
+            "if strip && moved(old.x, current.x, -inset.left, size.width + inset.right - port.width)",
+            "if strip",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "swipe_tracking",
+            "scroll.isDragging || scroll.isDecelerating,",
+            "(strip && scroll.isTracking) || scroll.isDragging || scroll.isDecelerating,",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "swipe_report",
+            "if sides != stripInsets || contentInsetAdjustmentBehavior != .automatic",
+            "if true",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
             "handoff_inspector",
             "&& route.flatMap({ entryByNode[$0] })?.column == 3",
             "",
@@ -329,6 +395,12 @@ pub fn viewport_seeds(
             "clamped || atExpected",
             "clamped || (atExpected && scroll.contentInsetAdjustmentBehavior != .always)",
             "native clearance 34.0 left",
+        ),
+        (
+            "early_clearance",
+            "let atExpected = abs(distance",
+            "let atExpected = !resized && abs(distance",
+            "clearance before resize expected 69.0, got 0.0",
         ),
         (
             "interior_inspector",
@@ -357,7 +429,7 @@ pub fn viewport_seeds(
         (
             "pixel_interior",
             "abs(distance - reader.expected) < tolerance",
-            "abs(distance - reader.expected) <= 0.5",
+            "abs(distance - reader.expected) <= (resized ? tolerance : 0.5)",
             "lost a one-pixel move to 6.",
         ),
         (
@@ -610,6 +682,24 @@ pub fn compile_seeds(
             "OwnerReport.forContent(content).deliver(content)",
             "host.scheduleOwnerReport(content)",
             "rotation waited for the next turn",
+        ),
+        (
+            "late_sheet_resize",
+            "sheet.detents.count > 1",
+            "sheet.detents.count > 2",
+            "sheet resize waited for the next turn",
+        ),
+        (
+            "early_sheet_insets",
+            "old != content.bounds.size",
+            "old == content.bounds.size",
+            "sheet reported insets against the old bounds",
+        ),
+        (
+            "late_sheet_ack",
+            " || host.modals.resizingSheet",
+            "",
+            "sheet acknowledgement waited for the run loop",
         ),
         (
             "window_depth",
@@ -992,7 +1082,6 @@ void exact_session_free(void *raw) { (void)raw; }
         format!(
             "{fold_hooks}\n{hatch_hooks}\n\
              @MainActor @inline(__always) func materialFace(_ view: SessionView, _ id: UInt32) {{ view.syncMaterialFace(id) }}\n\
-             @MainActor @inline(__always) func prepareButtonMaterialHook(_ view: SessionView, _ id: UInt32) {{ view.prepareButtonMaterial(id) }}\n\
              extension SessionView {{\n{extents}}}\n"
         ),
     )
@@ -1083,55 +1172,16 @@ void exact_session_free(void *raw) { (void)raw; }
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
         (
-            "fold_button_glass_idempotent",
-            "if button.configuration != nil, styledButtons[id] == signature { return }",
+            "fold_button_idempotent",
+            "if button.configuration != nil, button.faceSignature == signature { return }",
             "if false { return }",
             "unchanged fold re-ran hatch update",
         ),
         (
             "fold_button_hatch_invalidate",
-            "    applyButtonStyle(\n      button, row: row, measured: measured, title: title, titleFont: titleFont,\n      ink: titleInk, disabledStyled: disabledStyled, session: session)\n    invalidateHatchFace(session, id)",
-            "    applyButtonStyle(\n      button, row: row, measured: measured, title: title, titleFont: titleFont,\n      ink: titleInk, disabledStyled: disabledStyled, session: session)",
+            "    button.applySceneConfiguration(config)\n    invalidateHatchFace(self, id)",
+            "    button.applySceneConfiguration(config)",
             "title change must re-layer hatch once",
-        ),
-        (
-            "fold_button_clear_style_invalidate",
-            "    if let session { invalidateHatchFace(session, id) }",
-            "",
-            "clearButtonStyle must re-layer hatch once",
-        ),
-    ] {
-        assert_eq!(
-            glass_src.matches(old).count(),
-            1,
-            "missing GlassHost W1 anchor {old:?}"
-        );
-        let seed_path = tmp.join(format!("{name}.swift"));
-        fs::write(&seed_path, glass_src.replacen(old, new, 1)).unwrap();
-        let out = tmp.join(name);
-        compile(
-            &applier_path,
-            &button_path,
-            &native_app_path,
-            &seed_path,
-            &button_symbol_path,
-            &out,
-        );
-        seeds.push((out, expected, false));
-    }
-
-    for (name, old, new, expected) in [
-        (
-            "fold_button_plain_idempotent",
-            "    if button.plainFace == face {\n      if symbolChanged { invalidateHatchFace(self, id) }\n      return\n    }",
-            "    if false { return }",
-            "unchanged fold overwrote plain hatched button",
-        ),
-        (
-            "fold_button_plain_invalidate",
-            "    button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)\n    invalidateHatchFace(self, id)",
-            "    button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)",
-            "plain title change must re-layer hatch once",
         ),
     ] {
         assert_eq!(
@@ -1153,33 +1203,10 @@ void exact_session_free(void *raw) { (void)raw; }
         seeds.push((out, expected, false));
     }
 
-    let na_old = "        if let button = view as? SceneButton, button.configuration == nil,\n          button.plainDisabled\n            == (r?.disabled_styled == 1 ? (true, button.plainFace?.ink) : (false, nil))\n        {\n          syncLayerOpacity(id, alpha)\n          return\n        }";
-    assert_eq!(
-        native_app_src.matches(na_old).count(),
-        1,
-        "missing NativeAppearance W1 anchor"
-    );
-    let na_seed = tmp.join("fold_button_plain_disabled_idempotent.swift");
-    fs::write(&na_seed, native_app_src.replacen(na_old, "", 1)).unwrap();
-    let na_out = tmp.join("fold_button_plain_disabled_idempotent");
-    compile(
-        &applier_path,
-        &button_path,
-        &na_seed,
-        &glass_path,
-        &button_symbol_path,
-        &na_out,
-    );
-    seeds.push((
-        na_out,
-        "unchanged fold overwrote plain hatched button",
-        false,
-    ));
-
     for (name, old, new, expected) in [
         (
             "fold_button_symbol_idempotent",
-            "if button.symbolKey == key, button.image(for: .normal) != nil { return false }",
+            "if button.symbolKey == key, button.symbolImage != nil { return false }",
             "if false { return false }",
             "unchanged fold reloaded button symbols",
         ),

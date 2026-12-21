@@ -65,6 +65,7 @@ enum SceneFlag {
   static let fieldInput: UInt32 = 1 << 13
   static let fieldChange: UInt32 = 1 << 14
   static let scrollCompletion: UInt32 = 1 << 15
+  static let layoutRtl: UInt32 = 1 << 18
   static let suppressFocusRing: UInt32 = 1 << 27
 }
 
@@ -162,6 +163,7 @@ struct ExactSceneTextColour {
 struct ExactSceneTextStyle {
   var alignment: UInt32 = 0
   var weight: UInt32 = 0
+  var own_weight: UInt32 = 0
 }
 
 struct ExactSceneHeading {
@@ -424,12 +426,14 @@ let macosHasRouter = false
 let macosHasDialogs = true
 func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
 let macosHasTestIdentifiers = false
+let macosHasHeading = true
 let macosHasMaterial = false
 let macosHasNavChrome = false
 let macosHasSceneAdmission = false
 let macosHasVisualEffects = false
 let macosHasSnap = false
 let macCoreOffMain = false
+func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool { true }
 let macHasTabRanks = false
 let macGroupedLineInset: CGFloat = 10
 let macValuedMask: UInt32 = 1
@@ -554,7 +558,8 @@ final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   func configure(
     text: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool,
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
-    clamp: Int, ellipsis: Bool, whitespace: UInt32, paint: ExactScenePaint?, runs: MacInlineRuns
+    clamp: Int, ellipsis: Bool, whitespace: UInt32, paint: ExactScenePaint?, runs: MacInlineRuns,
+    insets: NSEdgeInsets
   ) {
     configurations += 1
   }
@@ -736,6 +741,7 @@ func isMacGlyphTextView(_ v: NSView) -> Bool { false }
 func makeMacGlyphTextView() -> NSView { NSView() }
 func resetRecycledMacGlyphText(_ v: NSView, _ s: Snapshot?, _ id: UInt32) {}
 func snapshotFieldHints(_ s: Snapshot, _ id: UInt32) -> Int? { nil }
+func macFieldInsets(_ s: Snapshot, _ id: UInt32) -> NSEdgeInsets { NSEdgeInsets() }
 func matchesMacFieldView(_ v: NSView, multiline: Bool, hints: Int?) -> Bool { false }
 private final class ReluctantField: NSTextField {
   var attempts = 0
@@ -799,6 +805,7 @@ func macWhitespaceIsNowrap(_ w: UInt32) -> Bool { false }
 ) -> Bool { v is SceneScrollView }
 func appContextTarget(_ s: Snapshot, _ n: ExactSceneNode) -> Bool { false }
 func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
+func macButtonFaceSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacButtonFaceSpec? { nil }
 func applyAppMaterialOnBox(
   _ b: SceneBoxView, _ id: UInt32, _ s: Snapshot, _ h: SessionView, closed: Bool
 ) {}

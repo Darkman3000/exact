@@ -1,8 +1,9 @@
 use super::{
     call_form, entry, known, opcode, Checked, Condition, Disposition, Entry, Helper, Scope,
+    StyleType,
 };
 use crate::plan::Plan;
-use crate::resource::{guarded, quote};
+use crate::resource::{comma, guarded, quote};
 use exact_plan::bytecode::{
     js_binary_operator, js_number_literal, stdlib_list_stepped, stdlib_returns_option, Instruction,
     MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES,
@@ -170,6 +171,7 @@ pub(super) fn merge_entries(
                 test.select(yes_js, no_js)
             };
             *no = Entry {
+                style_type: yes.join_type(no),
                 option: yes.option || no.option,
                 needs_resource_projection: no.needs_resource_projection,
                 ..entry(js, yes.scalar && no.scalar)
@@ -199,10 +201,7 @@ pub(super) fn resource_value(plan: &Plan, id: u32) -> Entry {
     let js = format!("resources[{id}].value");
     let kind = plan.type_(plan.resources[id as usize].ty).kind;
     match form(kind) {
-        Form::Scalar(_) => Entry {
-            unbounded_text: kind == exact_plan::TypeKind::String,
-            ..entry(js, true)
-        },
+        Form::Scalar(_) => entry(js, true),
         _ => unprojected_payload(js),
     }
 }
@@ -427,11 +426,7 @@ fn page_list_call(plan: &Plan, f: Stdlib, args: &[Entry]) -> Checked<Entry> {
         ),
         _ => return Err(format!("unhandled stepped page function {f:?}")),
     };
-    let args = args
-        .iter()
-        .map(|v| v.js.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    let args = comma(args.iter().map(|v| v.js.as_str()));
     let mut value = entry(
         format!("((a,b,c)=>{{{body}}})({args})"),
         matches!(f, Sum | Includes | IndexOf),
@@ -497,21 +492,38 @@ pub(super) fn call(
             Helper::Parsed.require(plan);
             return Ok(Entry {
                 option: true,
+                style_type: Some(StyleType::Number),
                 ..entry(format!("$parsed({row},{index})"), false)
             });
         }
     }
     let text = |i: usize| args[i].value.as_ref()?.as_str();
     check_format(f, text)?;
-    let lists = [
-        Stdlib::Concat,
-        Stdlib::Flat,
-        Stdlib::Slice,
-        Stdlib::Split,
-        Stdlib::Range,
-        Stdlib::SortBy,
-    ];
+    use Stdlib::{At, Concat, First, Flat, Range, Slice, SortBy, Split};
     let (disposition, helper) = call_form(f, text);
+    let list = matches!(f, Concat | Flat | Slice | Split | Range | SortBy);
+    let (style_type, empty) = match f {
+        First | At => (args[0].selected_type(), false),
+        Flat | SortBy => (args[0].style_type, args[0].empty),
+        Slice => {
+            let bound = |i: usize| args[i].value.as_ref()?.as_number().map(f64::trunc);
+            let empty = match (bound(1), bound(2)) {
+                (_, Some(0.0)) => true,
+                (Some(a), Some(b)) => a >= b && (a < 0.0) == (b < 0.0),
+                _ => args[1].simple_read() && args[1].js == args[2].js,
+            };
+            (args[0].style_type, args[0].empty || empty)
+        }
+        Concat => (args[0].join_type(&args[1]), args[0].empty && args[1].empty),
+        _ => (
+            match f.returns() {
+                "string" | "list<string>" | "option<string>" => Some(StyleType::Text),
+                "number" | "list<number>" | "option<number>" => Some(StyleType::Number),
+                _ => None,
+            },
+            false,
+        ),
+    };
     let mut value = match disposition {
         Disposition::Lowered(_) if f == Stdlib::ToString && args[0].needs_resource_projection => {
             Err("resource text needs a scalar projection".into())
@@ -524,7 +536,7 @@ pub(super) fn call(
             let option = optional_result(f);
             Ok(Entry {
                 option,
-                ..entry(print(form, &args), !option && !lists.contains(&f))
+                ..entry(print(form, &args), !option && !list)
             })
         }
         Disposition::Elsewhere(_) if f == Stdlib::QuerySelectorAll => {
@@ -537,7 +549,8 @@ pub(super) fn call(
         }
         _ => Err(format!("resource standard function:{f:?}")),
     }?;
-    value.unbounded_text = f.returns() == "string";
+    value.style_type = style_type;
+    value.empty = empty;
     // The escape helper checks expansion before allocating its output on every path.
     if ordered && f == Stdlib::EscapeHtml {
         *traps = true;

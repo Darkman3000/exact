@@ -1,4 +1,20 @@
 //! SDK build operations for the walking skeleton (LLP 1177 §5).
+
+/// Format the diagnostic only on failure. Plain build errors stay strings in
+/// the leaf checks and become internal failures at the operation boundary.
+/// An error expression keeps the check's own error type and class.
+#[macro_export]
+macro_rules! reject_if {
+    ($invalid:expr => $message:literal $(, $arg:expr)* $(,)?) => {
+        $crate::reject_if! { $invalid => format!($message $(, $arg)*).into() }
+    };
+    ($invalid:expr => $error:expr) => {
+        if $invalid {
+            return Err($error);
+        }
+    };
+}
+
 pub mod admit;
 pub mod build;
 pub mod failure;
@@ -11,6 +27,7 @@ pub mod sign;
 pub mod simulator;
 
 pub use admit::{admit_ios_plan, IosAdmissionRefusal};
+pub use exact_native_cache::swift::swift_module_cache;
 pub use failure::{Failure, Result};
 
 use exact_diag::ids;
@@ -109,22 +126,6 @@ fn checked_output<T: Borrow<str>>(program: &str, args: &[T], output: Output) -> 
     Err(Failure::Internal(format!(
         "{program} {args} refused ({status}):\n{stdout}\n{stderr}"
     )))
-}
-
-/// The row owns the compiler cache across build products. Local builds keep it with the work.
-pub fn swift_module_cache(out: &Path) -> PathBuf {
-    std::env::var_os("EXACT_HOURLY_SWIFT_CACHE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            // Clang records the spelling of the cache path in each module.
-            // Resolve shared links before two slots can name the same module.
-            let path = out.join("swift-cache");
-            if path.is_symlink() {
-                path.canonicalize().unwrap_or(path)
-            } else {
-                path
-            }
-        })
 }
 
 /// Pass one module cache to every Swift compiler invocation in this build row.
@@ -286,12 +287,8 @@ pub fn qualify() -> Result<Outcome> {
             outcome.artifacts.push(artifact(&root().join(relative))?);
         }
     }
-    if !output.status.success() && outcome.findings.is_empty() {
-        return Err(Failure::Internal(format!(
-            "simulator test exited {} without findings; inspect its test output",
-            output.status
-        )));
-    }
+    reject_if!(!output.status.success() && outcome.findings.is_empty() =>
+        Failure::Internal(format!("simulator test exited {} without findings; inspect its test output", output.status)));
     Ok(outcome)
 }
 

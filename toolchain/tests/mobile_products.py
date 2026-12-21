@@ -1,6 +1,7 @@
 """Worker and publisher invariants. Run with python3 toolchain/tests/mobile_products.py."""
 import hashlib
 import json
+import plistlib
 import shlex
 from pathlib import Path
 import sys
@@ -303,6 +304,15 @@ class Products(unittest.TestCase):
              patch.object(release, "check_distribution_leaf"), \
              patch.object(release, "read_profile", return_value=profile):
             release.distribution(self.root, meta)
+            key = "com.apple.developer.applesignin"
+            group = "keychain-access-groups"
+            with patch.dict(meta, product="ios", apple_sign_in=True), \
+                 patch.dict(grants, {key: ["Default"], group: ["T.*"]}), \
+                 patch.dict(signed, {group: ["T.dev.exact.shop"]}):
+                with self.assertRaisesRegex(ValueError, key):
+                    release.distribution(self.root, meta)
+                with patch.dict(signed, {key: ["Default"]}):
+                    release.distribution(self.root, meta)
             profile["UUID"] = "other"
             with self.assertRaisesRegex(ValueError, "unexpected App Store profile"):
                 release.distribution(self.root, meta)
@@ -509,8 +519,29 @@ class Products(unittest.TestCase):
             self.assertIn(self.app / "app.contract", invocation.call_args.args[0])
             self.assertEqual(invocation.call_args.kwargs["env"].get("EXACT_DEVICE_ICON_OWNER"), "linker")
             with self.assertRaisesRegex(ValueError, "device host"):
-                worker.device_product(self.app, self.root, {"product": "ios"})
+                worker.device_product(self.app, self.root, self.root, {"product": "ios"})
             self.assertEqual(invocation.call_args.kwargs["env"].get("EXACT_DEVICE_ICON_OWNER"), "xcode")
+
+    def test_worker_archives_expression_record_outside_the_payload(self):
+        app = self.root / "build/Shop.app"
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_bytes(plistlib.dumps({}))
+        record = app.with_name("linked-expressions.json")
+        record.write_bytes(b"linked bodies")
+        artifact = {"path": str(record), "revision": "sha256:" + release.sha(record)}
+        receipt = {"result": {"bundle": str(app)}, "artifacts": [artifact]}
+        result = SimpleNamespace(returncode=0, stdout=json.dumps(receipt))
+        meta = dict(product="ios", name="Shop", id="dev.exact.shop", version="1", build="2")
+        with patch("mobile_worker.subprocess.run", return_value=result), \
+             patch.object(release, "apple_product", return_value=("uuid", "plan")), \
+             patch.object(release, "uuid", return_value="uuid"):
+            record.write_bytes(b"edited")
+            with self.assertRaisesRegex(ValueError, "expression record"):
+                worker.device_product(self.app, self.root, self.root, meta)
+            record.write_bytes(b"linked bodies")
+            copied, _ = worker.device_product(self.app, self.root, self.root, meta)
+        self.assertEqual((self.root / record.name).read_bytes(), record.read_bytes())
+        self.assertFalse((copied / record.name).exists())
 
     def test_module_digest_ignores_workspace_and_packaging_time(self):
         variants = []
@@ -699,6 +730,9 @@ class Products(unittest.TestCase):
             self.assertIn("signing", result["pending"])
             self.assertFalse(result["store_qualified"])
             self.assertNotIn("files", result)
+            (root / "linked-expressions.json").touch()
+            with self.assertRaisesRegex(ValueError, r"linked-expressions\.json"):
+                self.preview(root, meta)
 
     def test_play_requires_the_declared_world_and_its_own_symbols(self):
         root, meta = self.prepared("android")
@@ -782,6 +816,11 @@ class Products(unittest.TestCase):
         self.assertIn("archive-layout", result["checked"])
         self.assertIn("native-uuid", result["pending"])
         self.assertIn("signing", result["pending"])
+        record = root / "linked-expressions.json"
+        record.touch()
+        with self.assertRaisesRegex(ValueError, r"linked-expressions\.json"):
+            self.preview(root, meta)
+        record.unlink()
         for change, reason in ((dict(plan="c" * 64), "plan"), (dict(build="2"), "identity"),
                                (dict(store_qualified=True), "metadata")):
             with self.assertRaisesRegex(ValueError, reason):
@@ -828,6 +867,51 @@ class Products(unittest.TestCase):
         dwarf.parent.mkdir(parents=True)
         dwarf.write_bytes(b"debug info")
         return root, meta, app, info
+
+    def test_source_archive_accepts_the_approved_expression_record_and_rejects_extra_files(self):
+        root, meta, _, _ = self.unsigned_archive()
+        record = root / "linked-expressions.json"
+        record.write_bytes(b"linked bodies")
+        result = self.preview(root, meta)
+        self.assertIn("archive-layout", result["checked"])
+        (root / "unexpected.json").touch()
+        with self.assertRaisesRegex(ValueError, r"unexpected\.json"):
+            release.verify(root, result["input"])
+        with self.assertRaisesRegex(ValueError, r"unexpected\.json"):
+            self.preview(root, meta)
+
+    def test_store_sign_in_requires_a_linked_provider_app_grant_and_profile(self):
+        root, meta, app, _ = self.unsigned_archive()
+        key = "com.apple.developer.applesignin"
+        profile = dict(TeamIdentifier=["T"], UUID="U", ExpirationDate=release.datetime.datetime(2099, 1, 1),
+                       Entitlements={"application-identifier": "T.dev.exact.shop",
+                                     "com.apple.developer.team-identifier": "T", key: ["Default"]})
+        manifest = self.app / "app.json"
+        config = json.loads(manifest.read_bytes())
+
+        def grants():
+            manifest.write_bytes(release.encode(config))
+            meta["source"] = release.source_id(self.app)
+            (root / "input.json").unlink(missing_ok=True)
+            digest = release.seal(root, meta)
+            approved = release.approve(self.app, root, digest, "ios", "", "")
+            return release.profile_grants(profile, approved)
+
+        with patch.dict(release.os.environ, dict(EXACT_APPLE_TEAM="T", EXACT_APPLE_PROFILE="U"), clear=True):
+            config["grants"] = ["signin.apple"]
+            self.assertNotIn(key, grants())
+            record = app / "ExactModules.json"
+            record.write_bytes(release.encode({"grants": [{"kind": "capability", "name": "signin.apple"}]}))
+            self.assertEqual(grants()[key], ["Default"])
+            for value in (None, "Default", ["*"]):
+                with patch.dict(profile["Entitlements"], {key: value}), self.assertRaises(ValueError) as error:
+                    grants()
+                self.assertIn("Enable Sign in with Apple for the App ID. Regenerate the distribution "
+                              f'provisioning profile with {key} = ["Default"] and build again.',
+                              str(error.exception))
+            del config["grants"]
+            with self.assertRaisesRegex(ValueError, "signin.apple"):
+                grants()
 
     def test_store_checks_declared_apple_purposes_without_a_provider(self):
         root, meta, app, info = self.unsigned_archive()

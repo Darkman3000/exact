@@ -7,6 +7,8 @@ mod save;
 #[cfg(test)]
 #[path = "../tests/desktop/services.rs"]
 mod services;
+#[cfg(feature = "format-bar")]
+mod toolbar;
 
 use crate::delivery::{Event, Queue, Viewport, TURN};
 use button::PushButton;
@@ -152,7 +154,7 @@ struct PaintReply {
 
 fn engine(
     plan: FormPlan,
-    #[cfg(feature = "documents")] file: Option<std::path::PathBuf>,
+    #[cfg(feature = "documents")] file: Option<crate::files::Document>,
     handle: usize,
     mut view: Viewport,
     incoming: Receiver<Event>,
@@ -197,7 +199,7 @@ fn engine(
                         Event::Save => saves.write(&mut form, false),
                         #[cfg(feature = "documents")]
                         Event::SaveAs(path) => {
-                            saves.recover(&mut form, &path);
+                            saves.save_as(&mut form, &path);
                             break;
                         }
                         Event::Close => {
@@ -290,6 +292,12 @@ struct Window {
     #[cfg(feature = "documents")]
     document: bool,
     #[cfg(feature = "documents")]
+    picker: save::Picker,
+    #[cfg(feature = "documents")]
+    format_target: Cell<Option<exact_windows_editor::tsf::EditTarget>>,
+    #[cfg(feature = "format-bar")]
+    toolbar: std::cell::OnceCell<toolbar::Bar>,
+    #[cfg(feature = "documents")]
     find: std::cell::OnceCell<Box<find::Find>>,
     settings: Option<TextSettings>,
     shown: Cell<Option<Viewport>>,
@@ -343,6 +351,10 @@ impl FieldHost for Window {
     }
 
     unsafe fn focused(&self, hwnd: HWND) -> Result<()> {
+        #[cfg(feature = "format-bar")]
+        self.clear_tool_target();
+        #[cfg(feature = "documents")]
+        self.format_target.set(None);
         self.last.set(hwnd);
         self.reveal()
     }
@@ -383,7 +395,7 @@ impl FieldHost for Window {
 
     #[cfg(feature = "documents")]
     unsafe fn save(&self, control: &Control, repeat: bool) -> Result<bool> {
-        if self.document && !repeat && control.prepare_command(self)? {
+        if self.document && !repeat && !self.picker.active() && control.prepare_command(self)? {
             self.post(Event::Save)?;
         }
         Ok(self.document)
@@ -392,9 +404,14 @@ impl FieldHost for Window {
     #[cfg(feature = "documents")]
     unsafe fn find(&self, control: &Control, open: bool, back: bool, repeat: bool) -> Result<bool> {
         if !repeat && control.prepare_command(self)? {
+            let action = if open {
+                find::Action::Find
+            } else {
+                find::Action::Repeat(back)
+            };
             self.find
                 .get_or_init(Default::default)
-                .start(self, control, open, back)?;
+                .start(self, control, action)?;
         }
         Ok(true)
     }
@@ -413,6 +430,12 @@ impl Window {
             routed,
             #[cfg(feature = "documents")]
             document,
+            #[cfg(feature = "documents")]
+            picker: Default::default(),
+            #[cfg(feature = "documents")]
+            format_target: Cell::default(),
+            #[cfg(feature = "format-bar")]
+            toolbar: Default::default(),
             #[cfg(feature = "documents")]
             find: Default::default(),
             settings: TextSettings::watch(hwnd).ok(),
@@ -564,6 +587,10 @@ impl Window {
 
     unsafe fn reveal(&self) -> Result<()> {
         let focus = GetFocus();
+        #[cfg(feature = "format-bar")]
+        if let Some(tool) = self.tool(focus) {
+            return self.reveal_area(tool.area.get(), None);
+        }
         if let Some(field) = self.field(focus) {
             self.reveal_area(field.area.get(), None)?;
         } else if let Some(button) = self.children().buttons.iter().find(|b| b.hwnd == focus) {
@@ -671,6 +698,8 @@ impl Window {
         let children = self.children();
         for (field, face) in children.fields.iter().zip(page.fields) {
             let r = view.physical(face.area);
+            #[cfg(feature = "format-bar")]
+            let r = self.fit_toolbar(view, r)?;
             field.line.set_contrast(view.contrast);
             field.set_width(face.area.w)?;
             field.fit_text(view.text_scale, view.dpi, r)?;
@@ -784,6 +813,10 @@ impl Window {
 
     unsafe fn handle(&self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Result<LRESULT> {
         if let Some(control) = self.field(hwnd) {
+            #[cfg(feature = "format-bar")]
+            if msg == WM_KILLFOCUS {
+                self.capture_tool_target(&control, HWND(w.0 as _));
+            }
             let result = control.handle(self, msg, w, l)?;
             drop(control);
             // A burst can leave READY behind hundreds of character messages.
@@ -813,6 +846,10 @@ impl Window {
                 self.request_close();
             }
             #[cfg(feature = "documents")]
+            WM_INITMENUPOPUP if self.document && l.0 == 1 => {
+                self.prepare_format(HMENU(w.0 as _))?;
+            }
+            #[cfg(feature = "documents")]
             WM_COMMAND if self.document && l.0 == 0 && w.0 <= u16::MAX as usize => {
                 self.document_command(VIRTUAL_KEY(w.0 as u16))?;
             }
@@ -826,6 +863,11 @@ impl Window {
                     bar.nPos
                         .saturating_add(lines.saturating_mul(22).clamp(-page, page)),
                 )?;
+            }
+            #[cfg(feature = "format-bar")]
+            WM_ACTIVATE if w.0 as u16 == WA_INACTIVE as u16 => {
+                self.clear_tool_target();
+                return Ok(DefWindowProcW(hwnd, msg, w, l));
             }
             WM_SETFOCUS if !self.last.get().is_invalid() => {
                 let _ = SetFocus(Some(self.last.get()));
@@ -868,6 +910,10 @@ impl Window {
             }
             WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
                 if msg == WM_SYSCOLORCHANGE {
+                    #[cfg(feature = "format-bar")]
+                    for button in self.tools() {
+                        SendMessageW(button.hwnd, msg, Some(w), Some(l));
+                    }
                     for button in &self.children().buttons {
                         SendMessageW(button.hwnd, msg, Some(w), Some(l));
                     }
@@ -876,6 +922,10 @@ impl Window {
             }
             WM_MOVE | WM_FONTCHANGE | WM_SETTINGCHANGE => {
                 if matches!(msg, WM_FONTCHANGE | WM_SETTINGCHANGE) {
+                    #[cfg(feature = "format-bar")]
+                    for button in self.tools() {
+                        button.invalidate_font();
+                    }
                     for button in &self.children().buttons {
                         button.invalidate_font();
                     }
@@ -979,10 +1029,17 @@ pub(super) unsafe extern "system" fn root(
     dispatch(HWND(hwnd), msg, WPARAM(w), LPARAM(l)).0
 }
 
-unsafe fn mount(window: &Window) -> Result<()> {
+unsafe fn mount(window: &Window, _plan: &FormPlan) -> Result<()> {
     #[cfg(feature = "documents")]
     if window.document {
-        save::menu(window.hwnd)?;
+        save::menu(window.hwnd, _plan.uses_markdown())?;
+        #[cfg(feature = "format-bar")]
+        if _plan.uses_markdown() {
+            window
+                .toolbar
+                .set(toolbar::Bar::new(window.hwnd)?)
+                .map_err(|_| Error::from(E_FAIL))?;
+        }
     }
     let instance = GetModuleHandleW(None)?;
     let class = WNDCLASSW {
@@ -1080,7 +1137,7 @@ unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()>
 pub(super) unsafe fn run(
     hwnd: HWND,
     plan: FormPlan,
-    #[cfg(feature = "documents")] file: Option<std::path::PathBuf>,
+    #[cfg(feature = "documents")] file: Option<crate::files::Document>,
 ) -> std::result::Result<(), String> {
     let handle = hwnd.0 as usize;
     let (queue, rx) = Queue::channel();
@@ -1093,7 +1150,7 @@ pub(super) unsafe fn run(
         #[cfg(feature = "documents")]
         file.is_some(),
     ));
-    mount(&window).map_err(|e| e.to_string())?;
+    mount(&window, &plan).map_err(|e| e.to_string())?;
     let view = Viewport::read(hwnd).map_err(|e| e.to_string())?;
     let worker = thread::Builder::new()
         .stack_size(8 << 20)

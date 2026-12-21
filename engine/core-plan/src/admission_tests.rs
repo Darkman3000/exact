@@ -5,6 +5,42 @@ use exact_plan::{BindingKind, BindingsId, BindingsRow, NodesId, TypeKind};
 use exact_schema::{NodeType, PropId, StyleId};
 
 #[test]
+fn tier2_and_progress_scan_only_the_binding_body() {
+    let mut plan = contract::compile(
+        r#"component App:
+  state expanded = true
+  derive alignment = expanded ? "justify" : "left"
+  derive amount = (expanded ? some("0.5") : none) ?? "0"
+  view:
+    column:
+      text "Status" text-align=alignment
+      progress value=amount
+"#,
+    )
+    .unwrap();
+    let classify = |p: &Plan| {
+        let missing = DYNAMIC.admit(p).unwrap().missing;
+        (
+            needs_tier2_text(p),
+            missing.contains_key("layout.control-metrics"),
+        )
+    };
+    let mut direct = plan.clone();
+    for b in direct.bindings.to_mut() {
+        if let Some(id) = crate::direct(&plan.code_at(b.expr), Opcode::LoadDerive) {
+            b.expr = plan.derives[id as usize].body;
+        }
+    }
+    assert_eq!(classify(&direct), (true, true));
+    for unsettled in [false, true] {
+        for row in &mut plan.derives {
+            row.unsettled = unsettled;
+        }
+        assert_eq!(classify(&plan), (false, false), "unsettled {unsettled}");
+    }
+}
+
+#[test]
 fn indexed_repeated_bindings_keep_exact_counts_sites_and_fail_closed_verdicts() {
     let seed = hello();
     let style = |id: StyleId, expr: Code, written: bool| BindingsRow {
@@ -212,6 +248,11 @@ fn indexed_repeated_bindings_keep_exact_counts_sites_and_fail_closed_verdicts() 
         b.node(NodeType::Text as u8, Some(root), None, i, &row, &[], None);
     }
     let stateful = b.finish().unwrap();
+    let a = without_load_slot().admit(&stateful).unwrap();
+    assert_eq!(a.missing.get("evaluator.body-unlinked"), Some(&10));
+}
+
+fn without_load_slot() -> Links {
     const PROD: Product = Product {
         flex: true,
         grid: true,
@@ -228,16 +269,97 @@ fn indexed_repeated_bindings_keep_exact_counts_sites_and_fail_closed_verdicts() 
             Err("unlinked".into())
         }
     }
-    let unlinked_product = Links {
+    Links {
         product: Some(&PROD),
         body: Bodies {
             admits: Some(admit_without_load_slot),
             lower: reject_load_slot,
         },
         ..DYNAMIC
+    }
+}
+
+#[test]
+fn dormant_tab_checks_shared_styles_once_and_keeps_each_refusal() {
+    use std::cell::Cell;
+    thread_local! {
+        static BINDS: Cell<usize> = const { Cell::new(0) };
+    }
+    let mut plan = contract::compile(
+        r#"routes nav:
+  tab home "/"
+  tab archive "/archive"
+  notfound
+component App:
+  state wide = false
+  view:
+    column:
+      text "Ready"
+      if nav.tab == "archive":
+        text "Archived" width=(wide ? 100 : 20)
+"#,
+    )
+    .unwrap();
+    let mut node = plan.nodes.iter().last().unwrap();
+    assert!(node.arm.is_some());
+    let row = node
+        .bindings
+        .iter()
+        .map(|id| plan.binding(id))
+        .find(|b| b.is_style(StyleId::Width))
+        .unwrap();
+    const STYLES: StyleUnit = StyleUnit {
+        bind: Some(|p, b, parse| {
+            BINDS.set(BINDS.get() + 1);
+            bind_painted_style(p, b, parse)
+        }),
+        ..*DYNAMIC.styles.unwrap()
     };
-    let a = unlinked_product.admit(&stateful).unwrap();
-    assert_eq!(a.missing.get("evaluator.body-unlinked"), Some(&10));
+    let links = Links {
+        styles: Some(&STYLES),
+        ..DYNAMIC
+    };
+    for _ in 0..128 {
+        node.order += 1;
+        node.bindings.start = plan.bindings.len() as u32;
+        node.bindings.len = 1;
+        plan.bindings.to_mut().push(row);
+        plan.nodes.to_mut().push(node);
+    }
+    BINDS.set(0);
+    let report = links.admit(&plan).unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(report.used["style.width"], 129);
+    assert_eq!(BINDS.get(), 1);
+
+    let unlinked = without_load_slot().admit(&plan).unwrap();
+    // The guard and all 129 widths read a slot.
+    assert_eq!(
+        unlinked.missing,
+        Counts::from([("evaluator.body-unlinked".into(), 130)])
+    );
+
+    let id = plan.bindings.len() - 1;
+    plan.bindings.to_mut()[id].id = StyleId::Display as u16;
+    let report = links.admit(&plan).unwrap();
+    assert_eq!(
+        report.missing,
+        Counts::from([
+            ("regions.style-binding.computed".into(), 1),
+            ("style-binding.computed".into(), 1),
+        ])
+    );
+
+    plan.bindings.to_mut()[id] = row;
+    let mut body = plan.code_at(row.expr).to_vec();
+    body[1..5].copy_from_slice(&u32::MAX.to_le_bytes());
+    plan.bindings.to_mut()[id].expr.offset = plan.code_len() as u32;
+    plan.code_mut().extend(body);
+    let operand = plan.validate().unwrap_err();
+    assert_eq!(
+        links.admit(&plan).unwrap_err(),
+        format!("invalid format-7 plan: {operand}")
+    );
 }
 
 #[test]
@@ -293,6 +415,35 @@ fn a_product_checks_each_nonempty_range_once_and_counts_every_reference() {
         report.missing,
         Counts::from([("evaluator.body-unlinked".into(), 2)])
     );
+}
+
+#[test]
+fn property_words_are_required_for_each_binding_that_reads_them() {
+    let missing = |node: &str| {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {node}\n")).unwrap();
+        DYNAMIC
+            .admit_linked::<true, { DYNAMIC.selection() & !PROPERTY_WORDS }>(&plan)
+            .unwrap()
+            .missing
+            .get("property-words.unlinked")
+            .copied()
+            .unwrap_or(0)
+    };
+    let button = r#"button "OK""#;
+    let dialog = r#"dialog id="sheet""#;
+    for (node, attribute, required) in [
+        (button, r#"-exact-control-size="small""#, true),
+        ("view", r#"-exact-press-haptic="none""#, true),
+        (dialog, r#"navigationDetent="medium""#, !cfg!(exact_native)),
+        (dialog, r#"navigationGrabber="hidden""#, !cfg!(exact_native)),
+        ("view", "width=44", false),
+    ] {
+        assert_eq!(
+            missing(&format!("{node} {attribute}")),
+            missing(node) + usize::from(required),
+            "{attribute}"
+        );
+    }
 }
 
 #[test]
@@ -595,10 +746,47 @@ fn seeded_desktop_audio_requires_its_own_presenter() {
     assert!(admits(movies, audio));
     let video = audio.replace("audio ", "video ");
     assert!(admits(movies, &video));
+    let adjustable = Links {
+        native: Some(&const { native_tables::NativeTables::DESKTOP_VIDEO.with_media_volume(true) }),
+        ..DYNAMIC
+    };
+    for leaf in [audio, &video] {
+        let quiet = format!("{leaf} volume=0.25 muted=paused");
+        assert!(!admits(movies, &quiet));
+        assert!(admits(adjustable, &quiet));
+        assert!(!admits(adjustable, &format!("{quiet} loop=true")));
+    }
     let timed = Links {
         native: Some(&const { native_tables::NativeTables::DESKTOP_VIDEO.with_media_time(true) }),
         ..DYNAMIC
     };
+    let seek = contract::compile(
+        r#"component App:
+  action jump:
+    fastSeek("track", 10)
+  view:
+    column:
+      audio "music" id="track"
+      button "Jump" press=jump
+"#,
+    )
+    .unwrap();
+    let seeking = Links {
+        native: Some(
+            &const {
+                native_tables::NativeTables::DESKTOP_AUDIO
+                    .with_media_time(true)
+                    .with_media_seek(true)
+            },
+        ),
+        ..DYNAMIC
+    };
+    for (presenter, allowed) in [(links, false), (timed, false), (seeking, true)] {
+        let checked = presenter
+            .admit_on(AdmissionHost::Portable, &seek, |_, _| {})
+            .unwrap();
+        assert_eq!(checked.missing.contains_key("command.fastSeek"), !allowed);
+    }
     for handler in ["timeupdate", "durationchange"] {
         for leaf in [audio, &video] {
             let element = format!("{leaf} {handler}=clock");

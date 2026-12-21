@@ -88,6 +88,25 @@ fn type_only_import_shares_the_contract_without_pulling_in_a_provider() {
         .unwrap_err()
         .contains("web"));
 }
+
+#[test]
+fn swift_escapes_operation_keywords_without_renaming_exports() {
+    let source = "module:
+  async import(label: string) -> string
+  present precedencegroup() -> unit
+  async importFile() -> string
+";
+    let (module, _) = parse::read(source, "local/meter").unwrap();
+    let schema = &module.schema;
+    let swift = codegen::generate_swift6(schema, "core", "ExactModules").unwrap();
+    assert_eq!(schema.operations[0].name, "import");
+    assert!(swift
+        .content
+        .contains("func `import`(context: CallContext, args: LocalMeter_ImportArgs)"));
+    assert!(swift.content.contains("func `precedencegroup`("));
+    assert!(swift.content.contains("func importFile("));
+}
+
 #[test]
 fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
     let app = App::new();
@@ -746,6 +765,40 @@ fn seeded_ios_location_pins_recording_and_purpose_to_the_binary() {
         &foreground,
         &location_release(&app, "geolocation", &doc).unwrap(),
     );
+}
+
+#[test]
+fn ios_device_grants_select_only_the_approved_purpose() {
+    let app = App::new();
+    for (name, key) in [
+        ("device.health-read", "NSHealthShareUsageDescription"),
+        ("device.health-write", "NSHealthUpdateUsageDescription"),
+        ("device.photos-add", "NSPhotoLibraryAddUsageDescription"),
+    ] {
+        let required = [GrantSpec::Capability { name: name.into() }];
+        let access = |target| apple_access(&app.0, "local/scanner", target, &required);
+        let mut doc = serde_json::json!({
+            "grants": [name],
+            "apple": {"permissions": {
+                (key): "  ",
+                "NSPhotoLibraryUsageDescription": "Browse albums."
+            }}
+        });
+        app.file("app.json", &doc.to_string());
+        let Err(error) = access(Target::Ios) else {
+            panic!("accepted a blank purpose for {name}");
+        };
+        assert_eq!(error.missing_purpose, Some(key));
+        assert!(error.message.contains(name));
+        assert!(access(Target::Macos).unwrap().purposes.is_empty());
+
+        doc["apple"]["permissions"][key] = "  Track a workout.  ".into();
+        app.file("app.json", &doc.to_string());
+        assert_eq!(
+            access(Target::Ios).unwrap().purposes,
+            BTreeMap::from([(key.into(), "Track a workout.".into())])
+        );
+    }
 }
 
 #[test]

@@ -1,6 +1,9 @@
 //! Only live bindings and admitted action bodies enter the activation closure.
 #[path = "events.rs"]
 pub(crate) mod events;
+use crate::control_emission::choose;
+use crate::diagnostic::reject_if;
+use crate::events::Template;
 use crate::lowering::{lower, parameters, Expr, Stage};
 use crate::plan::Plan;
 use crate::projection::props::{disposition, Disposition};
@@ -74,6 +77,7 @@ pub(crate) struct Active {
     handlers: BTreeMap<(u32, u32), Handler>,
     slots: BTreeMap<u32, Expr>,
     empty_text: BTreeSet<u32>,
+    symbol_labels: BTreeSet<u32>,
     derive_guards: Option<Vec<DeriveGuard>>,
     guards_by_slot: BTreeMap<u32, Vec<usize>>,
     /// Managed text inputs, each with its literal starting value when it has one.
@@ -107,7 +111,7 @@ pub(crate) fn admits_text_plan(plan: &Plan) -> bool {
                 return false;
             }
         }
-        probe.node(plan, NodesId(site as u32), false, false, form, &mut census);
+        probe.node(plan, NodesId(site as u32), "", false, form, &mut census);
         if !census.refusals.is_empty() {
             return false;
         }
@@ -124,29 +128,13 @@ pub(crate) fn numeric(plan: &Plan, ty: TypesId) -> bool {
                 .is_some_and(|elem| plan.type_(elem).kind == TypeKind::Number)
 }
 
-pub(crate) fn in_region(plan: &Plan, mut node: exact_plan::NodesRow) -> bool {
-    loop {
-        if node.arm.is_some() {
-            return true;
-        }
-        let Some(parent) = node.parent else {
-            return false;
-        };
-        node = plan.node(parent);
-    }
-}
-
 fn handles_blur(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Blur)
 }
 
 fn change_without_blur(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| {
-        let listens = |event| {
-            node.handlers
-                .iter()
-                .any(|id| plan.handler(id).event == event)
-        };
+        let listens = |event| plan.events(&node).any(|kind| kind == event);
         node.node_type == NodeType::TextInput as u8
             && listens(EventKind::Change)
             && !listens(EventKind::Blur)
@@ -168,7 +156,7 @@ pub(crate) fn departing_field(plan: &Plan) -> bool {
 pub(crate) fn focused_field(plan: &Plan, replace_arrival: bool) -> String {
     let mut listeners = Vec::new();
     if handles_blur(plan) {
-        listeners.push(if events::multiple(plan) {
+        listeners.push(if plan.multiple_handlers() {
             let row = events::admit_for(EventKind::Blur, true).expect("blur is admitted");
             format!(
                 "document.activeElement._events?.['{}:{:?}']",
@@ -212,7 +200,7 @@ pub(crate) fn form(plan: &Plan) -> bool {
         let mut active = Active::default();
         let mut census = crate::census::Census::default();
         for (id, node) in plan.nodes.iter().enumerate() {
-            let events = || node.handlers.iter().map(|h| plan.handler(h).event);
+            let events = || plan.events(&node);
             if !events().all(|event| match event {
                 EventKind::Press => crate::projection::nodes::plan_element(plan, &node)
                     .is_ok_and(|(tag, _)| tag == "button"),
@@ -225,8 +213,8 @@ pub(crate) fn form(plan: &Plan) -> bool {
             {
                 return false;
             }
-            let marked = active.node(plan, NodesId(id as u32), false, false, true, &mut census);
-            if !census.refusals.is_empty() || marked && in_region(plan, node) {
+            let marked = active.node(plan, NodesId(id as u32), "", false, true, &mut census);
+            if !census.refusals.is_empty() || marked && node.arm.is_some() {
                 return false;
             }
         }
@@ -234,12 +222,21 @@ pub(crate) fn form(plan: &Plan) -> bool {
     })
 }
 
+fn record_binding(plan: &Plan, node: u32, prop: PropId, census: &mut crate::census::Census) {
+    for id in plan.node(NodesId(node)).bindings.iter() {
+        let binding = plan.binding(id);
+        if binding.kind == BindingKind::Prop && binding.id == prop as u16 {
+            census.record(format!("binding {}", id.0), "script");
+        }
+    }
+}
+
 impl Active {
     pub fn node(
         &mut self,
         plan: &Plan,
         site: NodesId,
-        anchor: bool,
+        tag: &str,
         empty: bool,
         form: bool,
         census: &mut crate::census::Census,
@@ -271,7 +268,7 @@ impl Active {
                     *slot = Some(literal);
                 }
             }
-            match self.binding(plan, &binding) {
+            match self.binding(plan, &node, &binding) {
                 Ok(Some((PropId::Src, _))) if node.node_type != NodeType::WebView as u8 => {
                     census.refuse(&owner, "active src outside a preview frame");
                 }
@@ -281,6 +278,9 @@ impl Active {
                 Ok(Some((prop, value))) => {
                     if empty && prop == PropId::Text {
                         self.empty_text.insert(site.0);
+                    }
+                    if tag == "svg" && prop == PropId::AccessibilityLabel {
+                        self.symbol_labels.insert(site.0);
                     }
                     self.bindings.insert((site.0, prop), value);
                     marked = true;
@@ -298,7 +298,7 @@ impl Active {
             census.refuse(&owner, why);
         }
         for id in node.handlers.iter() {
-            if crate::snapshot::navigation(plan, site, anchor) {
+            if crate::snapshot::navigation(plan, site, tag == "a") {
                 census.record(format!("handler {}", id.0), "markup");
                 continue;
             }
@@ -317,6 +317,7 @@ impl Active {
     fn binding(
         &mut self,
         plan: &Plan,
+        node: &exact_plan::NodesRow,
         binding: &exact_plan::BindingsRow,
     ) -> Result<Option<(PropId, Expr)>, String> {
         // Static expressions are rendered by the runner.
@@ -327,9 +328,7 @@ impl Active {
         };
         let mut slots = BTreeSet::new();
         body.value.slots(&mut slots);
-        if !body.writes.is_empty() {
-            return Err("a binding writes state".into());
-        }
+        reject_if(!body.writes.is_empty(), "a binding writes state")?;
         if slots.is_empty() {
             return Ok(None);
         }
@@ -338,16 +337,23 @@ impl Active {
             | PropId::Value
             | PropId::ImageSource
             | PropId::Src
+            | PropId::AccessibilityLabel
+            | PropId::Title
             | PropId::AccessibilityInvalid
             | PropId::Refreshing
             | PropId::AccessibilityPressed),
         ) = (binding.kind == BindingKind::Prop)
             .then(|| PropId::from_wire(binding.id))
             .flatten()
+            .filter(|id| {
+                !matches!(id, PropId::AccessibilityLabel | PropId::Title)
+                    || *id == PropId::AccessibilityLabel && node.node_type == NodeType::Image as u8
+                    || crate::projection::props::dialog(plan, node)
+            })
         else {
             return Err(
-                "active binding beyond text, input value, image or preview source, \
-                 refreshing, aria-invalid, or aria-pressed"
+                "active binding beyond text, input value, image source or alt, preview source, \
+                 refreshing, dialog aria-label or title, aria-invalid, or aria-pressed"
                     .into(),
             );
         };
@@ -603,7 +609,11 @@ impl Active {
         } else if self.handlers.iter().any(|((node, _), handler)| {
             !written_control(node, handler.event) && events::extended(handler.event)
         }) {
-            js.push_str(&events::runtime(plan, false));
+            js.push_str(&events::runtime_for_plan(
+                plan,
+                plan.multiple_handlers(),
+                false,
+            ));
         }
         let mut attribute_writer = "";
         let mut text_writer = "";
@@ -617,11 +627,7 @@ impl Active {
                 continue;
             }
             if control_node {
-                let slot = if handler.event == EventKind::Change {
-                    "_change"
-                } else {
-                    "_input"
-                };
+                let slot = choose(handler.event == EventKind::Change, "_change", "_input");
                 js.push_str(&format!("n{node}.{slot}=e=>{{e.stopPropagation();"));
             } else if extended {
                 let row = events::admit(handler.event).expect("admitted event");
@@ -700,9 +706,7 @@ impl Active {
                 check.helpers(&mut helpers);
                 js.push_str(&format!("if(!{}){}", check.js(), refusal()));
             }
-            if trapping {
-                js.push_str("try{");
-            }
+            js.push_if(trapping, "try{");
             let finite = |helpers: &mut crate::expr::Helpers, value: &str, name: &str| {
                 *helpers = helpers.with(crate::expr::Helper::Finite);
                 format!("finite({value},{});", crate::resource::quote(name))
@@ -765,9 +769,10 @@ impl Active {
                     }
                 }
             }
-            if trapping && census.development {
-                js.push_str("r.exact.verdict='Accepted';");
-            }
+            js.push_if(
+                trapping && census.development,
+                "r.exact.verdict='Accepted';",
+            );
             for (id, value) in writes {
                 js.push_str(&format!(
                     "s{id}={};",
@@ -788,42 +793,50 @@ impl Active {
             let updates: BTreeMap<_, _> = writes
                 .iter()
                 .flat_map(|(id, _)| readers[id].iter().copied())
+                // A source can fail URL validation. Publish bound alternatives first.
+                .map(|(key, value)| ((key.1 != PropId::AccessibilityLabel, key), value))
                 .collect();
-            for ((node, prop), value) in updates {
+            for ((_, (node, prop)), value) in updates {
                 value.helpers(&mut helpers);
+                let value = value.js();
                 if *prop == PropId::Value && settling_text && node == delivery_node {
                     // The input door repairs its own element when this callback returns.
-                    js.push_str(&format!("n{node}.model=String({});", value.js()));
+                    js.push_str(&format!("n{node}.model=String({value});"));
                 } else if *prop == PropId::Value {
                     js.push_str(&format!(
-                            "{{const v=String({});if(n{node}.model!==v)controlPublish(n{node},v,false);}}",
-                            value.js()
+                            "{{const v=String({value});if(n{node}.model!==v)controlPublish(n{node},v,false);}}"
                         ));
                 } else if *prop == PropId::ImageSource {
                     js.push_str(&format!(
-                            "if(n{node}.getAttribute('src')!=={})n{node}.setAttribute('src',$image({}));",
-                            value.js(),value.js()
+                            "if(n{node}.getAttribute('src')!=={value})n{node}.setAttribute('src',$image({value}));"
                         ));
                 } else if let Disposition::Attribute(name, _, _) = disposition(*prop) {
                     // The plan already converts Boolean ARIA states to their string tokens.
                     attribute_writer =
                         "function attr(n,k,v){if(n.getAttribute(k)!==v)n.setAttribute(k,v)}";
-                    js.push_str(&format!("attr(n{node},'{name}',{});", value.js()));
+                    let label = *prop == PropId::AccessibilityLabel;
+                    let symbol = label && self.symbol_labels.contains(node);
+                    let file = label
+                        && !symbol
+                        && plan.node(NodesId(*node)).node_type == NodeType::Image as u8;
+                    let name = if file { "alt" } else { name };
+                    if symbol
+                        && crate::projection::props::artwork::hide_when_empty(plan, *node as usize)
+                    {
+                        js.push_str(&format!("{{const v={value};attr(n{node},'{name}',v);attr(n{node},'aria-hidden',String(v===''))}}"));
+                    } else {
+                        js.push_str(&format!("attr(n{node},'{name}',{value});"));
+                    }
                 } else if compact_form {
                     text_writer = "function text(n,v){if(n.data!==v)n.data=v}";
-                    js.push_str(&format!("text(n{node}.firstChild,{});", value.js()));
+                    js.push_str(&format!("text(n{node}.firstChild,{value});"));
                 } else {
                     if input {
-                        js.push_str(&format!("if(n{node}.firstChild.data!=={})", value.js()));
+                        js.push_str(&format!("if(n{node}.firstChild.data!=={value})"));
                     }
-                    js.push_str(&format!("n{node}.firstChild.data={};", value.js()));
+                    js.push_str(&format!("n{node}.firstChild.data={value};"));
                 }
-                for id in plan.node(NodesId(*node)).bindings.iter() {
-                    let binding = plan.binding(id);
-                    if binding.kind == BindingKind::Prop && binding.id == *prop as u16 {
-                        census.record(format!("binding {}", id.0), "script");
-                    }
-                }
+                record_binding(plan, *node, *prop, census);
             }
             js.push_str(if extended { "}});" } else { "};" });
             if cold.press && single.is_none() && handler.event == EventKind::Press {
@@ -851,12 +864,7 @@ impl Active {
                     js.push_str(&format!("controlEditor(n{node});"));
                 }
                 let init = if let Some(value) = self.bindings.get(&(*node, PropId::Value)) {
-                    for id in plan.node(NodesId(*node)).bindings.iter() {
-                        let binding = plan.binding(id);
-                        if binding.kind == BindingKind::Prop && binding.id == PropId::Value as u16 {
-                            census.record(format!("binding {}", id.0), "script");
-                        }
-                    }
+                    record_binding(plan, *node, PropId::Value, census);
                     value.helpers(&mut helpers);
                     Some(format!("String({})", value.js()))
                 } else {
@@ -886,9 +894,10 @@ impl Active {
                 js.push_str("controlActivate();");
             }
         }
-        if census.development && crate::resource::guarded(plan, None) {
-            js.push_str("r.exact={verdict:'Accepted',deliveries:[],work:[],cancelled:[]};");
-        }
+        js.push_if(
+            census.development && crate::resource::guarded(plan, None),
+            "r.exact={verdict:'Accepted',deliveries:[],work:[],cancelled:[]};",
+        );
         if let Some(node) = single {
             js.push_str(&crate::control::drain_button(
                 &format!("n{node}"),
@@ -1032,6 +1041,14 @@ pub(crate) fn component_args<'a>(plan: &'a Plan) -> impl Iterator<Item = Code> +
 }
 pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     let mut reached = writable(plan).clone();
+    if plan.facts.test_hooks {
+        reached.extend(
+            plan.slots
+                .iter()
+                .enumerate()
+                .filter_map(|(id, slot)| slot.owner.is_none().then_some(id as u32)),
+        );
+    }
     reached.extend(plan.mutations.iter().map(|m| m.slot.0));
     let mut codes = plan
         .view_bindings()
@@ -1148,7 +1165,7 @@ pub(crate) fn changing_regions(plan: &Plan) -> bool {
     let mut pending: Vec<_> = plan
         .regions
         .iter()
-        .filter(|r| plan.baked_path(r.parent, r.arm))
+        .filter(|r| plan.baked_path(r.arm))
         .flat_map(|r| [r.subject, r.key])
         .collect();
     let mut seen = BTreeSet::new();

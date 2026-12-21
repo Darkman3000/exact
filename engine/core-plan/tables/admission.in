@@ -121,6 +121,7 @@ admission! {
         ("table.component_defs", Metadata),
         ("table.component_uses", Metadata),
         ("table.component_def_frames", Metadata),
+        ("table.component_def_timers", Metadata),
         ("table.component_use_actions", Metadata),
         ("table.component_use_frames", Metadata),
         ("table.component_slots", Metadata),
@@ -184,6 +185,7 @@ admission! {
         ("style.font_weight", Style(P::WEIGHT)),
         ("style.appearance", Style(P::APPEARANCE)),
         ("style.control_size", Style(P::CONTROL_SIZE)),
+        ("style.control_corner_style", Style(P::CONTROL_CORNER_STYLE)),
         ("style.field_sizing", Style(P::FIELD_SIZING)),
         ("style.resize", Metadata),
         ("style.box_sizing", Style(P::BOX_SIZING)),
@@ -385,7 +387,7 @@ admission! {
     // A passive box can suppress its outline or exclude its contents
     // from a UIKit selection group.
     plain_text_none {
-        UserSelect,
+        UserSelect => uikit(Pressable),
         OutlineStyle => uikit(TextInput),
     }
     // A call the guard of a style binding of two closed values may make: the style, and
@@ -404,6 +406,10 @@ admission! {
         (Display, EndsWith),
         (Display, Trim),
         (Display, IsEmpty),
+        (Rotate, Trim),
+        (Rotate, IsEmpty),
+        (RotateAxis, Trim),
+        (RotateAxis, IsEmpty),
         (PressHaptic, IsEmpty),
         (PressHaptic, Includes),
         (PressHaptic, StartsWith),

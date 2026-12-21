@@ -5,6 +5,8 @@ use super::{
     needs_router, quote_rows, route_name, scalar, selection, stack_views, template_selection,
     writes_router, Document, Files, Handoff, GUARD,
 };
+use crate::control_emission::optional;
+use crate::events::Template;
 use crate::{active, census::Census, plan::Plan, projection, resource};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,13 +45,7 @@ pub(super) fn split_drafts(
     #[cfg(test)]
     let mut manifest_rows = 0;
     let hrefs: BTreeSet<_> = links.values().flatten().map(String::as_str).collect();
-    let fallback = plan.route_index().fallback();
-    let mut samples = vec![None; plan.routes.len()];
-    for (url, file) in documents {
-        if let Some(route) = plan.route_pattern(url).or(fallback) {
-            samples[route].get_or_insert((url, file));
-        }
-    }
+    let samples = super::samples(plan, documents);
     let targets: BTreeMap<_, _> = hrefs
         .into_iter()
         .map(|url| (url, plan.route_pattern(url)))
@@ -94,19 +90,15 @@ pub(super) fn split_drafts(
             .facts
             .authored_tab_keys
             .clone_from(&plan.facts.authored_tab_keys);
-        let mut local = Census::default();
+        let mut local = census.region_template();
         #[cfg(test)]
         {
             local.publication_work = census.publication_work.clone();
         }
-        local.length_stops = census.length_stops.clone();
         local.literal_regions = literal_build;
-        local.region_template = true;
+        local.sdui_document = census.sdui_document;
         local.shared_region_url = shared_url.is_some();
         local.member_tables = (!literal_build).then(String::new);
-        local.row_markup.clone_from(&census.row_markup);
-        local.mixed = true;
-        local.scheme_cookie = census.scheme_cookie.clone();
         let mut page = projection::Page::default();
         crate::routes::script(&selected_plan, &mut page, &mut local)?;
         if !local.refusals.is_empty() {
@@ -167,8 +159,8 @@ pub(super) fn split_drafts(
     let draft = continuation(script, document, &view_for("{}"), draft, false)?;
     let (modules, context) = crate::chunk_api::close_templates(&raw_templates, &draft)?;
     let templates: BTreeMap<_, _> = modules
-        .iter()
-        .map(|(name, module)| (name.clone(), chunk(&mut region_files, module)))
+        .into_iter()
+        .map(|(name, module)| (name, chunk(&mut region_files, module)))
         .collect();
     let paths = if literal_build {
         let entries: Vec<_> = templates.iter().collect();
@@ -183,14 +175,12 @@ pub(super) fn split_drafts(
         .iter()
         .map(|name| &templates[name])
         .collect::<Vec<_>>();
-    let hint_setup = if redirects && !hints.is_empty() {
+    let hint_setup = optional(redirects && !hints.is_empty(), || {
         format!(
             "const hints=new Map();for(const path of {})if(path!==clickPath&&path!==sourcePath){{const hint=get(path);hint.catch(()=>{{}});hints.set(path,hint);}}",
             serde_json::to_string(&hints).unwrap()
         )
-    } else {
-        String::new()
-    };
+    });
     let fallback = plan.routes.iter().any(|route| route.notfound);
     let mut cold_documents = Vec::new();
     let mut query_shells = BTreeMap::new();
@@ -414,15 +404,14 @@ pub(super) fn split_drafts(
                 literal_build,
                 redirects,
                 timers: carries_timers,
-                covering,
-                tabpanel_covering: crate::output::plan_has_tabpanel(plan),
+                covering: crate::output::covering_script_if(plan, covering),
                 keep_covering,
                 route_url: shared_url.unwrap_or_default(),
                 paths: &paths,
             },
             plan.fetches.is_empty(),
         )?;
-        let kernel = chunk(&mut region_files, &continuation);
+        let kernel = chunk(&mut region_files, continuation);
         let capture = cold::capture(plan)?;
         let load = |press: Option<&PressRows>, integrity: bool| {
             let manifest = if press.is_none() {
@@ -457,7 +446,7 @@ pub(super) fn split_drafts(
                 .transpose()?;
             Some(chunk(
                 &mut region_files,
-                &cold::module(url, &kernel, &templates, open.as_deref()),
+                cold::module(url, &kernel, &templates, open.as_deref()),
             ))
         } else {
             None
@@ -465,22 +454,16 @@ pub(super) fn split_drafts(
         outcome.verified_template_modules = url_module.is_some();
         let press_module = if let Some(rows) = &press_manifest {
             let press = load(Some(rows), url_module.is_some())?;
-            Some(chunk(&mut region_files, &press))
+            Some(chunk(&mut region_files, press))
         } else {
             None
         };
-        let map_of = |paths: Vec<&str>| {
+        let full_map = url_module.is_none().then(|| {
             cold::Map::new(
-                paths
-                    .into_iter()
-                    .map(|path| (format!("/{path}"), format!("sha256-{}", cold::digest(path))))
-                    .collect::<BTreeMap<_, _>>(),
-                url_module.as_deref(),
+                cold::integrity(region_files.keys().map(String::as_str)),
+                None,
             )
-        };
-        let full_map = url_module
-            .is_none()
-            .then(|| map_of(region_files.keys().map(String::as_str).collect()));
+        });
         if literal_build && literal::overlaps(&region_files, files) {
             return Err("A generated region overlaps an authored artifact".into());
         }
@@ -489,9 +472,7 @@ pub(super) fn split_drafts(
         for (file, activation, mut cold, source, needs_cover, index) in cold_documents {
             let press = source.zip(press_module.as_deref());
             let code = &mut cold.code;
-            if covering && needs_cover {
-                code.push_str("regionState.needsCover=true;");
-            }
+            code.push_if(covering && needs_cover, "regionState.needsCover=true;");
             if let Some(url) = url_module.as_deref() {
                 let ready = "regionState.loadTemplate=regionModules.regionLoader(verifiedRegion);";
                 let install = match press {
@@ -538,7 +519,7 @@ pub(super) fn split_drafts(
             let map = if let Some(url) = url_module.as_deref() {
                 let mut paths = vec![url, kernel.as_str(), template.as_str()];
                 paths.extend(press.map(|(_, module)| module));
-                local_map = map_of(paths);
+                local_map = cold::Map::new(cold::integrity(paths), Some(url));
                 &local_map
             } else {
                 full_map.as_ref().unwrap()
@@ -555,23 +536,11 @@ pub(super) fn split_drafts(
             );
             outcome.scripted.push(file);
         }
-        let urls: BTreeMap<_, _> = templates
-            .iter()
-            .map(|(n, s)| (n, format!("/{s}")))
-            .collect();
-        let patterns: BTreeMap<_, _> = plan
-            .routes
-            .iter()
-            .map(|row| (plan.str(row.name), plan.str(row.pattern)))
-            .collect();
-        census.regions = Some(serde_json::json!({
-            "templates": urls,
-            "patterns": patterns,
-            "continuation": format!("/{kernel}"),
-            "press": press_module.map(|path| format!("/{path}")),
-            "shared_url": url_module.map(|path| format!("/{path}")),
-            "entries": entries,
-        }));
+        let mut manifest = super::manifest(plan, &templates, entries);
+        manifest["continuation"] = format!("/{kernel}").into();
+        manifest["press"] = press_module.map(|path| format!("/{path}")).into();
+        manifest["shared_url"] = url_module.map(|path| format!("/{path}")).into();
+        census.regions = Some(manifest);
         #[cfg(test)]
         if let Some(regions) = census.regions.as_mut() {
             regions["publication_work"] = serde_json::json!({
@@ -594,7 +563,7 @@ fn navigation_manifest(plan: &Plan, paths: &str) -> String {
         .map(|r| {
             [
                 serde_json::json!(plan.str(r.name)),
-                serde_json::json!(plan.str(r.pattern)),
+                serde_json::json!(crate::routes::codec::pattern_literals(plan.str(r.pattern))),
                 serde_json::json!(r.notfound),
             ]
         })

@@ -2,6 +2,7 @@
 //!
 //! Runs once on the merged program (after multi-file `sources.rs` + `scope::rescope`,
 //! or at the end of single-file `parse()`):
+//! - Orders each component's states after the states their initializers read.
 //! - Reorders explicit `app Root uses [...]` to `file.components[0]`.
 //! - Resolves inferred `resource`/`mutation` shapes (`TypeExpr::Infer`) from `source_shapes`.
 //! - Resolves shorthand string-vocabulary `enum Sort = *"a" | "b"` across all files.
@@ -36,8 +37,10 @@ pub const EXACT_RM_SHAPE: &str = "@ExactRM";
 pub(crate) const WIDTH_PREFIX: &str = "@width ";
 
 /// Normalize all Contract vNext constructs on the merged program in place (`LLP 1223.001` D1).
-/// Returns immediately with zero allocations when no vNext constructs appear.
 pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
+    file.components
+        .iter_mut()
+        .for_each(crate::dependencies::order_states);
     let has_vnext = file.names.vnext.is_some()
         || file.styles.iter().any(style_needs_normalization)
         || file.components.iter().any(component_needs_normalization);
@@ -664,7 +667,7 @@ fn ensure_media_resource(file: &mut File, needed: &[(&str, &str)]) {
             placeholder: None,
             each: None,
             pages: None,
-            transient: true,
+            transient: false,
             keep: false,
             gate: None,
             span,
@@ -674,9 +677,6 @@ fn ensure_media_resource(file: &mut File, needed: &[(&str, &str)]) {
 
 /// Each later guard falls back to the value selected by preceding rows.
 fn fold_media_rows(attrs: &mut Vec<Attr>, rows: Vec<Attr>) -> Result<(), SyntaxError> {
-    fn fits(value: &Expr, remaining: usize) -> bool {
-        remaining > 0 && value.operands().all(|e| fits(e, remaining - 1))
-    }
     for mut row in rows {
         if row.name.starts_with(WIDTH_PREFIX) {
             row.name.drain(..WIDTH_PREFIX.len());
@@ -691,7 +691,7 @@ fn fold_media_rows(attrs: &mut Vec<Attr>, rows: Vec<Attr>) -> Result<(), SyntaxE
         } else {
             attrs.push_mut(row)
         };
-        if !fits(&folded.value, crate::parser::MAX_TREE_DEPTH) {
+        if !folded.value.fits_depth() {
             return Err(SyntaxError {
                 id: "syntax-expression-depth",
                 message: format!(

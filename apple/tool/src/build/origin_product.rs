@@ -15,9 +15,8 @@ pub(super) fn select_code(cargo: &mut std::process::Command, paged: bool) {
 /// Link the Notebook origin product for SDK qualification and size recording.
 #[doc(hidden)]
 pub fn build(options: Options) -> Result<Product> {
-    if options.reference || options.development {
-        return Err("origin qualification requires a release host".into());
-    }
+    reject_if!(options.reference || options.development =>
+        "origin qualification requires a release host");
     link_notebook(options, BuildAction::LinkOrigin)
 }
 
@@ -30,15 +29,11 @@ pub(super) struct Probe<'a> {
 /// Build simulator-only instrumentation with the release flags and a separate bundle identity.
 #[doc(hidden)]
 pub fn build_probe(name: &str, source: &Path) -> Result<Product> {
-    if name.is_empty()
+    reject_if!(name.is_empty()
         || !name
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-    {
-        return Err(
-            "choose a nonempty probe name with lowercase letters, digits or hyphens".into(),
-        );
-    }
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') =>
+        "choose a nonempty probe name with lowercase letters, digits or hyphens".into());
     link_notebook(
         Options::release(true),
         BuildAction::LinkOriginProbe(Probe { name, source }),
@@ -90,7 +85,7 @@ pub fn build_target_origin_archive_with_options(
     if plan.appkit_host {
         flags.extend(["--cfg", "exact_host_appkit"]);
         if flags.contains(&"exact_native") {
-            flags.extend(["--cfg", "exact_mac_markdown"]);
+            flags.extend(["--cfg", "exact_apple_markdown"]);
         }
     }
     if plan.geometry_observers {
@@ -188,6 +183,9 @@ pub(super) fn product_archive(
                 paged: selected.paged_code,
                 images: origin.account_images,
                 sources: origin.account_sources,
+                files: origin.account_files,
+                clipboard: origin.account_clipboard,
+                gestures: origin.account_gestures,
             }),
             development,
         ),
@@ -214,12 +212,8 @@ pub(super) fn command(
     (catalogue, piece): (&str, &str),
     (probe, selected, timer): (bool, OriginArchive, bool),
 ) -> Result<(std::process::Command, Vec<String>)> {
-    if !matches!((catalogue, piece), ("rust", "shown" | "inputs")) {
-        return Err(format!(
-            "origin qualification needs the shown or inputs Rust archive, but this plan selects {catalogue}/{piece}"
-        )
-        .into());
-    }
+    reject_if!(!matches!((catalogue, piece), ("rust", "shown" | "inputs")) =>
+        "origin qualification needs the shown or inputs Rust archive, but this plan selects {catalogue}/{piece}");
     let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
     let directory = archive_directory(out, private.as_deref(), probe, (selected.collection, timer));
     let directory = directory

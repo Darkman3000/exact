@@ -13,6 +13,70 @@ fn migrate(file: &std::path::Path) {
 }
 
 #[test]
+fn migration_finds_both_row_timers_through_a_repeated_slot() {
+    let app = App::new("migrate-child-tasks");
+    let source = r#"shape Count
+  total: number
+component App:
+  view:
+    if true:
+      Field()
+
+component Field:
+  mutation saved as shape string
+  task reveal mount:
+    after(10, selectField)
+  action selectField:
+    focus("entry")
+  action save:
+    send saved = store()
+  view:
+    column:
+      input(id="entry")
+      button("Save", press=save)
+      for row in [1, 2] key=row:
+        Result()
+          Clock()
+
+component Result:
+  slot
+  resource label = load() as shape string
+  task announce mount:
+    after(100, speak)
+  action speak:
+    let message = label
+  view:
+    column:
+      text(label)
+      children
+      children
+
+component Clock:
+  state ticks = 0
+  task refresh mount:
+    every(1000, tick)
+  action tick:
+    ticks = ticks + 1
+  view:
+    text(ticks.toString())
+"#;
+    let path = app.write("app.contract", source);
+    let after = contract::migrate_source(source).unwrap();
+    for (input, offset) in [(app.0.as_path(), 0), (path.as_path(), 1)] {
+        let edit = (path.clone(), source.to_owned(), after.clone());
+        let warnings = contract::CompileSession::new().migration_task_warnings(input, [edit]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for (warning, (line, task)) in warnings.iter().zip([(27, "announce"), (39, "refresh")]) {
+            assert!(
+                warning.starts_with(&format!("app.contract:{}:3:", line + offset))
+                    && warning.contains(&format!("`task {task}`")),
+                "{warning}"
+            );
+        }
+    }
+}
+
+#[test]
 fn migrate_resolves_nested_record_copies_in_the_named_file() {
     let app = App::new("migrate-records");
     app.write("model.contract", "type Entry = { label: string }\n");

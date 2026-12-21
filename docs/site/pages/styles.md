@@ -182,7 +182,7 @@ This app passes `exact check` on the web, iOS, Android, macOS and Linux.
 
 `exact check` refuses a path that is absolute, uses `..` or is outside `assets/` (`lower-font-path`), a file that is not TTF or OTF, such as WOFF2 (`lower-font-format`), a missing file (`lower-font-unreadable`), a family that repeats a generic or declared family (`lower-font-duplicate`), and a weight outside 1 to 1000 or a range that runs backwards (`syntax-font-weight`).
 
-The web loads each face with `@font-face` and `font-display: swap`. iOS and macOS register the files with Core Text. Keep font files in `assets/fonts/` so macOS (`ATSApplicationFontsPath`) and Android bundle them; Android takes up to 8 MiB a face and 24 MiB in all. Linux accepts the declaration, but does not load bundled font files yet.
+Declare the TTF or OTF file even if you have a WOFF2 copy. The web build encodes each face as WOFF2 and loads it with `@font-face` and `font-display: swap`. iOS and macOS register the files with Core Text. Keep font files in `assets/fonts/` so macOS (`ATSApplicationFontsPath`) and Android bundle them. Android takes up to 8 MiB a face and 24 MiB in all. Linux accepts the declaration, but does not load bundled font files yet.
 
 ## Icons and symbols
 
@@ -208,6 +208,21 @@ With that token in `app.forma` and a template SVG at `assets/icons/split.svg`, t
 | `symbol:<role>` | Yes | Yes | Yes | Yes | Yes |
 | `symbol:icon.<name>` with an `svg` | Yes | Yes | Yes | Yes | Yes |
 | `symbol:sf/<name>` with no matching icon or role | Refused | Yes | Yes | Not yet | Refused |
+
+### Scale a symbol and badge with Dynamic Type
+
+Set `font` on the `row` because a font on `text` alone leaves its siblings unchanged. Leave `width` and `height` off the symbol so it takes its natural size from the row’s font size and weight.
+
+```contract
+component App:
+  view:
+    row font="-exact-headline" gap=8 align-items="center":
+      image "symbol:mail" aria-hidden=true
+      text "Unread mail"
+      view width="1em" height="1em" border-radius="0.5em" background-color="AccentColor"
+```
+
+From the default to the largest text size on iOS 27.3, the `1em` badge grows from 17 to 53 points with `-exact-headline` and from 12 to 43 with `-exact-caption1`.
 
 ## Safe areas and layout regions
 

@@ -131,13 +131,20 @@ pub(crate) fn binds_numeric_state(plan: &Plan, code: Code) -> bool {
 }
 
 pub(crate) fn direct_read(plan: &Plan, code: Code) -> Option<(Opcode, u32)> {
-    let mut ops = instructions(plan.code(code));
-    let read = ops.next()?.ok()?;
-    if ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none() {
-        Some((read.op, read.args[0] as u32))
-    } else {
-        None
+    let read = crate::plan::direct(plan, code)?;
+    Some((read.op, read.args[0] as u32))
+}
+
+/// A single slot read, optionally converted to text by the compiler.
+pub(crate) fn slot_text(plan: &Plan, code: Code) -> Option<(u32, bool)> {
+    if let Some((Opcode::LoadSlot, slot)) = direct_read(plan, code) {
+        return Some((slot, false));
     }
+    let [load, cast] = crate::plan::pair(plan, code)?;
+    (load.op == Opcode::LoadSlot
+        && cast.op == Opcode::Call
+        && cast.args[0] == exact_plan::Stdlib::ToString as u64)
+        .then_some((load.args[0] as u32, true))
 }
 
 fn prove(

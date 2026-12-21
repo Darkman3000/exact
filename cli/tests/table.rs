@@ -14,12 +14,17 @@ mod macos;
 mod mobile;
 #[path = "table/reference.rs"]
 mod reference;
+#[path = "table/signing.rs"]
+mod signing;
 mod support;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "table/updates.rs"]
 mod updates;
 #[path = "table/vectors.rs"]
 mod vectors;
+#[cfg(unix)]
+#[path = "table/web_tests.rs"]
+mod web_tests;
 
 use exact_cli::table::{BUDGET, OPERATIONS};
 use exact_op::{Envelope, Verdict};
@@ -88,6 +93,17 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         .map(|s| s.as_str().unwrap())
         .collect::<Vec<_>>()
         .join("\n");
+    for keyword in [
+        "hold",
+        "expect request",
+        "scrollIntoView",
+        "expect layout",
+        "auth.web.origin",
+        "auth.web.additionalClients",
+        "auth.apple.additionalClients",
+    ] {
+        assert!(steps.contains(keyword), "{keyword}: {steps}");
+    }
     let manifest_steps: Vec<_> = steps
         .lines()
         .filter(|s| s.starts_with("app.json"))
@@ -114,7 +130,6 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         std::fs::read(dir.0.join("port/app.json")).unwrap(),
         manifest
     );
-    assert!(steps.contains("auth.web.origin"), "{steps}");
     assert!(steps.contains("views/welcome.contract: ready"), "{steps}");
     assert!(steps.contains("broken.contract:1:"), "{steps}");
     assert!(steps.contains("copy.contract: ready"), "{steps}");
@@ -495,6 +510,7 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         ("exact fix records.json --dry-run", fix_files),
         ("exact fix records.json", fix_files),
         ("exact governs src", governed),
+        ("exact cache stats", &[]),
         (
             "exact fmt app.contract --check",
             &[("app.contract", b"component Example\n  view\n    text \"hi\"\n")],
@@ -577,7 +593,7 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
             ],
         ),
     ];
-    let mut covered = std::collections::BTreeSet::new();
+    let mut covered = std::collections::BTreeSet::from(signing::offline_signing());
     let mut failures = Vec::new();
     for (line, files) in cases {
         let (envelope, _scratch) = run(line, files);
@@ -847,69 +863,42 @@ fn mac_host_packs_require_one_pinned_operation() {
 }
 
 #[test]
-fn locale_admission_points_to_the_translation_calls_and_catalog_files() {
-    let source = r#"use Caption from "./ui/caption.contract"
-component App:
-  view:
-    column:
-      text t("note")
-      text "t is a translation function"
-      Caption()
-      Caption()
-"#;
-    let child = "component Caption:\n  view:\n    text t(\"save\")\n";
-    let scratch = Scratch::new(&[
-        ("app.contract", source.as_bytes()),
-        ("ui/caption.contract", child.as_bytes()),
-        ("strings/en.json", br#"{"note":"Note","save":"Save"}"#),
-        (
-            "strings/fr.json",
-            br#"{"note":"Note","save":"Enregistrer"}"#,
-        ),
-    ]);
-    let check = || exact_cli::run(&["check".into(), "--strict".into()], &scratch.0);
-    let result = check();
-    let sites = |key: &str| {
-        let finding = result
-            .findings
-            .iter()
-            .find(|d| d.actual.as_deref() == Some(key))
-            .unwrap();
-        finding
-            .range
-            .iter()
-            .chain(finding.related.iter().map(|r| &r.range))
-            .map(|r| (r.file.as_str(), r.line, r.column))
-            .collect::<Vec<_>>()
+fn translated_text_guide_distinguishes_launch_from_switching() {
+    let guide = include_str!("../../docs/site/pages/contract.md");
+    let (_, section) = guide.split_once("### Translated text\n").unwrap();
+    let block = |text: &'static str, tag: &str| {
+        let (_, code) = text.split_once(&format!("```{tag}\n")).expect(tag);
+        code.split_once("\n```").unwrap().0.as_bytes()
     };
-    for key in ["stdlib.t", "table.texts"] {
-        assert_eq!(
-            sites(key),
-            [("app.contract", 5, 12), ("ui/caption.contract", 3, 10)],
-            "{key}"
+    let app = Scratch::new(&[
+        ("app.json", block(guide, "json app.json")),
+        ("app.contract", block(section, "contract")),
+        ("strings/en.json", block(section, "json strings/en.json")),
+        ("strings/de.json", block(section, "json strings/de.json")),
+    ]);
+    let check = |host: &str| exact_cli::run(&["check".into(), host.into()], &app.0);
+    let hosts = ["ios", "android", "macos", "linux", "web", "--strict"];
+    for host in hosts {
+        let out = check(host);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    }
+
+    let switch = r#"component App:
+  action change:
+    setLocale("de")
+  view:
+    button("Switch", press=change)
+"#;
+    std::fs::write(app.0.join("app.contract"), switch).unwrap();
+    for host in hosts {
+        let out = check(host);
+        assert_eq!(out.exit_code, 1, "{host}");
+        assert!(
+            out.findings.iter().any(|d| d.message.contains("setLocale")),
+            "{host}: {:?}",
+            out.findings
         );
     }
-    for key in ["header.locale", "table.locales"] {
-        assert_eq!(
-            sites(key),
-            [("strings/en.json", 1, 1), ("strings/fr.json", 1, 1)],
-            "{key}"
-        );
-    }
-    std::fs::write(
-        scratch.0.join("app.contract"),
-        "component App:\n  view:\n    text \"Hello\"\n",
-    )
-    .unwrap();
-    let data_only = check();
-    assert!(data_only
-        .findings
-        .iter()
-        .any(|d| d.actual.as_deref() == Some("table.locales") && d.related.len() == 1));
-    assert!(!data_only
-        .findings
-        .iter()
-        .any(|d| matches!(d.actual.as_deref(), Some("stdlib.t" | "table.texts"))));
 }
 
 #[test]
@@ -1145,6 +1134,7 @@ fn ios_style_findings_locate_only_refused_declarations() {
       text "Selectable" user-select="text"
       button "Act" user-select="none"
       button "Second" user-select="text"
+      input aria-label="Name" user-select="none"
 "#;
     let (out, _) = run("exact check ios", &[("app.contract", app)]);
     let finding = out
@@ -1161,8 +1151,8 @@ fn ios_style_findings_locate_only_refused_declarations() {
     assert_eq!(
         locations,
         [
-            (6, b"user-select".as_slice()),
-            (7, b"user-select".as_slice())
+            (7, b"user-select".as_slice()),
+            (8, b"user-select".as_slice())
         ]
     );
 }
@@ -1170,16 +1160,18 @@ fn ios_style_findings_locate_only_refused_declarations() {
 #[test]
 fn module_refusals_locate_only_the_calls_that_contribute_to_each_key() {
     let entry = r#"// A clipboard action for café notes.
-use readText, writeText as copy, writeHtml, ClipboardText from "@exact/clipboard"
+use readText, writeHtml as copy, writeText, ClipboardText from "@exact/clipboard"
 use status, Availability from "instrument"
 use CopyButton from "./copy.contract"
 component App:
   resource availability = status() as shape Availability
   mutation pasted as shape ClipboardText
+  mutation copied as shape string
   action paste:
     send pasted = readText()
   action save:
-    copy(text="entry")
+    send copied = copy(html="entry")
+    writeText(text="allowed")
   view:
     column:
       button "Paste" press=paste
@@ -1187,10 +1179,11 @@ component App:
       CopyButton()
       CopyButton()
 "#;
-    let child = r#"use readText, writeText from "@exact/clipboard"
+    let child = r#"use readText, writeHtml from "@exact/clipboard"
 component CopyButton:
+  mutation copied as shape string
   action save:
-    writeText(text="child")
+    send copied = writeHtml(html="child")
   view:
     button "Copy child" press=save
 "#;
@@ -1208,18 +1201,21 @@ component CopyButton:
     };
     let read = call("app.contract", entry, "readText");
     let write = call("app.contract", entry, "copy");
-    let child_write = call("copy.contract", child, "writeText");
+    let child_write = call("copy.contract", child, "writeHtml");
     let at = entry.find("resource availability").unwrap();
     let resource = ("app.contract", at, at + "resource".len());
     let sends = [read, write, child_write];
     for host in ["--strict", "ios", "macos", "android"] {
         let (out, _) = run(&format!("exact check {host} app.contract"), &files);
-        let refused = if host == "--strict" { sends.len() } else { 1 };
+
         for (key, expected) in [
-            ("modules.send", &sends[..refused]),
-            ("send.modules", &[read][..]),
+            ("modules.send", &sends[..]),
+            ("send.modules", &sends[..]),
             ("resource.modules", &[resource][..]),
-            ("completion.modules", &[resource, read][..]),
+            (
+                "completion.modules",
+                &[resource, read, write, child_write][..],
+            ),
         ] {
             let findings = if host == "ios" && key == "send.modules" {
                 &finding(&out, "modules.send").unwrap().consequences

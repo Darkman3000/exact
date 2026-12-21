@@ -1,9 +1,6 @@
 use std::{collections::BTreeSet, path::Path};
 
-use crate::{
-    plan::Plan,
-    projection::{enclosing_region_arm, frame_region},
-};
+use crate::{plan::Plan, projection::frame_region};
 use exact_diag::Diagnostic;
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{ArmsId, Code, NodesId, Opcode, Operand, RegionKind, Stdlib, TypeKind, TypesId};
@@ -31,7 +28,7 @@ pub(crate) fn first_read(plan: &Plan, query_snapshot: bool) -> Option<Input> {
     *plan.facts.url_input[usize::from(query_snapshot)].get_or_init(|| {
         let mut analyzer = Analyzer::new(plan, query_snapshot);
         for (site, node) in plan.nodes.iter().enumerate() {
-            let arm = crate::projection::enclosing_arm(plan, NodesId(site as u32));
+            let arm = node.arm;
             for binding in node.bindings.iter() {
                 if let Some(input) = analyzer.reads(plan.binding(binding).expr, arm) {
                     return Some((input, Some(site)));
@@ -39,7 +36,7 @@ pub(crate) fn first_read(plan: &Plan, query_snapshot: bool) -> Option<Input> {
             }
         }
         for (index, region) in plan.regions.iter().enumerate() {
-            let arm = crate::projection::enclosing_region_arm(plan, region);
+            let arm = region.arm;
             for code in [region.subject, region.key] {
                 if let Some(input) = analyzer.reads(code, arm) {
                     let dependent = plan.nodes.iter().position(|node| {
@@ -76,6 +73,21 @@ enum AbsTy {
     OptKnown(TypesId),
     NonEntry,
     Unknown,
+}
+
+impl AbsTy {
+    fn known(self) -> Option<TypesId> {
+        let Self::Known(ty) = self else { return None };
+        Some(ty)
+    }
+
+    fn element(self, plan: &Plan, kind: TypeKind) -> Option<TypesId> {
+        if let Self::OptKnown(ty) = self {
+            return (kind == TypeKind::Option).then_some(ty);
+        }
+        let row = plan.type_(self.known()?);
+        row.elem.filter(|_| row.kind == kind)
+    }
 }
 
 fn join_ty(a: AbsTy, b: AbsTy) -> AbsTy {
@@ -134,20 +146,15 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         else {
             return AbsTy::Unknown;
         };
-        let outer = enclosing_region_arm(self.plan, region);
-        match self.analyze_body(region.subject, outer, false) {
-            Ok(AbsTy::Known(ty)) => {
-                let row = self.plan.type_(ty);
-                match (expected, row.kind) {
-                    (RegionKind::Each, TypeKind::List) | (RegionKind::Match, TypeKind::Option) => {
-                        row.elem.map_or(AbsTy::Unknown, AbsTy::Known)
-                    }
-                    _ => AbsTy::Unknown,
-                }
-            }
-            Ok(AbsTy::OptKnown(ty)) if expected == RegionKind::Match => AbsTy::Known(ty),
-            _ => AbsTy::Unknown,
-        }
+        let kind = match expected {
+            RegionKind::Each => TypeKind::List,
+            RegionKind::Match => TypeKind::Option,
+            _ => return AbsTy::Unknown,
+        };
+        self.analyze_body(region.subject, region.arm, false)
+            .ok()
+            .and_then(|ty| ty.element(self.plan, kind))
+            .map_or(AbsTy::Unknown, AbsTy::Known)
     }
 
     // Stop at the first refusal. A fully visited body is safe to skip in the same arm.
@@ -169,9 +176,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         arm: Option<ArmsId>,
         check_reads: bool,
     ) -> Result<AbsTy, &'static str> {
-        let Ok(insns) = instructions(self.plan.code(code)).collect::<Result<Vec<_>, _>>() else {
-            return Err("query or fragment");
-        };
+        let insns = crate::plan::decode(self.plan, code).map_err(|_| "query or fragment")?;
         self.analyze_range(&insns, 0, insns.len(), &[], arm, check_reads)
     }
 
@@ -195,39 +200,6 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         let mut worklist = vec![(start, start)];
         let mut result: Option<AbsTy> = None;
 
-        let join_edge = |states: &mut Vec<Option<(Vec<AbsTy>, Vec<AbsTy>)>>,
-                         worklist: &mut Vec<(usize, usize)>,
-                         target: usize,
-                         in_stack: Vec<AbsTy>,
-                         in_locals: Vec<AbsTy>| {
-            if target < start || target >= end {
-                return;
-            }
-            let slot = &mut states[target - start];
-            match slot {
-                None => *slot = Some((in_stack, in_locals)),
-                Some((cur_stack, cur_locals)) => {
-                    let mut changed = false;
-                    for (cur, incoming) in [(cur_stack, in_stack), (cur_locals, in_locals)] {
-                        let aligned = cur.len() == incoming.len();
-                        for (index, value) in cur.iter_mut().enumerate() {
-                            if *value != AbsTy::Unknown && (!aligned || *value != incoming[index]) {
-                                *value = AbsTy::Unknown;
-                                changed = true;
-                            }
-                        }
-                    }
-                    if !changed {
-                        return;
-                    }
-                }
-            }
-            let first = worklist
-                .last()
-                .map_or(target, |&(_, first)| first.min(target));
-            worklist.push((target, first));
-        };
-
         while let Some((idx, _)) = worklist.pop() {
             // Validated jumps go forward. Only pending predecessors can revisit this state.
             let state = &mut states[idx - start];
@@ -238,9 +210,40 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     state.take()
                 }
                 .unwrap();
+            let mut join_edge = |target: usize, in_stack: Vec<AbsTy>, in_locals: Vec<AbsTy>| {
+                if target < start || target >= end {
+                    return;
+                }
+                let slot = &mut states[target - start];
+                match slot {
+                    None => *slot = Some((in_stack, in_locals)),
+                    Some((cur_stack, cur_locals)) => {
+                        let mut changed = false;
+                        for (cur, incoming) in [(cur_stack, in_stack), (cur_locals, in_locals)] {
+                            let aligned = cur.len() == incoming.len();
+                            for (index, value) in cur.iter_mut().enumerate() {
+                                if *value != AbsTy::Unknown
+                                    && (!aligned || *value != incoming[index])
+                                {
+                                    *value = AbsTy::Unknown;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if !changed {
+                            return;
+                        }
+                    }
+                }
+                let first = worklist
+                    .last()
+                    .map_or(target, |&(_, first)| first.min(target));
+                worklist.push((target, first));
+            };
+
             let ins = insns[idx];
             let a0 = ins.args[0];
-            let mut fallthrough = Some(idx + 1);
+            let mut next = idx + 1;
 
             match ins.op {
                 Opcode::Some => {
@@ -252,14 +255,12 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     });
                 }
                 Opcode::Unwrap => {
-                    let v = stack.pop().unwrap_or(AbsTy::Unknown);
-                    stack.push(match v {
-                        AbsTy::OptKnown(t) => AbsTy::Known(t),
-                        AbsTy::Known(t) if self.plan.type_(t).kind == TypeKind::Option => {
-                            self.plan.type_(t).elem.map_or(AbsTy::Unknown, AbsTy::Known)
-                        }
-                        AbsTy::NonEntry => AbsTy::NonEntry,
-                        _ => AbsTy::Unknown,
+                    let ty = stack.pop().unwrap_or(AbsTy::Unknown);
+                    stack.push(match ty {
+                        AbsTy::NonEntry => ty,
+                        _ => ty
+                            .element(self.plan, TypeKind::Option)
+                            .map_or(AbsTy::Unknown, AbsTy::Known),
                     });
                 }
                 Opcode::LoadSlot => stack.push(AbsTy::Known(self.plan.slots[a0 as usize].ty)),
@@ -273,21 +274,15 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 Opcode::LoadResource => {
                     stack.push(AbsTy::Known(self.plan.resources[a0 as usize].ty));
                 }
-                Opcode::LoadItem => {
-                    let ty = self.resolve_frame(arm, a0, RegionKind::Each);
-                    stack.push(ty);
-                }
-                Opcode::LoadBound => {
-                    let ty = self.resolve_frame(arm, a0, RegionKind::Match);
-                    stack.push(ty);
-                }
+                Opcode::LoadItem => stack.push(self.resolve_frame(arm, a0, RegionKind::Each)),
+                Opcode::LoadBound => stack.push(self.resolve_frame(arm, a0, RegionKind::Match)),
                 Opcode::LoadParam => stack.push(AbsTy::Unknown),
                 Opcode::Field => {
                     let index = a0 as u16;
-                    let row = match stack.pop() {
-                        Some(AbsTy::Known(ty)) => Some(self.plan.type_(ty)),
-                        _ => None,
-                    };
+                    let row = stack
+                        .pop()
+                        .and_then(AbsTy::known)
+                        .map(|ty| self.plan.type_(ty));
                     let field = row
                         .and_then(|ty| ty.fields.iter().nth(index as usize))
                         .map(|id| self.plan.field(id));
@@ -319,11 +314,11 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 Opcode::Return => {
                     let top = stack.pop().unwrap_or(AbsTy::Unknown);
                     result = Some(result.map_or(top, |prev| join_ty(prev, top)));
-                    fallthrough = None;
+                    continue;
                 }
                 Opcode::Jump => {
                     if let Ok(target) = target(a0) {
-                        join_edge(&mut states, &mut worklist, target, stack, locals);
+                        join_edge(target, stack, locals);
                     }
                     continue;
                 }
@@ -332,23 +327,14 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                         stack.pop();
                     }
                     if let Ok(target) = target(a0) {
-                        join_edge(
-                            &mut states,
-                            &mut worklist,
-                            target,
-                            stack.clone(),
-                            locals.clone(),
-                        );
+                        join_edge(target, stack.clone(), locals.clone());
                     }
                 }
                 Opcode::Map | Opcode::Filter => {
                     let list_ty = stack.pop().unwrap_or(AbsTy::Unknown);
-                    let item_ty = match list_ty {
-                        AbsTy::Known(t) if self.plan.type_(t).kind == TypeKind::List => {
-                            self.plan.type_(t).elem.map_or(AbsTy::Unknown, AbsTy::Known)
-                        }
-                        _ => AbsTy::Unknown,
-                    };
+                    let item_ty = list_ty
+                        .element(self.plan, TypeKind::List)
+                        .map_or(AbsTy::Unknown, AbsTy::Known);
                     let cb_end = target(a0).unwrap_or(end);
                     let mut cb_locals = locals.clone();
                     cb_locals.push(item_ty);
@@ -359,7 +345,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     } else {
                         AbsTy::Unknown
                     });
-                    fallthrough = Some(cb_end);
+                    next = cb_end;
                 }
                 Opcode::Call => {
                     let Some(f) = Stdlib::from_wire(a0 as u8) else {
@@ -377,30 +363,21 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                         }
                     }
                     let arity = f.arity();
-                    let arg0 = if arity > 0 && stack.len() >= arity {
-                        stack[stack.len() - arity]
-                    } else {
-                        AbsTy::Unknown
-                    };
-                    for _ in 0..arity {
-                        stack.pop();
-                    }
+                    let start = stack.len().checked_sub(arity);
+                    let first = start
+                        .and_then(|i| stack.get(i))
+                        .copied()
+                        .unwrap_or(AbsTy::Unknown);
+                    stack.truncate(start.unwrap_or(0));
                     let ret = match f {
                         Stdlib::Top => self.unique_entry.map_or(AbsTy::Unknown, AbsTy::Known),
-                        Stdlib::First | Stdlib::At => match arg0 {
-                            AbsTy::Known(t) if self.plan.type_(t).kind == TypeKind::List => self
-                                .plan
-                                .type_(t)
-                                .elem
-                                .map_or(AbsTy::Unknown, AbsTy::OptKnown),
-                            _ => AbsTy::Unknown,
-                        },
-                        Stdlib::Slice | Stdlib::Concat | Stdlib::SortBy => match arg0 {
-                            AbsTy::Known(t) if self.plan.type_(t).kind == TypeKind::List => {
-                                AbsTy::Known(t)
-                            }
-                            _ => AbsTy::Unknown,
-                        },
+                        Stdlib::First | Stdlib::At => first
+                            .element(self.plan, TypeKind::List)
+                            .map_or(AbsTy::Unknown, AbsTy::OptKnown),
+                        Stdlib::Slice | Stdlib::Concat | Stdlib::SortBy => first
+                            .known()
+                            .filter(|&ty| self.plan.type_(ty).kind == TypeKind::List)
+                            .map_or(AbsTy::Unknown, AbsTy::Known),
                         Stdlib::Stack
                         | Stdlib::Flat
                         | Stdlib::SharedFiles
@@ -422,12 +399,10 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 }
             }
 
-            if let Some(next) = fallthrough {
-                if next < end {
-                    join_edge(&mut states, &mut worklist, next, stack, locals);
-                } else if let Some(top) = stack.last().copied() {
-                    result = Some(result.map_or(top, |prev| join_ty(prev, top)));
-                }
+            if next < end {
+                join_edge(next, stack, locals);
+            } else if let Some(top) = stack.last().copied() {
+                result = Some(result.map_or(top, |prev| join_ty(prev, top)));
             }
         }
 
@@ -456,15 +431,10 @@ pub(crate) fn needed(plan: &Plan) -> bool {
 pub(crate) fn shared_hrefs(plan: &Plan) -> BTreeSet<exact_plan::NodesId> {
     use crate::projection::props;
     plan.view_nodes()
-        .filter_map(|(site, _)| {
+        .filter_map(|(site, node)| {
             let href = props::binding(plan, site, exact_kernel_style::PropId::Href)?;
             let site = NodesId(site as u32);
-            shared_href(
-                plan,
-                href.expr,
-                crate::projection::enclosing_arm(plan, site),
-            )
-            .then_some(site)
+            shared_href(plan, href.expr, node.arm).then_some(site)
         })
         .collect()
 }
@@ -488,7 +458,7 @@ fn shared_href(plan: &Plan, expression: Code, arm: Option<ArmsId>) -> bool {
                     else {
                         return true;
                     };
-                    pending.push((region.subject, enclosing_region_arm(plan, region)));
+                    pending.push((region.subject, region.arm));
                 }
                 Opcode::LoadDerive => {
                     let derive = &plan.derives[id as usize];

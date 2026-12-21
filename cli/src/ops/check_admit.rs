@@ -128,10 +128,9 @@ fn ios_module_refusal(
         Some(repair.into()),
         ranges,
     )
-    .fix(Fix::command(
+    .fix(super::help::step(
+        "module",
         "Show how to create an app-owned module",
-        Applicability::None,
-        ["exact", "help", "module"],
     ))
 }
 
@@ -154,6 +153,44 @@ fn module_consequence(
         .is_some_and(|row| missing(plan.sources[row.source.0 as usize].name))
 }
 
+fn occurrences(n: usize) -> String {
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} occurrence{plural}")
+}
+
+fn push_percentage_repair(
+    ctx: &AdmissionContext<'_>,
+    key: &str,
+    repair: contract::percentages::Repair,
+    findings: &mut Vec<Diagnostic>,
+) {
+    let (hint, mut ranges) = repair.advice();
+    for r in &mut ranges {
+        let file = ctx.map.compiled_app_root().join(&r.file);
+        r.file = rel_display(ctx.cwd, &file.to_string_lossy());
+    }
+    let host = ctx.host;
+    let uses = occurrences(ranges.len().max(1));
+    let message = format!("The percentage is too precise for `{host}` ({uses}). {hint}");
+    let mut finding = host_finding(message, Some(key.to_owned()), Some(hint), ranges);
+    // Literal shorthands have a separate capability key for each side.
+    if let Some(root) = findings.iter_mut().find(|d| {
+        d.range.is_some()
+            && d.range == finding.range
+            && d.related
+                .iter()
+                .map(|r| &r.range)
+                .eq(finding.related.iter().map(|r| &r.range))
+            && d.expected == finding.expected
+    }) {
+        finding.message = format!("The same declaration also sets `{key}`.");
+        finding.expected = None;
+        root.consequences.push(finding);
+    } else {
+        findings.push(finding);
+    }
+}
+
 /// Emit ranged per-construct diagnostics for a `core-plan` admission refusal.
 pub(super) fn push_admission_missing(
     ctx: &AdmissionContext<'_>,
@@ -170,29 +207,50 @@ pub(super) fn push_admission_missing(
             let ranges = mapped_ranges(ctx, &sources, ids);
             (ids, ios_module_refusal(ctx.plan, ids, ranges))
         });
-    for (key, &count) in missing {
+    for (key, &total) in missing {
+        let mut count = total;
         if key == "modules.send" && module.is_some() {
             continue;
         }
-        let ranges = match admission_sites.get(key) {
+        let host = ctx.host;
+        let mut sites = admission_sites.get(key);
+        let remaining;
+        if let Some(ids) = sites.filter(|_| contract::percentages::applies(key)) {
+            if let Some(repair) = contract::percentages::repair(ctx.plan, ctx.map, ids) {
+                count -= repair.covered.len();
+                remaining = ids - &repair.covered;
+                push_percentage_repair(ctx, key, repair, findings);
+                if count == 0 {
+                    continue;
+                }
+                sites = Some(&remaining);
+            }
+        }
+        let ranges = match sites {
             Some(ids) => mapped_ranges(ctx, &sources, ids),
             None => ranges_for_key(ctx, &sources, key),
         };
-        let hint = if key == "regions.container"
-            && !ranges.is_empty()
-            && !admission_sites.contains_key(key)
-        {
-            Some("Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent.".into())
+        let uses = occurrences(count);
+        let (msg, hint) = if host == "ios" && key == "handlers.event.paste" {
+            let repair = r#"Use `input` or `change` to read the updated field value, including pasted text. For attachments from Files, use a separate image picker (`input type="file" accept="image/*" change=picked`)."#;
+            let message = format!("iOS does not support `paste=` handlers ({uses}). {repair}");
+            (message, Some(repair.into()))
         } else {
-            guidance_for(key).or_else(|| binding_repair(key).map(String::from))
+            let hint = if key == "regions.container"
+                && !ranges.is_empty()
+                && !admission_sites.contains_key(key)
+            {
+                Some("Wrap the root `svg` in a `column`. The conditional selects whole drawings and needs a stable parent.".into())
+            } else {
+                guidance_for(key).or_else(|| binding_repair(key).map(String::from))
+            };
+            let mut msg = format!("{host} host does not admit `{key}` ({uses})");
+            if let Some(h) = &hint {
+                msg.push_str("; fix: ");
+                msg.push_str(h);
+            }
+            (msg, hint)
         };
-        let host = ctx.host;
-        let plural = if count == 1 { "" } else { "s" };
-        let mut msg = format!("{host} host does not admit `{key}` ({count} occurrence{plural})");
-        if let Some(h) = &hint {
-            msg.push_str("; fix: ");
-            msg.push_str(h);
-        }
         let finding = host_finding(msg, Some(key.clone()), hint, ranges);
         if let Some((ids, root)) = &mut module {
             if module_consequence(ctx.plan, key, admission_sites, ids) {
@@ -228,10 +286,6 @@ pub(super) fn host_finding(
         }
     }
     diag
-}
-
-pub(super) fn element_reveal(name: &str, argc: u64) -> bool {
-    name == "scrollIntoView" && argc == 4
 }
 
 pub(super) fn refusal_ranges(
@@ -334,9 +388,6 @@ fn ranges_for_key(
             ins.op == Opcode::Command
                 && match name {
                     "openURL.reply" => called == "openURL" && ins.args[1] == 2,
-                    "scrollIntoView" if ctx.host == "android" => {
-                        element_reveal(called, ins.args[1])
-                    }
                     _ => called == name,
                 }
         };

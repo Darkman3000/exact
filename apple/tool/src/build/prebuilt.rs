@@ -64,10 +64,7 @@ const ARCHIVE: &str = "libexact_apple_development.a";
 const LINK: &str = "resident link";
 
 pub(super) fn authored_inert(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|binding| {
-        binding.kind == exact_plan::BindingKind::Prop
-            && binding.id == exact_schema::PropId::Inert as u16
-    })
+    crate::selection::native_property(plan, &[exact_schema::PropId::Inert])
 }
 
 pub(super) fn status_observation(
@@ -160,92 +157,71 @@ impl Recipe {
         )
     }
 
-    pub(super) fn rust_flags(&self, development: bool) -> String {
-        let selected = if self.kind.draws() {
-            ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas'"
-        } else {
-            ",'--cfg','exact_vectors','--cfg','exact_vector_images','--cfg','exact_select_control','--cfg','exact_switch_control','--cfg','exact_grouped_rows','--cfg','exact_key_routes','--cfg','exact_wall_clock'"
-        };
-        let calls = if self.kind.calls() {
-            ",'--cfg','exact_app_calls'"
-        } else {
-            ""
-        };
-        let counts = if development && self.kind.draws() {
-            ",'--cfg','exact_canvas_measure'"
-        } else {
-            ""
-        };
-        let flavor = if development {
-            format!(",'--cfg','{IOS_DEVELOPMENT}'")
-        } else {
-            String::new()
-        };
-        format!(
-            "['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}{calls}{counts}{flavor}]"
-        )
+    pub(super) fn rust_flags(&self, development: bool, markdown: bool) -> String {
+        let canvas = self.kind.draws();
+        let flags: Vec<_> = cfgs([
+            (true, "exact_typography"),
+            (true, "exact_native"),
+            (true, "exact_scene_admission"),
+            (canvas, "exact_canvas_draw"),
+            (canvas, "exact_apple_canvas"),
+            (!canvas, "exact_vectors"),
+            (!canvas, "exact_vector_images"),
+            (!canvas, "exact_select_control"),
+            (!canvas, "exact_switch_control"),
+            (!canvas, "exact_grouped_rows"),
+            (!canvas, "exact_key_routes"),
+            (!canvas, "exact_wall_clock"),
+            (self.kind.calls(), "exact_app_calls"),
+            (markdown, "exact_apple_markdown"),
+            (development && canvas, "exact_canvas_measure"),
+            (development, IOS_DEVELOPMENT),
+        ])
+        .collect();
+        format!("['{}']", flags.join("','"))
     }
 
     pub(super) fn swift_defines(&self) -> impl Iterator<Item = String> + '_ {
-        [
-            "RESIDENT",
-            "SCROLL",
-            "ACCESSIBILITY_HIDDEN",
-            "REPORTS",
-            "IMAGE_REPORTS",
-            "CLOCK",
-            "HEADING",
-            "BUTTON",
-            "FIELD",
-            "APPEARANCE",
-            "BOX_PAINT",
-            "TEXT_STYLES",
-            "TYPOGRAPHY",
-            "NATIVE_HINTS",
-            "ALERTS",
-            "VISUAL_STYLE",
-            "SNAP",
-            "NAV_CHROME",
-            "HREFS",
-            "VIEWPORT",
-            "DOCUMENT_HEAD",
-            "LANDMARKS",
-            "STATUS_ANNOUNCEMENTS",
-            "AUTHORED_INERT",
-            "COLOUR_SCOPES",
-            "IMAGES",
-            "IMAGE_CONTROL_HIT",
-            "VECTORS",
-            "ACCESSIBILITY",
-            "TEST_IDENTIFIERS",
-            "ACCEPTANCE",
-            "NAVIGATION",
-            "ROUTED_PAINT",
-            "DEVELOPMENT",
-        ]
-        .into_iter()
-        .filter(|flag| {
-            !self.kind.draws()
-                || !matches!(
-                    *flag,
-                    "ACCESSIBILITY_HIDDEN"
-                        | "STATUS_ANNOUNCEMENTS"
-                        | "AUTHORED_INERT"
-                        | "IMAGE_REPORTS"
-                        | "IMAGES"
-                        | "IMAGE_CONTROL_HIT"
-                        | "VECTORS"
-                        | "ACCEPTANCE"
-                )
-        })
-        .chain((self.kind.calls()).then_some("APP_CALLS"))
-        .chain(
-            (self.kind.draws())
-                .then_some("CANVAS CANVAS_DEVELOPMENT")
-                .into_iter()
-                .flat_map(str::split_whitespace),
-        )
-        .flat_map(|flag| strings(&["-D", flag]))
+        let ordinary = !self.kind.draws();
+        swift_defines([
+            (true, "RESIDENT"),
+            (true, "SCROLL"),
+            (ordinary, "ACCESSIBILITY_HIDDEN"),
+            (true, "REPORTS"),
+            (ordinary, "IMAGE_REPORTS"),
+            (true, "CLOCK"),
+            (true, "HEADING"),
+            (true, "BUTTON"),
+            (true, "FIELD"),
+            (true, "APPEARANCE"),
+            (true, "BOX_PAINT"),
+            (true, "TEXT_STYLES"),
+            (true, "TYPOGRAPHY"),
+            (true, "NATIVE_HINTS"),
+            (true, "ALERTS"),
+            (true, "VISUAL_STYLE"),
+            (true, "SNAP"),
+            (true, "NAV_CHROME"),
+            (true, "HREFS"),
+            (true, "VIEWPORT"),
+            (true, "DOCUMENT_HEAD"),
+            (true, "LANDMARKS"),
+            (ordinary, "STATUS_ANNOUNCEMENTS"),
+            (ordinary, "AUTHORED_INERT"),
+            (true, "COLOUR_SCOPES"),
+            (ordinary, "IMAGES"),
+            (ordinary, "IMAGE_CONTROL_HIT"),
+            (ordinary, "VECTORS"),
+            (true, "ACCESSIBILITY"),
+            (true, "TEST_IDENTIFIERS"),
+            (ordinary, "ACCEPTANCE"),
+            (true, "NAVIGATION"),
+            (true, "ROUTED_PAINT"),
+            (true, "DEVELOPMENT"),
+            (self.kind.calls(), "APP_CALLS"),
+            (!ordinary, "CANVAS"),
+            (!ordinary, "CANVAS_DEVELOPMENT"),
+        ])
     }
 
     pub(super) fn ordinary_swift_flags(&self) -> impl Iterator<Item = String> + '_ {
@@ -256,26 +232,20 @@ impl Recipe {
             .chain(strings(SWIFT_SCENE_ADMISSION))
             .chain(strings(&["-D", "FIELD_CHANGE"]))
             .chain(self.swift_defines())
-            .chain(strings(&[
+            .chain(swift_args(
                 "-D",
-                "FIELD_POLICY",
-                "-D",
-                "FIELD_INPUT",
-                "-D",
-                "FIELD_KEYS",
-                "-D",
-                "HOVER",
-                "-D",
-                "CAPTURED_SESSION",
-                "-D",
-                "CAPTURED_CLOCK",
-                "-D",
-                "CAPTURED_SHOWN",
-                "-D",
-                "DIALOG_COMMANDS",
-                "-D",
-                "BACK_GUARDS",
-            ]))
+                [
+                    "FIELD_POLICY",
+                    "FIELD_INPUT",
+                    "FIELD_KEYS",
+                    "HOVER",
+                    "CAPTURED_SESSION",
+                    "CAPTURED_CLOCK",
+                    "CAPTURED_SHOWN",
+                    "DIALOG_COMMANDS",
+                    "BACK_GUARDS",
+                ],
+            ))
     }
 
     fn selection(&self, sdk: String, swift: String) -> BTreeMap<String, String> {
@@ -284,7 +254,7 @@ impl Recipe {
             ("deployment target".into(), TRIPLE.into()),
             ("mode".into(), "development".into()),
             ("sdk".into(), sdk),
-            ("rust flag selection".into(), self.rust_flags(true)),
+            ("rust flag selection".into(), self.rust_flags(true, true)),
             (
                 "rust features".into(),
                 if self.kind.calls() {
@@ -627,14 +597,11 @@ pub(super) fn stamp_with<'a>(
     };
     let app = source.parent().ok_or("app source needs a directory")?;
     if previous.is_none() {
-        resident::Resident::check(session, app)?;
+        resident::Resident::validate(session, app)?;
     }
     let manifest = contract::Manifest::read(app)?;
-    if previous.is_some_and(|publication| publication.manifest().declared) && !manifest.declared {
-        return Err(
-            "captured app.json is missing; restore it or close and reopen the iOS host".into(),
-        );
-    }
+    reject_if!(previous.is_some_and(|old| old.manifest().declared) && !manifest.declared =>
+        "captured app.json is missing; restore it or close and reopen the iOS host");
     let plan_started = Instant::now();
     let editing = compile_session.is_some();
     let failure = |mut errors: Vec<contract::CompileError>| {
@@ -650,8 +617,9 @@ pub(super) fn stamp_with<'a>(
     let (plan, map) =
         origin::compile_in(compile_session, source, origin::Target::Resident, failure)?;
     if previous.is_some() {
-        resident::Resident::check(session, app)?;
+        resident::Resident::validate(session, app)?;
     }
+    resident::check_swift(app, &manifest, &plan)?;
     let haptics = haptics::Patterns::for_plan(app, &manifest.json, &plan)?;
     let (surfaces, vector_data) = resident::admit(&plan, &map, app, data_app, None)?;
     let output = output()?;
@@ -749,12 +717,10 @@ pub(super) fn stamp_with<'a>(
     haptics.stage(&bundle)?;
     fs::copy(prepared.host.join("link.map"), out.join("link.map")).map_err(|e| e.to_string())?;
     let identifier = format!("org.exact.skeleton.{}.development.{session}", manifest.id);
-    if !exact_apple_stamp::plist::background_tasks_from_manifest(&identifier, &manifest)
+    reject_if!(!exact_apple_stamp::plist::background_tasks_from_manifest(&identifier, &manifest)
         .map_err(|e| e.to_string())?
-        .is_empty()
-    {
-        return Err("background_tasks require a linked iOS app with pre-scene launch registration; build a standalone iOS app instead".into());
-    }
+        .is_empty() =>
+        "background_tasks require a linked iOS app with pre-scene launch registration; build a standalone iOS app instead".into());
     let app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app, &plan);
     let mut opts = publication::plist_options(
         &identifier,

@@ -41,7 +41,7 @@ fn admission() -> String {
                 }
                 other => panic!("changed drawing projection: {other:?}"),
             },
-            _ => match nodes::element(&exact_plan::Plan::default(), tag.node_type, &props) {
+            _ => match nodes::element(tag.node_type, &props) {
                 Ok((html, nodes::SVG)) if html == name => "SVG element of the same name".into(),
                 Ok((html, nodes::SVG)) => format!("SVG `<{html}>`"),
                 Ok((html, _)) if html == name => "HTML element of the same name".into(),
@@ -65,7 +65,7 @@ fn admission() -> String {
     ] {
         let mut props = PropList::new();
         props.set(PropId::Type, kind.into());
-        let result = match nodes::element(&exact_plan::Plan::default(), NodeType::Control, &props) {
+        let result = match nodes::element(NodeType::Control, &props) {
             Ok((tag, _)) => format!("`<{tag}>`"),
             Err(why) => format!("Refused. {why}."),
         };
@@ -125,6 +125,7 @@ fn admission() -> String {
                 }
                 _ if *id == StyleId::PressHaptic => "Requests vibration on primary pointer-down on an enabled control when the browser supports it".into(),
                 _ if *id == StyleId::Mode => "Forma mode selection".into(),
+                styles::Disposition::IgnoredMotion => "Accepted on ordinary elements without playback. Removal and layout changes are immediate".into(),
                 styles::Disposition::MergedInto(owner) => format!("`{}`", styles::css_name(owner)),
                 styles::Disposition::Print(_) => format!("`{}`", styles::css_name(*id)),
                 styles::Disposition::Behaviour(why) | styles::Disposition::NotYet(why) => {

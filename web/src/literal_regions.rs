@@ -276,18 +276,13 @@ pub(crate) fn admitted(
     };
     let table = plan.route_table();
     let links = |(site, node): (usize, exact_plan::NodesRow)| {
-        let has = |prop| {
-            node.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                b.kind == BindingKind::Prop && b.id == prop as u16
-            })
-        };
+        let has = |prop| crate::plan::first_prop(plan, &node, prop).is_some();
         let link = has(PropId::Href);
         let markdown = has(PropId::Markup);
         if !link && !markdown {
             return true;
         }
-        let repeated = crate::admission::repeated(plan, node.parent, node.arm);
+        let repeated = plan.repeated(node.arm);
         !(repeated && link)
             && (!markdown
                 || crate::markup::content(plan, site).is_ok_and(|content| {

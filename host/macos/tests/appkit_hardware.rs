@@ -51,9 +51,13 @@ fn run_with_probe_and_script(
 }
 
 fn run_probe_command(exec: &Path, cmd: &mut Command) -> std::process::ExitStatus {
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .unwrap_or_else(|e| panic!("spawn {}: {e}", exec.display()));
+    wait_for_probe(exec, child)
+}
+
+fn wait_for_probe(exec: &Path, mut child: std::process::Child) -> std::process::ExitStatus {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -754,9 +758,6 @@ fn slice1c_verifies_vectors_images_transport_notes_and_dev_host_stamping() {
 #[test]
 #[ignore = "compiles, signs, launches, and verifies Slice 2 & 3 on macOS hardware (Origin Notebook, ControlServer AF_UNIX, DragDrop/Menus/Dialogs/Chrome, Plant Life Metal world, .dmg packaging)"]
 fn slice2_and_3_verifies_origin_control_server_metal_world_and_dmg_packaging() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-
     let ws = workspace_root();
     let out_root = ws.join("target/macos-slice23-qual");
     fs::create_dir_all(&out_root).unwrap();
@@ -818,50 +819,14 @@ fn slice2_and_3_verifies_origin_control_server_metal_world_and_dmg_packaging() {
         "apps/notes/fixtures/local must initialize its local Origin store directory"
     );
 
-    // 2. Interactive CLI `ControlServer` AF_UNIX session (`ping` -> `show` -> `press` -> `close`).
+    // 2. Inspect the mounted views through the control socket.
     let dev_cache = out_root.join("session-dev-cache");
     let dev_host =
         exact_macos::build::build_or_stamp_dev_host(&ws.join("apps/apple-appearance"), &dev_cache)
             .expect("stamp apps/apple-appearance into dev host for AF_UNIX control session");
-    let sock = out_root.join("control.sock");
-    let _ = fs::remove_file(&sock);
-    let mut srv = Command::new(&dev_host.executable)
-        .args([
-            "--exact-background",
-            "--exact-control-socket",
-            sock.to_str().unwrap(),
-        ])
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !sock.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(
-        sock.exists(),
-        "MacControlServer did not bind AF_UNIX socket"
-    );
-    let call_sock = |req: &str| -> serde_json::Value {
-        let mut s = UnixStream::connect(&sock).unwrap();
-        s.write_all(req.as_bytes()).unwrap();
-        s.write_all(b"\n").unwrap();
-        let mut line = String::new();
-        BufReader::new(s).read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
-    };
-    let ping = call_sock(r#"{"op":"ping"}"#);
-    assert_eq!(ping["ok"], serde_json::json!(true));
-    assert_eq!(ping["host"], serde_json::json!("macos"));
-    let shown = call_sock(r#"{"op":"show"}"#);
-    assert_eq!(shown["ok"], serde_json::json!(true));
+    let [shown] = package::control_replies(&dev_host.executable, [r#"{"op":"show"}"#]);
+    assert_eq!(shown["ok"], true);
     assert!(shown["view_count"].as_u64().unwrap_or(0) >= 8);
-    let closed = call_sock(r#"{"op":"close"}"#);
-    assert_eq!(closed["ok"], serde_json::json!(true));
-    let srv_st = srv.wait().unwrap();
-    assert!(
-        srv_st.success(),
-        "ControlServer process exited with {srv_st}"
-    );
 
     // 3. Embedded 3D Metal World (`apps/plant-life`, `Slice 3`).
     let plant_life = build_app(
@@ -979,8 +944,8 @@ fn reversing_keyed_siblings_reorders_existing_views() {
 #[test]
 #[ignore = "verifies dialogs (preventDefault cancel), href navigation, hover/key events, and full apps/shop on macOS hardware (P16)"]
 fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
 
     let ws = workspace_root();
     let out_root = ws.join("target/macos-slice4-qual");
@@ -1031,7 +996,9 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
         "href='/detail' must navigate to Detail screen: {nav_texts:?}"
     );
 
-    // 3. Real hover + W3C keyboard event delivery app (`hover-enter`, `hover-leave`, `key`).
+    // 3. Real hover + W3C keyboard event delivery app (`hover-enter`, `key`).
+    //    A key reaches an input's `keydown` only while the input has focus, and only an
+    //    editable input can take focus, so the input is bound and the script focuses it.
     let hk_dir = out_root.join("hover-key-app");
     fs::create_dir_all(&hk_dir).unwrap();
     fs::write(
@@ -1039,6 +1006,7 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
         r##"component HoverKey:
   state hovered = 0
   state lastKey = "none"
+  state draft = ""
   action onHover(over: bool):
     hovered = over ? 1 : 2
   action onKey(keyName: string):
@@ -1046,7 +1014,7 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
   view:
     column width=300 height=200 padding=12 gap=8:
       text `hover:${hovered}|key:${lastKey}` testId="status"
-      input keydown=onKey aria-label="Key input" width=180 height=36 testId="keybox"
+      input bind=draft keydown=onKey aria-label="Key input" width=180 height=36 testId="keybox"
       column hover=onHover width=160 height=44 background-color="#e5e5ea" border-radius=8 testId="target":
         text "Target"
 "##,
@@ -1056,11 +1024,17 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
     let hk_probe = run_with_probe_and_script(
         &hk.executable,
         &out_root.join("hk.json"),
-        Some("hover:target;key:Enter:36"),
+        Some("hover:target;focus:keybox;key:Enter:36"),
     );
     let hk_texts = probe_texts(&hk_probe);
+    assert_eq!(
+        hk_probe["script"]["steps"].as_u64(),
+        Some(3),
+        "every step must run: {}",
+        hk_probe["script"]
+    );
     assert!(
-        hk_texts.iter().any(|t| t.contains("hover:1|key:Enter")),
+        hk_texts.contains(&"hover:1|key:Enter"),
         "hover and W3C keydown did not both deliver: {hk_texts:?}"
     );
     assert_eq!(hk_probe["tracking_areas"].as_u64(), Some(1));
@@ -1070,23 +1044,32 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
     //    rounded images, SVG icons, multi-tab router, and live debounced Search.
     let shop = build_dev(&ws.join("apps/shop"), "shop");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let address = listener.local_addr().unwrap();
     let shop_data = ws.join("apps/shop/data");
     let srv_thread = std::thread::spawn(move || {
-        let _ = listener.set_nonblocking(false);
-        for _ in 0..40 {
-            let Ok((mut stream, _)) = listener.accept() else {
-                break;
-            };
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-            let mut req_buf = [0u8; 8192];
-            let n = stream.read(&mut req_buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&req_buf[..n]);
-            if req.starts_with("POST ") {
-                let file = if req.contains("\"Search\"") {
-                    "search-1.json"
-                } else {
-                    "home.json"
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = BufReader::new((&stream).take(8192));
+            let mut headers = request.by_ref().lines().map(Result::unwrap);
+            let Some(line) = headers.next() else { break };
+            let mut length = None;
+            for header in headers.take_while(|h| !h.is_empty()) {
+                let (name, value) = header.split_once(':').unwrap();
+                if name.eq_ignore_ascii_case("Content-Length") {
+                    length = Some(value.trim().parse().unwrap());
+                }
+            }
+            if line.starts_with("POST ") {
+                let length = length.expect("Shop POST needs Content-Length");
+                let post: serde_json::Value =
+                    serde_json::from_reader(request.take(length)).unwrap();
+                let file = match post["operationName"].as_str() {
+                    Some("Home") => "home.json",
+                    Some("Search") if post["variables"]["query"] == "jacket" => "search-1.json",
+                    _ => panic!("unexpected Shop request: {post}"),
                 };
                 let body = fs::read(shop_data.join(file)).unwrap();
                 let header = format!(
@@ -1116,42 +1099,33 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
     });
     let shop_probe_path = out_root.join("shop.json");
     let _ = fs::remove_file(&shop_probe_path);
-    let mut shop_child = Command::new(&shop.executable)
-        .args([
+    let shop_st = run_probe_command(
+        &shop.executable,
+        Command::new(&shop.executable).args([
             "--exact-background",
             "--transport-origin",
-            &format!("http://127.0.0.1:{port}"),
-            "--exact-probe-wait-ms",
-            "500",
+            &format!("http://{address}"),
             "--exact-script",
-            "press:tab-search;type:search-input:jacket;wait:600",
+            "wait-for:best-seller-0:5000;press:tab-search;\
+             type:search-input:jacket;wait-for:search-result-0:5000",
             "--exact-probe",
             shop_probe_path.to_str().unwrap(),
             "--exact-exit-after-probe",
-        ])
-        .spawn()
-        .unwrap();
-    let shop_deadline = Instant::now() + Duration::from_secs(20);
-    let shop_st = loop {
-        if let Some(st) = shop_child.try_wait().unwrap() {
-            break st;
-        }
-        if Instant::now() > shop_deadline {
-            let _ = shop_child.kill();
-            let _ = shop_child.wait();
-            panic!("timed out waiting for apps/shop");
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    };
+        ]),
+    );
+    // An empty connection ends the server once the app has closed its sockets.
+    drop(TcpStream::connect(address).unwrap());
+    srv_thread.join().unwrap();
     assert!(shop_st.success(), "apps/shop exited with {shop_st}");
-    drop(srv_thread);
     let shop_probe: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&shop_probe_path).unwrap()).unwrap();
     let shop_texts = probe_texts(&shop_probe);
+    assert_eq!(shop_probe["script"]["steps"], 4, "{}", shop_probe["script"]);
     assert!(
         shop_texts.contains(&"Alder & Spindle")
             && shop_texts.contains(&"Hearthline Jacket")
-            && shop_texts.contains(&"Breakwater Jacket"),
+            && shop_texts.contains(&"Breakwater Jacket")
+            && shop_texts.contains(&"81 results"),
         "apps/shop did not render live GraphQL Home + Search results: {shop_texts:?}"
     );
     assert_eq!(shop_probe["tracking_areas"].as_u64(), Some(1));
@@ -1225,7 +1199,7 @@ fn fieldbook_uses_real_appkit_editing_and_restores_the_workspace() {
     );
     let root = home.path();
     for name in [
-        "light", "panel", "note", "saved", "markdown", "table", "narrow", "dark",
+        "light", "panel", "note", "saved", "markdown", "divider", "table", "narrow", "dark",
     ] {
         let filename = format!("{name}.png");
         let png = fs::read(root.join(&filename)).unwrap();
@@ -1378,7 +1352,6 @@ fn build_window_fixture(
         (selected.workspace, "Workspace"),
         (selected.workspace, "Documents"),
         (selected.router, "Router"),
-        (selected.segmented_controls(), "TabStrip"),
         (selected.dialogs, "Dialogs"),
         (
             selected.form_controls && selected.native_hints,

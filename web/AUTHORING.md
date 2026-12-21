@@ -42,6 +42,7 @@ component App:
   view:
     column:
       if top(nav).name == "about":
+        head title="About" description="Who keeps the field guide" image="/about.png" canonical="https://example.com/about" robots="noindex"
         h1 "About"
         text "## The field guide" markup="markdown"
       elif top(nav).name == "notfound":
@@ -60,20 +61,7 @@ component App:
 
 Place a `head` node in a page's view to set its document metadata: `title`, `description`, `image` (the `og:image` preview), `canonical` and `robots`. Exact prints the fields in the page's HTML. When the route or state changes which `head` is shown, Exact updates those fields, restores `app.json`'s `name` when no `head` sets `title`, and removes any omitted metadata tag. If several `head` nodes are shown, the deepest one wins for each field (or the later one at the same depth). `image` and `canonical` accept the same URLs as `image` and `link href`. A relative URL stays relative.
 
-```contract
-routes nav:
-  home "/" render=build
-  about "/about" render=build
-
-component App:
-  view:
-    column:
-      if top(nav).name == "about":
-        head title="About" description="Who keeps the field guide" image="/about.png" canonical="https://example.com/about" robots="noindex"
-        h1 "About"
-      else:
-        h1 "Field Notes"
-```
+Keep route paths, redirect sources and `web_entries` outside the directories and root files Exact generates. The build names the reserved prefix if a URL conflicts. For example, `/regions/map` would share a directory with scripts, while `/regions-map` is available.
 
 ## Routes with parameters
 
@@ -92,7 +80,11 @@ component App:
         text "First entry"
 ```
 
-- **Sites sharing an origin.** If another site serves `/docs`, add `"web_routes": {"external_paths": ["/docs"]}` to `app.json`. Serve those requests before the app's fallback. The browser loads `link href="/docs"` and `` link href=`/docs/${slug}?from=home#start` `` as documents. The publisher skips these links. Only root-relative links qualify. Match the entire prefix before a slash, query, fragment or the end of the link. Write that boundary before any interpolation. Relative links, full URLs, `/docstore` and `/d%6Fcs` keep their usual checks. A backslash, percent sign, ASCII space or control character, or a `.` or `..` segment anywhere in the path also keeps the link local. Queries and fragments pass through unchanged. Use nonempty prefix segments made of ASCII letters, digits and `-._~`, excluding `.` and `..`. Exact refuses the root, reserved paths and overlaps with other prefixes, local routes, redirects or published files.
+- **Path segments.** One escaped literal disables `path()` for the whole table. The default `location` reader requires each literal to be an identifier. The publisher, browser and static host split paths at slashes, decode each segment once as UTF-8 and match literals case-sensitively. `/%2B/:id` matches both `/+/x` and `/%2b/x`. Capturing `%252F` gives `%2F`.
+- **Escaped literals.** The web build rejects a route literal containing an escaped slash (`%2F`), backslash (`%5C`), NUL (`%00`), a malformed escape or invalid UTF-8.
+  When the build writes `routes.json` without `web_routes.client_shell` or `web.snapshots`, it includes a fully escaped spelling of each non-root literal path, using uppercase hex for every byte except `/`. The static host redirects that spelling to the canonical path with HTTP 308 if the two differ. For example, `/%61%20%62/%78` redirects to `/a%20b/x`. A route declared as `/%2B` needs no redirect.
+- **Static redirects.** The static host matches literal sources in `routes.json` before decoding path segments and parameterized sources afterward. It preserves the query. In a parameterized source, the build checks each escaped literal and keeps empty segments. For example, `/a%20b//:id` matches `/a%20b//book`. To match a literal `%zz` before a parameter, write `/%25zz/:id`. For sources without parameters, it escapes characters such as `|` and keeps percent escapes verbatim. With `redirect "/old%2Fpath" -> home`, `/old%2Fpath` returns 302. An unmatched invalid path such as `/old%2fpath` returns 404. Redirects from `/old%00path` and `/old%5Cpath` also default to 302. The `location` reader in `exact check web` rejects all three sources.
+- **Sites sharing an origin.** If another site serves everything under `/docs` and the single path `/de`, add `"web_routes": {"external_paths": ["/docs"], "external_exact": ["/de"]}` to `app.json`. Serve those requests before the app's fallback. The browser loads `link href="/docs"`, `` link href=`/docs/${slug}?from=home#start` `` and `link href="/de?from=app#top"` as documents. The publisher skips these links. Only root-relative links qualify. A prefix must end before a slash, query, fragment or the end of the link. Write that boundary before any interpolation. An exact path must equal the link's path up to its query or fragment, so `/de/` and `/de/whois-lookup` stay local. Relative links, full URLs, `/docstore` and `/d%6Fcs` keep their usual checks. A backslash, percent sign, ASCII space or control character, or a `.` or `..` segment anywhere in the path also keeps the link local. Queries and fragments pass through unchanged. Use nonempty segments made of ASCII letters, digits and `-._~`, excluding `.` and `..`. Only `external_exact` accepts `/`. Exact refuses reserved paths, entries that overlap each other and any path that a local route, redirect or published file serves. See [paths another site serves](../contract/reference/APP-JSON.md#paths-another-site-serves) for page lists and redirects.
 - **Reserved literals.** Routes without typed parameters or redirects can set `web_routes.reserved_literals`, including in tabs. An earlier literal path reserves that URL. You can include static pages if no two capture patterns overlap. For example, `/shop/bookmarks` before `/shop/:category` can coexist with `/guide/:slug` and its list of pages.
   For two routes with captures to share URLs, omit static pages and use only ASCII letters, digits, `-`, `.`, `_` and `~` in every literal segment in the table. Find the first position with a literal opposite a capture and declare the route with the literal first. For example, declare `/studio/:id` before `/:ws/search` and `/:ws/studio/reports` before `/:ws/studio/:id`. The earlier row owns each shared URL. Routes that differ only in parameter names still fail.
   Both `exact check web` and the web build reject `path("search", "studio")` because `/studio/search` opens the studio route. `path("search", "acme")` needs no check.
@@ -104,15 +96,9 @@ component App:
 
 - **Static pages.** Links and browser controls can work without app script. A tab list can still need script for keyboard focus. Measure a release build because `--dev` can add inspection code.
 - **Interactive regions.** Exact puts the initial text or field value in the HTML and updates the existing DOM after activation. In the [counter example](../apps/web-fixture/counter), a press updates `/counter` while `/` stays static. From the checkout, run `exact --static-web build apps/web-fixture/counter --out dist-counter --json`. Compare the `raw` and `brotli` byte counts for `index.html` and `counter/index.html` in `result.files`.
-- **Browser sessions.** Parameterized routes, live URL bindings and navigation actions use a session to track the route. Supported visit state, live resources and controls can share it. Bindings and actions determine which code ships. Build errors point to the source when available. See [browser interactions](INTERACTIONS.md) for early input, editor shortcuts, dialog dismissal and [tooltips](INTERACTIONS.md#show-a-tooltip).
-
-### Preview another app
-
-See [Preview another app](INTERACTIONS.md#preview-another-app) for fixed and interactive iframe examples and the readiness callback.
-
-## Data layers and `app.ts`
-
-The [web data guide](DATA.md) covers declared sources, porting TypeScript logic, routed saves and recovery. Use [typed runs for a feed](DATA.md#formatted-replies-and-ordered-history) or [live Markdown for a selected document or a keyed transcript](DATA.md#preview-a-selected-markdown-document). The [streaming example](DATA.md#follow-a-declared-stream) receives ordered events on one connection.
+- **Browser sessions.** Parameterized routes, live URL bindings and navigation actions use a session to track the route. Supported visit state, live resources and controls can share it. Bindings and actions determine which code ships. Build errors point to the source when available. See [browser interactions](INTERACTIONS.md) for early input, editor shortcuts, dialog dismissal, [tooltips](INTERACTIONS.md#show-a-tooltip) and [embedded app previews](INTERACTIONS.md#preview-another-app) (fixed and interactive iframes and the readiness callback).
+- **Translated text.** In the [texts example](../apps/web-fixture/texts), the HTML carries the base table's text. When `navigator.language` selects another `strings/<locale>.json` table (a `de-AT` browser tries `de-AT`, then `de`), the page fetches `/exact-texts/<locale>.json` from the site root and updates the labels. It selects a table again on each `languagechange`. A key the selected table lacks shows the base text, so a `de-AT` browser shows `Add`. Deploy the `exact-texts/` files with the pages.
+- **Data layers and `app.ts`.** The [web data guide](DATA.md) covers declared sources, porting TypeScript logic, routed saves and recovery. Use [typed runs for a feed](DATA.md#formatted-replies-and-ordered-history) or [live Markdown for a selected document or a keyed transcript](DATA.md#preview-a-selected-markdown-document). The [streaming example](DATA.md#follow-a-declared-stream) receives ordered events on one connection.
 
 ## Read the browser clock and color scheme
 
@@ -124,10 +110,9 @@ The [web data guide](DATA.md) covers declared sources, porting TypeScript logic,
 
 The [element and style reference](ELEMENTS-AND-STYLES.md) lists the HTML and CSS emitted for each Contract spelling. Some properties, values and interactions have further limits: omit unsupported CSS such as `text-underline-offset`. For build errors, see the [refusal codes](README.md#refusals).
 
-- For a static list, use `column role="list"` with `role="listitem"` on each row. For a heading with a related link, place the `link` beside the heading.
 - Use `markup="markdown"` on constant text (or baked static `data` fields). Write numeric `line-height` without quotes.
 - To show a local date, bind epoch milliseconds with `time datetime=event.at`. Add `format="relative"` for a live age. The browser sets the UTC `datetime` and updates the label. For a page without script, use formatted `text`.
-- Local `assets/*` `image` tags emit intrinsic `width`/`height` (PNG/JPEG/WebP/GIF) with responsive `auto` CSS when one axis is set; pass `loading="eager"` for above-the-fold hero images.
+- Describe each file image and standalone symbol with `alt="A train approaching the station"` or `alt=caption`. Use `alt=""` for decoration. A named control already hides its unlabelled symbols. Local PNG, JPEG, WebP and GIF assets supply intrinsic dimensions and scale proportionally when you set one axis. Use `loading="eager"` for a hero image above the fold.
 - `content-visibility` (`visible` or `auto`) and `contain-intrinsic-height` (`none` or `auto <n>px`) are written to the web as authored and read by no other host: a native list is the platform's and lays out only what it shows. While a browser skips a row, the row is clipped to its box and sized by the declared length, so a row that paints outside itself, or whose real height differs from the declaration, differs between the web and a native host; the author who writes them answers for that.
 - Reserved type name: `routes` declares `Entry`. Common helpers include `parseNumber`, `toFixed`, `sum`, `first`, `round`, `min`, `max`, `slice`, `split`, `filter`, `map`, `concat`, `includes`, `trim`, `toLowerCase`.
 

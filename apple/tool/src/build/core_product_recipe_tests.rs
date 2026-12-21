@@ -47,13 +47,38 @@ pub(super) fn recipe_with_options(
     } else {
         Own::Core
     }));
-    selected.images = images;
-    selected.worlds = worlds;
-    selected.gestures = gestures;
-    selected.ibex_carrier = ibex_carrier;
+    selected.config.images = images;
+    selected.config.worlds = worlds;
+    selected.config.gestures = gestures;
+    selected.config.ibex_carrier = ibex_carrier;
     selected.stress_lab = tier2_stress_lab;
     let plan = selected.ios_plan(development, (catalogue, target, piece), false);
     core_archive_recipe(directory, &plan, links).unwrap()
+}
+
+#[test]
+fn uikit_release_links_stacking_only_when_the_plan_needs_paint_order() {
+    for (sibling, stacking) in [("", false), ("      box height=80\n", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column position="relative":
+{sibling}      column height=40:
+        text "Badge" position="absolute" top=0 left=0
+"#
+        ))
+        .unwrap();
+        let selected = registered_product(&plan, Own::Core, false, false);
+        for target in ["aarch64-apple-ios", "aarch64-apple-ios-sim"] {
+            let archive = selected.ios_plan(false, ("rust", target, "session"), false);
+            let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|arg| arg.contains(NO_STD)),
+                !stacking,
+                "{target}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -115,7 +140,7 @@ fn only_a_fixed_literal_uses_the_text_session() {
         (&boxes, false, false, "transport"),
     ] {
         let mut selected = Selected::for_build(&BuildAction::Link, development);
-        selected.delivery_check = updates;
+        selected.config.delivery_check = updates;
         let piece = selected.base_session(plan);
         let (_, registry) = register(
             &mut selected,
@@ -140,5 +165,67 @@ fn only_a_fixed_literal_uses_the_text_session() {
         assert!(archive.ends_with(format!("libexact_apple_{expected}.a")));
         assert_eq!(registry.contains(OPENS), expected == "session");
         assert_eq!(registry.contains("fixedTextRoot"), expected == "session");
+    }
+}
+
+#[test]
+fn the_slot_parent_decides_whether_a_link_needs_inline_controls() {
+    let calls = "      Panel():\n        text \"Other\" href=\"/\"\n".repeat(64);
+    let source = format!(
+        r#"component App:
+  view:
+    column:
+      button "Save" -exact-control-size="small"
+{calls}component Panel:
+  slot
+  view:
+    column:
+      children
+"#
+    );
+    let mut plan = contract::compile(&source).unwrap();
+    assert_eq!(plan.component_uses.len(), 64);
+    assert_eq!(plan.component_use_frames.len(), 64);
+    let titles = button_metrics::content(&plan).titles;
+    assert_eq!(titles, [((1, 2), ["Save".to_owned()].into())].into());
+    let inline = |plan: &exact_plan::Plan| {
+        swift_link::text_sources(&mut Vec::new(), false, false, plan, false)
+    };
+    assert!(!inline(&plan));
+    // Contract only permits explicit runs in a paragraph. A decoded plan can use a slot.
+    let parent = plan.component_slots[0].parent.unwrap();
+    plan.nodes.to_mut()[parent.0 as usize].node_type = exact_schema::NodeType::Text as u8;
+    assert!(inline(&exact_plan::Plan::decode(&plan.encode()).unwrap()));
+}
+
+#[test]
+fn only_macos_release_archives_merge_functions_and_tails() {
+    let own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+    for (target, development, debug_info, merge, outline) in [
+        ("aarch64-apple-darwin", false, true, true, true),
+        ("aarch64-apple-darwin", false, false, true, true),
+        ("x86_64-apple-darwin", false, true, true, false),
+        ("aarch64-apple-darwin", true, false, false, false),
+        ("aarch64-apple-ios", false, false, false, false),
+        ("aarch64-apple-ios-sim", false, false, false, false),
+    ] {
+        let mut plan = own.ios_plan(development, ("rust-native", target, "inputs"), true);
+        plan.appkit_host = target.ends_with("-darwin");
+        plan.debug_info = debug_info;
+        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+        for (flag, expected) in [
+            ("-Cpasses=mergefunc", merge),
+            ("-Cllvm-args=-mergefunc-use-aliases", merge),
+            ("-Cllvm-args=-tail-merge-size=2", merge),
+            ("-Cllvm-args=-enable-machine-outliner=always", outline),
+            ("-Cllvm-args=-machine-outliner-reruns=2", outline),
+        ] {
+            let count = args
+                .iter()
+                .filter(|arg| arg.starts_with("build.rustflags="))
+                .map(|arg| arg.matches(&format!("'{flag}'")).count())
+                .sum::<usize>();
+            assert_eq!(count, usize::from(expected), "{flag} in {args:?}");
+        }
     }
 }

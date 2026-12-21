@@ -52,6 +52,16 @@ fn sharing_past_the_placement_budget_is_refused_not_dropped() {
         "a refused prop must not expand into unshared copies"
     );
 
+    // A bad display expression cannot hide a sibling's valid prop binding.
+    let calls = source(3_000)
+        .replace("    Counted(values=range(n))", "    if true\n      Arm()\ncomponent Arm\n  state t = 10\n  view\n    Counted(values=range(5), step=t)")
+        .replace("    values: number[]","    values: number[]\n    step: number")
+        .replace("    text", "    column\n      Clock(seed=step)\n      for i in [1] key=i\n        Clock(seed=0)\n      text");
+    let clock = "component Clock(seed: number)\n  state n = seed\n  task pulse mount\n    every(10, tick)\n  action tick\n    n = n + 1\n  view\n    text(n.toString())\n";
+    let (sites, inputs) = super::misplaced_tasks(&crate::parse(&(calls + clock)).unwrap());
+    assert_eq!(sites.len(), 1);
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+
     // An unrelated large expression that never reads the computed prop is not
     // subject to the prop-sharing placement budget.
     let literals = vec!["1"; 4_096].join(", ");
@@ -644,7 +654,7 @@ component Label
         let (typed, errors) = super::expand_typed(&file);
         assert!(errors.is_empty(), "{errors:?}");
         let (app, bodies, errors) =
-            super::expand_selective(&file, &["Editor".into()].into(), false);
+            super::expand_selective_sites(&file, &["Editor".into()].into(), None, (false, true));
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(app.root.name, "App");
         assert_eq!(app.root.states[0].name, "nav");
@@ -862,7 +872,8 @@ fn lifting_reuses_the_roots_expanded_action_body() {
         let (expanded, errors) = super::calls::lift(called, true, Default::default());
         assert!(errors.is_empty());
         assert_eq!(expanded.root.actions[1].body.as_ptr(), body, "{view}");
-        let (app, bodies, errors) = super::expand_selective(&file, &["Child".into()].into(), true);
+        let (app, bodies, errors) =
+            super::expand_selective_sites(&file, &["Child".into()].into(), None, (true, true));
         assert!(errors.is_empty());
         assert!(bodies[0].actions.is_empty());
         assert_eq!(app.root.actions, expanded.root.actions);
@@ -984,7 +995,9 @@ fn paginated_child_binders_cannot_capture_parent_arguments() {
   state cursor = "a"
   state page = 2
   view:
-    Feed(keyName=cursor, step=page)
+    let key = cursor
+    let amount = page
+    Feed(keyName=key, step=amount)
 component Feed(keyName: string, step: number):
   derive jump = step + 1
   resource rows = fetch(cursor, keyName)
@@ -1232,4 +1245,79 @@ component Child
             .join()
             .unwrap();
     });
+}
+
+/// The checker sees every arm. Lowering keeps an authored `if false`
+/// and prunes the spinner when a caller supplies `loading=false`.
+#[test]
+fn only_a_use_argument_drops_an_arm_and_only_for_lowering() {
+    let file = crate::parse(
+        r#"component App
+  state busy = false
+  view
+    column
+      if false:
+        Spinner()
+      Button(loading=false)
+      Button(loading=true)
+      Button(loading=busy)
+component Button
+  props
+    loading: bool
+  view
+    if loading:
+      Spinner()
+    else:
+      text "go"
+component Spinner
+  view
+    text "wait"
+"#,
+    )
+    .unwrap();
+    let spinners = |expanded: &super::Expanded| {
+        let all = expanded.instances.iter();
+        all.filter(|i| i.component == "Spinner").count()
+    };
+    let checked = super::expand(&file).unwrap();
+    assert!(checked.decided_arms);
+    assert_eq!(spinners(&checked), 4, "the checker sees every arm");
+    let (pruned, errors) = super::expand_pruned(&file, true);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        spinners(&pruned),
+        3,
+        "if false, loading=true and loading=busy"
+    );
+    let live = crate::Node::walk(&pruned.root.view)
+        .find_map(|n| match n {
+            crate::Node::When {
+                cond: Expr::Ident(name, _),
+                then,
+                otherwise,
+                ..
+            } if name == "busy" => Some((then.len(), otherwise.len())),
+            _ => None,
+        })
+        .expect("the live state's `if` is kept");
+    assert!(
+        live.0 > 0 && live.1 > 0,
+        "both arms kept for a live state: {live:?}"
+    );
+}
+
+#[test]
+fn selecting_the_only_arm_needs_no_second_expansion() {
+    let file = crate::parse(
+        r#"component App
+  view
+    Label(shown=true)
+component Label(shown: bool)
+  view
+    if shown:
+      text "Ready"
+"#,
+    )
+    .unwrap();
+    assert!(!super::expand(&file).unwrap().decided_arms);
 }

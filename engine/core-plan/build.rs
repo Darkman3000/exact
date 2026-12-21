@@ -86,9 +86,7 @@ macro_rules! admission {
                 || env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some();
             $(if (geometry || !matches!($key, "handlers.event.resize" | "handlers.event.intersect"))
                 && (image_nodes || $key != "node.Image")
-                && (vectors || $key != "style.transform")
-                && ($key != "style.control_size" || env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
-                    || env::var_os("CARGO_CFG_EXACT_BUTTON_METRICS").is_some()) {
+                && (vectors || $key != "style.transform") {
                 emit($key, stringify!($lower));
             })*
             if native { $(emit($native, "Metadata");)* }
@@ -131,10 +129,9 @@ macro_rules! admission {
             out.push_str("];\n");
             writeln!(out, "pub(crate) const APPKIT_SELECTION: &[&str] = &{:?};", &[$($selection),*]).unwrap();
             unread(&mut out, &[$(StyleId::$unread),*], &[$(StyleId::$none),*]);
-            let uikit_none: &[(u8, u16)] = &[
-                $($( (NodeType::$uikit_node as u8, StyleId::$none as u16), )?)*
-            ];
-            writeln!(out, "pub(crate) const UIKIT_NONE: &[(u8, u16)] = &{uikit_none:?};").unwrap();
+            out.push_str("pub(crate) fn uikit_none(node: u8, style: u16) -> bool { match style {\n");
+            $($(writeln!(out, "{} => node == {},", StyleId::$none as u16, NodeType::$uikit_node as u8).unwrap();)?)*
+            out.push_str("_ => false, } }\n");
             out.push_str("pub(crate) const GUARD_CALLS: &[(u16, exact_plan::Stdlib)] = &[\n");
             $(writeln!(out, "({}, exact_plan::Stdlib::{}),", StyleId::$guarded as u16, stringify!($call)).unwrap();)*
             out.push_str("];\n");
@@ -202,17 +199,6 @@ fn main() {
     )
     .unwrap();
     writeln!(out, "pub const IMAGE_NODES: bool = {image_nodes};").unwrap();
-    // Each selection that changes what is admitted records its own census and ledger.
-    let catalogue = if image_nodes {
-        "-images"
-    } else if field_events {
-        "-fields"
-    } else if native {
-        "-native"
-    } else {
-        ""
-    };
-    writeln!(out, "pub const CATALOGUE: &str = {catalogue:?};").unwrap();
     let keyboards: Vec<_> = rows(&table["field_traits"]["keyboard"])
         .flat_map(|row| row[0].as_str().unwrap().split_ascii_whitespace())
         .collect();

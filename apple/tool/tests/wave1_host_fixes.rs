@@ -812,12 +812,12 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
         "W1 disabled seed anchor must exist in Dialogs.swift"
     );
     let seeded_disabled_bin = compile(tmp.path(), &seeded_disabled, "dialogs_seeded_disabled");
-    // W1 seed 2: removing ownerReady retry guard must fail mid-transition presentation check.
-    let seeded_retry = dialogs_src.replacen(
-        "let ownerReady =\n      owner.viewIfLoaded?.window != nil && !owner.isBeingPresented && !owner.isBeingDismissed\n      && owner.presentedViewController == nil",
-        "let ownerReady = true",
-        1,
-    );
+    // Bypass the owner's checks while keeping the dialog's own presentation check.
+    let owner_ready =
+        "owner.viewIfLoaded?.window != nil && !owner.isBeingPresented && !owner.isBeingDismissed
+      && owner.presentedViewController == nil";
+    assert_eq!(dialogs_src.matches(owner_ready).count(), 1, "{owner_ready}");
+    let seeded_retry = dialogs_src.replacen(owner_ready, "true", 1);
     assert_ne!(
         seeded_retry, dialogs_src,
         "W1 retry seed anchor must exist in Dialogs.swift"
@@ -849,7 +849,7 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
     let res_retry = run_on_sim(&sim, &seeded_retry_bin);
     assert!(
         !res_retry.status.success(),
-        "W1 seeded Dialogs.swift skipping ownerReady guard MUST fail"
+        "the probe accepted a dialog presented during its owner's transition"
     );
     assert!(
         String::from_utf8_lossy(&res_retry.stderr)
@@ -865,7 +865,7 @@ import UIKit
 
 enum SceneTable: UInt32 { case dialog = 1, dialogpart = 2, invocation = 3 }
 enum SceneKind: UInt32 { case box = 1, text = 2, button = 3, field = 4 }
-enum SceneFlag { static let disabled: UInt32 = 1 << 0 }
+enum SceneFlag { static let disabled: UInt32 = 1 << 4, editable: UInt32 = 1 << 1 }
 enum SceneNativeEvent: UInt32 { case activate = 1, close = 2, requestclose = 3 }
 struct ExactSceneHeader { var session: UInt64 = 1; var revision: UInt64 = 1; var generation: UInt64 = 1 }
 struct ExactSceneEntry { var node: UInt32 = 0; var visit: UInt64 = 0; var outlet: UInt32 = 0 }
@@ -905,6 +905,7 @@ final class ScrollReports {
   func cancel() { cancelled = true }
 }
 final class FieldComposition {}
+struct TextAreaSelections {}
 typealias TextInputView = UITextField
 extension UITextField {
   func textInputRetireDelegate() { delegate = nil }
@@ -945,6 +946,7 @@ extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
   func installField(_ field: UITextField, inPrompt: Bool = false) {}
   func fieldFace(_ id: UInt32) {}
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
+  func testIdentifier(_ id: UInt32) -> String? { nil }
   func updateTestIdentifier(_ id: UInt32) {}
   func attachStack(_ nav: UINavigationController, to target: UIView, owner: UIViewController? = nil) {}
   @discardableResult func nativeInput(_ t: NativeTarget, _ k: SceneNativeEvent, request: UInt64 = 0, value: String = "", reportError: Bool = true) -> Bool { true }
@@ -1012,19 +1014,14 @@ struct DisposeMain {
 fn session_view_dispose_clears_held_state_and_refuses_leak_seed() {
     let sdk = sim_sdk();
     let triple = sim_target();
-    let applier_src = fs::read_to_string(repo_root().join("apple/swift/Applier.swift")).unwrap();
-    let dialogs_src = fs::read_to_string(repo_root().join("apple/swift/Dialogs.swift")).unwrap();
-    let modal_src = fs::read_to_string(repo_root().join("apple/swift/ModalPresent.swift")).unwrap();
+    let swift = repo_root().join("apple/swift");
+    let applier_src = fs::read_to_string(swift.join("Applier.swift")).unwrap();
 
     let compile = |dir: &Path, src: &str, name: &str| -> PathBuf {
         let applier_path = dir.join("Applier.swift");
-        let dialogs_path = dir.join("Dialogs.swift");
-        let modal_path = dir.join("ModalPresent.swift");
         let harness_path = dir.join("Harness.swift");
         let bin_path = dir.join(name);
         fs::write(&applier_path, src).unwrap();
-        fs::write(&dialogs_path, &dialogs_src).unwrap();
-        fs::write(&modal_path, &modal_src).unwrap();
         fs::write(&harness_path, DISPOSE_HARNESS_SWIFT).unwrap();
         let out = Command::new("xcrun")
             .args([
@@ -1045,8 +1042,8 @@ fn session_view_dispose_clears_held_state_and_refuses_leak_seed() {
                 "-D",
                 "REPORTS",
                 applier_path.to_str().unwrap(),
-                dialogs_path.to_str().unwrap(),
-                modal_path.to_str().unwrap(),
+                swift.join("Dialogs.swift").to_str().unwrap(),
+                swift.join("ModalPresent.swift").to_str().unwrap(),
                 harness_path.to_str().unwrap(),
                 "-o",
                 bin_path.to_str().unwrap(),
@@ -1432,9 +1429,12 @@ fn pan_reports_incremental_window_points_and_one_release() {
     let start = src.find("class ScrollPolicyPan:").unwrap();
     let end = src.find("private final class PresentationPolicy").unwrap();
     let gate = src[start..end].trim_end().trim_end_matches("@MainActor");
-    let layout = include_str!("../../transform/LayoutPan.swift");
+    // Let the probe supply location and velocity and observe failure before UIKit resets.
+    let layout = include_str!("../../transform/LayoutPan.swift")
+        .replace("final class LayoutPan:", "class LayoutPan:");
+    let axis = include_str!("../../transform/AxisLayoutPan.swift");
     check_gesture_probe(
-        &format!("@MainActor {gate}\n{layout}"),
+        &format!("@MainActor {gate}\n{layout}\n{axis}"),
         include_str!("gestures/Pan.swift"),
         "incremental pan passed",
     );

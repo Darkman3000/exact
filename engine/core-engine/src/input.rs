@@ -555,11 +555,8 @@ where
                             if let Some(verdict) = self.open_link_target(&href, &link_target) {
                                 return verdict;
                             }
-                            if href.starts_with('/')
-                                && !href.starts_with("//")
-                                && (link_target.is_empty()
-                                    || link_target.eq_ignore_ascii_case("_self"))
-                            {
+                            // A target that opens no window here navigates in place.
+                            if href.starts_with('/') && !href.starts_with("//") {
                                 return self.navigate_link(id, &href, None, writes);
                             }
                         }
@@ -1180,7 +1177,7 @@ where
                 }
             }
         }
-        let did_reset = session.take_did_reset() && !plan.route_guards.is_empty();
+        let did_reset = session.take_did_reset() && window.record_reset(plan);
         // A later timer in this clock batch can already open a URL for the new account.
         #[cfg(not(exact_core_no_std))]
         if did_reset {

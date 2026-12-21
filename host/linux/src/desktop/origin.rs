@@ -57,6 +57,10 @@ fn run_presenter(provider: api::Provider, commands: bool) -> Result<(), String> 
     }
     let catalogue = vector::decode(&app)?;
     let mut options = Options::collection(commands, plan.plan(), dev);
+    #[cfg(feature = "wayland-desktop")]
+    if !commands && provider == api::Provider::Origin {
+        options.prepare_direct(plan.plan());
+    }
     options.entry = entry;
     window(app.name.clone(), options, move |font, channels| {
         run(data_dir(&app)?, app, plan, catalogue, font, channels, dev)
@@ -366,6 +370,8 @@ impl Display {
                 menus: None,
                 scroll: &self.scroll,
                 typed: &self.typed,
+                #[cfg(feature = "slider")]
+                slider: None,
                 pictures: &self.pictures,
                 focus: None,
                 caret: None,

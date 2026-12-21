@@ -126,7 +126,8 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
             return quoted(&["normal", "10% 50%", "10px 200px", "entry 10% exit 80%"])
         }
         TimelineScope => return quoted(&["none", "all", "--feed", "--a, --b"]),
-        ScrollTimelineName => return quoted(&["none", "--feed"]),
+        ScrollTimelineName | ViewTimelineName => return quoted(&["none", "--feed"]),
+        ViewTimelineInset => return quoted(&["auto", "10px", "10% auto", "auto 20px"]),
         TextShadow => {
             return quoted(&[
                 "none",
@@ -334,7 +335,9 @@ pub(crate) fn lower(cases: &[Case]) -> (Vec<Outcome>, String) {
                     StyleId::PositionArea | StyleId::PositionTryFallbacks => {
                         "view popover=\"auto\""
                     }
-                    StyleId::VerticalAlign | StyleId::BaselineShift => "image \"/image.svg\"",
+                    StyleId::VerticalAlign | StyleId::BaselineShift => {
+                        "image \"/image.svg\" alt=\"\""
+                    }
                     StyleId::BorderSpacing => "table",
                     StyleId::TextBoxTrim => "text \"Ag gA\"",
                     _ => "view",
@@ -521,6 +524,12 @@ pub(crate) const SEEDS: &[(&str, &str, &str, &str)] = &[
         "animation-timeline:auto;",
     ),
     (
+        "the view timeline swaps its start and end insets",
+        r#"view_timeline_inset="10% auto""#,
+        "view-timeline-inset:10% auto;",
+        "view-timeline-inset:auto 10%;",
+    ),
+    (
         "lost rotation axis",
         "rotate=\"x 30deg\"",
         "rotate:x 30deg",
@@ -649,6 +658,7 @@ fn styles_cases_for_the_browser() {
         .filter_map(|id| match disposition(*id) {
             Disposition::Behaviour(why) => Some(json!({"style": id.name(), "behaviour": why})),
             Disposition::NotYet(why) => Some(json!({"style": id.name(), "not_yet": why})),
+            Disposition::IgnoredMotion => Some(json!({"style": id.name(), "behaviour": "accepted without playback"})),
             Disposition::MergedInto(owner) => Some(json!({"style": id.name(), "behaviour": format!("printed with {}", super::styles::css_name(owner))})),
             Disposition::Print(..) => None,
         })

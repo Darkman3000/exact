@@ -1,4 +1,4 @@
-//! Capability-free `btoa`, `DOMException`, `Event`, `EventTarget`, `AbortSignal`, and
+//! Capability-free `btoa`, `atob`, `DOMException`, `Event`, `EventTarget`, `AbortSignal`, and
 //! `AbortController` built-ins installed once per `ibex3` realm (`LLP 1198`, `LLP 1208`).
 //!
 //! Each instance's state lives in a host record in `VmRoots::host_slots` (a GC-traced,
@@ -24,7 +24,9 @@ use ibex_vm::object::{
 };
 use ibex_vm::shape::{PROP_ACCESSOR, PROP_CONFIGURABLE, PROP_ENUMERABLE};
 use ibex_vm::string::value_to_bool;
-use ibex_vm::{alloc_external_native_fn, register_external_native, Vm, VmError};
+use ibex_vm::{
+    alloc_external_native_fn, alloc_external_native_method, register_external_native, Vm, VmError,
+};
 
 const OP_DOM_EXCEPTION_CTOR: u16 = 1;
 const OP_EVENT_CTOR: u16 = 2;
@@ -41,6 +43,7 @@ const OP_ABORT_SIGNAL_GET_ABORTED: u16 = 12;
 const OP_ABORT_SIGNAL_GET_REASON: u16 = 13;
 const OP_ABORT_CONTROLLER_GET_SIGNAL: u16 = 14;
 const OP_BTOA: u16 = 15;
+const OP_ATOB: u16 = 16;
 
 /// A host record is `[kind, aborted, reason or signal, listener entries...]`.
 const KIND_SLOT: usize = 0;
@@ -199,13 +202,28 @@ fn install_class_with_proto(
     Ok(scope.get_ptr(h_proto))
 }
 
-/// Install `DOMException`, `Event`, `EventTarget`, `AbortSignal`, and `AbortController`
-/// once on `vm`'s `globalThis`. Every step allocates, and a collection moves cells, so each
+/// Install the base64 functions and event classes once on `vm`'s `globalThis`.
+/// Every step allocates, and a collection moves cells, so each
 /// parent prototype is read from `vm.roots` or the record just before its class is installed.
 pub(crate) fn install_web_events(vm: &mut Vm) -> Result<(), VmError> {
     let mod_id = register_dispatcher(vm);
-    let global = vm.roots.intrinsics.global_obj;
-    def_method(vm, global, "btoa", mod_id, OP_BTOA).map_err(|_| VmError::OutOfMemory)?;
+    let length = vm.wk.length;
+    for (name, op) in [("btoa", OP_BTOA), ("atob", OP_ATOB)] {
+        let method =
+            alloc_external_native_method(vm, name, mod_id, op).map_err(|_| VmError::OutOfMemory)?;
+        let mut scope = vm.root_scope();
+        let handle = scope.root(Value::from_object(method));
+        put_own_prop_with_attrs(
+            scope.vm(),
+            method,
+            length,
+            Value::from_i32(1),
+            PROP_CONFIGURABLE,
+        )
+        .map_err(|_| VmError::OutOfMemory)?;
+        let method = scope.get(handle);
+        scope.vm().set_global(name, method)?;
+    }
     let mut scope = vm.root_scope();
     let protos =
         alloc_array(scope.vm(), 6, ElementsKind::PackedValues).map_err(|_| VmError::OutOfMemory)?;
@@ -734,6 +752,49 @@ fn btoa(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
         .map_err(|_| oom(vm))
 }
 
+// HTML allows nonzero trailing bits and either complete padding or none.
+fn atob(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
+    use base64::{
+        alphabet,
+        engine::{general_purpose::NO_PAD, GeneralPurpose},
+        Engine as _,
+    };
+    const FORGIVING: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        NO_PAD.with_decode_allow_trailing_bits(true),
+    );
+    let Some(&arg) = args.first() else {
+        return Err(vm.make_type_error("atob requires a string"));
+    };
+    let mut input = to_string_val(vm, arg)?.into_bytes();
+    for step in (0..input.len()).step_by(64) {
+        poll_deadline(vm, step)?;
+    }
+    input.retain(|b| !b.is_ascii_whitespace());
+    if input.len().is_multiple_of(4) {
+        for _ in 0..2 {
+            if input.last() == Some(&b'=') {
+                input.pop();
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(base64::decoded_len_estimate(input.len()))
+        .map_err(|_| oom(vm))?;
+    if FORGIVING.decode_vec(input, &mut bytes).is_err() {
+        return Err(new_dom_exception(
+            vm,
+            "The string to be decoded is not correctly encoded",
+            "InvalidCharacterError",
+        )?);
+    }
+    // Ibex stores Latin-1 strings as one byte per code unit.
+    vm.alloc_ascii_owned(bytes)
+        .map(Value::from_string)
+        .map_err(|_| oom(vm))
+}
+
 fn dispatch_web_event(
     vm: &mut Vm,
     this_val: Value,
@@ -742,6 +803,9 @@ fn dispatch_web_event(
 ) -> Result<Value, Value> {
     if op_id == OP_BTOA {
         return btoa(vm, args);
+    }
+    if op_id == OP_ATOB {
+        return atob(vm, args);
     }
     let r_this = vm.push_root(this_val);
     let r_a0 = vm.push_root(args.first().copied().unwrap_or(Value::UNDEFINED));
@@ -936,7 +1000,7 @@ mod tests {
     }
 
     #[test]
-    fn small_str_overflow_and_btoa_fast_path_match_spec() {
+    fn small_str_overflow_btoa_and_atob_match_spec() {
         let mut engine = crate::IbexEngine::new(exact_js_api::EngineConfig::default()).unwrap();
         let ibc = ibex_compile::compile_module_with_exports(
             r#"
@@ -955,7 +1019,17 @@ mod tests {
                 const b2 = btoa("\u00e9\u00ff");
                 let threw = false;
                 try { btoa("\u0100"); } catch (e) { threw = e.name === "InvalidCharacterError"; }
-                return seen === 1 && b1 === "YWJjMTIzNDU2N2FiYzEyMzQ1NjdhYmMxMjM0NTY3".repeat(10) && b2 === "6f8=" && threw ? 1 : 0;
+                const back = atob(b1) === ascii300 && atob(b2) === "\u00e9\u00ff"
+                    && atob(" \t6\rf8\n=\f") === "\u00e9\u00ff" && atob("6f8") === "\u00e9\u00ff"
+                    && atob("YQ") === "a" && atob("YR==") === "a" && atob("") === "";
+                for (const bad of ["Y", "Y===", "Y=Q=", "YQ=", "*AAA", "Y\vQ==", "Y\u00a0Q=="]) {
+                    try { atob(bad); } catch (e) {
+                        if (e instanceof DOMException && e.name === "InvalidCharacterError") continue;
+                    }
+                    throw new Error("Expected InvalidCharacterError for " + bad);
+                }
+                return seen === 1 && b1 === "YWJjMTIzNDU2N2FiYzEyMzQ1NjdhYmMxMjM0NTY3".repeat(10)
+                    && b2 === "6f8=" && threw && back ? 1 : 0;
             }
             "#,
             &ibex_compile::CompileOptions::default(),

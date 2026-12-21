@@ -109,7 +109,8 @@ fn seeded_tx_single_session_splitting_derive_pruning_tab_keys_and_guards() {
     let home_html = std::fs::read_to_string(out.join("index.html")).unwrap();
     let (compiled, _) = contract::compile_path_mapped(&_dir.path().join("app.contract")).unwrap();
     let p = crate::plan::Plan::new(&compiled);
-    let elig = super::eligible(&p, false, false, false, false, false, false, false);
+    let opts = crate::tests::options(_dir.path(), &out);
+    let elig = super::check_eligible(&p, &opts, &Default::default(), false, false, false);
     assert!(
             !home_html.contains("ORDER_ONLY_MARKER"),
             "/ must prune sibling /order view; elig={elig} has_guards={} guarded_frames={} fwd={:?} regions={:?}",
@@ -487,6 +488,26 @@ fn seeded_tx_request_resource_tx_split_splits_routes() {
             && !pdp_js.contains("Full Catalog Route"),
         "PDP cold script (inline or external) must initialize regionViews and omit sibling views"
     );
+    std::fs::write(
+        dir.path().join("app.contract"),
+        src.replace("Storefront Home", ",keep:1}"),
+    )
+    .unwrap();
+    let marker = dir.path().join("marker");
+    let built = crate::build(&crate::Build {
+        app: dir.path().into(),
+        out: marker.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let marked = std::fs::read_to_string(marker.join("index.html")).unwrap();
+    let paths = |html: &str| -> serde_json::Value {
+        let js = html.split_once("const regionPaths=").unwrap().1;
+        serde_json::from_str(js.split_once(",regionCss=").unwrap().0).unwrap()
+    };
+    assert!(paths(&home).get("home").is_none());
+    assert_eq!(paths(&marked), paths(&home));
     // Seeded refusal 1: snapshot (`web.url_states`) plans remain excluded from `tx_split`.
     let compiled = contract::compile(&src).unwrap();
     let plan = crate::plan::Plan::new(&compiled);

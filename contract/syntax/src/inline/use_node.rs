@@ -3,6 +3,64 @@
 use super::*;
 use std::borrow::Cow;
 
+/// Only substitution can trigger another expansion. A constant written in
+/// the view keeps both arms, and an empty excluded arm saves no work.
+pub(super) fn decided_arm(
+    written: &Expr,
+    cond: &Expr,
+    then: &[Node],
+    otherwise: &[Node],
+) -> Option<bool> {
+    let selected = constant(cond)?;
+    let excluded = if selected { otherwise } else { then };
+    (!excluded.is_empty() && constant(written).is_none()).then_some(selected)
+}
+
+fn constant(cond: &Expr) -> Option<bool> {
+    use crate::ast::BinOp::{Eq, Ne};
+    match cond {
+        Expr::Bool(b, _) => Some(*b),
+        Expr::Typed(e, _, _) => constant(e),
+        Expr::Binary(op @ (Eq | Ne), l, r, _) => {
+            let same = match (l.as_ref(), r.as_ref()) {
+                (Expr::Str(a, _), Expr::Str(b, _)) => a == b,
+                (Expr::Bool(a, _), Expr::Bool(b, _)) => a == b,
+                _ => return None,
+            };
+            Some(same == (*op == Eq))
+        }
+        _ => None,
+    }
+}
+
+/// Inline uses substitute these values. Shared uses pass them as arguments.
+pub(super) fn bind_injects<'a>(
+    c: &'a Component,
+    span: crate::Span,
+    ctx: &mut Ctx<'a>,
+    typed: bool,
+    mut bind: impl FnMut(String, Expr),
+) {
+    let mut missing = Vec::new();
+    for (index, p) in c.injects.iter().enumerate() {
+        let Some((_, e)) = ctx.provides.iter().rev().find(|(n, _)| n == &p.name) else {
+            missing.push(index);
+            bind(p.name.clone(), absent(span));
+            continue;
+        };
+        let e = match &p.ty {
+            Some(ty) if typed && !is_action(ty) => {
+                Expr::Typed(Box::new(e.clone()), ty.clone(), e.span())
+            }
+            _ => e.clone(),
+        };
+        bind(p.name.clone(), e);
+    }
+    if !missing.is_empty() {
+        refuse_missing_injects(c, span, ctx, missing);
+    }
+}
+
 #[cold]
 fn refuse_missing_injects<'a>(
     c: &'a Component,
@@ -121,6 +179,23 @@ pub(super) fn inline_use(
     let Node::Use { name, .. } = node else {
         unreachable!("inline_use only receives uses")
     };
+    if let Some(scan) = ctx
+        .misplaced_tasks
+        .as_mut()
+        .filter(|_| ctx.gates.contains(&None))
+    {
+        let slots = scan.blocked(
+            ctx.file,
+            &ctx.component_index,
+            std::slice::from_ref(node),
+            0,
+        );
+        let mut out = Vec::new();
+        for name in slots {
+            inline_fill(name.as_deref(), node.span(), ctx, &mut out)?;
+        }
+        return Ok(out);
+    }
     let Some(prepared) = prepare_use(node, subst, ctx) else {
         return Ok(Vec::new());
     };
@@ -241,6 +316,8 @@ fn split_slot_children(children: &[Node]) -> (Vec<Node>, BTreeMap<String, Vec<No
     (default_nodes, named)
 }
 
+pub(super) const MAX_USE_DEPTH: u32 = 32;
+
 /// Check a use, lift the callee's declarations into the root, and rename
 /// its view apart: `None` when the use is refused.
 #[inline(never)]
@@ -258,7 +335,7 @@ fn prepare_use<'a>(
     else {
         unreachable!("prepare_use only receives uses")
     };
-    if ctx.depth > 32 {
+    if ctx.depth > MAX_USE_DEPTH {
         ctx.refuse(
             "syntax-inline-depth",
             format!("component `{name}` nests too deeply (a cycle?)"),
@@ -266,15 +343,12 @@ fn prepare_use<'a>(
         );
         return None;
     }
-    let Some(c) = ctx
-        .component_index
-        .get(name.as_str())
-        .map(|&idx| &ctx.file.components[idx])
-    else {
+    let Some(&index) = ctx.component_index.get(name.as_str()) else {
         let message = ctx.file.unknown_component_message(name);
         ctx.refuse("syntax-unknown-component", message, *span);
         return None;
     };
+    let c = &ctx.file.components[index];
     // A use of a component already being inlined above it never ends; with
     // two such uses, expansion doubled for 32 levels before the depth bound.
     if let Some(at) = ctx.path.iter().position(|c| c == name) {
@@ -303,6 +377,7 @@ fn prepare_use<'a>(
     }) {
         refuse_missing_props(c, args, *span, ctx);
     }
+    let typed_props = matches!(ctx.mode, Expansion::Typed);
     for p in &c.props {
         let value = if let Some(a) = args.iter().find(|a| a.name == p.name) {
             // The argument is an expression in the parent's scope: substitute the parent's own substitutions first.
@@ -319,7 +394,7 @@ fn prepare_use<'a>(
             Some(ty)
                 if untyped_leaf(&value)
                     || ty.contains_enum()
-                    || (ctx.typed_props && !is_action(ty)) =>
+                    || (typed_props && !is_action(ty)) =>
             {
                 let span = value.span();
                 Expr::Typed(Box::new(value), ty.clone(), span)
@@ -328,24 +403,9 @@ fn prepare_use<'a>(
         };
         child_subst.insert(p.name.clone(), value);
     }
-    let mut missing = Vec::new();
-    for (index, p) in c.injects.iter().enumerate() {
-        let Some((_, e)) = ctx.provides.iter().rev().find(|(n, _)| n == &p.name) else {
-            missing.push(index);
-            child_subst.insert(p.name.clone(), absent(*span));
-            continue;
-        };
-        let e = match &p.ty {
-            Some(ty) if ctx.typed_props && !is_action(ty) => {
-                Expr::Typed(Box::new(e.clone()), ty.clone(), e.span())
-            }
-            _ => e.clone(),
-        };
-        child_subst.insert(p.name.clone(), e);
-    }
-    if !missing.is_empty() {
-        refuse_missing_injects(c, *span, ctx, missing);
-    }
+    bind_injects(c, *span, ctx, typed_props, |name, value| {
+        child_subst.insert(name, value);
+    });
     // The child's own `state`, `derive`, and `action` (LLP 1017 P4c):
     // renamed apart with this use's number and lifted into the
     // root — a derive as an expression substituted at each read.
@@ -793,9 +853,26 @@ fn prepare_use<'a>(
         });
         child_subst.insert(derive.name.clone(), expr);
     }
-    if !owned.is_empty() {
-        let thens =
-            super::owned::lift(c, n, &owned, &child_subst, &value_names, *span, routed, ctx)?;
+    // A timer runs outside every arm's frame. Resource arguments and
+    // state initializers must agree on which slots it can reach.
+    let state_owner = if !c.tasks.is_empty() && owner != Owner::Instance {
+        ctx.conditional_timers.insert(index);
+        Owner::Instance
+    } else {
+        owner
+    };
+    if !owned.is_empty() && ctx.misplaced_tasks.is_none() {
+        let thens = super::owned::lift(
+            c,
+            n,
+            &owned,
+            &child_subst,
+            &value_names,
+            *span,
+            routed,
+            state_owner,
+            ctx,
+        )?;
         ctx.requests
             .extend(owned.values().map(|r| (r.clone(), (owner, instance))));
         ctx.extra_actions
@@ -810,15 +887,15 @@ fn prepare_use<'a>(
             .extend(wrappers.into_iter().map(|a| (a, instance)));
     }
     for st in &c.states {
-        ctx.extra_states.push((
-            Binding {
-                name: names[&st.name].clone(),
-                expr: subst_expr(&st.expr, &mut child),
-                span: st.span,
-            },
-            owner,
-            instance,
-        ));
+        let state = Binding {
+            name: names[&st.name].clone(),
+            expr: super::owned::capture(subst_expr(&st.expr, &mut child), ctx),
+            span: st.span,
+        };
+        if state_owner != owner {
+            super::owned::refuse_framed_state(c, &state.expr, st, ctx);
+        }
+        ctx.extra_states.push((state, state_owner, instance));
     }
     ctx.extra_actions
         .extend(actions.into_iter().map(|a| (a, instance)));
@@ -939,15 +1016,7 @@ fn share_instance_props(
                 .map(|p| p.name.clone()),
         )
         .collect();
-    share_view_props(
-        view.to_mut(),
-        &mut derive_subst,
-        &shared,
-        &actions,
-        c,
-        ctx.file,
-        &ctx.component_index,
-    )
+    share_view_props(view.to_mut(), &mut derive_subst, &shared, &actions, c, ctx)
 }
 
 fn computed(mut e: &Expr) -> bool {
@@ -1003,15 +1072,13 @@ fn clock_readers(file: &File) -> BTreeSet<Reader<'_>> {
 /// expression wherever the callee reads it, its handlers included, so its
 /// `let` is evaluated with it. Handlers keep their event-time reads, and an
 /// action reference keeps the shape its callee calls.
-#[allow(clippy::too_many_arguments)]
 fn share_view_props(
     nodes: &mut [Node],
     derives: &mut Subst<'_, Expr>,
     shared: &BTreeSet<String>,
     actions: &BTreeSet<String>,
     c: &Component,
-    file: &File,
-    component_index: &std::collections::HashMap<&str, usize>,
+    ctx: &Ctx<'_>,
 ) -> Result<(), SyntaxError> {
     let names_action =
         |e: &Expr| matches!(e, Expr::Ident(n, _) | Expr::Call(n, _, _) if actions.contains(n));
@@ -1025,6 +1092,11 @@ fn share_view_props(
                 return e;
             }
             derives::share_props(&e, shared, &c.name).unwrap_or_else(|error| {
+                // The checklist can skip this expression. Other bindings may
+                // still reveal a timer's inputs or a row that owns a timer.
+                if ctx.misplaced_tasks.is_some() {
+                    return absent(e.span());
+                }
                 refused.get_or_insert(error);
                 e
             })
@@ -1077,9 +1149,10 @@ fn share_view_props(
                 }
             }
             Node::Use { name, args, .. } => {
-                let callee = component_index
+                let callee = ctx
+                    .component_index
                     .get(name.as_str())
-                    .map(|&idx| &file.components[idx]);
+                    .map(|&idx| &ctx.file.components[idx]);
                 for arg in args {
                     let value = callee.is_some_and(|c| {
                         c.props
@@ -1097,7 +1170,7 @@ fn share_view_props(
             return Err(error);
         }
         for children in node.child_lists_mut() {
-            share_view_props(children, derives, shared, actions, c, file, component_index)?;
+            share_view_props(children, derives, shared, actions, c, ctx)?;
         }
     }
     Ok(())
@@ -1138,24 +1211,8 @@ fn renders_fill(nodes: &[Node], rendered: &BTreeSet<String>) -> bool {
     while let Some(node) = pending.pop() {
         match node {
             Node::Children { .. } | Node::Slot { .. } => return true,
-            Node::Element { children, .. }
-            | Node::Let { body: children, .. }
-            | Node::WithStyle { body: children, .. }
-            | Node::Section { body: children, .. } => pending.extend(children),
-            Node::When {
-                then, otherwise, ..
-            } => pending.extend(then.iter().chain(otherwise)),
-            Node::Each { body, .. } => pending.extend(body),
-            Node::Match { some, none, .. } => pending.extend(some.1.iter().chain(none)),
-            Node::MatchArms { arms, .. } => {
-                pending.extend(arms.iter().flat_map(|arm| arm.body.iter()))
-            }
-            Node::Use { name, children, .. } => {
-                if !children.is_empty() && rendered.contains(name) {
-                    pending.extend(children);
-                }
-            }
-            Node::Empty(_) | Node::Hole(_) => {}
+            Node::Use { name, .. } if !rendered.contains(name) => {}
+            _ => pending.extend(node.child_lists().flatten()),
         }
     }
     false

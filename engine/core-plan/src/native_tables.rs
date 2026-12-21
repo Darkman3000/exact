@@ -229,6 +229,58 @@ pub fn uikit_panel_mode(mode: &str) -> bool {
     matches!(mode, "auto" | "manual")
 }
 
+pub struct PanelCommand<'a> {
+    pub target: &'a str,
+    pub source: Option<&'a str>,
+    pub opens: bool,
+}
+
+/// UIKit checks literal arguments against the same panels as button invocations.
+/// A jump into an argument list means the last arm alone cannot prove its value.
+pub fn panel_commands(plan: &Plan) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
+    let mut commands = alloc::vec::Vec::new();
+    let candidate = |name: &str| matches!(name, "showPopover" | "hidePopover");
+    if !plan.strings.iter().any(candidate) {
+        return Some(commands);
+    }
+    for row in plan.actions.iter() {
+        let mut joins = alloc::collections::BTreeSet::new();
+        let mut args = [None; 2];
+        for ins in exact_plan::bytecode::instructions_of(plan.code_at(row.body)) {
+            let ins = ins.ok()?;
+            if joins.remove(&ins.pc) {
+                args = [None; 2];
+            }
+            let word = || plan.str(StrId(ins.args[0] as u32));
+            match ins.op {
+                Opcode::Str | Opcode::None => {
+                    args = [args[1], (ins.op == Opcode::Str).then(word)];
+                    continue;
+                }
+                Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone => {
+                    joins.insert(ins.args[0] as usize);
+                }
+                Opcode::Command if candidate(word()) => {
+                    let opens = word() == "showPopover";
+                    let (target, source) = match (opens, ins.args[1]) {
+                        (true, 2) => (args[0]?, args[1]),
+                        (false, 1) => (args[1]?, None),
+                        _ => return None,
+                    };
+                    commands.push(PanelCommand {
+                        target,
+                        source,
+                        opens,
+                    });
+                }
+                _ => {}
+            }
+            args = [None; 2];
+        }
+    }
+    Some(commands)
+}
+
 #[inline]
 pub fn uikit_refuses_popover_root(has_popover: bool, is_alertdialog: bool) -> bool {
     has_popover && !is_alertdialog
@@ -356,8 +408,16 @@ macro_rules! native_readers {
             pub(crate) desktop_video: bool,
             #[cfg(feature = "desktop-audio")]
             pub(crate) media_time: bool,
+            #[cfg(feature = "desktop-audio")]
+            pub(crate) media_seek: bool,
+            #[cfg(feature = "desktop-audio")]
+            pub(crate) media_volume: bool,
             #[cfg(feature = "text-export")]
             pub(crate) text_export: bool,
+            #[cfg(feature = "range-text")]
+            pub(crate) range_text: bool,
+            #[cfg(feature = "before-unload")]
+            pub(crate) before_unload: bool,
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
@@ -387,8 +447,16 @@ macro_rules! native_readers {
                     desktop_video: false,
                     #[cfg(feature = "desktop-audio")]
                     media_time: false,
+                    #[cfg(feature = "desktop-audio")]
+                    media_seek: false,
+                    #[cfg(feature = "desktop-audio")]
+                    media_volume: false,
                     #[cfg(feature = "text-export")]
                     text_export: false,
+                    #[cfg(feature = "range-text")]
+                    range_text: false,
+                    #[cfg(feature = "before-unload")]
+                    before_unload: false,
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
@@ -491,6 +559,21 @@ impl NativeTables {
     #[cfg(feature = "desktop-audio")]
     pub const fn with_media_time(mut self, enabled: bool) -> Self {
         self.media_time = enabled && self.desktop_audio;
+        self.media_seek &= self.media_time;
+        self
+    }
+
+    /// The timed presenter accepts fastSeek on the current media element.
+    #[cfg(feature = "desktop-audio")]
+    pub const fn with_media_seek(mut self, enabled: bool) -> Self {
+        self.media_seek = enabled && self.media_time;
+        self
+    }
+
+    /// The presenter applies volume and muted to its own decoder.
+    #[cfg(feature = "desktop-audio")]
+    pub const fn with_media_volume(mut self, enabled: bool) -> Self {
+        self.media_volume = enabled && self.desktop_audio;
         self
     }
 
@@ -498,6 +581,18 @@ impl NativeTables {
     #[cfg(feature = "text-export")]
     pub const fn with_text_export(mut self) -> Self {
         self.text_export = true;
+        self
+    }
+
+    #[cfg(feature = "range-text")]
+    pub const fn with_range_text(mut self) -> Self {
+        self.range_text = true;
+        self
+    }
+
+    #[cfg(feature = "before-unload")]
+    pub const fn with_before_unload(mut self) -> Self {
+        self.before_unload = true;
         self
     }
 
@@ -1222,10 +1317,11 @@ pub(crate) fn desktop_media(plan: &Plan, n: &exact_plan::NodesRow, tables: &Nati
     (tables.desktop_video || is_audio(plan, n))
         && node_bindings(plan, &n).all(|b| {
             b.kind != BindingKind::Prop
-                || matches!(
-                    crate::vocab::PropId::from_wire(b.id),
-                    Some(SemanticTag | Src | Paused | Id | TestId)
-                )
+                || match crate::vocab::PropId::from_wire(b.id) {
+                    Some(SemanticTag | Src | Paused | Id | TestId) => true,
+                    Some(Volume | Muted) => tables.media_volume,
+                    _ => false,
+                }
         })
         && n.handlers.iter().all(|id| match plan.handler(id).event {
             Ended | Error => true,

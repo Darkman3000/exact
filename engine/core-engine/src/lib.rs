@@ -22,6 +22,8 @@ mod carried;
 mod clock_arm;
 mod covered;
 mod data;
+#[cfg(not(exact_core_no_std))]
+pub use data::stream;
 pub use data::{Capability, DataPath};
 
 /// The source declared by the live owner of a one-shot HTTP capability.
@@ -119,12 +121,17 @@ mod publisher;
 mod refusal;
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod reorder;
+#[cfg(all(
+    not(exact_core_no_std),
+    any(not(exact_core_product), exact_shared_settings)
+))]
+mod shared_settings;
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod transfer;
 #[cfg(all(feature = "development", not(exact_core_no_std)))]
 pub use carried::Offered;
 #[cfg(not(exact_core_no_std))]
-pub use reorder::ReorderPart;
+pub use reorder::{ListAnchor, ReorderPart};
 #[cfg(any(exact_orientationlock, exact_wakelock, feature = "development"))]
 mod screen;
 #[cfg(all(test, exact_engine_development))]
@@ -243,6 +250,12 @@ pub struct CoreEngine<
     /// The plan as construction admitted it under `links`, which open boots.
     admitted: Admitted<DATA, SELECT>,
     session: Option<Session<DATA, SELECT>>,
+    /// This window's handle on the store its app shares.
+    #[cfg(all(
+        not(exact_core_no_std),
+        any(not(exact_core_product), exact_shared_settings)
+    ))]
+    shared_settings: Option<alloc::sync::Arc<shared_settings::Shared>>,
     #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
     drag_owner: Option<drag::Owner>,
     /// The release queue of a session a launch booted and the routes table refused.
@@ -411,7 +424,8 @@ where
         Self::product_with(plan, id, host, links, Admitted::new)
     }
 
-    fn product_with<P: IntoPlan>(
+    /// The app may reuse admission for this immutable input and these resolved links.
+    pub fn product_with<P: IntoPlan>(
         shared: P,
         id: u64,
         host: HostInputs,
@@ -475,6 +489,11 @@ where
             links,
             admitted,
             session: None,
+            #[cfg(all(
+                not(exact_core_no_std),
+                any(not(exact_core_product), exact_shared_settings)
+            ))]
+            shared_settings: None,
             #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
             drag_owner: None,
             closed: None,
@@ -660,7 +679,7 @@ where
     }
 
     /// Open a session scoped to a signed-in account partition (`LLP 1172.009` step 3),
-    /// hydrating from `kept` only if it decodes as an `EXKP` v2 image owned by `account_key`
+    /// hydrating from `kept` only if it decodes as an `EXKP` v2 or v4 image owned by `account_key`
     /// and recording subsequent live answers under `account_key`.
     /// Passing an empty `account_key` fails closed to an unscoped `open`.
     pub fn open_kept_for_account(
@@ -669,6 +688,16 @@ where
         account_key: &str,
         kept: &[u8],
     ) -> Result<String, Refusal> {
+        self.open_kept_scoped(url, kept, Some(account_key))
+    }
+
+    fn open_kept_scoped(
+        &mut self,
+        url: &str,
+        bytes: &[u8],
+        account: Option<&str>,
+    ) -> Result<String, Refusal> {
+        use exact_core_plan::kept::{has_kept_declared, KeptImage};
         if self.session.is_some() {
             return Err(Refusal {
                 reason: Reason::Table,
@@ -676,37 +705,34 @@ where
                 fix: "call open",
             });
         }
-        if !DATA || account_key.is_empty() || !exact_core_plan::kept::has_kept_declared(&self.plan)
+        if !DATA
+            || account == Some("")
+            || (account.is_none() && bytes.is_empty())
+            || !has_kept_declared(&self.plan)
         {
             return self.open_with_seed(url, None);
         }
-        let decoded = (!kept.is_empty())
-            .then(|| {
-                exact_core_plan::kept::KeptImage::decode_for_account(
-                    &self.plan,
-                    kept,
-                    Some(account_key),
-                )
-            })
-            .flatten();
-        let (canonical, image) = match decoded {
-            Some(img) => match self.open_with_seed(url, Some(&img)) {
-                Ok(canonical) => (canonical, img),
-                Err(_) => (
-                    self.open_with_seed(url, None)?,
-                    exact_core_plan::kept::KeptImage::for_account(account_key.to_owned()),
-                ),
-            },
-            None => (
-                self.open_with_seed(url, None)?,
-                exact_core_plan::kept::KeptImage::for_account(account_key.to_owned()),
-            ),
+        // A refused first frame retries without stored answers. An account still
+        // needs its own empty image for subsequent writes.
+        let mut image = KeptImage::decode_for_account(&self.plan, bytes, account);
+        let seeded = image
+            .as_ref()
+            .and_then(|seed| self.open_with_seed(url, Some(seed)).ok());
+        let canonical = match seeded {
+            Some(url) => url,
+            None => {
+                let url = self.open_with_seed(url, None)?;
+                image = account.map(|key| KeptImage::for_account(key.to_owned()));
+                url
+            }
         };
-        self.kept = Some(Box::new(KeptStore {
-            image,
-            dirty: false,
-            conditional: alloc::collections::BTreeMap::new(),
-        }));
+        // Retain unchanged resources without marking the image dirty at open.
+        if let Some(image) = image {
+            self.kept = Some(Box::new(KeptStore {
+                image,
+                ..KeptStore::default()
+            }));
+        }
         Ok(canonical)
     }
 

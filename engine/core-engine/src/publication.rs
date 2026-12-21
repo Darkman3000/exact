@@ -8,6 +8,10 @@ use exact_scene::{Font, Item, Kind, Node, Tables, Text, TextColour, TextStyle};
 
 mod structure;
 
+pub(super) fn hidden_label(kind: Kind, site: Site) -> bool {
+    kind == Kind::Box && site.node_type == NodeType::Text as u8
+}
+
 pub(super) struct Sites<const SELECT: u32> {
     authored: Vec<(Kind, Site)>,
     clips: Option<&'static exact_core_plan::ClipUnit>,
@@ -364,7 +368,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let site_pair = self.site(core, host.row.id).ok_or("missing mounted site")?;
             #[cfg(exact_native)]
             if let Some(tree) = &mut navigation {
-                tree.node(&host, site_pair.1, &self.plan)?;
+                tree.node(&host, site_pair, &self.plan)?;
             }
             #[cfg(exact_native)]
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
@@ -595,6 +599,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         let reader = core.reader();
         #[cfg(exact_tier2_text)]
         let updates = self.with_text_ancestors(core, updates);
+        #[cfg(exact_native)]
+        let updates = self.with_button_parents(core, numbers, last, updates);
         let changes = next.rows.changes(updates);
         for (at, row) in changes.map_err(fault)? {
             let node = numbers.number(&reader, row.id).map_err(fault)?;
@@ -606,7 +612,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let host = HostRow::update(node, row, children).map_err(fault)?;
             #[cfg(exact_native)]
             if let Some(nav) = &mut next.nav {
-                let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
+                let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
                 let update =
                     crate::native::Navigation::extract(node, &host.row, site, &self.plan, None)?;
                 nav.apply(node, update);
@@ -661,6 +667,8 @@ impl<const SELECT: u32> Sites<SELECT> {
     ) -> Result<Option<Staged>, String> {
         #[cfg(all(exact_native, exact_tier2_text))]
         let updates = self.with_text_ancestors(core, updates);
+        #[cfg(exact_native)]
+        let updates = self.with_button_parents(core, numbers, last, updates);
         let Some(stacking_updates) =
             self.check_stacking_updates(core, Some(numbers), last, &updates)
         else {
@@ -800,10 +808,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             host.generation
         };
         let record = |flags| Node::new(node, generation, kind as u32, flags, x, y, width, height);
-        if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 }
-            && kind == Kind::Box
-            && site.node_type == NodeType::Text as u8
-        {
+        if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 } && hidden_label(kind, site) {
             return finish(record(exact_scene::flag::AUTHOREDINERT), host.children);
         }
         if cfg!(exact_text_root) {
@@ -817,12 +822,11 @@ impl<const SELECT: u32> Sites<SELECT> {
             .flatten();
         let carried_ref = carried.as_deref();
         let carried_flag = |id: PropId| {
-            carried_ref.is_some_and(|s| {
-                matches!(
-                    s.get(id as u16),
-                    Some(exact_core::scene_delta::columns::Value::Bool(true))
-                )
-            })
+            use exact_core::scene_delta::columns::Value;
+            matches!(
+                carried_ref.and_then(|s| s.get(id as u16)),
+                Some(Value::Bool(true))
+            )
         };
         let paint = (SELECT & exact_core_plan::MOUNTED_STYLE != 0)
             .then(|| core.paint(site.declaration, row, [width, height]))
@@ -846,7 +850,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                     exact_scene::FieldInsets::new(node, top, right, bottom, left),
                 );
             }
-            if kind == Kind::Box && SELECT & exact_core_plan::STYLED != 0 {
+            if kind == Kind::Box && SELECT & exact_core_plan::STYLE_MASK != 0 {
                 helpers::mount_view_reader(core, row.id, node, sides);
             }
             if let Some(tables) = linked {
@@ -866,7 +870,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
             }
         }
-        let computed_style = (SELECT & exact_core_plan::STYLED != 0)
+        let computed_style = (SELECT & exact_core_plan::STYLE_MASK != 0)
             .then(|| core.computed_style(row.id))
             .flatten();
         #[cfg(feature = "development")]
@@ -903,6 +907,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 paint.as_ref(),
                 text_like,
                 symbol,
+                cfg!(exact_native) && kind == Kind::Button,
             )? {
                 side(sides, p);
             }
@@ -949,7 +954,6 @@ impl<const SELECT: u32> Sites<SELECT> {
         let has_material = SELECT & exact_core_plan::CARRIED != 0
             && crate::carried::material_row_in(
                 node,
-                kind,
                 carried_ref,
                 computed_style.as_deref(),
                 paint.as_ref().and_then(|p| p.glass_tint),
@@ -959,14 +963,56 @@ impl<const SELECT: u32> Sites<SELECT> {
                 side(sides, mat);
                 isolates
             });
+        #[cfg(exact_native)]
+        if kind == Kind::Button {
+            let reader = core.reader();
+            let order = reader.child_order(row.id);
+            let mut seen_text = false;
+            let mut symbol_after_text = None;
+            let mut first_text_style = None;
+            for i in 0..order.len() {
+                let Some(cid) = order.get(i) else { continue };
+                let Some((_, csite)) = self.site(core, cid) else {
+                    continue;
+                };
+                let text = csite.node_type == NodeType::Text as u8;
+                if !text && csite.node_type != NodeType::Image as u8 {
+                    continue;
+                }
+                let cstyle = (SELECT & exact_core_plan::STYLE_MASK != 0)
+                    .then(|| core.computed_style(cid))
+                    .flatten();
+                if cstyle
+                    .as_deref()
+                    .is_some_and(|s| s.display == Display::None)
+                {
+                    continue;
+                }
+                if !text {
+                    symbol_after_text.get_or_insert(seen_text);
+                } else if reader
+                    .get(cid)
+                    .is_some_and(|cn| cn.text.with_str(|t| !t.trim().is_empty()))
+                {
+                    first_text_style = first_text_style.or(cstyle);
+                    seen_text = true;
+                }
+            }
+            if let Some(face) = crate::carried::button_face_row(
+                node,
+                carried_ref,
+                computed_style.as_deref(),
+                first_text_style.as_deref(),
+                paint.as_ref(),
+                symbol_after_text.unwrap_or(false),
+            ) {
+                side(sides, face);
+            }
+        }
         #[cfg(not(exact_native))]
-        let has_material = carried_ref.is_some_and(|c| {
-            matches!(
-                c.get(exact_schema::PropId::BackgroundMaterial as u16),
-                Some(exact_core::scene_delta::columns::Value::Str(s))
-                    if s.with_str(|w| exact_schema::MATERIALS.contains(&w))
-            )
-        });
+        let has_material = carried_ref
+            .and_then(|c| crate::carried::column_text(c, PropId::BackgroundMaterial))
+            .is_some_and(|s| s.with_str(|w| exact_schema::MATERIALS.contains(&w)));
         if !self.stacking {
             let button = kind == Kind::Button
                 && site.node_type == NodeType::Control as u8
@@ -1086,6 +1132,16 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             _ => (flags, (0, 0)),
         };
+        #[cfg(all(feature = "painted-range", not(any(exact_native, exact_core_no_std))))]
+        if kind == Kind::Range {
+            use crate::forms::FormState;
+            if let Some(FormState::Range {
+                value, min, max, ..
+            }) = FormState::read(kind, &row.properties)
+            {
+                crate::carried::range_position(value, min, max, &mut state);
+            }
+        }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::CARRIED != 0 {
             if let Some(fc) =
@@ -1261,13 +1317,12 @@ impl<const SELECT: u32> Sites<SELECT> {
                     insert(sides, exact_scene::AdvisoryTitle::new(node), help);
                 }
             }
-            let menu_placement = crate::carried::column_text(carried, PropId::MenuPlacement)
-                .and_then(|s| s.try_string().ok())
-                .unwrap_or_default();
-            let key_shortcuts =
-                crate::carried::column_text(carried, PropId::AccessibilityKeyShortcuts)
-                    .and_then(|s| s.try_string().ok())
-                    .unwrap_or_default();
+            let [menu_placement, key_shortcuts] =
+                [PropId::MenuPlacement, PropId::AccessibilityKeyShortcuts].map(|id| {
+                    crate::carried::column_text(carried, id)
+                        .and_then(|s| s.try_string().ok())
+                        .unwrap_or_default()
+                });
             if !menu_placement.is_empty() || !key_shortcuts.is_empty() {
                 let title = sides
                     .labels
@@ -1318,10 +1373,10 @@ impl<const SELECT: u32> Sites<SELECT> {
                             &pieces,
                         );
                     }
-                    #[cfg(exact_mac_markdown)]
+                    #[cfg(exact_apple_markdown)]
                     let displayed =
                         crate::carried::markdown::publish(pieces, core, row.id, node, sides)?;
-                    #[cfg(not(exact_mac_markdown))]
+                    #[cfg(not(exact_apple_markdown))]
                     let displayed = pieces.into_iter().map(|piece| piece.text).collect();
                     text = displayed;
                 }

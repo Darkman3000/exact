@@ -38,6 +38,7 @@ pub fn paint_row(a: &contract_syntax::Attr) -> bool {
 pub struct SourceMap {
     // A compile carries space for the optional map even when it captures no sites.
     sites: std::sync::Arc<Sites>,
+    unpruned: Option<std::sync::Arc<(exact_plan::Plan, SourceMap)>>,
     sources: std::sync::Arc<Sources>,
     snapshot_input: Option<std::sync::Arc<(std::path::PathBuf, contract_syntax::File)>>,
     graph_base: std::sync::Arc<crate::sources::GraphBase>,
@@ -184,7 +185,8 @@ pub fn contract_revision_label(revision: &[u8; 32]) -> String {
 
 impl SourceMap {
     pub(crate) fn check_host_support(&self, target: &str) -> Result<(), Vec<CompileError>> {
-        let (id, span, message) = match (self.sites.backdrop, self.sites.mouse_detail) {
+        let sites = self.unpruned().map_or(&self.sites, |(_, map)| &map.sites);
+        let (id, span, message) = match (sites.backdrop, sites.mouse_detail) {
             (Some(span), _) if target != "web" => (
                 "lower-attr-tag", span,
                 format!("`{target}` cannot paint a dialog's `::backdrop`. Omit the part or target web."),
@@ -204,6 +206,19 @@ impl SourceMap {
         (&self.sites, &self.sources)
     }
 
+    /// The full plan and its locations for target checks, when a literal
+    /// argument let the compiler omit an arm from the published plan.
+    pub fn unpruned(&self) -> Option<&(exact_plan::Plan, SourceMap)> {
+        self.unpruned.as_deref()
+    }
+
+    pub(crate) fn into_admission(self, plan: exact_plan::Plan) -> (exact_plan::Plan, Self) {
+        match self.unpruned {
+            Some(full) => std::sync::Arc::unwrap_or_clone(full),
+            None => (plan, self),
+        }
+    }
+
     pub(crate) fn new(
         mut sites: Sites,
         sources: Sources,
@@ -218,7 +233,12 @@ impl SourceMap {
                     .is_some_and(|rows| rows.as_array().is_none_or(|rows| !rows.is_empty()))
             })
         });
-        if let Some(calls) = &mut sites.commands {
+        let mut unpruned = sites.unpruned.take();
+        let full = unpruned.as_deref_mut().map(|(_, sites)| sites);
+        for table in std::iter::once(&mut sites).chain(full) {
+            let Some(calls) = &mut table.commands else {
+                continue;
+            };
             for span in calls.values_mut() {
                 if let Some(source) = file.names.sources.get(span) {
                     *span = *source;
@@ -232,8 +252,9 @@ impl SourceMap {
                 calls: file.names.sources.values().copied().collect(),
             })
         });
-        Self {
+        let mut map = Self {
             collection,
+            unpruned: None,
             sites: sites.into(),
             event_streams: sources.manifest.as_ref().map_or_else(
                 || Ok(Vec::new()),
@@ -243,7 +264,16 @@ impl SourceMap {
             wrote_notfound: contract_syntax::implicit_notfound(&file),
             graph_base: std::sync::Arc::new(graph_base),
             snapshot_input: has_entries.then(|| std::sync::Arc::new((root.to_path_buf(), file))),
+        };
+        if let Some(full) = unpruned {
+            let (plan, sites) = *full;
+            let full_map = Self {
+                sites: sites.into(),
+                ..map.clone()
+            };
+            map.unpruned = Some((plan, full_map).into());
         }
+        map
     }
 
     /// The app directory the compiler used for the manifest and local resources.
@@ -325,6 +355,14 @@ impl SourceMap {
     /// Subscriptions resolved against the authored root before lowering introduces component-local names.
     pub fn event_streams(&self) -> Result<&[(String, crate::EventStream)], &str> {
         self.event_streams.as_deref().map_err(String::as_str)
+    }
+
+    /// A hostless runner cannot retain a TypeScript realm between calls.
+    pub fn admit_hostless_calls(&self) -> Result<(), String> {
+        if let Some((manifest, _)) = self.admitted_manifest() {
+            manifest.admit_data_actor(false, true)?;
+        }
+        Ok(())
     }
 
     /// The manifest selected for this compilation and its input bytes.
@@ -669,6 +707,29 @@ impl SourceMap {
             .events
             .get(&(node as u32, event as u32))?;
         Some((self.sources.path(span), span))
+    }
+
+    /// Calls of a node's enclosing components, including uses of a shared body.
+    pub fn node_calls<'a>(
+        &'a self,
+        plan: &'a exact_plan::Plan,
+        node: usize,
+    ) -> impl Iterator<Item = (&'a Path, Span)> {
+        let mut site = self.sites.nodes.get(node).map(|n| n.instance);
+        let inline = std::iter::from_fn(move || {
+            let instance = &self.sites.instances[site? as usize];
+            site = instance.parent;
+            instance.span
+        });
+        let shared = self.node_component(node).into_iter().flat_map(move |def| {
+            self.sites
+                .component_uses
+                .iter()
+                .filter_map(move |&(span, id)| (plan.component_use(id).def == def).then_some(span))
+        });
+        inline
+            .chain(shared)
+            .map(|span| (self.sources.path(span), span))
     }
 
     /// The shared definition holding the plan node, when its component was compiled once.

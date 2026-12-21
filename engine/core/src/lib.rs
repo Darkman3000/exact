@@ -1106,7 +1106,12 @@ impl CoreSession {
     }
     fn stage(&mut self, write: Write) -> Result<(), CoreFault> {
         self.scratch.writes.try_reserve(1)?;
-        #[cfg(exact_native)]
+        #[cfg(any(
+            not(exact_core_product),
+            exact_native,
+            exact_button_metrics,
+            exact_canvas_images
+        ))]
         if let Write::Property(id, scene_delta::PropertyWrite::String(field, value)) = &write {
             self.project_control_content(*id, *field, value.as_ref())?;
         }
@@ -1117,7 +1122,7 @@ impl CoreSession {
                 &mut self.scratch.journal,
                 &mut self.layout_links.driver,
             )?,
-            #[cfg(exact_select_control)]
+            #[cfg(all(exact_select_control, not(exact_host_appkit)))]
             Write::Property(
                 id,
                 scene_delta::PropertyWrite::String(scene_delta::StringProperty::Value, value),

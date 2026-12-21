@@ -1,5 +1,9 @@
 use super::*;
 
+#[allow(dead_code)]
+#[path = "../tests/support/activation.rs"]
+mod activation;
+
 #[test]
 fn seeded_scroller_mount_template_rejects_an_absent_or_duplicate_part() {
     let source = include_str!("mutation-dom.js");
@@ -138,7 +142,7 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
         ("navigate_input", navigate_script),
         (
             "navigate_attachment",
-            crate::active::events::runtime(&navigate, false),
+            crate::active::events::runtime_for_plan(&navigate, navigate.multiple_handlers(), false),
         ),
         ("routed_href", include_str!("route-href.js").into()),
         (
@@ -244,11 +248,13 @@ fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
 }
 
 #[test]
-fn seeded_route_frame_requires_one_node() {
-    let source = "key:'n7'+k,attrs:{";
-    assert!(route_frame(source.into(), 7).is_ok());
-    assert!(route_frame(String::new(), 7).is_err());
-    assert!(route_frame(source.repeat(2), 7).is_err());
+fn visit_mount_emits_one_route_frame() {
+    let source = include_str!("../tests/routes/history.contract");
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    let html = activation::expand(html, |f| String::from_utf8(site.files[f].clone()).unwrap());
+    assert_eq!(html.matches("'data-route-frame':k").count(), 1);
 }
 
 #[test]
@@ -338,6 +344,84 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
         assert_eq!(source.contains("op==='open'||!stack.length"), development);
         assert_eq!(source.contains("op==='reset'"), development);
     }
+}
+
+fn project_viewport_on_workers(derives: &str, view: &str) -> String {
+    use std::fmt::Write as _;
+    let mut source = String::from(
+        r#"type View = { width: number }
+routes nav:
+  home "/":
+"#,
+    );
+    for n in 0..16 {
+        writeln!(source, "    item{n} \"/p{n}\"").unwrap();
+    }
+    source.push_str(
+        "  notfound render=build
+component App:
+  resource screen = exactViewport() as shape View
+  state d0 = 0
+",
+    );
+    source.push_str(derives);
+    source.push_str(
+        r#"  action follow(url: string):
+    nav = go(nav, url)
+  action inc:
+    d0 = d0 + 1
+  view:
+    main(navigationKey=`${top(nav).id}`, navigate=follow):
+      for e in stack(nav) key=e.id:
+        column(navigationKey=`${e.id}`):
+          button("Add", press=inc)
+"#,
+    );
+    source.push_str(view);
+    let (_dir, mut request) = crate::regressions_tests::fixture(&source);
+    request.development = false;
+    let mut census = Census::default();
+    std::rc::Rc::get_mut(&mut census.publication_work)
+        .unwrap()
+        .available_threads = Some(4);
+    let mut site = crate::prepare_recorded(&request, &mut census).unwrap();
+    assert_eq!(census.publication_work.projection_threads.borrow().len(), 4);
+    String::from_utf8(site.files.remove("p15/index.html").unwrap()).unwrap()
+}
+
+#[test]
+fn route_projection_lowers_a_viewport_derive_chain_on_workers() {
+    use std::fmt::Write as _;
+    let mut derives = String::new();
+    for n in 1..=32 {
+        writeln!(derives, "  derive d{n} = d{} + screen.width", n - 1).unwrap();
+    }
+    let page = project_viewport_on_workers(&derives, "          text(`${d32}`)\n");
+    for id in 0..32 {
+        assert_eq!(
+            page.matches(&format!("function d{id}(")).count(),
+            1,
+            "d{id}"
+        );
+    }
+}
+
+#[test]
+fn route_projection_lowers_nested_conditionals_on_workers() {
+    use std::fmt::Write as _;
+
+    let mut view = String::new();
+    let mut indent = "          ".to_owned();
+    for n in 1..=80 {
+        writeln!(view, "{indent}if d0 < {n}:\n{indent}  column:").unwrap();
+        indent.push_str("    ");
+    }
+    writeln!(view, "{indent}text(`${{d0 + screen.width}}`)").unwrap();
+    let page = project_viewport_on_workers("", &view);
+    let (markup, _) = page.split_once("</main>").unwrap();
+    assert!(markup.contains(">390</div>"));
+    assert!(page.contains("s0<80"));
+    assert!(page.contains("s0+resources[0].value[0]"));
 }
 
 #[test]
@@ -449,6 +533,35 @@ fn seeded_route_source_contract_forbids_precommit_and_legacy_routers() {
 }
 
 #[test]
+fn a_path_capture_supersedes_a_shared_query_only_on_its_route() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/"
+  extension "/extensions/:tld"
+component App:
+  view:
+    column:
+      text searchParam(top(nav), "tld")
+      text searchParam(top(nav), "sort")
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    for url in [
+        "/",
+        "/?tld=org",
+        "/extensions/com",
+        "/extensions/com?sort=name",
+    ] {
+        assert_eq!(address(&plan, url).unwrap(), url);
+    }
+    let duplicate = "/extensions/com?tld=org";
+    let refusal = exact_core_route::canonical_url(&compiled, Some(duplicate)).unwrap_err();
+    assert_eq!(refusal.reason, exact_location::Reason::Duplicate);
+    assert_eq!(address(&plan, duplicate).unwrap_err(), refusal.to_string());
+}
+
+#[test]
 fn search_param_lowering_preserves_embedded_question_and_equals() {
     let source = "routes nav\n  home \"/\"\ncomponent App\n  view\n    text searchParam(top(nav), \"next\")\n";
     let compiled = contract::compile(source).unwrap();
@@ -484,8 +597,10 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
     );
     let modules_rs = include_str!("modules.rs");
     assert!(
-        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args),()=>{{}})"),
-        "moduleCommand must attach a rejection handler to $modReady"
+        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args),()=>{})")
+            && modules_rs
+                .contains("$modReady.then(h=>gen===accountGen&&h?.command(ext,op,args),()=>{})"),
+        "both moduleCommand paths must handle a rejected $modReady"
     );
     let routes_rs = include_str!("routes.rs");
     assert!(
@@ -498,3 +613,6 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
 fn seeded_workspace_tables_agree_on_canonical_paths() {
     codec::tests::check_workspace_tables(false);
 }
+
+#[path = "publication_work_tests.rs"]
+mod publication_work;

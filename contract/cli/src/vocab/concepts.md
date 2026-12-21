@@ -589,8 +589,9 @@ component App
 
 - Store `performanceNow()` in state. A derive does not update as time passes.
   Missed ticks fire once on resume. In tests, advance time with `clock +N`.
-- Each child use gets its own timer. Inside `if` or `match` arms, `for` rows,
-  tab panels or route screens, keep the task in the root.
+- Each child use gets its own timer. An `if` or view `match` arm stops it
+  while hidden and keeps the child's state. In a `for` row, an optional
+  `match` arm, a tab panel or a route screen, keep the task in the root.
 
 More: docs/recipes/timers.md, docs/recipes/timer-in-a-component.md
 
@@ -657,7 +658,7 @@ component App
 More: docs/recipes/fetch-loading-error.md
 
 ## source: one HTTP request declared in Contract (a GET, a GraphQL query), with no data module
-names: declared, http, get, rest, endpoint, url, api, graphql, json, pointer
+names: declared, http, get, rest, endpoint, url, api, graphql, json, pointer, refusal
 
 `source name(param: type) -> T` (or inside an `api` block) at the top of `app.contract` declares
 an HTTP read or write directly in Contract: `url` (required; `{param}` puts the argument in,
@@ -684,9 +685,13 @@ component App
     text `${now.temperature_2m}°` testId="temp"
 ```
 
-- `failure(now)`: `offline`, `timeout` or `refused` as the network failed, `error` for a status
-  outside 200–299 or a GraphQL `errors` (its `extensions.code` is `reason`), `shape` for an answer
-  outside the shape. Custom transforms, token refresh, pagination, and offline queues use named
+- For a status outside 200–299, a nonempty top-level string `reason` supplies both
+  `code` and `reason`. Add `refusal "error"` to try `error` second. An `api` sets a default
+  that a source can override or clear with `refusal none`. Without a matching string,
+  `code` is `"error"` and `reason` is `""`.
+- `failure(now)` can also report `offline`, `timeout`, `refused`, a GraphQL error
+  (`extensions.code` supplies `reason`) or `shape` for an answer outside the shape.
+  Custom transforms, token refresh, pagination, and offline queues use named
   exports in `app.ts`, or Rust when TypeScript cannot express the work well.
 - A `send` may use one with `method "POST"` and `body json`; rename a field in a `derive`.
 
