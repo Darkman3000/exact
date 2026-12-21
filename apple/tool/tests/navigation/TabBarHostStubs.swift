@@ -120,7 +120,6 @@ final class Snapshot {
 
 final class SessionView: UIView {
   var snapshot: Snapshot?
-  var viewport = CGSize.zero
   var views: [UInt32: UIView] = [:]
   var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
@@ -129,7 +128,18 @@ final class SessionView: UIView {
   var pressedNodes: [UInt32] = []
   var switchedCount: Int = 0
   func hostViewController() -> UIViewController? { owner }
-  func mount(_ id: UInt32, ordering: Bool, framing: Bool) {}
+  func mount(_ id: UInt32, ordering: Bool, framing: Bool) {
+    guard let parent = placements[id], let view = views[id] else { return }
+    let target = tabOverlayParent(id, parent)
+    if ordering {
+      target.insertSubview(view, at: 0)
+    } else {
+      target.addSubview(view)
+    }
+  }
+  func clip(_ id: UInt32, _ view: UIView) {
+    view.clipsToBounds = views[id]?.layer.mask != nil
+  }
   func frameView(_ v: UIView, _ r: CGRect) { v.frame = r }
   func dispatchPress(_ node: UInt32, generation: UInt32, snapshot: Snapshot) {
     pressedNodes.append(node)
@@ -149,9 +159,9 @@ final class SessionView: UIView {
   }
   var placements: [UInt32: UIView] = [:]
   func placement(_ id: UInt32) -> (UIView, CGRect)? { placements[id].map { ($0, $0.bounds) } }
-  var ranks: [UInt32: CGFloat] = [:]
-  func mountedRank(_ id: UInt32, _ snapshot: Snapshot) -> CGFloat { ranks[id] ?? 0 }
-  func paintChildren(_ id: UInt32, in scene: Snapshot) -> [UInt32] { scene.children(id) }
+  func mountedRank(_ id: UInt32, _ snapshot: Snapshot) -> CGFloat {
+    views[id]?.layer.zPosition ?? 0
+  }
   var layers: [UInt32: CALayer] = [:]
   func placeLayer(_ layer: CALayer, below view: CALayer, in parent: CALayer) {
     parent.insertSublayer(layer, below: view)
@@ -176,4 +186,13 @@ final class SessionView: UIView {
         blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
     }
   }
+}
+
+@MainActor
+func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
+  if view.clipsToBounds && !view.bounds.contains(point) { return nil }
+  for child in view.subviews.reversed() {
+    if let hit = child.hitTest(child.convert(point, from: view), with: event) { return hit }
+  }
+  return nil
 }

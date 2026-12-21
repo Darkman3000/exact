@@ -1181,7 +1181,8 @@ extension SessionView {
     _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool,
     lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
   ) -> UIView? {
-    guard let (target, frame) = placement(id) else { return nil }
+    guard let (parent, frame) = placement(id) else { return nil }
+    let target = tabOverlayParentHook(self, id, parent)
     let key = ObjectIdentifier(target)
     var moved = false
     let view = views[id]
@@ -1336,6 +1337,7 @@ private func affectsNativeRootScroll(_: some UIView, _: UIView) -> Bool { false 
 private func materialFace(_: some UIView, _: UInt32) {}
 private func materialMountTargetHook(_: some UIView, _ view: UIView) -> UIView { view }
 private func retireMaterial(_: some UIView, _: UInt32, _: UIView, keepingDisplay: Bool) {}
+private func tabOverlayParentHook(_: some UIView, _: UInt32, _ parent: UIView) -> UIView { parent }
 private func syncTabBarHostHook(_: some UIView) {}
 private func mountTabBarAccessoryHook(_: some UIView, _: UInt32, _: UIView, _: CGRect, _: Bool)
   -> Bool

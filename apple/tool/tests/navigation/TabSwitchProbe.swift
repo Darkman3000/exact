@@ -67,6 +67,13 @@ private final class LayoutProbe: UIView {
   }
 }
 
+// Like a scene box, allow hits past the content edge unless the scene clips it.
+private final class TabSceneRoot: UIView {
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    (layer.mask as? CAShapeLayer)?.path?.contains(point) ?? true
+  }
+}
+
 @main
 @MainActor
 struct TabSwitchMain {
@@ -76,7 +83,7 @@ struct TabSwitchMain {
       exit(0)
     }
     UITabBarController.record()
-    let window = RecordingWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let window = RecordingWindow(frame: UIScreen.main.bounds)
     let owner = UIViewController()
     window.rootViewController = owner
     window.isHidden = false
@@ -216,25 +223,23 @@ struct TabSwitchMain {
     session.syncTabBarHost()
     window.check(nav.parent === owner, "no tablist: the stack did not return to the session")
 
-    // The route column (10) has no view between the background and the drawer.
-    let root = UIView(frame: session.bounds)
-    root.frame.size.height -= 50
-    session.viewport = root.bounds.size
+    // The session includes the native bar. The scene has already reserved 83 points for it.
+    session.frame = CGRect(x: 0, y: 0, width: 402, height: 778)
+    let root = TabSceneRoot(frame: CGRect(x: 0, y: 0, width: 402, height: 695))
+    root.tag = 1
     let background = UIButton(frame: root.bounds)
-    let drawer = UIButton(frame: CGRect(x: 0, y: 100, width: 160, height: 300))
+    let drawer = UIButton(frame: CGRect(x: 0, y: 350, width: 280, height: 150))
     session.insertSubview(root, at: 0)
     root.addSubview(background)
     root.addSubview(drawer)
-    snap.all = [1, 7, 5, 10, 11, 2, 3, 4, 6]
-    snap.parents.merge([7: 1, 5: 7, 11: 10, 6: 1]) { _, new in new }
-    snap.kids[1] = [7, 10, 2, 6]
-    snap.kids[7] = [5]
+    snap.all = [1, 5, 10, 11, 2, 3, 4, 6]
+    snap.parents.merge([5: 1, 11: 10, 6: 1]) { _, new in new }
+    snap.kids[1] = [5, 10, 2, 6]
     snap.kids[10] = [11]
     session.views = [1: root, 5: background, 6: drawer]
-    session.placements[2] = root
+    session.placements = [2: root, 6: root]
     session.entries[10] = [ExactSceneEntry(node: 11)]
-    session.ranks[10] = 2
-    drawer.layer.zPosition = 3
+    drawer.layer.zPosition = 20
     sync(selected: 1, hidden: false)
     window.check(
       window.barCalls == [true, false],
@@ -242,18 +247,58 @@ struct TabSwitchMain {
     checkSelections("re-entry")
     checkShown("re-entry")
 
-    if let view = tabs()?.view {
-      window.check(root.subviews == [background, view, drawer], "re-entry: misplaced route")
-      window.check(view.layer.zPosition == 2, "re-entry: missing route rank")
-      window.check(view.frame == session.bounds, "re-entry: tab clearance applied twice")
-      let point = drawer.convert(CGPoint(x: 80, y: 150), to: window)
-      window.check(window.hitTest(point, with: nil) === drawer, "re-entry: drawer covered")
-      background.removeFromSuperview()
-      session.views[5] = nil
-      snap.kids[1] = [10, 2, 6]
-      root.sendSubviewToBack(drawer)
+    if let tabs = tabs() {
+      func hit(_ y: CGFloat) -> UIView? {
+        window.hitTest(session.convert(CGPoint(x: 155, y: y), to: window), with: nil)
+      }
+      func checkBar(_ step: String) {
+        sync(selected: 1, hidden: false)
+        tabs.view.layoutIfNeeded()
+        window.check(tabs.view.frame == session.bounds, "\(step): tab clearance applied twice")
+        // Sample the reserved band inside the native bar, including on shorter bars.
+        let top = session.bounds.maxY - tabs.tabBar.bounds.height
+        for y in [max(725, top + 10), max(740, top + 20)] {
+          window.check(
+            hit(y)?.isDescendant(of: tabs.tabBar) == true, "\(step): lost bar hit at \(y)")
+        }
+      }
+      window.check(hit(150)?.isDescendant(of: tabs.view) == true, "re-entry: earlier control won")
+      window.check(hit(400) === drawer, "re-entry: drawer covered")
+      drawer.frame.size.height = 428
+      let mask = CAShapeLayer()
+      mask.frame = root.bounds
+      mask.path = CGPath(rect: root.bounds, transform: nil)
+      root.layer.mask = mask
+      checkBar("clipped root")
+      window.check(hit(400) === drawer, "clipped root: drawer covered")
+      root.layer.mask = nil
+
+      // Move the same control between the viewless route and the tab list.
+      drawer.layer.zPosition = 0
+      snap.kids[1] = [5, 10, 6, 2]
+      checkBar("before tab list")
+      window.check(hit(400) !== drawer, "control before tab list covered the route")
+
+      drawer.frame.size.height = 150
+      snap.kids[1] = [5, 10, 2, 6]
+      drawer.layer.zPosition = -1
       sync(selected: 1, hidden: false)
-      window.check(root.subviews == [view, drawer], "sync: first route covered the drawer")
+      window.check(hit(400) !== drawer, "lower paint rank covered the route")
+      drawer.layer.zPosition = 0
+      let wrapper = TabSceneRoot(frame: root.bounds)
+      wrapper.backgroundColor = .gray
+      session.insertSubview(wrapper, at: 0)
+      wrapper.addSubview(root)
+      snap.all.insert(7, at: 0)
+      snap.parents[1] = 7
+      snap.parents[7] = -1
+      snap.kids[7] = [1]
+      session.views[7] = wrapper
+      checkBar("painted wrapper")
+      window.check(hit(400) === drawer, "painted wrapper: drawer covered")
+      snap.tabBarRow = nil
+      session.syncTabBarHost()
+      window.check(drawer.superview === root, "teardown: drawer lost its scene parent")
     }
 
     session.detachTabBarHost()

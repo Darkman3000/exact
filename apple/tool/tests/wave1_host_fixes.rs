@@ -1312,9 +1312,15 @@ fn tab_bar_host_propagates_accent_color_and_refuses_seed() {
 const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
         "covers-drawer",
-        "if let route = routePlacement(outlet, on: session)",
-        "if false, let route = routePlacement(outlet, on: session)",
+        "overlayParent = ancestor",
+        "overlayParent = nil",
         "re-entry: drawer covered",
+    ),
+    (
+        "double-clearance",
+        "mountParent?.bounds ?? tbc.view.superview?.bounds ?? session.bounds",
+        "session.placement(barNode)?.0.bounds ?? session.bounds",
+        "painted wrapper: tab clearance applied twice",
     ),
     (
         "forces-tab-layout",
@@ -1369,10 +1375,7 @@ fn a_tab_switch_shows_its_stack_and_a_hidden_bar_stays_hidden() {
         .iter()
         .map(|(name, old, new, failure)| {
             let src = tab_src.replacen(old, new, 1);
-            assert_ne!(
-                src, tab_src,
-                "seed {name}: its anchor is not in TabBarHost.swift"
-            );
+            assert_ne!(src, tab_src, "seed {name}: anchor missing");
             (name, compile(&src, &format!("tab_switch_{name}")), failure)
         })
         .collect();
