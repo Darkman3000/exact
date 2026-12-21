@@ -847,7 +847,8 @@ fn prepare_use<'a>(
     } else {
         Owner::Instance
     };
-    if !owned.is_empty() {
+    // A refused request must not hide a nested timer during migration.
+    if !owned.is_empty() && !matches!(ctx.mode, Expansion::TaskPlacement(_)) {
         let thens = super::owned::lift(
             c,
             n,

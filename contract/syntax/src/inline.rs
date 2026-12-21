@@ -34,6 +34,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
+pub use owned::misplaced_task_owners;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -250,7 +251,8 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
 }
 
 #[derive(Clone, Copy)]
-enum Expansion {
+enum Expansion<'a> {
+    TaskPlacement(&'a std::cell::RefCell<BTreeSet<crate::Span>>),
     Full,
     Typed,
     Pruned,
@@ -262,8 +264,7 @@ fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<Synt
     (expanded, errors)
 }
 
-/// [`expand_all`] before [`hygiene`]: what the type pass checks, so a
-/// caller's own names are still the author's when a `let` is refused.
+/// Type checking runs before [`hygiene`] to report the authored names.
 pub fn expand_checked(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
     expand_with_sites(file, (true, Expansion::Full), None)
 }
@@ -687,7 +688,7 @@ struct Ctx<'a> {
     /// The instantiation whose view is being inlined: 0 at the root.
     instance: u32,
     capture_callers: bool,
-    mode: Expansion,
+    mode: Expansion<'a>,
     decided_arms: bool,
     /// Components kept as `Node::Use` for compiled-once lowering.
     compiled: Option<&'a BTreeSet<String>>,

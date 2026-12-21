@@ -233,6 +233,14 @@ fn callback(
     name
 }
 
+/// The declarations whose timers need moving to the root (LLP 1209.008 D4).
+/// A refused use can itself contain timers, including in a slot fill.
+pub fn misplaced_task_owners(file: &File) -> BTreeSet<crate::Span> {
+    let owners = std::cell::RefCell::default();
+    expand_with_sites(file, (false, Expansion::TaskPlacement(&owners)), None);
+    owners.into_inner()
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -242,6 +250,12 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
+    if let Expansion::TaskPlacement(owners) = ctx.mode {
+        if shown.is_none() {
+            owners.borrow_mut().insert(c.span);
+        }
+        return Some(Vec::new());
+    }
     let Some(shown) = shown else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;
