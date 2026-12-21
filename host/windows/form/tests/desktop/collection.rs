@@ -2,16 +2,48 @@ use super::*;
 use exact_windows::{Display, Held, Input};
 use std::{fs, time::Duration};
 
-fn search(paths: Vec<PathBuf>) -> (Display<Selection>, Vec<SelectedNote>) {
+#[cfg(not(windows))]
+pub(super) fn folder_files(
+    path: &Path,
+) -> io::Result<(Vec<String>, impl Fn(&str) -> io::Result<fs::File> + '_)> {
+    let mut names = fs::read_dir(path)?
+        .map(|entry| {
+            entry?
+                .file_name()
+                .into_string()
+                .map_err(|_| io::Error::other("invalid name"))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    names.sort();
+    Ok((names, move |name: &str| {
+        let file = path.join(name);
+        if !fs::symlink_metadata(&file)?.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        fs::File::open(file)
+    }))
+}
+
+fn scope(paths: Vec<PathBuf>, folder: bool) -> (Display<Selection>, Vec<SelectedNote>) {
     let (tx, picked) = mpsc::channel();
     let (wake, rx) = mpsc::channel();
     let plan = contract::compile(include_str!(
         "../../../../../apps/notes/document/search.contract"
     ))
     .unwrap();
-    let mut view = Display::with_calls(plan, Selection(paths, tx), (640, 480), 96, move || {
-        let _ = wake.send(());
-    })
+    let mut view = Display::with_calls(
+        plan,
+        Selection {
+            paths,
+            folder,
+            picked: tx,
+        },
+        (640, 480),
+        96,
+        move || {
+            let _ = wake.send(());
+        },
+    )
     .unwrap();
     let show = |f, _| Ok(f);
     view.dispatch(Input::Expose, show).unwrap();
@@ -19,7 +51,11 @@ fn search(paths: Vec<PathBuf>) -> (Display<Selection>, Vec<SelectedNote>) {
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
         view.dispatch(Input::Tick, show).unwrap();
     }
-    let notes = picked.try_recv().unwrap();
+    (view, picked.try_recv().unwrap())
+}
+
+fn search(paths: Vec<PathBuf>) -> (Display<Selection>, Vec<SelectedNote>) {
+    let (view, notes) = scope(paths, false);
     assert!(
         view.host.find("row-0").is_some(),
         "show a result for each of {} notes, count {:?}, skipped {:?}, failure {:?}",
@@ -29,6 +65,69 @@ fn search(paths: Vec<PathBuf>) -> (Display<Selection>, Vec<SelectedNote>) {
         view.host.text("failure")
     );
     (view, notes)
+}
+
+#[test]
+fn seeded_notebook_counts_candidates_before_reading_only_direct_markdown_notes() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let open = || scope(vec![root.to_owned()], true);
+    fs::create_dir(root.join("Archive")).unwrap();
+    fs::write(root.join("Archive/Other.md"), "Nested").unwrap();
+    fs::write(root.join("Other.txt"), "Unrelated").unwrap();
+    let (mut empty, notes) = open();
+    assert!(notes.is_empty());
+    assert_eq!(empty.host.text("scope").as_deref(), Some("Notes folder"));
+    assert_eq!(empty.host.text("count").as_deref(), Some("0 notes on disk"));
+    assert!(empty.host.find("skipped").is_none());
+    let [down, up] = pointer(&empty, "choose-files");
+    let show = |f, _| Ok(f);
+    assert!(empty.dispatch(down, show).unwrap());
+    assert!(!empty.dispatch(up, show).unwrap());
+    assert_eq!(empty.host.root_string("accepted"), Some("files"));
+
+    for i in (1..=30).rev() {
+        fs::write(
+            root.join(format!("Río {i:02}.Md")),
+            format!("\u{feff}# River {i:02}\r\nFerry"),
+        )
+        .unwrap();
+    }
+    fs::write(root.join("Large.md"), vec![b'x'; 16385]).unwrap();
+    fs::write(root.join("Invalid.MD"), [0xff]).unwrap();
+    let (mut view, notes) = open();
+    assert_eq!(notes.len(), 30);
+    assert!(view.host.find("choose-files").is_none());
+    assert_eq!(view.host.text("skipped").as_deref(), Some("2 skipped"));
+    assert_eq!(view.host.text("name-0").as_deref(), Some("Río 01.Md"));
+    key(&mut view, "End");
+    assert_eq!(view.host.text("name-29").as_deref(), Some("Río 30.Md"));
+    let (note, caret) = resolve(notes, "29:2").unwrap();
+    assert_eq!(note.text(), "# River 30\r\nFerry");
+    assert_eq!(caret, 12);
+    assert_eq!(note.path(), root.join("Río 30.Md"));
+
+    fs::write(root.join("Another.md"), "Oversubscribed").unwrap();
+    let (mut full, notes) = open();
+    assert!(notes.is_empty());
+    assert!(full.host.text("too-many").unwrap().contains("Ctrl+Shift+F"));
+    assert!(full.host.find("open").is_none());
+    let choose = full.host.find("choose-files").unwrap();
+    for _ in 0..3 {
+        key(&mut full, "Tab");
+        if full.host.focus() == Some(choose) {
+            break;
+        }
+    }
+    assert_eq!(full.host.focus(), Some(choose));
+    assert!(!full
+        .dispatch(Input::Stroke("Enter", Held::default(), false), show)
+        .unwrap());
+    assert_eq!(full.host.root_string("accepted"), Some("files"));
+    let (batch, notes) = search(vec![root.join("Río 30.Md")]);
+    assert_eq!(batch.host.text("scope").as_deref(), Some("Find in notes"));
+    assert!(batch.host.find("choose-files").is_none());
+    assert_eq!(notes.len(), 1);
 }
 
 fn search_field(view: &Display<Selection>) -> impl FnMut(&mut Display<Selection>, &str) {

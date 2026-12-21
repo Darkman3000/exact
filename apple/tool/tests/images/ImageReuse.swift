@@ -297,6 +297,33 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
     #endif
     let returned = try await showPage(prefix, page: 0, tiles: 2, pixels: pixels)
     let retained = zip(previous, returned).filter { matches, image in matches(image) }.count
+    let idle = rows.allSatisfy { !$0.hasActiveImageInterest }
+    if retained == rows.count {
+      // Bind a pending replacement from the cached image's synchronous completion.
+      let row = rows[0]
+      row.cancelImage()
+      let replacement = URL(string: prefix + "/pending")!
+      let flight = ImageLoader.Flight()
+      loader.flights[replacement] = flight
+      row.configure(
+        source: prefix + "/0", kind: 0, fit: 2, tint: nil, label: "photo", loader: loader
+      ) {
+        _ in
+        row.configure(
+          source: replacement.absoluteString, kind: 0, fit: 2, tint: nil, label: "next",
+          loader: self.loader)
+      }
+      guard flight.demands.count == 1 else {
+        throw NSError(domain: "the cached callback did not rebind the row", code: 1)
+      }
+      row.cancelImage()
+      guard flight.demands.isEmpty else {
+        throw NSError(domain: "the cached callback lost the replacement ticket", code: 1)
+      }
+    }
+    guard idle else {
+      throw NSError(domain: "a displayed image still owns a ticket", code: 1)
+    }
     var usage = rusage()
     guard getrusage(RUSAGE_SELF, &usage) == 0 else {
       throw NSError(domain: "could not read the peak resident size", code: 1)
