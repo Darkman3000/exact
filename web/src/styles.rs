@@ -817,9 +817,64 @@ pub(crate) fn unsupported(id: StyleId) -> String {
     format!("The web publisher cannot emit the {} style", id.name())
 }
 
-/// Row `id` of `style` as one declaration, `name:value;`. `plan` resolves a
-/// font stack. A row the table does not print is refused by name.
+fn accent_role(text: &str) -> bool {
+    use exact_kernel_style::style::roles::{role, role_of, web_accent};
+    role(text).and_then(role_of).is_some_and(web_accent)
+}
+
+// A colour choice can start reading the accent after the first frame.
+// Keep the tint if the binding cannot be resolved outside its component.
+fn reads_accent(plan: &crate::plan::Plan) -> bool {
+    let reads = |text: &str| accent_role(text) || exact_kernel_style::style::theme::names(text);
+    *plan.facts.reads_accent.get_or_init(|| {
+        plan.view_bindings().any(|b| {
+            if b.kind != exact_plan::BindingKind::Style || b.id != StyleId::TextColor as u16 {
+                return false;
+            }
+            if let Some(text) = crate::plan::literal_string(plan, b.expr) {
+                return reads(text);
+            }
+            let mut found = false;
+            let choices = crate::expr::finite(plan, b.expr, &Default::default(), &mut |value| {
+                found |= value.as_str().is_none_or(reads);
+                Ok(String::new())
+            });
+            found || choices.is_err()
+        })
+    })
+}
+
+pub(crate) fn scope_accent(plan: &crate::plan::Plan, id: StyleId, css: &mut String) {
+    if id != StyleId::AccentColor || !reads_accent(plan) {
+        return;
+    }
+    let (_, value) = css
+        .trim_end_matches(';')
+        .split_once(':')
+        .expect("accent colour declaration");
+    // `initial` makes var() use its fallback. A role that reads the
+    // surrounding accent must not redeclare it as a reference to itself.
+    let tint = match value {
+        "auto" => "initial",
+        _ if accent_role(value) => "inherit",
+        _ => value,
+    };
+    css.push_str(&format!("--exact-accent:{tint};"));
+}
+
 pub(crate) fn declaration(
+    style: &StyleProps,
+    id: StyleId,
+    plan: &crate::plan::Plan,
+) -> Result<String, String> {
+    let mut css = mode_declaration(style, id, plan)?;
+    scope_accent(plan, id, &mut css);
+    Ok(css)
+}
+
+/// Resolve each mode before adding a companion property so one token
+/// still supplies a single CSS value.
+pub(crate) fn mode_declaration(
     style: &StyleProps,
     id: StyleId,
     plan: &crate::plan::Plan,

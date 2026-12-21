@@ -798,9 +798,11 @@ pub fn reference_css(out: &mut String, c: ColorValue, mode: ColorText) {
                     }
                     out.push_str(", ");
                 }
-                // The browser's accent can lack contrast as text on its own canvas.
+                // The plain button and tab bar share an accent that can lack
+                // contrast for link text. Untinted symbols keep it (LLP 1115.000 D3.9).
+                // Lowercase linktext lets Brotli reuse the property name.
                 out.push_str(match r.name {
-                    "LinkText" | "link" => "var(--exact-accent, LinkText)",
+                    "LinkText" | "link" => "var(--exact-accent, linktext)",
                     _ => "var(--exact-accent, AccentColor)",
                 });
                 if named {
@@ -1063,7 +1065,7 @@ mod tests {
             ("AccentColor", "var(--exact-accent, AccentColor)"),
             (
                 "LinkText",
-                "var(--exact-linktext, var(--exact-accent, LinkText))",
+                "var(--exact-linktext, var(--exact-accent, linktext))",
             ),
         ] {
             let tint = ColorValue::Role(role(name).unwrap());
@@ -1083,7 +1085,7 @@ mod tests {
         assert_eq!(role("-exact-linktext"), None, "no author's spelling");
         assert_eq!(role("var(--exact-canvastext, CanvasText)"), None);
         for (name, fallback) in [
-            ("-exact-link", "LinkText"),
+            ("-exact-link", "linktext"),
             ("-exact-symbol", "AccentColor"),
         ] {
             let tint = ColorValue::Role(role(name).unwrap());

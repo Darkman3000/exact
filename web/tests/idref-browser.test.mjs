@@ -517,6 +517,17 @@ component App:
   }
 }, 90000);
 
+async function systemLinkText() {
+  return evaluate(`(() => {
+    const probe = document.createElement('span');
+    probe.style.color = 'LinkText';
+    document.body.append(probe);
+    const ink = getComputedStyle(probe).color;
+    probe.remove();
+    return ink;
+  })()`);
+}
+
 test('default link text meets WCAG AA on each canvas and honours app colours', async () => {
   const source = `component App:
   view:
@@ -545,9 +556,68 @@ test('default link text meets WCAG AA on each canvas and honours app colours', a
     const a = luminance(ink), b = luminance(canvas);
     const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     expect(ratio, `${scheme} link ${ink} on ${canvas}`).toBeGreaterThanOrEqual(4.5);
+    expect(ink).toBe(await systemLinkText());
     expect(accent).toBe('rgb(18, 52, 86)');
     expect(link).toBe('rgb(101, 67, 33)');
   }
+});
+
+test('published links follow the nearest Contract accent before and after a press', async () => {
+  const source = `component App:
+  state flipped = false
+  action flip:
+    flipped = !flipped
+  view:
+    main accent-color=(flipped ? "#456789" : "#123456"):
+      link href="https://example.org/outer":
+        text "Outer"
+      column accent-color="#654321":
+        link href="https://example.org/inner":
+          text "Inner"
+        column accent-color="AccentColor":
+          link href="https://example.org/inherited":
+            text "Inherited"
+        link href="https://example.org/named" color="-exact-link":
+          text "Named"
+        link href="https://example.org/own" color="#224466":
+          text "Own"
+        column accent-color="auto":
+          link href="https://example.org/reset":
+            text "Reset"
+      button appearance="none" accent-color="#876543":
+        link href="https://example.org/tinted":
+          text "Tinted"
+      button "Flip" press=flip testId="flip"
+`;
+  const out = accepted(await publish('release', source));
+  const colours = () => evaluate(`Object.fromEntries(Array.from(document.links,
+    a => [a.textContent, getComputedStyle(a.firstElementChild).color]))`);
+  await open(out, {cold:true});
+  const expected = {
+    Outer:'rgb(18, 52, 86)', Inner:'rgb(101, 67, 33)', Named:'rgb(101, 67, 33)',
+    Inherited:'rgb(101, 67, 33)', Own:'rgb(34, 68, 102)',
+    Reset:await systemLinkText(), Tinted:'rgb(135, 101, 67)',
+  };
+  expect(await colours()).toEqual(expected);
+  await open(out, {ready:active('flip')});
+  expect(await colours()).toEqual(expected);
+  await click('flip');
+  expect(await colours()).toEqual({...expected, Outer:'rgb(69, 103, 137)'});
+});
+
+test('an accent without a role that reads it needs only the control colour', async () => {
+  const out = accepted(await publish('release', `component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    main accent-color="#123456":
+      button "Flip" press=flip color=(on ? "#456789" : "#654321")
+`));
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  expect(html).toContain('accent-color:#123456ff');
+  expect(html).not.toContain('--exact-accent');
+  expect(html).not.toContain('--exact-link');
 });
 
 test('a fixed manifest sets the document scheme before any script runs', async () => {

@@ -456,13 +456,17 @@ pub(crate) fn leaf(
     let (style, names) = read(plan, b, value, first_tuple)?;
     let id = StyleId::from_bit(b.id as u32).expect("validated style");
     let mut first = Declaration {
-        text: styles::declaration(&style, id, plan)?,
+        text: styles::mode_declaration(&style, id, plan)?,
         root_height: styles::root_value(&style),
         paired: styles::paired_value(style.get(id)),
     };
+    let finish = |mut declaration: Declaration, themed| {
+        styles::scope_accent(plan, id, &mut declaration.text);
+        Ok((declaration, themed))
+    };
     census.local_insets |= plan.facts.local_insets.get();
     let Some(name) = names.first().filter(|_| tuples.len() > 1) else {
-        return Ok((first, !names.is_empty()));
+        return finish(first, !names.is_empty());
     };
     let refuse = || {
         format!("style {} reads token {name:?} with different declaration shapes; give it one declaration shape in every tuple", id.name())
@@ -481,12 +485,12 @@ pub(crate) fn leaf(
         first.paired |= styles::paired_value(other.get(id));
         arms.push((
             tuple,
-            styles::declaration(&other, id, plan).map_err(|_| refuse())?,
+            styles::mode_declaration(&other, id, plan).map_err(|_| refuse())?,
         ));
     }
     census.local_insets |= plan.facts.local_insets.get();
     if arms.iter().all(|(_, css)| *css == first.text) {
-        return Ok((first, true));
+        return finish(first, true);
     }
     let token = token_index(plan, name).ok_or_else(refuse)?;
     let row = &plan.theme[token];
@@ -560,5 +564,5 @@ pub(crate) fn leaf(
         }
     }
     first.text = format!("{property}:var({var}{fallback});");
-    Ok((first, true))
+    finish(first, true)
 }
