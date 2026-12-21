@@ -593,11 +593,17 @@ fn only_router(plan: &Plan) -> bool {
 // A URL shell can compute depth from the address. Reading the entries or
 // moving the stack during a local turn requires the session's router value.
 fn moving_stack(plan: &Plan) -> bool {
-    let ops = operations(plan);
-    (ops.moves || ops.store) && (ops.stack || ops.depth)
+    let ops = crate::active::reached(plan);
+    ops.moves && (ops.stack || ops.depth)
 }
 
 pub(crate) fn stateful(plan: &Plan) -> bool {
+    session_state(plan) || enabled(plan) && only_router(plan) && crate::active::reached(plan).stack
+}
+
+// A stack read can select the session writer for a URL shell. It cannot
+// provide navigation for a keyed view that depends on the opening URL.
+pub(crate) fn session_state(plan: &Plan) -> bool {
     !plan.resource_pages.is_empty()
         || (input(plan) && enabled(plan) || crate::resource::sources::platforms(plan))
         || scalar_session(plan)
@@ -608,7 +614,7 @@ pub(crate) fn stateful(plan: &Plan) -> bool {
         || crate::window_mode::enabled(plan)
         || crate::app_data::esm::enabled(plan)
         || plan.router.is_some() && moving_stack(plan)
-        || enabled(plan) && operations(plan).stack && (operations(plan).depth || only_router(plan))
+        || enabled(plan) && crate::active::reached(plan).stack && crate::active::reached(plan).depth
         || (plan.router.is_some()
             && !expanded(plan)
             && !plan.resources.is_empty()
@@ -759,7 +765,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         crate::expr::SCRIPT_START,
         prelude(plan, page.covered, split::active(plan, census),)
     );
-    let reads_depth = operations(plan).depth;
+    let reads_depth = crate::active::reached(plan).depth;
     js.push_str("let nav;const routeTop=()=>nav;try{const d=routeURL(location.pathname+location.search,true);let depth=0,row=d.row;");
     if reads_depth && plan.facts.route_options.reserve_literals {
         js.push_str(ROUTE_ANCESTOR);

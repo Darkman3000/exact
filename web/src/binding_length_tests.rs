@@ -905,3 +905,89 @@ require('node:assert/strict').deepEqual(walk(root), ['Show', '2']);
 "#,
     );
 }
+
+#[test]
+fn route_stack_operations_in_unused_bodies_cost_no_release_bytes() {
+    let publish = |declarations: &str, label: &str| {
+        let source = ROUTE_PRESS
+            .replace("  action show:", &format!("{declarations}  action show:"))
+            + &format!("        text {label}\n");
+        let (_temp, mut request) = fixture(&source);
+        request.development = false;
+        crate::prepare(&request).unwrap().files
+    };
+    let label = r#""Visible""#;
+    let plain = publish("", label);
+    for declaration in [
+        "  derive unused = stack(nav)\n",
+        "  derive unused = depth(nav)\n",
+        "  derive unused = stack(nav)\n  action ignored:\n    nav = go(nav, \"/about\")\n",
+        "  action ignored:\n    let count = stack(nav).length\n",
+    ] {
+        assert!(publish(declaration, label) == plain, "{declaration}");
+    }
+    let live = "  derive visits = stack(nav)\n";
+    let label = r#"(first(visits)?.name ?? "missing")"#;
+    let unused = format!("{live}  action ignored:\n    nav = go(nav, \"/about\")\n");
+    assert!(publish(live, label) == publish(&unused, label));
+}
+
+fn refused_width(source: &str) {
+    let (_temp, mut request) = fixture(source);
+    let check = crate::check_source(&request.app.join("app.contract"), source);
+    let builds = [false, true].map(|development| {
+        request.development = development;
+        crate::prepare(&request).err().unwrap_or_default()
+    });
+    for findings in std::iter::once(check).chain(builds) {
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let d = &findings[0];
+        assert_eq!(d.id, "web.static-required");
+        let at = d.range.as_ref().unwrap();
+        assert_eq!(&source[at.start..at.end], "width");
+        assert!(d.fixes[0].title.contains("choose between literal lengths"));
+    }
+}
+
+#[test]
+fn route_stack_names_cannot_supply_a_static_width() {
+    let root = r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+component App:
+  view:
+"#;
+    let source = format!("{root}    text \"Visible\" width=(first(stack(nav))?.name ?? \"50%\")\n");
+    refused_width(&source);
+    refused_width(&format!(
+        r#"{root}    column:
+      for visit in stack(nav) key=visit.id:
+        text "Visible" width=visit.name
+"#
+    ));
+    refused_width(&format!(
+        r#"{root}    column:
+      match first(stack(nav)):
+        some(row):
+          text "Visible" width=row.name
+        none:
+          text "Empty"
+"#
+    ));
+
+    let fixed = source.replace(
+        r#"(first(stack(nav))?.name ?? "50%")"#,
+        r#"((first(stack(nav))?.name ?? "") == "home" ? "50%" : "20%")"#,
+    );
+    let (_temp, mut request) = fixture(&fixed);
+    assert!(crate::check_source(&request.app.join("app.contract"), &fixed).is_empty());
+    for development in [false, true] {
+        request.development = development;
+        let site = crate::prepare(&request).unwrap();
+        for file in ["index.html", "about/index.html"] {
+            let html = std::str::from_utf8(&site.files[file]).unwrap();
+            assert!(html.contains("width:50%;"));
+            assert!(development || !html.contains("<script"));
+        }
+    }
+}

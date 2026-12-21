@@ -1039,17 +1039,31 @@ pub(crate) fn component_args<'a>(plan: &'a Plan) -> impl Iterator<Item = Code> +
         .iter()
         .flat_map(|u| u.args.iter().map(|a| plan.arg(a).expr))
 }
-pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
-    let mut reached = writable(plan).clone();
+
+#[derive(Default)]
+pub(crate) struct Reached {
+    pub(crate) slots: Vec<u32>,
+    pub(crate) top: bool,
+    pub(crate) stack: bool,
+    pub(crate) depth: bool,
+    pub(crate) moves: bool,
+}
+
+pub(crate) fn reached<'a>(plan: &'a Plan) -> &'a Reached {
+    plan.facts.reached.get_or_init(|| reach(plan))
+}
+
+fn reach(plan: &Plan) -> Reached {
+    let mut slots = writable(plan).clone();
     if plan.facts.test_hooks {
-        reached.extend(
+        slots.extend(
             plan.slots
                 .iter()
                 .enumerate()
                 .filter_map(|(id, slot)| slot.owner.is_none().then_some(id as u32)),
         );
     }
-    reached.extend(plan.mutations.iter().map(|m| m.slot.0));
+    slots.extend(plan.mutations.iter().map(|m| m.slot.0));
     let mut codes = plan
         .view_bindings()
         .filter(|b| !crate::projection::props::inert_binding(b))
@@ -1062,7 +1076,7 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
         std::iter::once(plan.action(ua.target).body)
             .chain(ua.curried.iter().map(|a| plan.arg(a).expr))
     }));
-    reached.extend(
+    slots.extend(
         plan.component_def_frames
             .iter()
             .flat_map(|df| df.slots.iter().map(|s| s.0)),
@@ -1071,12 +1085,26 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
         plan.view_nodes()
             .flat_map(|(_, n)| crate::drawing::codes(plan, &n)),
     );
-    codes.extend(
-        plan.derives
-            .iter()
-            .filter(|d| d.owner.is_none())
-            .map(|d| d.body),
-    );
+    // A tool reads its result and guards even when the view does not.
+    for tool in &plan.tools {
+        codes.extend(
+            [tool.returns, tool.fails, tool.available]
+                .into_iter()
+                .flatten()
+                .map(|id| plan.derive(id).body),
+        );
+    }
+    // The walk follows LoadDerive. On routed pages only validators and
+    // test hooks can evaluate a derive that has no readers.
+    for (id, d) in plan.derives.iter().enumerate() {
+        if d.owner.is_none()
+            && (plan.router.is_none()
+                || plan.facts.test_hooks
+                || crate::derive::validates(plan, id as u32))
+        {
+            codes.push(d.body);
+        }
+    }
     for r in &plan.resources {
         codes.extend(resource_inputs(plan, r));
     }
@@ -1091,23 +1119,34 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     codes.extend(plan.route_guards.iter().map(|g| g.predicate));
     // Follow initializers only for reached slots. A slot already seeded by a
     // write, mutation or component frame still needs its initializer visited.
-    codes.extend(reached.iter().map(|&id| plan.slots[id as usize].init));
+    codes.extend(slots.iter().map(|&id| plan.slots[id as usize].init));
+    let mut result = Reached::default();
     visit(plan, codes, |ops, pending| {
-        for i in ops
-            .iter()
-            .filter(|i| matches!(i.op, Opcode::LoadSlot | Opcode::StoreSlot))
-        {
+        for i in ops {
             let id = i.args[0] as u32;
-            if reached.insert(id) {
-                pending.push(plan.slots[id as usize].init);
+            result.moves |= plan.router.is_some() && crate::regions::changes_router(plan, i);
+            match i.op {
+                Opcode::LoadSlot | Opcode::StoreSlot => {
+                    if slots.insert(id) {
+                        pending.push(plan.slots[id as usize].init);
+                    }
+                }
+                Opcode::Call if plan.router.is_some() => {
+                    result.top |= id == Stdlib::Top as u32;
+                    result.stack |= id == Stdlib::Stack as u32;
+                    result.depth |= id == Stdlib::Depth as u32;
+                }
+                _ => {}
             }
         }
     });
-    reached
+    result.slots = slots
         .into_iter()
         .filter(|id| plan.router != Some(exact_plan::SlotsId(*id)))
-        .collect()
+        .collect();
+    result
 }
+
 pub(crate) fn resource_inputs<'a>(
     plan: &'a Plan,
     r: &'a exact_plan::ResourcesRow,

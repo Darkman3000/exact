@@ -19,12 +19,10 @@ pub(crate) struct Operations {
     pub(super) shorten: bool,
     pub(super) saved: bool,
     pub(super) store: bool,
-    pub(crate) top: bool,
-    pub(crate) depth: bool,
-    pub(crate) stack: bool,
-    pub(super) moves: bool,
 }
 
+// A running session supports the declared navigation verbs. Its activation
+// and the fixed document's stack bindings depend on active::reached.
 pub(crate) fn operations(plan: &Plan) -> Operations {
     let calls = plan.facts.route_ops.get_or_init(|| {
         let mut ops = Operations::default();
@@ -35,10 +33,6 @@ pub(crate) fn operations(plan: &Plan) -> Operations {
                 .collect::<Vec<_>>();
             let calls = instructions.iter().filter(|op| op.op == Opcode::Call);
             for f in calls.filter_map(|op| Stdlib::from_wire(op.args[0] as u8)) {
-                ops.top |= f == Stdlib::Top;
-                ops.depth |= f == Stdlib::Depth;
-                ops.stack |= f == Stdlib::Stack;
-                ops.moves |= moves_router(f);
                 ops.back |= f == Stdlib::Back;
                 ops.replace |= f == Stdlib::Replace;
                 ops.select |= f == Stdlib::Select;

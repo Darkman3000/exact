@@ -486,7 +486,7 @@ pub(crate) fn top(runner: &DevStyleSnapshot) -> Result<Value, String> {
 }
 
 pub(crate) fn fixed_reads(plan: &Plan, runner: &DevStyleSnapshot) -> Result<String, String> {
-    let ops = crate::routes::operations(plan);
+    let ops = active::reached(plan);
     if !ops.stack && !ops.depth {
         return if ops.top {
             fixed_entry(runner, None)
