@@ -120,6 +120,7 @@ final class Snapshot {
 
 final class SessionView: UIView {
   var snapshot: Snapshot?
+  var viewport = CGSize.zero
   var views: [UInt32: UIView] = [:]
   var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
@@ -146,7 +147,16 @@ final class SessionView: UIView {
   func symbolImage(_ key: String, points: CGFloat = 17) -> UIImage? {
     UIImage(systemName: key)
   }
-  func placement(_ id: UInt32) -> (UIView, CGRect)? { nil }
+  var placements: [UInt32: UIView] = [:]
+  func placement(_ id: UInt32) -> (UIView, CGRect)? { placements[id].map { ($0, $0.bounds) } }
+  var ranks: [UInt32: CGFloat] = [:]
+  func mountedRank(_ id: UInt32, _ snapshot: Snapshot) -> CGFloat { ranks[id] ?? 0 }
+  func paintChildren(_ id: UInt32, in scene: Snapshot) -> [UInt32] { scene.children(id) }
+  var layers: [UInt32: CALayer] = [:]
+  func placeLayer(_ layer: CALayer, below view: CALayer, in parent: CALayer) {
+    parent.insertSublayer(layer, below: view)
+  }
+  func frameLayer(_ layer: CALayer, _ frame: CGRect) { layer.frame = frame }
   var splitCounts: [UInt32: Int] = [:]
   var secondaryNavs: [(outlet: UInt32, column: UInt32, nav: UINavigationController)] = []
   func splitColumnCount(_ outlet: UInt32) -> Int { splitCounts[outlet] ?? 0 }
@@ -155,7 +165,8 @@ final class SessionView: UIView {
   func splitColumnOwner(_ nav: UINavigationController) -> (outlet: UInt32, column: UInt32)? {
     secondaryNavs.first { $0.nav === nav }.map { ($0.outlet, $0.column) }
   }
-  func entryGroups() -> [UInt32: [ExactSceneEntry]] { [:] }
+  var entries: [UInt32: [ExactSceneEntry]] = [:]
+  func entryGroups() -> [UInt32: [ExactSceneEntry]] { entries }
   func layoutEntries() {}
   func packedControlColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
     UIColor { traits in

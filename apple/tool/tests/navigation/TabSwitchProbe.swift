@@ -215,12 +215,46 @@ struct TabSwitchMain {
     snap.tabBarRow = nil
     session.syncTabBarHost()
     window.check(nav.parent === owner, "no tablist: the stack did not return to the session")
+
+    // The route column (10) has no view between the background and the drawer.
+    let root = UIView(frame: session.bounds)
+    root.frame.size.height -= 50
+    session.viewport = root.bounds.size
+    let background = UIButton(frame: root.bounds)
+    let drawer = UIButton(frame: CGRect(x: 0, y: 100, width: 160, height: 300))
+    session.insertSubview(root, at: 0)
+    root.addSubview(background)
+    root.addSubview(drawer)
+    snap.all = [1, 7, 5, 10, 11, 2, 3, 4, 6]
+    snap.parents.merge([7: 1, 5: 7, 11: 10, 6: 1]) { _, new in new }
+    snap.kids[1] = [7, 10, 2, 6]
+    snap.kids[7] = [5]
+    snap.kids[10] = [11]
+    session.views = [1: root, 5: background, 6: drawer]
+    session.placements[2] = root
+    session.entries[10] = [ExactSceneEntry(node: 11)]
+    session.ranks[10] = 2
+    drawer.layer.zPosition = 3
     sync(selected: 1, hidden: false)
     window.check(
       window.barCalls == [true, false],
       "re-entry: a stack entering a shown bar did not hide and show it: calls \(window.barCalls)")
     checkSelections("re-entry")
     checkShown("re-entry")
+
+    if let view = tabs()?.view {
+      window.check(root.subviews == [background, view, drawer], "re-entry: misplaced route")
+      window.check(view.layer.zPosition == 2, "re-entry: missing route rank")
+      window.check(view.frame == session.bounds, "re-entry: tab clearance applied twice")
+      let point = drawer.convert(CGPoint(x: 80, y: 150), to: window)
+      window.check(window.hitTest(point, with: nil) === drawer, "re-entry: drawer covered")
+      background.removeFromSuperview()
+      session.views[5] = nil
+      snap.kids[1] = [10, 2, 6]
+      root.sendSubviewToBack(drawer)
+      sync(selected: 1, hidden: false)
+      window.check(root.subviews == [view, drawer], "sync: first route covered the drawer")
+    }
 
     session.detachTabBarHost()
     if window.failures.isEmpty {

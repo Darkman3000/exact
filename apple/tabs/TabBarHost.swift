@@ -45,7 +45,6 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   private weak var sessionView: SessionView?
   private var tabController: UITabBarController?
   private var appliedMinimize: UInt32 = 0
-  private weak var mountParent: UIView?
   private var barNode: UInt32 = 0
   private var outletNode: UInt32 = 0
   private var currentItems: [ItemSpec] = []
@@ -245,12 +244,25 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     #endif
   }
 
-  func layout(on session: SessionView) {
-    guard let tbc = tabController else { return }
-    let targetBounds = mountParent?.bounds ?? tbc.view.superview?.bounds ?? session.bounds
+  private func frameTabs(_ tbc: UITabBarController, on session: SessionView) {
+    guard let parent = tbc.view.superview else { return }
+    var targetBounds = parent.bounds
+    #if NAVIGATION
+      // The scene viewport already excludes the bar. A root that fills it must
+      // give the controller the full session so UIKit reserves that space once.
+      if parent.superview === session, parent.frame == CGRect(origin: .zero, size: session.viewport)
+      {
+        targetBounds = session.bounds
+      }
+    #endif
     if tbc.view.frame != targetBounds {
       tbc.view.frame = targetBounds
     }
+  }
+
+  func layout(on session: SessionView) {
+    guard let tbc = tabController else { return }
+    frameTabs(tbc, on: session)
     // When a bar changes edges it can cover the whole controller and give
     // the selected child a full-height bottom inset. Let UIKit place it again.
     if !hidden, tbc.view.window != nil, !tbc.view.bounds.isEmpty,
@@ -404,7 +416,6 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       Self.detachController(tbc)
       tabController = nil
     }
-    mountParent = nil
     slotControllers.removeAll()
     selectedTabIndex = 0
     currentItems.removeAll()
@@ -593,80 +604,87 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     #endif
   }
 
+  #if NAVIGATION
+    private func routePlacement(_ outlet: UInt32, on session: SessionView)
+      -> (parent: UIView, previous: UIView?, rank: CGFloat)?
+    {
+      guard let scene = session.snapshot, let parent = session.placement(barNode)?.0,
+        let entry = session.entryGroups()[outlet]?.first
+      else { return nil }
+
+      // The adopted stack lives in a UIKit slot. Follow the scene up to the branch
+      // that shares the tab bar's parent, even when the branch has no view.
+      var branch = entry.node
+      while let id = UInt32(exactly: scene.parent(branch)) {
+        if let view = session.views[id], view.superview === parent {
+          return (parent, view, view.layer.zPosition)
+        }
+        if session.views[id] === parent || id == scene.parent(barNode) {
+          #if APPEARANCE
+            let rank = session.mountedRank(branch, scene)
+          #else
+            let rank: CGFloat = 0
+          #endif
+          // A viewless sibling can contribute several views to this parent.
+          let siblings = session.paintChildren(id, in: scene)
+          var earlier = Array(siblings.prefix { $0 != branch })
+          while let sibling = earlier.popLast() {
+            if let view = session.views[sibling] {
+              if view.superview === parent { return (parent, view, rank) }
+            } else {
+              earlier.append(contentsOf: session.paintChildren(sibling, in: scene))
+            }
+          }
+          return (parent, nil, rank)
+        }
+        branch = id
+      }
+      return nil
+    }
+  #endif
+
   private func ensureTabController(
     tbc: UITabBarController, outlet: UInt32, on session: SessionView
   ) {
-    let mountTarget: UIView
-    var routeSibling: UIView?
+    let target: UIView
+    var previous: UIView?
+    var first = false
+    var rank: CGFloat = 0
     #if NAVIGATION
-      // The adopted stack's superview is a UIKit slot, not its scene parent.
-      // Keep later siblings (such as floating order controls) above the stack.
-      if let scene = session.snapshot, let barParent = session.placement(barNode)?.0,
-        let entry = session.entryGroups()[outlet]?.first
+      if let route = routePlacement(outlet, on: session) {
+        (target, previous, rank) = route
+        first = previous == nil
+      } else if let nav = session.navigation[outlet]?.view, let parent = nav.superview,
+        parent !== tbc.view, !slotControllers.contains(where: { $0.view === parent })
       {
-        var at = scene.parent(entry.node)
-        while at >= 0 {
-          if let ancestor = session.views[UInt32(at)] {
-            if ancestor === barParent { break }
-            if ancestor.superview === barParent {
-              routeSibling = ancestor
-              break
-            }
-          }
-          at = scene.parent(UInt32(at))
-        }
-      }
-      if let parent = routeSibling?.superview {
-        mountTarget = parent
-      } else if let existingNav = session.navigation[outlet],
-        let navParent = existingNav.view.superview,
-        navParent !== tbc.view,
-        !slotControllers.contains(where: { $0.view === navParent })
-      {
-        mountTarget = navParent
+        target = parent
+        previous = nav
       } else {
-        mountTarget = session.placement(outlet)?.0 ?? session
+        target = session.placement(outlet)?.0 ?? session
       }
     #else
-      let _ = outlet
-      mountTarget = session
+      target = session
     #endif
 
-    mountParent = mountTarget
-    // The scene assigns a paint rank to the outlet. Its native replacement must share it.
-    tbc.view.layer.zPosition = routeSibling?.layer.zPosition ?? 0
-    let insertInTarget = {
-      if let routeSibling {
-        mountTarget.insertSubview(tbc.view, aboveSubview: routeSibling)
-        return
-      }
-      #if NAVIGATION
-        if let nav = session.navigation[outlet], nav.view.superview === mountTarget {
-          mountTarget.insertSubview(tbc.view, aboveSubview: nav.view)
-          return
-        }
-      #endif
-      mountTarget.addSubview(tbc.view)
-    }
-    if tbc.view.superview != nil {
-      if tbc.parent == nil, let owner = session.hostViewController() {
-        owner.addChild(tbc)
-        tbc.didMove(toParent: owner)
-      }
-      if tbc.view.superview !== mountTarget {
-        insertInTarget()
-      } else if let routeSibling, let index = mountTarget.subviews.firstIndex(of: routeSibling),
-        mountTarget.subviews.dropFirst(index + 1).first !== tbc.view
-      {
-        insertInTarget()
-      }
-      return
-    }
-    let owner = session.hostViewController()
+    let owner = tbc.parent == nil ? session.hostViewController() : nil
     owner?.addChild(tbc)
-    insertInTarget()
-    tbc.view.frame = mountTarget.bounds
-    if let owner { tbc.didMove(toParent: owner) }
+    let view = tbc.view!
+    if view.layer.zPosition != rank { view.layer.zPosition = rank }
+    if let previous {
+      let siblings = target.subviews
+      if let index = siblings.firstIndex(of: previous), siblings.dropFirst(index + 1).first !== view
+      {
+        target.insertSubview(view, aboveSubview: previous)
+      }
+    } else if first {
+      if target.subviews.first !== view { target.insertSubview(view, at: 0) }
+    } else if view.superview !== target {
+      target.addSubview(view)
+    }
+    if let owner {
+      frameTabs(tbc, on: session)
+      tbc.didMove(toParent: owner)
+    }
   }
 
   // The last visible item can be UIKit’s More control.

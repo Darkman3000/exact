@@ -1308,10 +1308,14 @@ fn tab_bar_host_propagates_accent_color_and_refuses_seed() {
     );
 }
 
-const TAB_SWITCH_PROBE_SWIFT: &str = include_str!("navigation/TabSwitchProbe.swift");
-
 /// Edits to `TabBarHost.swift` that bring back a tab bar glitch, with the failure the probe gives.
 const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
+    (
+        "covers-drawer",
+        "if let route = routePlacement(outlet, on: session)",
+        "if false, let route = routePlacement(outlet, on: session)",
+        "re-entry: drawer covered",
+    ),
     (
         "forces-tab-layout",
         "    if tbc.view.frame != targetBounds {",
@@ -1356,15 +1360,10 @@ const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
 fn a_tab_switch_shows_its_stack_and_a_hidden_bar_stays_hidden() {
     let tab_src = fs::read_to_string(repo_root().join("apple/tabs/TabBarHost.swift")).unwrap();
     let tmp = tempfile::tempdir().unwrap();
-    let compile = |src: &str, name: &str| {
-        compile_tab_bar_host(
-            tmp.path(),
-            src,
-            TAB_SWITCH_PROBE_SWIFT,
-            name,
-            &["NAVIGATION"],
-        )
-    };
+    let probe = include_str!("navigation/TabSwitchProbe.swift");
+    let defines = &["NAVIGATION", "APPEARANCE"];
+    let compile =
+        |src: &str, name: &str| compile_tab_bar_host(tmp.path(), src, probe, name, defines);
     let bin = compile(&tab_src, "tab_switch");
     let seeded: Vec<_> = TAB_SWITCH_SEEDS
         .iter()

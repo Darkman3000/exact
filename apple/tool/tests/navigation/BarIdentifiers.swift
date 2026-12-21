@@ -156,6 +156,8 @@ final class Snapshot {
 @MainActor
 final class SessionView: UIView {
   var snapshot: Snapshot?
+  var viewport = CGSize.zero
+  func paintChildren(_ id: UInt32, in scene: Snapshot) -> [UInt32] { scene.children(id) }
   var testIdentifiers = TestIdentifiers()
   private var stack: [UInt64: UIViewController] = [:]
   var stackReads = 0
