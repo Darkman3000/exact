@@ -47,16 +47,14 @@ export const folderTitle: TypeScriptSources["folderTitle"] = (n) => ({
         )
         .unwrap();
     }
-    fs::write(app.path().join("app.contract"), source).unwrap();
-    fs::write(
-        app.path().join("app.json"),
+    app.write_contract(source);
+    app.write_manifest(
         serde_json::json!({
             "app":{"name":"NetworkList","id":"org.example.networklist"},
             "host":{"macos":{"workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
+    );
     let out = workspace_root().join(if folders > 0 {
         "target/macos-network-ibex"
     } else if worker {
@@ -65,17 +63,16 @@ export const folderTitle: TypeScriptSources["folderTitle"] = (n) => ({
         "target/macos-network-direct"
     });
     let fixture = include_str!("NetworkWindow.swift");
-    let home = build_window_fixture(
+    let window = build_window_fixture(
         app.path(),
         &out,
-        "NetworkList",
         &format!(
             "private let expectsWorker = {worker}\nprivate let folderCount = {folders}\n{fixture}"
         ),
         WindowMode::Offscreen,
     );
     listener.set_nonblocking(true).unwrap();
-    let root = home.path().to_owned();
+    let root = window.home.path().to_owned();
     let server = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(35);
         for generation in ["First", "Second"] {
@@ -120,8 +117,8 @@ export const folderTitle: TypeScriptSources["folderTitle"] = (n) => ({
             ).unwrap();
         }
     });
-    run_window(&home, "NetworkList", Some("--exact-background"));
-    fs::write(home.path().join("reopen"), []).unwrap();
-    run_window(&home, "NetworkList", Some("--exact-background"));
+    window.run(&["--exact-background"]);
+    fs::write(window.home.path().join("reopen"), []).unwrap();
+    window.run(&["--exact-background"]);
     server.join().unwrap();
 }
