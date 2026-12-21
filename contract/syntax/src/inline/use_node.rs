@@ -375,12 +375,10 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
-    let mut placement_only = false;
     if let Some(scan) = &mut ctx.misplaced {
         // A row blocks every descendant. Only a different fill or remaining
         // expansion depth can expose another timer in the same component.
         if ctx.gates.iter().any(Option::is_none) {
-            placement_only = true;
             let fill = task_fill(children, *span, ctx.instance, ctx.fill.as_deref());
             if !scan.seen.insert((c.span, ctx.depth, ctx.site_depth, fill)) {
                 return None;
@@ -438,11 +436,6 @@ fn prepare_use<'a>(
     bind_injects(c, *span, ctx, typed_props, |name, value| {
         child_subst.insert(name, value);
     });
-    // Only eligible timers need their inputs checked. In a row even a
-    // failed prop expansion must leave nested placements visible.
-    if placement_only {
-        child_subst.values_mut().for_each(|v| *v = absent(*span));
-    }
     // The child's own `state`, `derive`, and `action` (LLP 1017 P4c):
     // renamed apart with this use's number and lifted into the
     // root — a derive as an expression substituted at each read.
@@ -977,15 +970,23 @@ fn prepare_use<'a>(
     } else {
         Cow::Borrowed(c.view.as_slice())
     };
-    if let Err(e) = share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx) {
+    let provides = if let Err(e) =
+        share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx)
+    {
         ctx.refuse(e.id, e.message, e.span);
-        return None;
-    }
-    let provides = c
-        .provides
-        .iter()
-        .map(|b| (b.name.clone(), subst_expr(&b.expr, &mut child)))
-        .collect();
+        if ctx.misplaced.is_none() {
+            return None;
+        }
+        // Placement still needs the view. Never copy a refused expression
+        // into every read or let this visit hide a later call's timers.
+        child_subst.clear();
+        Vec::new()
+    } else {
+        c.provides
+            .iter()
+            .map(|b| (b.name.clone(), subst_expr(&b.expr, &mut child)))
+            .collect()
+    };
     Some(Prepared {
         view,
         subst: child_subst,
