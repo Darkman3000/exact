@@ -348,14 +348,36 @@ Per-platform host settings, how people install the app and where its updates com
 
 Do not edit the four `toolchain` keys by hand.
 
+### macOS Dock visibility
+
+Set `host.macos.activationPolicy` to `regularWhenOpen` to put a menu bar app in the Dock and Cmd+Tab switcher when you open a document or Settings. Text files and minimized windows count. Panels and status popovers have no effect.
+
+The app leaves the Dock and switcher when you close the last window. This includes closing the main window when a status item keeps its session alive.
+
+The default, `regular`, keeps the app in the Dock. Use `accessory` to stay out of it at all times. Both `accessory` and `regularWhenOpen` exclude `navigate-new`.
+
 ### macOS window size
 
 All four dimensions in `host.macos.window` measure the content area in points. A standard title bar takes additional space above it.
 
-- `width` and `height` set the main window's opening size. They default to 900 by 640.
-- `minWidth` and `minHeight` set the minimum size for the main window and windows opened by name, including Settings. They default to 320 by 240.
-
 Each dimension must be positive. The minimum width and height cannot exceed the corresponding opening dimensions.
+
+- `width` and `height` set the main window's opening size. They default to 900 by 640.
+- `minWidth` and `minHeight` set the default minimum for the main window and windows opened by name. They default to 320 by 240.
+- To size a secondary window, put all four dimensions under `named`. Use its link target as the key. The app reserves `main` for its primary window.
+
+With this `host.macos.window` value, a link with `target="settings"` opens a 540 × 560 form. The main window opens at 1140 × 720.
+
+```json
+{
+  "width": 1140, "height": 720, "minWidth": 820, "minHeight": 540,
+  "named": {
+    "settings": { "width": 540, "height": 560, "minWidth": 540, "minHeight": 520 }
+  }
+}
+```
+
+Reusing a window keeps its size. If you close Settings, the same link restores its last pane and frame until you quit or your sign-in state changes. The minimum still applies.
 
 ## Static web build
 
