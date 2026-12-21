@@ -566,13 +566,13 @@ fn seeded_viewport_metadata_refuses_conflicting_values() {
     let plan = contract::compile(source).unwrap();
     let plan = crate::plan::Plan::new(&plan);
     assert_eq!(
-        props::viewport_meta(&plan, false).unwrap(),
+        props::viewport_meta(&plan, false, None).unwrap(),
         ",viewport-fit=cover"
     );
     let plan =
         contract::compile(&format!("{source}      view viewport-fit=\"contain\"\n")).unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    assert!(props::viewport_meta(&plan, false)
+    assert!(props::viewport_meta(&plan, false, None)
         .unwrap_err()
         .1
         .contains("conflicts"));
@@ -772,3 +772,47 @@ fn grouped_separator_uses_its_site_presentation() {
 
 #[path = "../tests/support/author.rs"]
 mod author;
+
+#[test]
+fn a_shared_root_can_declare_one_document_fit() {
+    let source = r#"component App:
+  state full = false
+  view:
+    column viewport-fit=(full ? "cover" : "auto") interactive-widget="resizes-content" padding-top="env(safe-area-inset-top)":
+      text "Title"
+"#;
+    let manifest = r#"{"app":{"id":"dev.exact.shared","name":"Shared"},"web_viewport_fit":"auto"}"#;
+    let build = |manifest: &str, source: &str| crate::tests::build_app(manifest, source, true);
+    let (dir, result) = build(manifest, source);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+    assert_eq!(
+        html.matches("viewport-fit=auto,interactive-widget=resizes-content")
+            .count(),
+        1
+    );
+    assert!(html.contains("env(safe-area-inset-top)"));
+    assert!(!html.contains("viewport-fit=cover"));
+    for (settings, contract) in [
+        (
+            manifest.replace(r#","web_viewport_fit":"auto""#, ""),
+            source.to_string(),
+        ),
+        (manifest.replace("auto", "stretch"), source.to_string()),
+        (
+            manifest.to_string(),
+            source.replace(r#"(full ? "cover" : "auto")"#, r#""cover""#),
+        ),
+    ] {
+        let (_, result) = build(&settings, &contract);
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|d| d.message.contains("viewport-fit")
+                    || d.message.contains("web_viewport_fit")),
+            "{:?}",
+            result.findings
+        );
+    }
+}

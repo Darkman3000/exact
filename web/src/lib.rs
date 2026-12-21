@@ -708,16 +708,20 @@ fn prepare_inner(
     let control_paired_paint = census.paired_paint;
     let base_live = (drag || resource::live(&plan, snapshot.is_some())) && !literal_mode;
     grouped::admit(&plan, map, &app, census, &grouped_pointer);
-    let viewport_meta = projection::props::viewport_meta(&plan, options.fragment.is_some())
-        .map_err(|(site, why)| {
-            let mut diagnostic = refusal(
-                diagnostic::STATIC,
-                why,
-                "Give the standalone document one constant viewport policy",
-            );
-            diagnostic.range = provenance::range(map, site, &app).ok();
-            diagnostic
-        });
+    let viewport_meta = projection::props::viewport_meta(
+        &plan,
+        options.fragment.is_some(),
+        manifest["web_viewport_fit"].as_str(),
+    )
+    .map_err(|(site, why)| {
+        let mut diagnostic = refusal(
+            diagnostic::STATIC,
+            why,
+            "Give the standalone document one constant viewport policy",
+        );
+        diagnostic.range = provenance::range(map, site, &app).ok();
+        diagnostic
+    });
     let mut digest = Sha256::new();
     digest.update(b"exact-static-web-v1\0");
     for (name, bytes) in &inputs {
