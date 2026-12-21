@@ -24,6 +24,7 @@ pub(super) fn windows_recipe(root: &Path, app: Option<&Path>) -> Result<(), Stri
         ));
     }
     android::compile(app, Some(&root.join("android")), true).map(drop)
+        .map_err(|e| format!("{e} The installed host fits Hello with edited text. For a different plan, use --host-pack STAGE."))
 }
 
 // A plan only inspects the pin. The actual build resolves it against the

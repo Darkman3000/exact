@@ -410,8 +410,10 @@ def stage_mac_hosts(part, directory, executable):
         index.append(recipe)
     (part / "macos/index.json").write_text(json.dumps(sorted(index)))
 
-def stage_windows_android(core, builder, executable):
+def stage_windows_android(core, builder, executable, kit):
     """Build the host and its reference plan together, from the core's Hello example."""
+    if kit != "hello":
+        raise SystemExit("toolchain.android-kit: set EXACT_ANDROID_KIT=hello on Windows")
     builder.mkdir()
     output = builder.parent / "hello-apk"
     env = dict(os.environ, EXACT_ANDROID_EXPORT=str(builder / "unstripped"))
@@ -546,9 +548,7 @@ def pack_staged(origin, stage, commit, core_target, executable, built_bootstrap,
     if kit := os.environ.get("EXACT_ANDROID_KIT"):
         inputs["android-builder"] = stage / "android-builder"
         if core_target == WINDOWS_X64:
-            if kit != "hello":
-                raise SystemExit("toolchain.android-kit: set EXACT_ANDROID_KIT=hello on Windows")
-            stage_windows_android(core, inputs["android-builder"], packed_exact)
+            stage_windows_android(core, inputs["android-builder"], packed_exact, kit)
             clean()
             if commit != command("git", "rev-parse", "HEAD"):
                 raise SystemExit("toolchain.tree-moved: rebuild the Windows Android host")
