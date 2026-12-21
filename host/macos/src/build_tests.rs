@@ -398,6 +398,13 @@ fn delivery_records_the_host_features_a_plan_selects() {
     config.store = true;
     let stored = features("component App:\n  view:\n    text \"Hello\"\n", &config);
     assert!(has(&stored, "store"), "{stored:?}");
+
+    // An update with the same plan should load on Macs built with either window setup.
+    let source = include_str!("../tests/menus/links/app.contract");
+    let before = features(source, &config);
+    config.accessory = true;
+    config.dock_when_open = true;
+    assert_eq!(features(source, &config), before);
 }
 
 #[cfg(target_os = "macos")]
