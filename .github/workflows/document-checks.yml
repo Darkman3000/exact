@@ -38,7 +38,7 @@ jobs:
         product=$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["both"][0])' "$d/plain.json")
         git fetch -q origin "$product"
         test "$(git rev-parse FETCH_HEAD)" = "$product"
-        git checkout -q --detach e45bcb1d31d781053bf06883f122ff355d7eeb58
+        git checkout -q --detach f27feaa267b252418154f6a81ccfdd8c662aeef0
         git fetch -q origin c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
         test "$(git rev-parse FETCH_HEAD)" = c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
         git show FETCH_HEAD:.github/document-checks/release.py >"$d/release.py"
@@ -106,7 +106,7 @@ jobs:
         product=$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["both"][0])' "$d/plain.json")
         git fetch -q origin "$product"
         test "$(git rev-parse FETCH_HEAD)" = "$product"
-        git checkout -q --detach e45bcb1d31d781053bf06883f122ff355d7eeb58
+        git checkout -q --detach f27feaa267b252418154f6a81ccfdd8c662aeef0
         git fetch -q origin c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
         test "$(git rev-parse FETCH_HEAD)" = c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
         git show FETCH_HEAD:.github/document-checks/release.py >"$d/release.py"
@@ -133,7 +133,8 @@ jobs:
       if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
       run: python3 -Bu "$RUNNER_TEMP/document-checks/compare.py" fixtures
     - name: Save appkit
-      if: ${{ !cancelled() && (steps.fixtures.outcome == 'success' || steps.fixtures.outcome == 'failure') }}
+      if: ${{ !cancelled() && (steps.fixtures.outcome == 'success' || steps.fixtures.outcome == 'failure')
+        }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: appkit
@@ -156,10 +157,10 @@ jobs:
       matrix:
         include:
         - check: both
-          base: e45bcb1d31d781053bf06883f122ff355d7eeb58
-          base_tree: f19c8c75b3abcab5751f2c2b66343ef0a5a3bc70
-          product: 718f15329e48d6e83a5d631c4e1bd6dcb5ee98c4
-          product_tree: 4c12200c4b99794ac4c96126eb3de0f6463241ca
+          base: f27feaa267b252418154f6a81ccfdd8c662aeef0
+          base_tree: a2c95c3a9ba4ba4c4236065ef90c2093528d6504
+          product: 03135ccd0c50379563f0e0d7f48045044618fb09
+          product_tree: ece2d195b77f8bdba4af26404a9c8a172a8ec143
           order: main change
     env:
       HARNESS: a386536628e09f8e253462d8da8861943ea979bf
