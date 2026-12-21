@@ -945,7 +945,9 @@ fn paginated_child_binders_cannot_capture_parent_arguments() {
   state cursor = "a"
   state page = 2
   view:
-    Feed(keyName=cursor, step=page)
+    let key = cursor
+    let amount = page
+    Feed(keyName=key, step=amount)
 component Feed(keyName: string, step: number):
   derive jump = step + 1
   resource rows = fetch(cursor, keyName)
