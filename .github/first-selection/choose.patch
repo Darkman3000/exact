@@ -45,7 +45,7 @@ diff --git a/Borrow.swift b/Borrow.swift
      var reachedEnd = false
      func timestamp() -> Double { ProcessInfo.processInfo.systemUptime }
      func require(_ okay: Bool, _ what: String) throws {
-@@ -119,11 +138,11 @@
+@@ -119,29 +138,117 @@
        XCTAssertTrue(markLastScreen())
      }
      let info = ProcessInfo.processInfo
@@ -55,13 +55,36 @@ diff --git a/Borrow.swift b/Borrow.swift
        "system": info.operatingSystemVersionString, "token": token,
      ]
 -    print("LOAN PHONE " + String(decoding: try JSONEncoder().encode(visit), as: UTF8.self))
+-
+-    func tap(_ f: LoanScreen, _ target: LoanElement?) throws {
 +    print("LOAN PHONE " + String(decoding: try JSONEncoder().encode(stamp), as: UTF8.self))
-
-     func tap(_ f: LoanScreen, _ target: LoanElement?) throws {
++
++    func tap(_ f: LoanScreen, _ target: LoanElement?, across: Double = 0.5, hold: Bool = false) throws {
        try front()
-@@ -142,6 +161,84 @@
+       guard let target, let root = f.items.first else {
+         throw MissedLoanStep(description: "no tap target at " + f.name)
        }
-       let touch = Touch(from: f.name, start: start, end: timestamp(), target: target)
+       let start = timestamp()
+-      let p = target.center
+-      app.coordinate(withNormalizedOffset: .zero).withOffset(
+-        CGVector(dx: Double(p.x) - root.rect[0], dy: Double(p.y) - root.rect[1])
+-      ).tap()
++      let x = target.rect[0] + target.rect[2] * across
++      let y = Double(target.center.y)
++      let place = app.coordinate(withNormalizedOffset: .zero).withOffset(
++        CGVector(dx: x - root.rect[0], dy: y - root.rect[1])
++      )
++      if hold { place.press(forDuration: 0.55) } else { place.tap() }
+       struct Touch: Encodable {
+         let from: String
+         let start, end: Double
+         let target: LoanElement
+-      }
+-      let touch = Touch(from: f.name, start: start, end: timestamp(), target: target)
++        let point: [Double]
++        let held: Bool
++      }
++      let touch = Touch(from: f.name, start: start, end: timestamp(), target: target, point: [x, y], held: hold)
        print("LOAN TAP " + String(decoding: try JSONEncoder().encode(touch), as: UTF8.self))
 +    }
 +
@@ -73,11 +96,17 @@ diff --git a/Borrow.swift b/Borrow.swift
 +        for attempt in 0...12 {
 +          try front()
 +          let visible = try loanScreen(app, "scroll")
-+          if ids.allSatisfy({ visible.item($0) != nil }) { return }
-+          guard attempt < 12,
-+            let scroll = visible.unique({ $0.type == UInt(XCUIElement.ElementType.scrollView.rawValue) }),
-+            let root = visible.items.first
-+          else { throw MissedLoanStep(description: "could not reveal \(ids)") }
++          guard let root = visible.items.first
++          else { throw MissedLoanStep(description: "no app window") }
++          let found = ids.compactMap { visible.item($0) }
++          if found.count == ids.count && found.allSatisfy({
++            $0.rect[1] > root.rect[1] && $0.rect[1] + $0.rect[3] < root.rect[1] + root.rect[3]
++          }) { return }
++          guard attempt < 12 else { throw MissedLoanStep(description: "could not reveal \(ids)") }
++          // Delivery’s scroll fills the screen, even if it has no accessibility node.
++          let scroll = visible.unique {
++            $0.type == UInt(XCUIElement.ElementType.scrollView.rawValue)
++          } ?? root
 +          // Drag within the 16 pt page padding, clear of each switch.
 +          let x = scroll.rect[0] - root.rect[0] + 8
 +          let y = scroll.rect[1] - root.rect[1] + scroll.rect[3] * 0.75
@@ -94,8 +123,8 @@ diff --git a/Borrow.swift b/Borrow.swift
 +      func expect(_ name: String, _ check: @escaping (LoanScreen) -> Bool) throws {
 +        f = try photo(name) { $0.refused || check($0) }
 +      }
-+      if path == "menu" {
-+        try tap(f, f.item("shelf"))
++      if let x = ["menu": 0.5, "left": 0.15, "indicator": 0.92, "hold": 0.5][path] {
++        try tap(f, f.item("shelf"), across: x, hold: path == "hold")
 +        try expect("options") { $0.option("Large print") != nil }
 +        if !f.refused {
 +          try tap(f, f.option("Large print"))
@@ -144,6 +173,202 @@ diff --git a/Borrow.swift b/Borrow.swift
      }
 
      func face(
+diff --git a/FirstBox.m b/FirstBox.m
+--- a/FirstBox.m
++++ b/FirstBox.m
+@@ -39,6 +39,73 @@
+   if (!key) [buttons setObject:(key = @(++ordinal)) forKey:b];
+   return key;
+ }
++static NSArray *chain(UIView *v, UIWindow *w) {
++  NSMutableArray *items = [NSMutableArray new];
++  for (; v; v = v.superview) {
++    NSMutableDictionary *r = [@{@"class":NSStringFromClass(v.class), @"tag":@(v.tag),
++      @"rect":box([v convertRect:v.bounds toView:w]), @"bounds":box(v.bounds),
++      @"clips":@(v.clipsToBounds), @"alpha":@(v.alpha),
++      @"enabled":@(v.userInteractionEnabled), @"hidden":@(v.hidden)} mutableCopy];
++    if ([v isKindOfClass:UIScrollView.class]) {
++      UIScrollView *s = (id)v;
++      r[@"content"] = @[@(s.contentSize.width), @(s.contentSize.height)];
++      r[@"offset"] = xy(s.contentOffset);
++      r[@"delays"] = @(s.delaysContentTouches);
++      r[@"cancels"] = @(s.canCancelContentTouches);
++    }
++    if ([v isKindOfClass:UIButton.class]) {
++      UIButton *b = (id)v;
++      r[@"buttonEnabled"] = @(b.enabled);
++      r[@"menu"] = @(b.showsMenuAsPrimaryAction);
++      r[@"entries"] = @(b.menu.children.count);
++      r[@"tracking"] = @(b.tracking);
++      r[@"highlighted"] = @(b.highlighted);
++    }
++    NSMutableArray *recognizers = [NSMutableArray new];
++    for (UIGestureRecognizer *g in v.gestureRecognizers) {
++      [recognizers addObject:@[NSStringFromClass(g.class), @(g.enabled), @(g.state),
++        @(g.cancelsTouchesInView), @(g.delaysTouchesBegan), @(g.delaysTouchesEnded)]];
++    }
++    if (recognizers.count) r[@"gestures"] = recognizers;
++    [items addObject:r];
++  }
++  return items;
++}
++static IMP sendIMP;
++static NSMutableArray *contacts;
++static NSArray *atTheWindow(UIWindow *w, UIEvent *event) {
++  if (w != borrower || saving || event.type != UIEventTypeTouches) return @[];
++  NSMutableArray *seen = [NSMutableArray new];
++  for (UITouch *t in [event touchesForWindow:w]) {
++    [seen addObject:@{@"path":chain(t.view,w), @"at":xy([t locationInView:w]),
++      @"phase":@(t.phase), @"when":@(t.timestamp)}];
++  }
++  return seen;
++}
++static void watchEvent(UIWindow *w, SEL sel, UIEvent *event) {
++  NSArray *before = atTheWindow(w,event);
++  ((void (*)(id,SEL,UIEvent *))sendIMP)(w,sel,event);
++  NSArray *after = atTheWindow(w,event);
++  if (before.count || after.count) {
++    need(contacts.count < 2000, @"touch count");
++    [contacts addObject:@{@"before":before, @"after":after}];
++  }
++}
++static NSArray *probeButton(UIButton *b, UIWindow *w) {
++  NSMutableArray *rows = [NSMutableArray new];
++  if (b.window == w) {
++    for (NSNumber *fraction in @[@.15, @.5, @.92]) {
++      CGRect r = b.bounds;
++      CGPoint p = CGPointMake(CGRectGetMinX(r) + fraction.doubleValue*r.size.width,CGRectGetMidY(r));
++      CGPoint location = [b convertPoint:p toView:w];
++      [rows addObject:@{@"at":xy(location),
++        @"window":chain([w hitTest:location withEvent:nil],w),
++        @"direct":chain([b hitTest:p withEvent:nil],w)}];
++    }
++  }
++  return rows;
++}
++
+ static CGFloat opacity(UIView *v, UIView *root) {
+   CGFloat alpha = 1;
+   for (; v && v != root; v = v.superview) {
+@@ -73,7 +140,18 @@
+ static NSDictionary *parts(UIButton *b) {
+   NSMutableArray *labels = [NSMutableArray new], *images = [NSMutableArray new];
+   contents(b, b, labels, images);
+-  return @{@"labels":labels, @"images":images};
++  NSDirectionalEdgeInsets e = b.configuration.contentInsets;
++  NSMutableArray *options = [NSMutableArray new], *chosen = [NSMutableArray new];
++  for (UIMenuElement *child in b.menu.children) {
++    [options addObject:child.title];
++    if ([child isKindOfClass:UIAction.class] && ((UIAction *)child).state == UIMenuElementStateOn) {
++      [chosen addObject:child.title];
++    }
++  }
++  return @{@"labels":labels, @"images":images, @"options":options, @"chosen":chosen,
++    @"bodyOverride":@(b.configuration.titleTextAttributesTransformer != nil),
++    @"indicator":@(b.configuration.indicator), @"popup":@(UIButtonConfigurationIndicatorPopup),
++    @"insets":@[@(e.top), @(e.leading), @(e.bottom), @(e.trailing)]};
+ }
+
+ static void record(UIButton *b, NSString *setter, NSArray *argument) {
+@@ -105,6 +183,7 @@
+       CGFloat s = scene.screen.scale;
+       CGPoint p = [b convertPoint:b.bounds.origin toCoordinateSpace:scene.screen.coordinateSpace];
+       row[@"face"] = indexOf(faces, @{@"title":row[@"title"], @"image":row[@"image"],
++        @"body":@(config.titleTextAttributesTransformer != nil),
+         @"trait":indexOf(traits, [b.traitCollection copy]), @"bounds":box(b.bounds),
+         @"phase":xy(CGPointMake(p.x-floor(p.x*s)/s, p.y-floor(p.y*s)/s))});
+       CALayer *layer = b.layer.presentationLayer;
+@@ -147,6 +226,8 @@
+     @"direction":@(t.layoutDirection), @"style":@(t.userInterfaceStyle),
+     @"horizontal":@(t.horizontalSizeClass), @"vertical":@(t.verticalSizeClass)};
+ }
++static NSArray *words(void) { return @[@"Alpha", @"Large print", @"かわせみ"]; }
++
+ static NSDictionary *reference(UIView *bench, NSDictionary *face, CGFloat width, BOOL copyBox) {
+   UITraitCollection *t = traits[[face[@"trait"] unsignedIntegerValue]];
+   UIButton *b = [[UIButton alloc] initWithFrame:CGRectZero];
+@@ -161,10 +242,30 @@
+   [bench addSubview:b];
+   [b updateTraitsIfNeeded];
+   [t performAsCurrentTraitCollection:^{
+-    UIButtonConfiguration *c = [UIButtonConfiguration grayButtonConfiguration];
+-    if ([face[@"image"] boolValue]) c.image = [UIImage systemImageNamed:@"calendar"];
+-    else if ([face[@"title"] length]) c.title = face[@"title"];
++    UIButtonConfiguration *c = [UIButtonConfiguration plainButtonConfiguration];
++    c.contentInsets = NSDirectionalEdgeInsetsZero;
++    c.indicator = UIButtonConfigurationIndicatorPopup;
++    c.titleLineBreakMode = NSLineBreakByTruncatingTail;
++    c.title = face[@"title"];
++    if ([face[@"body"] boolValue]) {
++      c.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *incoming) {
++        NSMutableDictionary *d = [incoming mutableCopy];
++        d[NSFontAttributeName] = [UIFont preferredFontForTextStyle:UIFontTextStyleBody
++                                     compatibleWithTraitCollection:t];
++        return d;
++      };
++    }
++    b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+     b.configuration = c;
++    NSMutableArray *menu = [NSMutableArray new];
++    for (NSString *title in words()) {
++      UIAction *action = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a){}];
++      if ([title isEqual:c.title]) action.state = UIMenuElementStateOn;
++      [menu addObject:action];
++    }
++    b.showsMenuAsPrimaryAction = YES;
++    b.menu = [UIMenu menuWithChildren:menu];
++    b.changesSelectionAsPrimaryAction = [words() containsObject:c.title];
+     [b updateConfiguration];
+   }];
+   CGFloat s = t.displayScale;
+@@ -216,11 +317,22 @@
+   bench.accessibilityElementsHidden = YES;
+   [borrower addSubview:bench];
+   for (NSDictionary *f in examples) {
+-    [sizes addObject:@{@"original":reference(bench,f,4096,YES),
++    NSMutableDictionary *titles = [NSMutableDictionary new];
++    for (NSString *word in words()) {
++      NSMutableDictionary *peer = [f mutableCopy];
++      peer[@"title"] = word;
++      titles[word] = reference(bench, peer, 4096, NO);
++    }
++    [sizes addObject:@{@"choices":titles, @"original":reference(bench,f,4096,YES),
+       @"natural":reference(bench,f,4096,NO), @"wide":reference(bench,f,320,NO),
+       @"narrow":reference(bench,f,152,NO)}];
+   }
+   [bench removeFromSuperview];
++  NSMutableArray *tests = [NSMutableArray new];
++  for (UIButton *b in buttons.keyEnumerator.allObjects) {
++    [tests addObject:@{@"button":identity(b), @"own":chain(b,borrower),
++                       @"points":probeButton(b,borrower)}];
++  }
+   NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                     inDomains:NSUserDomainMask].firstObject;
+   NSURL *file = [docs URLByAppendingPathComponent:
+@@ -229,7 +341,7 @@
+   NSDictionary *receipt = @{@"token":token, @"pid":@(p.processIdentifier),
+     @"path":NSBundle.mainBundle.executablePath, @"system":p.operatingSystemVersionString,
+     @"device":p.environment[@"SIMULATOR_UDID"] ?: @"",
+-    @"events":saw, @"traits":env, @"faces":examples, @"references":sizes};
++    @"touches":contacts, @"targets":tests, @"events":saw, @"traits":env, @"faces":examples, @"references":sizes};
+   NSData *data = [NSJSONSerialization dataWithJSONObject:receipt options:NSJSONWritingSortedKeys error:nil];
+   need([data writeToURL:file atomically:YES], @"the end of the visit");
+   saving = NO;
+@@ -252,11 +364,13 @@
+     NSCharacterSet *invalid = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
+     need(token.length == 32 && [token rangeOfCharacterFromSet:invalid].location == NSNotFound, @"visit ID");
+
+-    Class cls = NSClassFromString(@"Loans.SceneDatePicker");
++    Class cls = NSClassFromString(@"Loans.SceneSelect");
+     need(cls && [cls isSubclassOfClass:UIButton.class], @"Loans’ picker");
+     buttons = [NSMapTable weakToStrongObjectsMapTable];
+     events = [NSMutableArray new]; faces = [NSMutableArray new];
+     traits = [NSMutableArray new]; lastCommit = [NSMutableDictionary new];
++    contacts = [NSMutableArray new];
++    sendIMP = replace(UIWindow.class, @selector(sendEvent:), (IMP)watchEvent);
+     frameIMP = replace(cls, @selector(setFrame:), (IMP)frame);
+     boundsIMP = replace(cls, @selector(setBounds:), (IMP)bounds);
+     centerIMP = replace(cls, @selector(setCenter:), (IMP)center);
 diff --git a/loan.py b/loan.py
 --- a/loan.py
 +++ b/loan.py
@@ -218,7 +443,7 @@ diff --git a/loan.py b/loan.py
 +    write(out/"events.json",dict(screens=names,touches=taps,drags=marks("DRAG"),phones=phones))
 +    if scenario=="loan":
 +        wanted,bookends=STAGES,1
-+    elif scenario=="menu":
++    elif scenario in ("menu","left","indicator","hold"):
 +        wanted,bookends=["opened","options","chosen","from-code","back","last"],2
 +    else:
 +        assert scenario in ("pickup","remind","reserve")
@@ -288,7 +513,7 @@ diff --git a/loan.py b/loan.py
              elif not failure:raise RuntimeError("no XCTest result")
          if failure:raise failure
          assert raw.is_file()
-@@ -171,27 +196,47 @@
+@@ -171,27 +196,53 @@
      options=json.loads(read(*SIM,"list","runtimes","-j"))["runtimes"]
      matching=[x for x in options if x["identifier"]==runtime and x["isAvailable"]
                and "arm64" in x["supportedArchitectures"]]
@@ -312,7 +537,7 @@ diff --git a/loan.py b/loan.py
 +        paths=[("loan",False),("loan",True)]
 +        bigger="accessibility-extra-large"
 +    else:
-+        paths=[(p,False) for p in ("menu","pickup","remind","reserve")]
++        paths=[("menu",False),("menu",True),("reserve",False)]
 +        bigger="accessibility-extra-extra-extra-large"
 +
      used={uuid.UUID(d["udid"]) for group in devices().values() for d in group}
@@ -321,7 +546,7 @@ diff --git a/loan.py b/loan.py
          logged(OUT/"shutdown.log",*SIM,"shutdown",template,timeout=300)
 -        for category in ("accessibility-extra-large","large"):
 +        order=sorted(apps,reverse=os_version=="26.5")
-+        for category in (bigger,"large"):
++        for category in [bigger]:
              dest=OUT/category
              with fresh_phone(dest,runtime,used,template) as unit:
                  logged(dest/"text.log",*SIM,"ui",unit,"content_size",category,timeout=120)
@@ -331,7 +556,8 @@ diff --git a/loan.py b/loan.py
 -                    except Exception:
 +                for arm in order:
 +                    app,pin=apps[arm]
-+                    for path,observe in paths:
++                    missed=[]
++                    def visit(path,observe):
 +                        label=arm+"-"+path+("-first" if observe else "")
                          key=category+"/"+label
 -                        errors[key]=traceback.format_exc()
@@ -340,8 +566,13 @@ diff --git a/loan.py b/loan.py
 +                        try:
 +                            drive(unit,category,app,pin,dest/label,observe,path)
 +                        except Exception:
++                            missed.append(path)
 +                            errors[key]=traceback.format_exc()
 +                            print(errors[key],flush=True)
++                    for path,observe in paths: visit(path,observe)
++                    if "menu" in missed:
++                        for path in ("left","indicator","hold"): visit(path,True)
++                    if "reserve" in missed: visit("reserve",True)
      write(OUT/"missed.json",errors)
      if errors:raise SystemExit("Missing "+", ".join(errors))
 
