@@ -571,7 +571,15 @@ async function captureGroup(shots, opts, stage, run) {
     writeFileSync(save, first.save, { flag: 'wx', mode: 0o600 });
     args.push('--load', save);
   }
-  const { hash, stdout = '' } = await run(args);
+  // A separate shot runs for its own tick, so the host's advice to raise --ticks names a flag --shot lacks.
+  const { hash, stdout = '' } = await run(args).catch(err => {
+    const late = !grouped && /^(.*script tick \d+ is past the run's end at (\d+)\)); fix: raise --ticks to (\d+)$/s.exec(err?.message);
+    if (!late) throw err;
+    const [, cause, end, ticks] = late;
+    // Above Number.MAX_SAFE_INTEGER, inspect cannot reliably pass the tick, so only the script can change.
+    const capture = BigInt(ticks) > BigInt(Number.MAX_SAFE_INTEGER) ? '' : `capture shot ${first.name} at tick ${ticks} or later, or `;
+    throw new Refusal(cause, `${capture}end its script by tick ${end}`);
+  });
   if (first.save) rmSync(save, { force: true });
   const last = targets.pop();
   const hashes = new Map([[last, hash]]);

@@ -465,6 +465,45 @@ test('grouped inspection discards failed captures, stale files and ambiguous has
   assert.throws(() => parseInspectArgs(['--grouped', '--shot', 'huge:9007199254740993'], dir), /integer/);
 });
 
+test('a separate shot refused for a later script event names what the shot can change', async () => {
+  const dir = join(root.dir, 'late-event');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'move.script'), '10 key KeyD down\n12 key KeyD up\n');
+  // The host names the first late event and the length that reaches the last one.
+  const refusal = async (args, { start = 0, last = 12 } = {}) => {
+    const shots = [];
+    const error = await inspect({ dir, name: 'late', own: false }, ['--bin', 'late', ...args], {
+      print: () => assert.fail('published a refused shot'),
+      buildBin: async game => fakeBuild(game, 'late'),
+      runShot: async (_exe, argv) => {
+        const ticks = Number(argv[argv.indexOf('--ticks') + 1]);
+        shots.push(ticks);
+        if (argv.includes('--input')) {
+          throw heldRefusal(`script tick 10 is past the run's end at ${start + ticks}; fix: raise --ticks to ${last}`, '', 1);
+        }
+        writeFileSync(argv[argv.indexOf('--screenshot') + 1], encodePng(makeRichRgba(16, 12), 16, 12));
+        return { hash: '0123456789abcdef' };
+      },
+    }).then(() => assert.fail('captured a shot past its script'), err => err);
+    assert(error instanceof Refusal);
+    return { message: error.message, shots };
+  };
+  const cause = end => `held inspect shot failed (script tick 10 is past the run's end at ${end})`;
+  assert.equal((await refusal(['--shot', 'early:5:move.script'])).message,
+    `${cause(5)}; fix: capture shot early at tick 12 or later, or end its script by tick 5`);
+  const listed = await refusal(['--ticks', '1,5,20', '--input', 'move.script']);
+  assert.deepEqual(listed.shots, [1, 5]);
+  assert.equal(listed.message, `${cause(5)}; fix: capture shot t5 at tick 12 or later, or end its script by tick 5`);
+  // Script ticks count from the world's first tick, and the host converts the length.
+  assert.equal((await refusal(['--shot', 'early:5:move.script'], { start: 3, last: 9 })).message,
+    `${cause(8)}; fix: capture shot early at tick 9 or later, or end its script by tick 8`);
+  // Past the largest exact integer a shot's tick cannot name the length.
+  for (const last of ['9007199254740991', '9007199254740992', '18446744073709551615']) {
+    const capture = last === '9007199254740991' ? `capture shot early at tick ${last} or later, or ` : '';
+    assert.equal((await refusal(['--shot', 'early:5:move.script'], { last })).message, `${cause(5)}; fix: ${capture}end its script by tick 5`);
+  }
+});
+
 test('the native grouped host returns Drift’s pinned hash on an intermediate screenshot', async () => {
   const game = { dir: join(ENGINE, 'game/native'), engine: ENGINE, name: 'exact-game-native', own: false };
   const args = ['--example', 'drift', '--grouped', '--size', '96x64', '--report', '--out', join(root.dir, 'drift'),
@@ -482,6 +521,12 @@ test('the native grouped host returns Drift’s pinned hash on an intermediate s
   assert.equal(pinned.look_report.hash, pinned.hash);
   assert.deepEqual(readFileSync(repeat.png), readFileSync(pinned.png));
   assert.equal(repeat.metrics.changed_pixels, 0);
+  // The advice for a separate shot depends on the host's wording of a late script event.
+  const script = join(root.dir, 'drift-late.script');
+  writeFileSync(script, '10 key KeyD down\n12 key KeyD up\n');
+  await assert.rejects(inspect(game, ['--example', 'drift', '--size', '96x64', '--out', join(root.dir, 'drift-late'),
+    '--shot', `early:5:${script}`], { print: () => {} }),
+  /past the run's end at 5\); fix: capture shot early at tick 12 or later, or end its script by tick 5$/);
 }, 600_000);
 
 test('inspect --report fuses real held::json output on the same invocation and removes stale reports', async () => {
