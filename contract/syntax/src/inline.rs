@@ -189,11 +189,8 @@ pub enum Owner {
     },
 }
 
-/// One component instantiation the inliner expanded (LLP 1035.005 D3):
-/// which component, which instantiation's view holds the use, and where the
-/// use is written there. The development map walks `parent` to render a
-/// node's chain (`Bubble ← Messages app.contract:459`); refusal diagnostics
-/// also trace supplied actions through it. None of it reaches the plan.
+/// The development map and diagnostics follow each use to its caller
+/// (LLP 1035.005 D3). The plan omits this chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     /// The component instantiated.
@@ -249,12 +246,12 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
     expand_hygienic(file, (true, Expansion::Full))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Expansion {
     Full,
     Typed,
     Pruned,
-    Migration,
+    Migration(BTreeSet<(crate::Span, u32, usize)>),
 }
 
 fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<SyntaxError>) {
@@ -325,7 +322,7 @@ pub fn expand_selective_sites(
     };
     let flags = (capture_callers, mode);
     let (body_instances, body_errors) =
-        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags);
+        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags.clone());
     let records = record_constructors(&called);
     let declarations: BTreeMap<_, _> = file
         .components

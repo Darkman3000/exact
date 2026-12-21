@@ -339,6 +339,16 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
+    if let Expansion::Migration(seen) = &mut ctx.mode {
+        // A row blocks every descendant timer. Without a slot fill, only
+        // the remaining expansion depth can change which declarations we see.
+        if children.is_empty()
+            && ctx.gates.iter().any(Option::is_none)
+            && !seen.insert((c.span, ctx.depth, ctx.site_depth))
+        {
+            return None;
+        }
+    }
     // Renaming walks the child's authored tree while the caller's inline
     // frames remain live. Refuse an over-deep expansion before that walk.
     let Some(rename) = needs_rename(

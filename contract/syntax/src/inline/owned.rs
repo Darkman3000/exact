@@ -243,8 +243,10 @@ pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
         child.mutations.clear();
         child.resources.clear();
     }
-    let (_, mut errors) = expand_with_sites(&file, (false, Expansion::Migration), None);
+    let mode = Expansion::Migration(BTreeSet::new());
+    let (_, mut errors) = expand_with_sites(&file, (false, mode), None);
     errors.retain(|e| e.id == "syntax-child-request-place");
+    errors.sort_by_key(|e| (e.span.source_id, e.span.line, e.span.col));
     errors
 }
 
@@ -257,7 +259,7 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
-    if matches!(ctx.mode, Expansion::Migration) {
+    if matches!(ctx.mode, Expansion::Migration(_)) {
         if shown.is_none() {
             let root = ctx.file.components[0].declared_name();
             let child = c.declared_name();

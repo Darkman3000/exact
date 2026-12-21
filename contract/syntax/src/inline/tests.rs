@@ -1204,3 +1204,12 @@ component Label(shown: bool)
     .unwrap();
     assert!(!super::expand(&file).unwrap().decided_arms);
 }
+
+#[test]
+fn migration_visits_a_repeated_row_body_once() {
+    let file = crate::parse("component App\n  view\n    for n in [1, 2] key=n\n      Face()\n      Face()\ncomponent Face\n  view\n    text \"Face\"\n").unwrap();
+    let mode = super::Expansion::Migration(Default::default());
+    let (app, errors) = super::expand_with_sites(&file, (false, mode), None);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(app.instances.len(), 2);
+}
