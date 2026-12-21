@@ -234,15 +234,9 @@ test('nested prepared scopes queue on the nearest scope and discard hooks on ref
   expect(ended).toEqual(['innerA', 'outer']);
 });
 
-test('dynamic package pictures wait for mount, survive intervening After passes, and measure real layout', async () => {
-  const prev = {
-    src: PropHooks.src,
-    afterLen: After.length,
-    document: globalThis.document,
-    getComputedStyle: globalThis.getComputedStyle,
-    createObjectURL: URL.createObjectURL,
-    revokeObjectURL: URL.revokeObjectURL,
-  };
+test('package pictures measure on mount and close a bitmap revoked during conversion', async () => {
+  const { src } = PropHooks, afterLen = After.length;
+  const saved = ['document', 'getComputedStyle', 'ImageBitmap', 'OffscreenCanvas'].map(k => [k, globalThis[k]]);
   const requests = [];
   const attrs = new Map();
   let connected = false;
@@ -259,47 +253,50 @@ test('dynamic package pictures wait for mount, survive intervening After passes,
   try {
     globalThis.document = { getElementById: () => null, querySelectorAll: () => (connected && attrs.has('data-exact-picture') ? [img] : []) };
     globalThis.getComputedStyle = () => ({ objectFit: 'cover' });
-    URL.createObjectURL = () => 'blob:mock-picture';
-    URL.revokeObjectURL = () => {};
-    packagePictures(
-      { swatch: 'ext.swatch' },
-      () => null,
-      () => ({
-        async image(source, opts) {
-          requests.push({ source, ...opts });
-          return new Blob(['ok']);
-        },
-      }),
-      () => null,
-    );
-    const afterPass = After[After.length - 1];
+    let reply = new Blob(['ok']);
+    const image = (source, opts) => {
+      requests.push({ source, ...opts });
+      return reply;
+    };
+    const pics = packagePictures({ swatch: 'ext.swatch' }, () => null, () => ({ image }), () => null);
+    const afterPass = After[afterLen];
     const startInflight = inflight.n;
 
-    const s = scope(() => {
-      expect(PropHooks.src(img, 'swatch:red')).toBe(true);
-    }, null, true);
+    const s = scope(() => expect(PropHooks.src(img, 'swatch:red')).toBe(true), null, true);
 
-    // Detached: no fetch started, no 512x512 fallback, and After cannot purge or lock it.
     expect(requests).toEqual([]);
     expect(inflight.n).toBe(startInflight);
     afterPass();
     expect(img.$picture).toBeUndefined();
 
-    // Connect and publish mount hooks: fetches once at real layout dimensions.
     connected = true;
     mounted(s);
-    await new Promise(r => setTimeout(r, 0));
+    await new Promise(setImmediate);
     expect(requests).toEqual([{ source: 'swatch:red', width: 48, height: 32, fit: 'cover', owned: false }]);
-    expect(attrs.get('src')).toBe('blob:mock-picture');
+    expect(attrs.get('src')).toMatch(/^blob:/);
+    expect(inflight.n).toBe(startInflight);
+
+    let closed = 0;
+    globalThis.ImageBitmap = class { close() { closed++; } };
+    globalThis.OffscreenCanvas = class {
+      getContext() { return { drawImage() {} }; }
+      convertToBlob() {
+        pics.revokePicture('swatch:red');
+        return Promise.resolve(new Blob(['late']));
+      }
+    };
+    reply = new ImageBitmap();
+    pics.pictureChanged('swatch:red');
+    await new Promise(setImmediate);
+    expect(img.$why).toBe('revoked');
+    expect(attrs.has('src')).toBe(false);
+    expect(closed).toBe(1);
     expect(inflight.n).toBe(startInflight);
     end(s);
   } finally {
-    PropHooks.src = prev.src;
-    After.length = prev.afterLen;
-    if (prev.document === undefined) delete globalThis.document; else globalThis.document = prev.document;
-    if (prev.getComputedStyle === undefined) delete globalThis.getComputedStyle; else globalThis.getComputedStyle = prev.getComputedStyle;
-    URL.createObjectURL = prev.createObjectURL;
-    URL.revokeObjectURL = prev.revokeObjectURL;
+    PropHooks.src = src;
+    After.length = afterLen;
+    for (const [k, v] of saved) if (v === undefined) delete globalThis[k]; else globalThis[k] = v;
   }
 });
 
@@ -658,11 +655,9 @@ test('media installation and appSource coalesce pre-mount updates and ignore sta
       media(discarded, { 'data-app-src': 'app:/data/clip.mp4' });
       mediaProp(discarded, 'muted', 'true');
     }, null, true);
-    expect(rafCount).toBe(0);
-    expect(inflight.n).toBe(startInflight);
+    expect([rafCount, inflight.n]).toEqual([0, startInflight]);
     end(s1);
-    expect(rafCount).toBe(0);
-    expect(inflight.n).toBe(startInflight);
+    expect([rafCount, inflight.n]).toEqual([0, startInflight]);
     expect(discarded.$media.retired).toBe(true);
 
     // Cycle app:/a -> app:/b -> app:/a while detached: coalesced to 1 lookup on mount,
@@ -688,8 +683,7 @@ test('media installation and appSource coalesce pre-mount updates and ignore sta
     live.isConnected = true;
     mounted(s2);
     await waitForResolvers(1);
-    expect(resolvers.length).toBe(1);
-    expect(resolvers[0].v).toBe('app:/a');
+    expect(resolvers.map(r => r.v)).toEqual(['app:/a']);
     // Switch live to app:/b and back to app:/a before the first lookup settles.
     mediaProp(live, 'src', 'app:/b');
     mediaProp(live, 'src', 'app:/a');
@@ -885,7 +879,7 @@ test('reentrant commit during mount drain mounts remaining siblings before neste
 test('retired pictures skip adapters, image switches clear template tint and refusal state, and exiting scroll followers clean up', async () => {
   const prevDoc = globalThis.document, prevStyle = globalThis.getComputedStyle;
   const prevCreate = URL.createObjectURL, prevRevoke = URL.revokeObjectURL;
-  const prevRO = globalThis.ResizeObserver;
+  const prevRO = globalThis.ResizeObserver, prevSrc = PropHooks.src, afterLen = After.length;
   const revoked = [];
   let urlSeq = 0;
   URL.createObjectURL = () => `blob:pic-${++urlSeq}`;
@@ -925,22 +919,15 @@ test('retired pictures skip adapters, image switches clear template tint and ref
       querySelectorAll: sel => (sel === '#exact-root img[data-exact-picture]' ? imgs : []),
     };
 
-    // Bound picture retired before promise runs must never invoke instance().
-    let instanceCalls = 0;
-    let admitResult = null;
-    const pics = packagePictures(
-      { swatch: 'ext-swatch' },
-      () => admitResult,
-      () => { instanceCalls++; return { image: () => new Blob(['x']) }; },
-      () => admitResult,
-    );
+    let instanceCalls = 0, admitResult = null;
+    const decision = () => admitResult;
+    const instance = () => { instanceCalls++; return { image: () => new Blob(['x']) }; };
+    const pics = packagePictures({ swatch: 'ext-swatch' }, decision, instance, decision);
     const retiredImg = makeImg();
-    const sRet = scope(() => {
-      PropHooks.src(retiredImg, 'swatch:red');
-    }, null, true);
+    const sRet = scope(() => PropHooks.src(retiredImg, 'swatch:red'), null, true);
     mounted(sRet);
     end(sRet);
-    await new Promise(r => setTimeout(r, 10));
+    await Promise.resolve();
     expect(instanceCalls).toBe(0);
 
     // Literal picture on an exiting ghost stays tracked while connected so permission
@@ -952,10 +939,9 @@ test('retired pictures skip adapters, image switches clear template tint and ref
     imgs.push(literalImg);
     // Discover literal image while an unrelated mount scope is active; ending that unrelated
     // scope must NOT revoke the connected literal image!
-    const unrelatedScope = scope(() => {
-      for (const f of After) f();
-    });
-    await new Promise(r => setTimeout(r, 10));
+    const afterPass = After[afterLen];
+    const unrelatedScope = scope(afterPass);
+    await new Promise(setImmediate);
     expect(instanceCalls).toBe(1);
     const blueUrl = literalImg.getAttribute('src');
     expect(blueUrl).toMatch(/^blob:pic-/);
@@ -966,18 +952,18 @@ test('retired pictures skip adapters, image switches clear template tint and ref
     // Mark as exiting ghost: pictureChanged ignores it, revokePicture clears its `src`
     // without dispatching error, and disconnect cleans up tracking.
     literalImg.setAttribute('data-exiting', '');
-    for (const f of After) f();
+    afterPass();
     expect(literalImg.getAttribute('src')).toBe(blueUrl);
     pics.pictureChanged('swatch:blue');
-    await new Promise(r => setTimeout(r, 10));
+    await Promise.resolve();
     expect(instanceCalls).toBe(1);
     pics.revokePicture('swatch:blue');
-    await new Promise(r => setTimeout(r, 10));
+    await Promise.resolve();
     expect(revoked).toContain(blueUrl);
     expect(literalImg.getAttribute('src')).toBeNull();
     expect(literalErrors).toBe(0);
     literalImg.isConnected = false;
-    for (const f of After) f();
+    afterPass();
 
     // Switching tinted raster -> package picture clears template mask & offscreen object-position,
     // and switching away from a refused package picture clears $why.
@@ -994,6 +980,11 @@ test('retired pictures skip adapters, image switches clear template tint and ref
     expect(switchImg.styles.has('mask-image')).toBe(false);
     expect(switchImg.attrs.has('data-exact-tinted')).toBe(false);
     expect(switchImg.$why).toBe('denied');
+    pics.revokePicture('swatch:blocked');
+    admitResult = null;
+    afterPass();
+    await Promise.resolve();
+    expect(instanceCalls).toBe(1);
     PropHooks.src(switchImg, 'https://example.com/b.png');
     expect(switchImg.$why).toBeNull();
     end(sSw);
@@ -1067,6 +1058,8 @@ test('retired pictures skip adapters, image switches clear template tint and ref
       if (prevLoc === undefined) delete globalThis.location; else globalThis.location = prevLoc;
     }
   } finally {
+    After.length = afterLen;
+    PropHooks.src = prevSrc;
     URL.createObjectURL = prevCreate;
     URL.revokeObjectURL = prevRevoke;
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
@@ -1080,36 +1073,29 @@ test('concurrent picker-glue appURL lookups share the newest result and prepared
   // for the newer read rather than returning an empty cached string.
   const pickerDir = mkdtempSync(resolve(tmpdir(), 'exact-picker-appurl-'));
   const prevExact = globalThis.exact, prevCreate = URL.createObjectURL, prevRevoke = URL.revokeObjectURL;
-  let createdCount = 0;
-  URL.createObjectURL = () => `blob:shared-${++createdCount}`;
+  const created = [];
+  URL.createObjectURL = blob => `blob:shared-${created.push(blob)}`;
   URL.revokeObjectURL = () => {};
   try {
-    const resolves = [];
     writeFileSync(resolve(pickerDir, 'storage-environment.js'), 'export const storageKey = () => "k";\n');
-    writeFileSync(resolve(pickerDir, 'storage-fs.js'), `
-      export const createFileStore = () => ({
-        stat: async () => ({}),
-        blob: () => new Promise(r => globalThis.__pickerResolves.push(r)),
-        close() {},
-      });
-    `);
+    writeFileSync(resolve(pickerDir, 'storage-fs.js'), 'export const createFileStore = () => globalThis.exact.store;\n');
     copyFileSync(resolve(root, 'host/web/picker-glue.js'), resolve(pickerDir, 'picker-glue.js'));
-    globalThis.__pickerResolves = resolves;
-    globalThis.exact = {};
+    let reads = 0;
+    globalThis.exact = { store: {
+      stat() {},
+      async blob() {
+        if (++reads === 1) return { blob: new Blob(['v1']), version: 1 };
+        await new Promise(setImmediate); // Let the first lookup finish its microtasks.
+        return { blob: new Blob(['v2']), version: 2 };
+      },
+    } };
     await import(pathToFileURL(resolve(pickerDir, 'picker-glue.js')).href);
-    const p1 = globalThis.exact.appURL('app:/data/shared.png', 'app');
-    const p2 = globalThis.exact.appURL('app:/data/shared.png', 'app');
-    await new Promise(r => setTimeout(r, 10));
-    expect(resolves.length).toBe(2);
-    // First lookup resolves BEFORE second lookup completes: must share second lookup's URL!
-    resolves[0]({ blob: new Blob(['v1']), version: 1 });
-    await new Promise(r => setTimeout(r, 10));
-    resolves[1]({ blob: new Blob(['v2']), version: 2 });
-    const [u1, u2] = await Promise.all([p1, p2]);
-    expect(u1).toBe('blob:shared-1');
-    expect(u2).toBe('blob:shared-1');
+    const read = () => globalThis.exact.appURL('app:/data/shared.png', 'app');
+    expect(await Promise.all([read(), read()])).toEqual(['blob:shared-1', 'blob:shared-1']);
+    expect(reads).toBe(2);
+    expect(created).toHaveLength(1);
+    expect(await created[0].text()).toBe('v2');
   } finally {
-    delete globalThis.__pickerResolves;
     URL.createObjectURL = prevCreate;
     URL.revokeObjectURL = prevRevoke;
     if (prevExact === undefined) delete globalThis.exact; else globalThis.exact = prevExact;
@@ -1275,15 +1261,17 @@ test('v7 regressions: same-flush GPU order, immediate mount poison, dynamic ghos
     });
     symbols({});
     const styleMap = new Map([['--exact-tint', 'red']]), attrs = new Map(), listeners = { load: [], error: [] };
+    const watched = Promise.withResolvers(), readers = new Set();
     const imgCors = {
       localName: 'img', isConnected: true, currentSrc: 'https://other.example/keep.png', classList: [],
       style: { getPropertyValue: k => styleMap.get(k) ?? '', setProperty: (k, v) => styleMap.set(k, v), removeProperty: k => styleMap.delete(k) },
-      getAttribute: k => attrs.get(k) ?? null, setAttribute: (k, v) => attrs.set(k, String(v)),
-      removeAttribute: k => attrs.delete(k), hasAttribute: k => attrs.has(k),
+      getAttribute: k => attrs.get(k) ?? null, hasAttribute: k => attrs.has(k), removeAttribute: k => attrs.delete(k),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
       addEventListener: (k, fn) => { (listeners[k] ??= []).push(fn); },
     };
-    let resolveApp;
-    globalThis.__mockAppURL = () => new Promise(r => { resolveApp = r; });
+    const preview = 'app:/data/preview.png', photo = 'app:/data/photo.png', held = Promise.withResolvers();
+    globalThis.exact.appURL = globalThis.__mockAppURL = v => v === photo ? 'blob:photo' : held.promise;
+    globalThis.exact.watchAppURL = v => { readers.add(v); watched.resolve(); return () => readers.delete(v); };
     const urlSig = sig('https://other.example/keep.png'), bumpSig = sig(0);
     let corsLoads = 0, corsErrors = 0;
     const sCors = scope(() => {
@@ -1297,21 +1285,27 @@ test('v7 regressions: same-flush GPU order, immediate mount poison, dynamic ghos
     commit(() => W(bumpSig, 1), 'same-url');
     probes[0].onload();
     await new Promise(r => setTimeout(r, 0));
-    expect(corsLoads).toBe(1);
-    expect(corsErrors).toBe(0);
+    expect([corsLoads, corsErrors]).toEqual([1, 0]);
     commit(() => W(urlSig, 'app:/data/pic.png'), 'to-app-src');
-    expect(imgCors.getAttribute('src')).toBeNull();
-    expect(imgCors.$template).toBe(false);
+    expect([imgCors.getAttribute('src'), imgCors.$template]).toEqual([null, false]);
     // Catch-up timer firing after src was cleared for app:/ must not report false load failure.
-    imgCors.complete = true;
-    imgCors.naturalWidth = 0;
+    Object.assign(imgCors, { complete: true, naturalWidth: 0 });
     for (const fn of listeners.load) fn();
     await new Promise(r => setTimeout(r, 10));
-    expect(probes.length).toBe(1);
-    expect(corsErrors).toBe(0);
-    resolveApp?.('');
-    await new Promise(r => setTimeout(r, 0));
+    expect([probes.length, corsErrors]).toEqual([1, 0]);
+    // An unconfirmed cached preview must not silence the next photo's error.
+    globalThis.exact.appURLCached = v => v === preview ? 'blob:preview' : null;
+    commit(() => W(urlSig, preview), 'cached');
+    expect(attrs.get('src')).toBe('blob:preview');
+    commit(() => W(urlSig, photo), 'uncached');
+    globalThis.exact.appURLCached = v => v === photo ? 'blob:photo' : null;
+    held.resolve('');
+    await watched.promise;
+    expect([attrs.get('src'), ...readers]).toEqual(['blob:photo', photo]);
+    listeners.error.forEach(fn => fn()); await Promise.resolve();
+    expect([corsLoads, corsErrors]).toEqual([1, 1]);
     end(sCors);
+    expect(readers.size).toBe(0);
 
     // 5. Real media-glue.js: fastSeek(-1) error handler switching src drops queued load(),
     //    while newly appended commands wait for the next update so their props apply first.

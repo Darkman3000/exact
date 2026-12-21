@@ -12,9 +12,9 @@ import { symbolSize, symbolPlaceholder, symbolMask, syncSymbolPlaceholder, symbo
 // symbol or a file (image-source.js). The app fills the runtime link through symbols-link.js before this module runs.
 import { rt } from "./rt-link.js";
 import { loadOnce } from '../web/load-once.js';
-import { Images, ScaleDown, image, template, taken, runFullRefresh, watch, sheet } from "./image-pass.js";
+import { Images, ScaleDown, image, unwatch, template, taken, runFullRefresh, watch, sheet } from "./image-pass.js";
 
-const { PropHooks, Hooks, inflight, journal, clock, data, onMount, onEnd } = rt;
+const { PropHooks, Hooks, inflight, journal, clock, data, onMount } = rt;
 const loads = {}, AppURLs = new Map();
 Hooks.image = e => {
   const s = e.getAttribute("data-symbol-source");
@@ -93,7 +93,7 @@ export function symbols(table, tints) {
     // Drop any previous symbol or app:/ rendering before delegating (including to
     // pictures.js) so a late app-file reply or old symbol mask cannot paint over it.
     if (!v?.startsWith("symbol:")) unsymbol(e);
-    if (e.localName === "img" && e.$app && !v?.startsWith("app:/")) { e.$appUnwatch?.(); e.$appUnwatch = null; e.$app = null; e.$appPending = 0; e.$appSeq = (e.$appSeq ?? 0) + 1; e.removeAttribute("data-app-src"); }
+    if (e.localName === "img" && e.$app && !v?.startsWith("app:/")) { unwatch(e); e.$app = null; e.$appPending = 0; e.$appSeq = (e.$appSeq ?? 0) + 1; e.removeAttribute("data-app-src"); }
     if (prior?.(e, v)) { template(e, null); return true; }
     if (e.localName === "img" && v?.startsWith("app:/")) { appSource(e, v); return true; }
     // A `data:` source past its bound shows nothing, as on every host (LLP 1011 §2; exact_raster::MAX_DATA_URL_BYTES).
@@ -135,31 +135,32 @@ const DATA_LIMIT = 1024 * 1024;
 function appSource(e, v) {
   image(e);
   const changed = e.$app !== v;
-  const unwatch = () => { e.$appUnwatch?.(); e.$appUnwatch = null; };
   e.$app = v;
   const seq = (e.$appSeq = (e.$appSeq ?? 0) + 1);
   if (e.getAttribute("data-app-src") !== v) e.setAttribute("data-app-src", v);
   if (changed) {
-    unwatch();
+    unwatch(e);
     e.removeAttribute("src");
     template(e, null);
-    e.$settled = null;
-    e.$why = null;
+    e.$appPending = 0;
+    e.$settled = e.$why = null;
   }
-  onEnd?.(() => { if (e.$appSeq === seq) unwatch(); });
   onMount(() => {
     if (e.$appSeq !== seq || e.$app !== v) return;
     const appId = data.appId;
     const key = `${appId ?? ""}\0${v}`;
     const cached = globalThis.exact?.appURLCached ? globalThis.exact.appURLCached(v) : AppURLs.get(key);
     if (cached && e.getAttribute("src") !== cached) {
-      e.$appPending = seq;
+      e.$appPending = 1;
       e.setAttribute("src", cached);
       template(e, cached);
     }
-    const apply = url => {
+    const remember = url => {
       if (url) AppURLs.set(key, url);
       else AppURLs.delete(key);
+    };
+    const apply = url => {
+      remember(url);
       const next = url || null;
       if (e.getAttribute("src") !== next) {
         if (next) e.setAttribute("src", next); else e.removeAttribute("src");
@@ -172,27 +173,16 @@ function appSource(e, v) {
       .then(appURL => appURL(v, appId))
       .then(url => {
         const current = globalThis.exact?.watchAppURL ? (globalThis.exact.appURLCached?.(v) ?? "") : url;
-        const next = current || null;
-        if (e.$appSeq !== seq || e.$app !== v) {
-          if (current) AppURLs.set(key, current);
-          else AppURLs.delete(key);
-          return;
-        }
-        const confirmed = e.$appPending === seq && next && e.getAttribute("src") === next;
-        if (e.$appPending === seq) e.$appPending = 0;
-        if (e.getAttribute("src") !== next) {
-          apply(current);
-        } else {
-          if (current) AppURLs.set(key, current);
-          else AppURLs.delete(key);
-          if (confirmed && e.$appReady) for (const fn of e.$appReady) fn();
-        }
-        unwatch();
+        if (e.$appSeq !== seq || e.$app !== v) return remember(current);
+        const confirmed = e.$appPending && current && e.getAttribute("src") === current;
+        e.$appPending = 0;
+        apply(current);
+        if (confirmed) e.$appReady?.forEach(ready => ready());
+        unwatch(e);
         if (globalThis.exact?.watchAppURL && e.isConnected) {
           const stop = globalThis.exact.watchAppURL(v, updated => {
             if (e.$appSeq !== seq || e.$app !== v || !e.isConnected) {
-              stop();
-              if (e.$appUnwatch === stop) e.$appUnwatch = null;
+              if (e.$appUnwatch === stop) unwatch(e);
               return;
             }
             apply(updated);
@@ -200,7 +190,7 @@ function appSource(e, v) {
           e.$appUnwatch = stop;
         }
       })
-      .catch(() => { if (e.$appPending === seq) e.$appPending = 0; })
+      .catch(() => { if (e.$appSeq === seq) e.$appPending = 0; })
       .finally(() => inflight.n--);
   }, (e.$appMountKey ??= {}));
 }

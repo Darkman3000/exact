@@ -12,8 +12,7 @@ const picked = new Map(); // Files kept only when the store or picked directory 
 const urls = new Map(); // app:/… → [its object URL, the version it was made from], for `image`/`video` (D7)
 const urlReaders = new Map(); // app:/… → Set<(url: string) => void>, for mounted readers when a URL is replaced or retired
 let opened; // the app's file store, or null when it has none (a drive without --storage)
-let emptied; // the store once `app:/tmp/picked/` is emptied, at this page's first pick (D4)
-let lastAppId;
+let lastAppId, cleanup;
 
 // The store the app's own sources open (storage-environment.js `storageKey`,
 // the page's launch URL's), so what a pick puts there the data module reads.
@@ -30,6 +29,7 @@ function fileStore(appId) {
       await store.stat('app:/tmp');
       return store;
     } catch (error) {
+      opened = undefined;
       store?.close();
       console.warn('exact: the app\'s files are not available', String(error));
       return null;
@@ -214,16 +214,6 @@ globalThis.exact.picker = function install(host) {
   // load after a restart); each takes its `since()` before its first await.
   let pinned;
   const since = () => { const g = pinned ?? host.generation?.(); return (id, kind, payload) => { if (host.generation?.() === g) host.dispatch(id, kind, payload); }; };
-  // What the last page picked is gone (D4).
-  const pickStore = () => emptied ??= fileStore(host.appId).then(async s => {
-    if (!s) return null;
-    await s.rm('app:/tmp/picked').catch(() => {});
-    await s.mkdir('app:/tmp/picked');
-    return s;
-  }).catch(error => {
-    console.warn('exact: picked files are not stored', String(error));
-    return null;
-  });
   async function describe(file) {
     const size = { width: '', height: '', duration: '' };
     try {
@@ -246,16 +236,24 @@ globalThis.exact.picker = function install(host) {
     return size;
   }
   const clean = (s) => String(s).replace(/[\t\r\n]/g, ' ');
-  async function deliver(id, files, dispatch) {
-    const s = await pickStore(), lines = [];
+  async function pickedPayload(files) {
+    const dir = 'app:/tmp/picked', lines = [], entries = [];
+    let store = await fileStore(host.appId);
+    await (cleanup ??= store?.rm(dir).catch(() => {}) ?? Promise.resolve());
     for (const file of files) {
       const path = await host.pickedPath(file.name);
-      if (s) await s.putBlob(path, file);
-      else picked.set(path, { blob: file, version: file });
+      entries.push({ path, blob: file });
       const { width, height, duration } = await describe(file);
       lines.push([path, clean(file.name), clean(file.type || typeFor(file.name)), file.size, width, height, duration].join('\t'));
     }
-    dispatch(id, 26, lines.join('\n'));
+    // Clear once (D4), but create the folder after path and media lookups. Another tab can remove it during either.
+    await store?.mkdir(dir).catch(error => {
+      console.warn('exact: picked files are not stored', String(error));
+      store = null;
+    });
+    if (store) await store.putBlobs(entries, undefined, dir);
+    else for (const { path, blob } of entries) picked.set(path, { blob, version: blob });
+    return lines.join('\n');
   }
   // `saveFile` (LLP 1069.010 D3): the `app:/` file's bytes, from the store,
   // or the `text=` itself, as UTF-8.
@@ -361,7 +359,14 @@ globalThis.exact.picker = function install(host) {
       return 'showFile: opened';
     },
     /** The element's own `change`: what the person chose. */
-    change: (el, id) => el.files?.length ? deliver(id, [...el.files], since()).finally(() => { el.value = ''; }) : Promise.resolve(),
+    async change(el, id) {
+      if (!el.files?.length) return;
+      const dispatch = since();
+      return pickedPayload([...el.files]).then(
+        payload => dispatch(id, 26, payload),
+        error => unsaved(dispatch, id, `picker: refused: ${error.message ?? error}`),
+      ).finally(() => { el.value = ''; });
+    },
     cancel: (id) => since()(id, 27, ''),
     appURL: (path) => appURL(path, host.appId),
     appURLCached: path => urls.get(path)?.[0] ?? null,
@@ -376,7 +381,7 @@ globalThis.exact.picker = function install(host) {
         for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
         return new File([data], name, { type: typeFor(name) });
       });
-      return deliver(id, made, dispatch);
+      return pickedPayload(made).then(payload => dispatch(id, 26, payload));
     },
   };
   return { ...api, at: g => pinnedTo(api, g, v => { pinned = v; }) };

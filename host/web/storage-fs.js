@@ -143,6 +143,13 @@ function directory(records, path) {
   if (value.kind !== 'directory') throw failure(`not a directory: ${path}`, 'ENOTDIR');
   return value;
 }
+function ensureDirectory(records, changes, path) {
+  if (records.has(path)) directory(records, path);
+  else {
+    changes.put({ path, kind: 'directory', modifiedMs: now() });
+    changes.touch(parentOf(path));
+  }
+}
 function file(records, path) {
   const value = entry(records, path);
   if (value.kind !== 'file' && value.kind !== 'sqlite-opfs') throw failure('operation needs a regular file', 'EISDIR');
@@ -260,33 +267,31 @@ export function createFileStore(appId, timers = ownTimers) {
     }
     return value;
   }
-  let opening;
-  let closed = false;
+  let opening, closed = false;
   function open() {
     if (closed) return Promise.reject(failure('storage was unloaded'));
-    if (!opening) {
-      opening = new Promise((resolve, reject) => {
-        let request;
-        try { request = indexedDB.open(`exact-storage:${encodeURIComponent(appId)}`, 1); }
-        catch (error) { reject(failure(error.message)); return; }
-        request.onupgradeneeded = () => {
-          const store = request.result.createObjectStore('files', { keyPath: 'path' });
-          for (const path of rootPaths) store.put({ path, kind: 'directory', modifiedMs: now() });
-        };
-        request.onerror = () => reject(failure(request.error?.message || 'IndexedDB open failed'));
-        request.onblocked = () => reject(failure('IndexedDB upgrade blocked'));
-        request.onsuccess = () => {
-          const db = request.result;
-          if (closed) { db.close(); reject(failure('storage was unloaded')); return; }
-          db.onversionchange = () => db.close();
-          // Retry a pool removal interrupted after the namespace transaction committed.
-          const scan = db.transaction('files').objectStore('files').getAllKeys(IDBKeyRange.bound(trashPrefix, 'sqlite-trash;'));
-          scan.onsuccess = () => { void reclaim(db, scan.result).catch(() => {}); };
-          resolve(db);
-        };
-      });
-    }
-    return opening;
+    return opening ??= new Promise((resolve, reject) => {
+      const request = indexedDB.open(`exact-storage:${encodeURIComponent(appId)}`, 1);
+      request.onupgradeneeded = () => {
+        const store = request.result.createObjectStore('files', { keyPath: 'path' });
+        for (const path of rootPaths) store.put({ path, kind: 'directory', modifiedMs: now() });
+      };
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => {
+        request.onsuccess = () => request.result.close();
+        reject(new Error('IndexedDB upgrade blocked'));
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        if (closed) { db.close(); reject(new Error('storage was unloaded')); return; }
+        // The browser can close the connection without an upgrade when the user clears site data.
+        db.onclose = db.onversionchange = () => { opening = undefined; db.close(); };
+        // Retry a pool removal interrupted after the namespace transaction committed.
+        const scan = db.transaction('files').objectStore('files').getAllKeys(IDBKeyRange.bound(trashPrefix, 'sqlite-trash;'));
+        scan.onsuccess = () => { void reclaim(db, scan.result).catch(() => {}); };
+        resolve(db);
+      };
+    }).catch(error => { opening = undefined; throw failure(error?.message || 'IndexedDB open failed'); });
   }
   async function run(write, operation, path, list, subtree, database = false, discard = []) {
     const db = await open();
@@ -324,12 +329,16 @@ export function createFileStore(appId, timers = ownTimers) {
         const results = group => group.flatMap(request => request.result ?? []);
         const records = path.keyOnly ? new Map([[path.keyOnly, requests[0].result]])
           : new Map(results(requests).map(value => [value.path, value]));
+        const attempt = work => {
+          try { work(); } catch (cause) { error = cause; transaction.abort(); }
+        };
         const changes = {
+          after(request, work) { request.onsuccess = () => attempt(work); },
           put(value, keepVersion = false) {
             const previous = records.get(value.path);
             if (previous?.kind === 'sqlite-opfs' && previous.pool !== value.pool) this.remove(guard(value.path, previous.pool));
             if (!keepVersion && (value.kind === 'file' || value.kind === 'sqlite-opfs')) value = { ...value, version: fileVersion() };
-            records.set(value.path, value); store.put(value);
+            records.set(value.path, value); return store.put(value);
           },
           remove(path, moving = false) {
             if (!moving) {
@@ -347,7 +356,7 @@ export function createFileStore(appId, timers = ownTimers) {
           },
           touch(path) { const value = directory(records, path); this.put({ ...value, modifiedMs: now() }); },
         };
-        try {
+        attempt(() => {
           result = operation(records, changes, results(keys));
           for (const reservation of results(staged)) {
             store.delete(reservation.path);
@@ -355,7 +364,7 @@ export function createFileStore(appId, timers = ownTimers) {
             store.put({ path: key });
             trash.add(key);
           }
-        } catch (cause) { error = cause; transaction.abort(); }
+        });
       };
       for (const request of [...requests, ...keys, ...staged]) request.onsuccess = ready;
     });
@@ -391,8 +400,7 @@ export function createFileStore(appId, timers = ownTimers) {
   }
   // WebKit private/ephemeral browsing refuses storing Blob/File objects in
   // IndexedDB; fall back to ArrayBuffer bytes while preserving MIME type (#2960).
-  let noBlobs = false;
-  async function putBlobs(entries, refusal = () => undefined) {
+  async function putBlobs(entries, refusal = () => undefined, pickDir) {
     entries = entries.map(({ path, blob }) => {
       path = normalizePath(path);
       requireBelowRoot(path);
@@ -400,48 +408,51 @@ export function createFileStore(appId, timers = ownTimers) {
     });
     if (!entries.length) return;
     const keys = entries.flatMap(({ path }) => [path, parentOf(path)]);
+    if (pickDir) keys.push(pickDir, parentOf(pickDir));
     const discard = entries.map(entry => entry.path);
     const writeItems = items => {
       let refusedByCaller = false;
       return run(true, (records, changes) => {
         const refused = refusal();
         if (refused) { refusedByCaller = true; throw refused; }
-        for (const { path, contents, type, blob } of items) {
-          directory(records, parentOf(path));
+        const put = ({ path, contents, type, blob }) => {
+          const parent = parentOf(path);
+          const cleared = parent === pickDir && !records.has(parent);
+          if (!cleared) directory(records, parent);
           const previous = records.has(path) && file(records, path);
-          changes.put(fileRec(path, contents, type, blob));
-          if (!previous) changes.touch(parentOf(path));
-        }
+          const request = changes.put(fileRec(path, contents, type, blob));
+          // Private WebKit can stall if a directory write precedes the File it refuses.
+          if (cleared) ensureDirectory(records, changes, parent);
+          else if (!previous) changes.touch(parent);
+          return request;
+        };
+        // Private WebKit can leave a transaction pending when two File puts fail.
+        // Let the first reach the store before submitting the rest in that transaction.
+        const first = put(items[0]);
+        if (items.length > 1) changes.after(first, () => items.slice(1).forEach(put));
       }, keys, undefined, undefined, false, discard).catch(error => {
         if (refusedByCaller) error = Object.assign(error, { __exactRefused: true });
         throw error;
       });
     };
-    const asBuffers = async () => Promise.all(entries.map(async ({ path, blob }) => ({
-      path,
-      contents: blob instanceof Blob ? await blob.arrayBuffer() : blob,
-      ...(blob instanceof Blob && blob.type ? { type: blob.type } : {}),
-      blob: blob instanceof Blob,
-    })));
-    if (noBlobs) {
-      const items = await asBuffers();
-      const why = refusal(); if (why) throw why;
-      await writeItems(items);
-      return;
-    }
     try {
       await writeItems(entries.map(({ path, blob }) => ({ path, contents: blob })));
     } catch (error) {
-      if (closed || error?.__exactRefused || error?.code
+      // Exact uses string codes. A DOMException can carry a nonzero numeric code.
+      if (closed || error?.__exactRefused || typeof error?.code === 'string'
           || !/^(DataClone|NotSupported|Unknown)Error$/.test(error?.domName || error?.name)
           || !entries.some(({ blob }) => blob instanceof Blob)) {
         throw error;
       }
       const why = refusal(); if (why) throw why;
-      const items = await asBuffers();
+      const items = await Promise.all(entries.map(async ({ path, blob }) => ({
+        path,
+        contents: blob instanceof Blob ? await blob.arrayBuffer() : blob,
+        ...(blob instanceof Blob && blob.type ? { type: blob.type } : {}),
+        blob: blob instanceof Blob,
+      })));
       const after = refusal(); if (after) throw after;
       await writeItems(items);
-      noBlobs = true;
     }
   }
   return Object.freeze({
@@ -562,23 +573,14 @@ export function createFileStore(appId, timers = ownTimers) {
     },
     async mkdir(path) {
       path = normalizePath(path);
-      const ancestors = [path];
-      while (!rootPaths.includes(ancestors[ancestors.length - 1])) {
-        ancestors.push(parentOf(ancestors[ancestors.length - 1]));
+      const ancestors = [];
+      while (!rootPaths.includes(path)) {
+        ancestors.push(path);
+        path = parentOf(path);
       }
       return run(true, (records, changes) => {
-        const parts = path.slice(5).split('/');
-        let current = `app:/${parts.shift()}`;
-        for (const part of parts) {
-          const parent = current;
-          current += `/${part}`;
-          if (records.has(current)) directory(records, current);
-          else {
-            changes.put({ path: current, kind: 'directory', modifiedMs: now() });
-            changes.touch(parent);
-          }
-        }
-      }, ancestors);
+        for (const dir of ancestors.reverse()) ensureDirectory(records, changes, dir);
+      }, [path, ...ancestors]);
     },
     async rm(path) {
       path = normalizePath(path);

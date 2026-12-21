@@ -66,41 +66,44 @@ for (const backing of ['Blob', 'File', 'ArrayBuffer']) {
   }
 }
 
-test('a stored Blob with no type is shown with the type asked for, as bytes are', async () => {
-  // `exactBodyTo` stores the reply as such a Blob (storage-fs.js `bodyTarget`); a typed one keeps its own type.
-  const types = await inPage(async () => {
-    const { createFileStore } = await import('/storage-fs.js');
-    const store = createFileStore('untyped');
-    const pdf = new TextEncoder().encode('%PDF-1.4 tiny');
-    try {
-      await store.writeFile('app:/data/written.pdf', pdf);
-      await store.putBlob('app:/data/fetched.pdf', new Blob([pdf]));
-      await store.putBlob('app:/data/picked.pdf', new File([pdf], 'picked.pdf', { type: 'application/x-picked' }));
-      const shown = async (path) => (await store.blob(path, 'application/pdf')).blob.type;
-      return [await shown('app:/data/written.pdf'), await shown('app:/data/fetched.pdf'), await shown('app:/data/picked.pdf')];
-    } finally { store.close(); }
-  });
-  expect(types).toEqual(['application/pdf', 'application/pdf', 'application/x-picked']);
-}, 60_000);
-
-test('a request body bounds only a file the app wrote, which IndexedDB reads whole', async () => {
-  // A picked file, a recorded video or an `exactBodyTo` reply is a Blob
-  // the browser streams as it sends (LLP 1133.008.000 D4). Eight bytes stands in for 64 MiB.
+test('after an interrupted open, upgrade or unexpected close, file bodies keep their types and size limits', async () => {
   const result = await inPage(async () => {
     const { createFileStore } = await import('/storage-fs.js');
     const store = createFileStore('body-bound');
-    const nine = new Uint8Array(9).fill(7);
+    const bytes = new Uint8Array(9).fill(7);
+    const written = 'app:/data/written', reply = 'app:/data/fetched', picked = 'app:/tmp/picked.mp4';
     try {
-      await store.writeFile('app:/data/written', nine);
-      await store.putBlob('app:/data/recorded.mp4', new File([nine], 'clip.mp4', { type: 'video/mp4' }));
-      const written = await store.bodyBlob('app:/data/written', 8).catch(e => e.code);
-      const recorded = (await store.bodyBlob('app:/data/recorded.mp4', 8)).size;
-      const image = await store.blob('app:/data/recorded.mp4', '', 8).catch(e => e.code);
+      indexedDB.open = () => { delete indexedDB.open; throw new DOMException('Interrupted', 'AbortError'); };
+      const failed = await store.stat('app:/data').catch(error => error.kind);
+      await store.writeFile(written, bytes);
+      await store.putBlob(reply, new Blob([bytes]));
+      await store.putBlob(picked, new File([bytes], 'clip.mp4', { type: 'video/mp4' }));
+      const upgrade = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('exact-storage:body-bound', 2);
+        request.onupgradeneeded = () => request.transaction.abort();
+        request.onerror = () => resolve(request.error.name);
+        request.onblocked = request.onsuccess = () => reject(new Error('expected an aborted upgrade'));
+      });
+      let db;
+      indexedDB.open = (...args) => {
+        delete indexedDB.open;
+        const request = indexedDB.open(...args);
+        request.addEventListener('success', () => { db = request.result; });
+        return request;
+      };
+      // Only the app-written file counts against the request body limit (eight bytes here).
+      const types = await Promise.all([written, reply, picked].map(async path => (await store.blob(path, 'application/pdf')).blob.type));
+      db.close();
+      db.dispatchEvent(new Event('close')); // Only the browser's forced close delivers this event.
+      const limit = await store.bodyBlob(written, 8).catch(e => e.code);
+      const size = (await store.bodyBlob(picked, 8)).size;
+      const image = await store.blob(picked, '', 8).catch(e => e.code);
       IDBObjectStore.prototype.get = IDBObjectStore.prototype.getKey = () => { throw new Error('realpath read the whole file'); };
-      return { written, recorded, image, path: await store.realpath('app:/data//written') };
+      return { failed, upgrade, types, limit, size, image, path: await store.realpath('app:/data//written') };
     } finally { store.close(); }
   });
-  expect(result).toEqual({ written: 'too-large', recorded: 9, image: 'too-large', path: 'app:/data/written' });
+  expect(result).toEqual({ failed: 'Unavailable', upgrade: 'AbortError', types: ['application/pdf', 'application/pdf', 'video/mp4'],
+    limit: 'too-large', size: 9, image: 'too-large', path: 'app:/data/written' });
 }, 60_000);
 
 test('a rename onto the other kind of entry is EISDIR or ENOTDIR, as rename(2) answers natively', async () => {
@@ -129,102 +132,86 @@ test('known-folder paths refuse with NotSupportedError before browser app storag
   expect(result).toEqual(Array(7).fill(['NotSupportedError', 'failed', 'NotSupportedError: well-known folders are unavailable on this host']));
 });
 
-test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keeping MIME types and refusal checks', async () => {
-  const result = await inPage(async () => {
+for (const name of ['DataCloneError', 'NotSupportedError', 'UnknownError']) test(`putBlob preserves bytes and MIME type after ${name}`, async () => {
+  const result = await inPage(async name => {
     const { createFileStore } = await import('/storage-fs.js');
     const originalPut = IDBObjectStore.prototype.put;
-    let blobPutAttempts = 0;
-    let failMode = 'blob';
+    let refusal = new DOMException('Blob unavailable', name);
     IDBObjectStore.prototype.put = function (value, ...rest) {
-      if (value?.contents instanceof Blob) {
-        blobPutAttempts++;
-        if (failMode === 'blob') throw new DOMException('Error preparing Blob/File data to be stored in object store', 'UnknownError');
-        if (failMode === 'quota') throw new DOMException('Quota exceeded', 'QuotaExceededError');
-        if (failMode === 'abort-once') throw new DOMException('transient abort', 'AbortError');
-      }
+      if (refusal && value?.contents instanceof Blob) throw refusal;
       return originalPut.call(this, value, ...rest);
     };
     const store = createFileStore('webkit-private-fallback');
     try {
       const payload = new Uint8Array([1, 2, 3, 4]);
-      const nine = new Uint8Array(9).fill(7);
+      const nine = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8]);
       await store.putBlob('app:/cache/typed.png', new File([payload], 'a.png', { type: 'image/png' }));
       await store.putBlob('app:/cache/untyped.png', new Blob([payload]));
       await store.putBlob('app:/cache/picked-large.bin', new File([nine], 'big.bin', { type: 'application/octet-stream' }));
       await store.writeFile('app:/cache/written-large.bin', nine);
       await store.copyFile('app:/cache/typed.png', 'app:/cache/copied.png');
-      await store.copyFile('app:/cache/picked-large.bin', 'app:/cache/copied-large.bin');
+      const path = 'app:/cache/copied-large.bin', part = 'app:/cache/part';
+      await store.copyFile('app:/cache/picked-large.bin', path);
       await store.appendFile('app:/cache/typed.png', new Uint8Array([5]));
       await store.appendFile('app:/cache/picked-large.bin', new Uint8Array([8]));
       const typed = await store.blob('app:/cache/typed.png', 'application/octet-stream');
       const untyped = await store.blob('app:/cache/untyped.png', 'image/webp');
       const copied = await store.blob('app:/cache/copied.png', '');
-      const pickedBody = (await store.bodyBlob('app:/cache/picked-large.bin', 8)).size;
-      const copiedBody = (await store.bodyBlob('app:/cache/copied-large.bin', 8)).size;
-      const pickedImage = await store.blob('app:/cache/picked-large.bin', '', 8).catch(e => e.code);
-      const writtenBody = await store.bodyBlob('app:/cache/written-large.bin', 8).catch(e => e.code);
+      const body = file => store.bodyBlob(file, 8);
+      await store.writeFile(part, await store.readRange(path, 3, 3, { expect: await store.stat(path) }));
       const refused = await store.putBlob('app:/cache/refused.png', new Blob([payload]), () => new Error('stopped')).then(() => 'ok', e => e.message);
-      // QuotaExceededError must never trigger fallback on a fresh store.
-      failMode = 'quota';
-      const quotaStore = createFileStore('webkit-quota-check');
-      let quotaErr;
-      try {
-        await quotaStore.putBlob('app:/cache/q.png', new Blob([payload]));
-      } catch (e) { quotaErr = e.message; }
-      finally { quotaStore.close(); }
-      // A transient AbortError must neither fall back to bytes nor latch `noBlobs` for later puts.
-      failMode = 'abort-once';
-      const abortStore = createFileStore('webkit-abort-check');
-      let abortErr, attemptsAfterAbort = 0;
-      try {
-        const before = blobPutAttempts;
-        try { await abortStore.putBlob('app:/cache/a.png', new Blob([payload])); }
-        catch (e) { abortErr = e.message; }
-        failMode = 'ok';
-        await abortStore.putBlob('app:/cache/a.png', new Blob([payload]));
-        attemptsAfterAbort = blobPutAttempts - before;
-      } finally { abortStore.close(); }
+      // A temporary refusal must not force the next video through a byte record.
+      refusal = null;
+      const video = new File([nine], 'clip.mp4');
+      video.arrayBuffer = () => { throw new Error('read the whole video'); };
+      await store.putBlob('app:/cache/clip.mp4', video);
+      const failures = [];
+      for (const name of ['QuotaExceededError', 'AbortError']) {
+        refusal = new DOMException(name, name);
+        failures.push(await store.putBlob('app:/cache/clip.mp4', new Blob([payload])).then(() => 'ok', e => e.message));
+      }
+      refusal = null;
+      await store.putBlob('app:/cache/retry.mp4', video);
+      const saved = await store.blob('app:/cache/clip.mp4', '');
       return {
-        blobPutAttempts,
+        failures,
+        videoBytes: saved.blob.size,
         typedBytes: Array.from(new Uint8Array(await typed.blob.arrayBuffer())),
         typedType: typed.blob.type,
         untypedType: untyped.blob.type,
         copiedType: copied.blob.type,
-        pickedBody,
-        copiedBody,
-        pickedImage,
-        writtenBody,
+        part: Array.from(new Uint8Array(await (await body(part)).arrayBuffer())),
+        pickedBody: (await body('app:/cache/picked-large.bin')).size,
+        copiedBody: (await body(path)).size,
+        pickedImage: await store.blob('app:/cache/picked-large.bin', '', 8).catch(e => e.code),
+        writtenBody: await body('app:/cache/written-large.bin').catch(e => e.code),
         refused,
-        quotaErr,
-        abortErr,
-        attemptsAfterAbort,
       };
     } finally {
       IDBObjectStore.prototype.put = originalPut;
       store.close();
     }
-  });
+  }, name);
   expect(result).toEqual({
-    blobPutAttempts: 4,
+    failures: ['QuotaExceededError', 'AbortError'],
+    videoBytes: 9,
     typedBytes: [1, 2, 3, 4, 5],
     typedType: 'image/png',
     untypedType: 'image/webp',
     copiedType: 'image/png',
+    part: [3, 4, 5],
     pickedBody: 10,
     copiedBody: 9,
     pickedImage: 'too-large',
     writtenBody: 'too-large',
     refused: 'stopped',
-    quotaErr: 'Quota exceeded',
-    abortErr: 'transient abort',
-    attemptsAfterAbort: 2,
   });
 }, 60_000);
 
 // WebKit's own refusal: `put` returns, then its request fails and the transaction
 // aborts. It refuses only in an ephemeral session, which a Playwright context is
 // and a private window in Safari is too.
-webkit('a picked File is stored in a WebKit session that refuses a Blob', async () => {
+webkit('picked Files are stored together in a WebKit session that refuses a Blob', async () => {
   const result = await inPage(async () => {
     const { createFileStore } = await import('/storage-fs.js');
     const refusal = await new Promise((done, failed) => {
@@ -241,15 +228,17 @@ webkit('a picked File is stored in a WebKit session that refuses a Blob', async 
     const store = createFileStore('webkit-ephemeral');
     try {
       const nine = new Uint8Array(9).fill(7);
-      await store.putBlob('app:/cache/picked.png', new File([new Uint8Array([1, 2, 3, 4])], 'picked.png', { type: 'image/png' }));
-      await store.putBlob('app:/cache/picked-large.bin', new File([nine], 'big.bin', { type: 'application/octet-stream' }));
+      await store.putBlobs([
+        { path: 'app:/tmp/picked/picked.png', blob: new File([new Uint8Array([1, 2, 3, 4])], 'picked.png', { type: 'image/png' }) },
+        { path: 'app:/tmp/picked/picked-large.bin', blob: new File([nine], 'big.bin', { type: 'application/octet-stream' }) },
+      ], undefined, 'app:/tmp/picked');
       await store.writeFile('app:/cache/written-large.bin', nine);
-      const { blob } = await store.blob('app:/cache/picked.png', 'application/octet-stream');
-      const pickedBody = (await store.bodyBlob('app:/cache/picked-large.bin', 8)).size;
+      const { blob } = await store.blob('app:/tmp/picked/picked.png', 'application/octet-stream');
+      const pickedBody = (await store.bodyBlob('app:/tmp/picked/picked-large.bin', 8)).size;
       const writtenBody = await store.bodyBlob('app:/cache/written-large.bin', 8).catch(e => e.code);
       return {
         refusal,
-        bytes: Array.from(new Uint8Array(await store.readFile('app:/cache/picked.png'))),
+        bytes: Array.from(new Uint8Array(await store.readFile('app:/tmp/picked/picked.png'))),
         type: blob.type,
         pickedBody,
         writtenBody,

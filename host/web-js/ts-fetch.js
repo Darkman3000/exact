@@ -68,7 +68,7 @@ function fetchInCall(input, options) {
         return Promise.reject(new TypeError('exactStreamOpen: only an HTTP event or byte stream takes exactStreamOpen'));
     }
   }
-  let protocols;
+  let protocols, file;
   try {
     const prefetch = options?.exactPrefetch;
     if (prefetch !== undefined && prefetch !== true && prefetch !== false) throw new TypeError('exactPrefetch is true or false');
@@ -78,17 +78,21 @@ function fetchInCall(input, options) {
     const offered = options?.exactProtocols;
     if (offered !== undefined)
       protocols = socketProtocols(offered, options.exactStream !== undefined && /^wss?:/i.test(input instanceof Request ? input.url : String(input)));
+    if (options && options.exactStream === undefined) {
+      const to = options.exactBodyTo;
+      if (bodyFrom !== undefined || to !== undefined) file = fileOptions(input, options, kept, to);
+    }
   } catch (e) { return Promise.reject(e); }
-  const snapshot = { bodyFrom, kept, protocols };
+  const request = { bodyFrom, protocols, kept, file: !!file };
   // A stream counts its own work. A render cannot open a file, so has no file work to count.
-  if (options?.exactStream !== undefined || globalThis.__exactRender && (bodyFrom !== undefined || options?.exactBodyTo !== undefined))
-    return fetchNow(input, options, snapshot);
+  if (options?.exactStream !== undefined || globalThis.__exactRender && file)
+    return fetchNow(input, file ?? options, request);
   // An upload or a download to a file is never held (Request::is_held).
-  const kind = held && bodyFrom === undefined && options.exactBodyTo === undefined ? 'held' : 'plain';
+  const kind = held && !file ? 'held' : 'plain';
   const call = answerOwner(), owner = answering.call ?? currentContext();
   const wait = call ? { call, kind } : { call: owner, loose: answering.loose };
   if (kind !== 'held' && owner && !letGo(owner)) wait.keep = owner;
-  return counting(kind, () => fetchNow(input, options, snapshot, wait), false, wait);
+  return counting(kind, () => fetchNow(input, file ?? options, request, wait), false, wait);
 }
 /** Work an answer awaits that is no held fetch (a fetch, `crypto.subtle`, `native.later`, a kept key): counted on
  * its answer (`call.plain`), so the answer is never held while it is out (LLP 1016.000 D9). */
@@ -113,7 +117,8 @@ function counting(kind, start, background, wait) {
   try { out = start(); } catch (e) { end(); throw e; }
   return owned(AnswerPromise.resolve(out).finally(end), background);
 }
-function fetchNow(input, options, snapshot, wait, seq = 0) {
+function fetchNow(input, options, request, wait, seq = 0) {
+  const { kept, file } = request;
   if (overlaying.on) return Promise.reject(inOverlay('fetch()'));
   // A mapper makes no fetch (D7), in any turn of its call.
   const mapped = mapperRefusal();
@@ -121,7 +126,6 @@ function fetchNow(input, options, snapshot, wait, seq = 0) {
   const issueSeq = seq || (signalDeadline.seq?.() ?? 0);
   const call = answering.call, lease = (call ?? answering.promiseCall)?.lease;
   if (call?.mutation) {
-    const { bodyFrom, kept } = snapshot;
     // An answer in flight may fetch in a later turn though its source sent, as natively (LLP 1016.000 D7, amended
     // 2026-11-12). The fetch waits for the commit that asked the answer: its refusal takes the frames back, and this too.
     const later = !call.turn && call.flight && !call.socketConflict && call.socketOps?.length > 0;
@@ -134,7 +138,7 @@ function fetchNow(input, options, snapshot, wait, seq = 0) {
       // The request is the one `fetch` was given: what it reads of its options is read now, as a mutation's always is.
       let target, init;
       try {
-        init = bodyFrom === undefined && options?.exactBodyTo === undefined ? captured(options, kept) : fileOptions(options, kept);
+        init = file ? options : captured(options, kept);
         // A `Request` is copied: its headers can change and its body be read meanwhile. The signal stays the one
         // given, since a copy's is another, whose `AbortSignal.timeout` deadline `signalDeadline` does not know.
         // One whose body was read or is held by a reader cannot be copied. It is a request only when the options
@@ -151,13 +155,13 @@ function fetchNow(input, options, snapshot, wait, seq = 0) {
         } else target = String(input);
       } catch (e) { return Promise.reject(e); }
       return new Promise((go, no) => (call.waiting ??= []).push(Object.assign(go, { refused: why => no(new Error(`fetch(): the commit that asked this answer was refused: ${why}`)) })))
-        .then(() => asCall(call, () => fetchNow(target, init, { ...snapshot, kept: undefined }, wait, issueSeq)));
+        .then(() => asCall(call, () => fetchNow(target, init, { ...request, kept: undefined }, wait, issueSeq)));
     }
     if (!later && (call.socketConflict || call.socketOps?.length)) { call.socketConflict = true; return Promise.reject(new Error(SOCKET_AND_FETCH)); }
     call.fetched = true;
     // A stream only registers with its answer, which ts-data.js then refuses;
     // a body from a file is read after its source returns, and checks then.
-    if (answering.sockets && options?.exactStream === undefined && bodyFrom === undefined && options?.exactBodyTo === undefined) {
+    if (answering.sockets && options?.exactStream === undefined && !file) {
       let target, init;
       try { target = input instanceof Request ? input : String(input); init = captured(options, kept); } catch (e) { return Promise.reject(e); }
       return Promise.resolve().then(() => {
@@ -168,34 +172,38 @@ function fetchNow(input, options, snapshot, wait, seq = 0) {
       });
     }
   }
-  return armed(lease, input, options) ?? fetchOf(input, options, snapshot, call, wait, issueSeq);
+  try { arming(lease, input, options); } catch (e) { return Promise.reject(e); }
+  if (!file && options?.exactStream === undefined) return fetchWith(tsGrantSet, input, options, null, undefined, undefined, fetchOrigin(), false, !!activeCall()?.forced, wait, issueSeq, kept);
+  return fetchOf(input, options, call, request, wait, issueSeq);
 }
 // A request with effects arms its answer's lease's recovery as it goes, once its own options are checked, as the
-// native prelude's `fetch` arms it (LLP 1146 D5); `armed` answers the rejection of a request refused here or of a
-// marker that could not be kept.
+// native prelude's `fetch` arms it (LLP 1146 D5).
 function arming(lease, input, options) {
   if (!lease?.arm) return;
   redirectOf(input, options);
   const method = options?.method !== undefined ? options.method : input instanceof Request ? input.method : 'GET';
   if (!['GET', 'HEAD'].includes(String(method).toUpperCase())) lease.arm();
 }
-function armed(lease, input, options) {
-  try { arming(lease, input, options); } catch (e) { return Promise.reject(e); }
-}
 // What `fetch` reads of its options, read now (inherited ones too), with
 // the headers and a body that can change copied. `kept`: `keepaliveOf`'s answer, whose reads are not made again.
-const OPTIONS = ['method', 'headers', 'body', 'redirect', 'signal', 'mode', 'credentials', 'cache', 'referrer',
-  'referrerPolicy', 'integrity', 'keepalive', 'priority', 'exactTimeout', 'exactIndependentHttp'];
-function captured(options, kept) {
+const POLICY = ['mode', 'credentials', 'cache', 'referrer', 'referrerPolicy', 'integrity'];
+const OPTIONS = ['method', 'body', 'redirect', 'signal', ...POLICY, 'keepalive', 'priority', 'exactTimeout'];
+const STREAM = ['method', 'body', 'signal', 'mode', 'credentials', 'cache', 'exactTimeout',
+  'exactStream', 'exactUploadProgress', 'exactLongPoll', 'exactIdleTimeout', 'exactStreamOpen'];
+function snapshot(init, input, { headers = input instanceof Request ? input.headers : undefined, exactIndependentHttp }) {
+  if (exactIndependentHttp !== undefined) init.exactIndependentHttp = { maxResponseBytes: exactIndependentHttp?.maxResponseBytes };
+  if (headers !== undefined) init.headers = new Headers(headers);
+}
+function captured(options, kept, streamInput) {
   if (options == null) return options;
   const init = {};
-  for (const key of OPTIONS) {
+  for (const key of streamInput !== undefined ? STREAM : OPTIONS) {
     if (kept !== undefined && (key === 'keepalive' || key === 'body' && kept)) continue;
     const value = options[key]; if (value !== undefined) init[key] = value;
   }
   if (kept != null) init.keepalive = !!kept;
   if (kept?.body !== undefined) init.body = kept.body;
-  if (init.headers !== undefined) init.headers = new Headers(init.headers);
+  snapshot(init, streamInput, options);
   const body = init.body;
   if (body instanceof ArrayBuffer) init.body = body.slice(0);
   else if (ArrayBuffer.isView(body)) init.body = new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
@@ -203,17 +211,15 @@ function captured(options, kept) {
   else if (typeof FormData === 'function' && body instanceof FormData) { init.body = new FormData(); for (const [k, v] of body) init.body.append(k, v); }
   return init;
 }
-// What a file's fetch reads of its options when it is called (`fetchOf`), read now: its own fields stay own and
-// the inherited ones inherited, as the check of a file's request tells them apart.
-const INHERITED = ['exactBodyTo', 'exactIndependentHttp', 'method', 'body', 'exactStream', 'signal', 'exactTimeout', 'cache', 'keepalive'];
-function fileOptions(options, kept, skip = []) {
-  const own = ownWithout(options, ['exactBodyFrom', ...skip, ...(kept !== undefined ? ['keepalive'] : [])]);
-  const inherited = {};
-  for (const key of [...INHERITED, 'redirect']) {
-    if (skip.includes(key)) continue;
-    if (key === 'keepalive' && kept !== undefined) { if (kept !== null) inherited.keepalive = !!kept; continue; }
-    if (!Object.hasOwn(own, key)) inherited[key] = options[key];
-  }
+const INHERITED = ['redirect', 'method', 'body', 'exactStream', 'signal', 'exactTimeout'];
+function fileOptions(input, options, kept, exactBodyTo) {
+  const inherited = { exactBodyTo };
+  const own = ownWithout(options, ['exactBodyFrom', 'exactBodyTo', 'headers', 'exactIndependentHttp', 'keepalive', 'exactPreload', 'exactPrefetch']);
+  snapshot(own, input, options);
+  // Fetch reads policy by name. Keep inherited bodies separate for the file checks above.
+  for (const key of POLICY) if (!Object.hasOwn(own, key)) own[key] = options[key];
+  if (kept === false) own.keepalive = false;
+  for (const key of INHERITED) if (!Object.hasOwn(own, key)) inherited[key] = options[key];
   return Object.assign(Object.create(inherited), own);
 }
 // The origin a fetch carries (LLP 1133.036 D6, LLP 1133.002 D12): on the full runtime, the least privileged cause
@@ -231,16 +237,13 @@ export const fetchOrigin = () => {
   if (dataCause) return dataCause().origin;
   return activeCall()?.origin ?? 'app';
 };
-function fetchOf(input, options, { bodyFrom, kept, protocols }, call, wait, seq) {
-  if (options?.exactStream === undefined && bodyFrom === undefined && options?.exactBodyTo === undefined) return fetchWith(tsGrantSet, input, options, null, undefined, undefined, fetchOrigin(), false, !!activeCall()?.forced, wait, seq, kept);
-  if (options.exactStream !== undefined && options.exactBodyTo !== undefined) return Promise.reject(new TypeError("exactBodyTo: a stream's body is its messages, not a file"));
+function fetchOf(input, init, call, { bodyFrom, protocols }, wait, seq) {
+  if (init.exactStream !== undefined && init.exactBodyTo !== undefined) return Promise.reject(new TypeError("exactBodyTo: a stream's body is its messages, not a file"));
   let redirect;
-  try { redirect = redirectOf(input, options); } catch (e) { return Promise.reject(e); }
-  if (options.exactStream === undefined) {
-    let init, ms, signal;
+  try { redirect = redirectOf(input, init); } catch (e) { return Promise.reject(e); }
+  if (init.exactStream === undefined) {
+    let ms, signal;
     try {
-      // Keep inherited validation fields inherited, but take their values now.
-      init = fileOptions(options, kept, ['redirect', 'exactPreload', 'exactPrefetch']);
       ms = init.exactTimeout;
       if (ms !== undefined && (!Number.isInteger(ms) || ms < 1 || ms > 3600000)) throw new TypeError('exactTimeout must be an integer number of milliseconds from 1 to 3600000');
       signal = init.signal !== undefined ? init.signal : typeof Request === 'function' && input instanceof Request ? input.signal : null;
@@ -269,7 +272,7 @@ function fetchOf(input, options, { bodyFrom, kept, protocols }, call, wait, seq)
       return m.fromFile(input, init, bodyFrom, redirect, started, origin, armed, forced, wait, seq);
     }).finally(() => armed?.cancel());
   }
-  return options.exactTimeout !== undefined && options.exactUploadProgress !== true ? Promise.reject(new TypeError('exactTimeout: a stream has no timeout')) : stream(input, options, bodyFrom, redirect, protocols);
+  return init.exactTimeout !== undefined && init.exactUploadProgress !== true ? Promise.reject(new TypeError('exactTimeout: a stream has no timeout')) : stream(input, init, bodyFrom, redirect, protocols);
 }
 
 export const files = { appId: null };
@@ -361,9 +364,10 @@ function stream(input, init, bodyFrom, redirect, protocols) {
   const later = !!call?.ticket && !call.turn && !!call.flight && answers(call);
   if (!call?.turn && !later) return Promise.reject(new Error('fetch() with exactStream outside an answer: a stream starts in its answer\'s own turns (its source, its code after an `await` in an async function, its timer), before the answer gives its value or is let go'));
   if (call.stream) return Promise.reject(new Error('an answer streams one request'));
-  // Checked and opened by ts-stream.js, which only a streaming module loads. It goes out with the origin of the
-  // answer that asked it (LLP 1133.036 D6), taken now: the stream opens after this turn.
-  // `mapper`: taken now too, so a caller that changes `init` afterwards leaves an upload's events to this ask's.
+  // An HTTP stream with no body can pick up the next file if the caller reuses the options before it opens.
+  if (/^https?:/i.test(input instanceof Request ? input.url : input)) {
+    try { init = captured(init, undefined, input); } catch (error) { return Promise.reject(error); }
+  }
   call.stream = { input, init, bodyFrom, mapper: init.exactStream, redirect, protocols, origin: fetchOrigin() };
   if (later) try { call.late(); } catch (e) { call.stream = null; return Promise.reject(e); }
   return new Promise(() => {});
