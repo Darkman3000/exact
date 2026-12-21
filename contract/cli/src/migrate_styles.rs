@@ -55,52 +55,46 @@ impl crate::CompileSession {
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
-                return Vec::new();
-            };
-            let Ok((file, sources)) = crate::sources::load_partial_in(
-                cx,
-                entry,
-                &source.text,
-                &root,
-                &mut Default::default(),
-            ) else {
-                return Vec::new();
-            };
-            let Some((app, children)) = file.components.split_first() else {
-                return Vec::new();
-            };
+            let source = crate::sources::read_entry_source(cx, &root, entry).ok()?;
+            let mut refused = Default::default();
+            let (file, sources) =
+                crate::sources::load_partial_in(cx, entry, &source.text, &root, &mut refused)
+                    .ok()?;
+            let (app, children) = file.components.split_first()?;
             if children.iter().all(|c| c.tasks.is_empty()) {
-                return Vec::new();
+                return None;
             }
-            let misplaced = contract_syntax::inline::misplaced_tasks(&file);
-            let mut warnings = Vec::new();
+            let (misplaced, mut errors) = contract_syntax::inline::misplaced_tasks(&file);
             for child in children {
+                let name = child.declared_name();
                 for task in child.tasks.iter().filter(|t| misplaced.contains(&t.span)) {
-                    let id = task.span.source_id as usize;
-                    let path = sources.path(task.span);
-                    if sources.origins[id] != crate::resolve::Origin::App
-                        || selected.is_some_and(|file| file != path)
-                    {
-                        continue;
-                    }
-                    let Ok(relative) = path.strip_prefix(&root) else {
-                        continue;
-                    };
-                    let mut warning =
-                        task_warning(app.declared_name(), child.declared_name(), task);
-                    if let Some(before) = originals.get(path) {
-                        warning = original_location(before, &sources.texts[id], warning);
-                    }
-                    let file = relative.to_string_lossy().replace('\\', "/");
-                    warnings.push(format!(
-                        "{file}:{}: warning [{}] {}",
-                        warning.span, warning.id, warning.message
-                    ));
+                    errors.push(task_warning(app.declared_name(), name, task));
                 }
             }
-            warnings
+            errors.sort_unstable_by(|a, b| (a.span, &a.message).cmp(&(b.span, &b.message)));
+            errors.dedup();
+            let mut warnings = Vec::new();
+            for mut e in errors {
+                let id = e.span.source_id as usize;
+                let path = sources.path(e.span);
+                if sources.origins[id] != crate::resolve::Origin::App
+                    || selected.is_some_and(|file| file != path)
+                {
+                    continue;
+                }
+                let Ok(relative) = path.strip_prefix(&root) else {
+                    continue;
+                };
+                if let Some(before) = originals.get(path) {
+                    e = original_location(before, &sources.texts[id], e);
+                }
+                let file = relative.to_string_lossy().replace('\\', "/");
+                let SyntaxError { span, id, message } = e;
+                warnings.push(format!("{file}:{span}: warning [{id}] {message}"));
+            }
+            Some(warnings)
         })
+        .unwrap_or_default()
     }
 
     /// Migrate one file in memory, resolving record shapes under this session's import policy.

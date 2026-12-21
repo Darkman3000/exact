@@ -227,13 +227,15 @@ fn callback(
     name
 }
 
-/// Find task declarations that need a root timer, including tasks inside
-/// slot fills. Migration needs only the view, before expanding action calls.
-pub fn misplaced_tasks(file: &File) -> BTreeSet<crate::Span> {
+/// Report misplaced timers and state that timers cannot reach.
+/// Expand action calls to check reads through the timer's callback.
+pub fn misplaced_tasks(file: &File) -> (BTreeSet<crate::Span>, Vec<SyntaxError>) {
+    let (called, _) = calls::expand_file(file);
     let mut tasks = TaskScan::default();
-    let flags = (false, Expansion::Full);
-    expand_prepared(file, flags, None, None, Some(&mut tasks));
-    tasks.sites
+    let flags = (true, Expansion::Full);
+    let (_, mut errors) = expand_prepared(&called, flags, None, None, Some(&mut tasks));
+    errors.retain(|e| e.id == "syntax-child-request-state");
+    (tasks.sites, errors)
 }
 
 type Slots = BTreeSet<Option<String>>;
@@ -305,13 +307,11 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
-    if let Some(tasks) = &mut ctx.misplaced_tasks {
-        if shown.is_none() {
-            tasks.sites.extend(c.tasks.iter().map(|t| t.span));
-        }
-        return Some(Vec::new());
-    }
     let Some(shown) = shown else {
+        if let Some(tasks) = &mut ctx.misplaced_tasks {
+            tasks.sites.extend(c.tasks.iter().map(|t| t.span));
+            return Some(Vec::new());
+        }
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(

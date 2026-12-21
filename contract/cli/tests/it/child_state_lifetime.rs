@@ -671,8 +671,20 @@ component Clock:
     assert_eq!(err.id, "syntax-child-request-state", "{err}");
 }
 
+fn check_timer_refusal(app: &super::diagnostics::App, source: &str, read: &str) {
+    let err = contract::compile(source).unwrap_err();
+    assert_eq!(err.id, "syntax-child-request-state", "{err}");
+    assert!(err.message.contains(read), "{err}");
+    let path = app.write("app.contract", source);
+    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(&err.message), "{warnings:?}");
+    assert!(warnings[0].starts_with(&format!("app.contract:{}:", err.span)));
+}
+
 #[test]
 fn a_childs_task_cannot_use_an_enclosing_arms_state() {
+    let app = super::diagnostics::App::new("timer-inputs");
     let src = r#"component App:
   view:
     column:
@@ -681,7 +693,9 @@ fn a_childs_task_cannot_use_an_enclosing_arms_state() {
 component Outer:
   state s = 10
   view:
-    Clock(step=s)
+    column:
+      Clock(step=s)
+      Clock(step=s)
 component Clock(step: number):
   state n = 0
   action tick:
@@ -698,14 +712,13 @@ component Clock(step: number):
         ("mount:\n    every(1000", "when true:\n    after(step"),
         ("state n = 0", "state n = step"),
     ] {
-        let err = contract::compile(&src.replace(from, to)).err().expect(to);
-        assert_eq!(err.id, "syntax-child-request-state", "{to}: {err}");
-        assert!(err.message.contains("`s`"), "{to}: {err}");
+        check_timer_refusal(&app, &src.replace(from, to), "`s`");
     }
 }
 
 #[test]
 fn a_childs_task_checks_reads_and_writes_through_action_props() {
+    let app = super::diagnostics::App::new("timer-actions");
     let src = r#"component App:
   view:
     column:
@@ -728,11 +741,7 @@ component Clock(onTick: action):
     text("clock")
 "#;
     for body in ["count = 1", "let old = count"] {
-        let err = contract::compile(&src.replace("count = 1", body))
-            .err()
-            .expect("the timer cannot reach count in the outer arm");
-        assert_eq!(err.id, "syntax-child-request-state", "{err}");
-        assert!(err.message.contains("`count`"), "{err}");
+        check_timer_refusal(&app, &src.replace("count = 1", body), "`count`");
     }
     let valid = src
         .replace("if true:\n        Outer()", "Outer()")
