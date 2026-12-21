@@ -42,10 +42,9 @@ impl ZeroBase {
 
     pub(crate) fn find(&self, producer: usize, start: u32, end: u32) -> Option<Handle<BindGroup>> {
         self.prepare?;
-        self.groups
-            .iter()
-            .find(|((p, s, e), _)| *p == producer && *s == start && *e == end)
-            .map(|(_, g)| *g)
+        let key = (producer, start, end);
+        let i = self.groups.binary_search_by_key(&key, |g| g.0).ok()?;
+        Some(self.groups[i].1)
     }
 
     pub(crate) fn release_groups(&mut self, w: &mut Writer) {
@@ -60,9 +59,6 @@ impl ZeroBase {
 }
 
 impl super::Gpu {
-    /// Copies nonzero-start instance spans into 256-byte-aligned scratch
-    /// slices of `exact_order` and builds temporary group-0 bind groups before
-    /// the frame's render passes begin.
     pub(crate) fn prepare_zero_base(
         &mut self,
         w: &mut Writer,
@@ -71,21 +67,22 @@ impl super::Gpu {
         now: usize,
     ) {
         self.zero_base.release_groups(w);
-        let mut needed: Vec<(usize, u32, u32)> = Vec::new();
-        for pass in planned {
-            for plan in pass {
-                for batch in &plan.batches {
-                    for &(start, end) in &batch.spans {
-                        if start > 0 && start < end {
-                            let key = (plan.producer, start, end);
-                            if !needed.contains(&key) {
-                                needed.push(key);
-                            }
-                        }
+        let mut needed = Vec::new();
+        for plan in planned.iter().flatten() {
+            for batch in &plan.batches {
+                for &(start, end) in &batch.spans {
+                    // Plain passes draw whole spans. Depth sorting can draw each entry alone.
+                    if start > 0 && start < end {
+                        needed.push((plan.producer, start, end));
+                    }
+                    if batch.deferred {
+                        needed.extend((start.max(1)..end).map(|i| (plan.producer, i, i + 1)));
                     }
                 }
             }
         }
+        needed.sort_unstable();
+        needed.dedup();
         if needed.is_empty() {
             return;
         }
