@@ -7,6 +7,7 @@ import platform
 import re
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -16,7 +17,11 @@ HOME = Path(os.environ["RUNNER_TEMP"])
 OUT = HOME / "receipts"
 PRODUCT = "c6cce10d23557f2c74efc2382a224c5dc3fca762"
 TREE = "814f8fb1c5be2dc3773cafd195a689752072f69e"
-HOST = "x86_64-pc-windows-msvc"
+DESKTOP, HOST, BUILDER = {
+    "Windows": ("windows", "x86_64-pc-windows-msvc", "host/windows/build.mjs"),
+    "Darwin": ("macos", "aarch64-apple-darwin", "host/apple/build.mjs"),
+    "Linux": ("linux", "x86_64-unknown-linux-gnu", "scripts/build-linux.mjs"),
+}[platform.system()]
 PART = 5 * 1024**2
 
 
@@ -30,68 +35,30 @@ def record(path, value):
         json.dump(value, file, indent=2)
 
 
-def family(pid):
-    query = (
-        "ConvertTo-Json -Compress @(Get-CimInstance Win32_Process | "
-        "Select-Object ProcessId,ParentProcessId,Name,UserModeTime,WriteTransferCount)"
-    )
-    try:
-        data = subprocess.check_output(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
-            stderr=subprocess.DEVNULL, timeout=15, encoding="ascii", errors="replace",
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    rows = json.loads(data)
-    ids = {pid}
-    while children := {r["ProcessId"] for r in rows if r["ParentProcessId"] in ids} - ids:
-        ids |= children
-    return [r for r in rows if r["ProcessId"] in ids]
-
-
-def snapshot(pid, log, start):
-    size = log.stat().st_size
-    with log.open("rb") as file:
-        file.seek(max(0, size - 65536))
-        errors = re.findall(rb"^error(?:\[.*\])?: (.{1,120})", file.read(), flags=re.M)
-    return {
-        "seconds": time.monotonic() - start, "logLength": size, "hasError": bool(errors),
-        "processes": family(pid), "observedPid": pid,
-    }
-
-
-def wait(child, log, start, limit, progress):
-    while True:
-        try:
-            return child.wait(timeout=max(0, min(60, start + limit - time.monotonic())))
-        except subprocess.TimeoutExpired:
-            point = snapshot(child.pid, log, start)
-            progress.append(point)
-            print(round(point["seconds"]), "s", point["logLength"], "log bytes", flush=True)
-            if time.monotonic() >= start + limit:
-                if child.poll() is not None:
-                    return child.returncode
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], timeout=15)
-                child.wait(timeout=15)
-                return "timeout"
-
-
 def run(name, *args, limit=600):
     start = time.monotonic()
     args = list(map(str, args))
-    progress = []
     print(name, flush=True)
     raw = HOME / (name + ".txt")
     with raw.open("x+b") as log:
-        child = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
-        status = wait(child, raw, start, limit, progress)
+        child = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT,
+                                 start_new_session=DESKTOP!="windows")
+        try:
+            status = child.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            if DESKTOP=="windows":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], timeout=15)
+            else:
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=15)
+            status = "timeout"
         log.seek(0)
         with (OUT / (name + ".log")).open("xb") as receipt:
             for line in log:
                 receipt.write(re.sub(rb"/put/[^\s'\x22]*", b"/put/[cut]", line))
     record(OUT / (name + ".json"), {
         "command": args, "exit": status, "seconds": time.monotonic() - start,
-        "progress": progress, "bytesFree": shutil.disk_usage(HOME).free,
+        "bytesFree": shutil.disk_usage(HOME).free,
     })
     if status != 0:
         raise RuntimeError(f"{name} exited with {status}. See {name}.log")
@@ -102,7 +69,7 @@ def git(*args):
 
 
 def prepare():
-    assert platform.system() == "Windows"
+    assert os.environ["DESKTOP"] == DESKTOP
     run("fetch", "git", "fetch", "--no-tags", "origin", PRODUCT)
     run("checkout", "git", "checkout", "--detach", PRODUCT)
     assert git("rev-parse", "HEAD", "HEAD^{tree}").splitlines() == [PRODUCT, TREE]
@@ -126,10 +93,13 @@ def prepare():
 
 def verify(mode, movie, parts, out):
     visit = json.loads((out / "visit.json").read_bytes())
-    assert not visit["errors"] and visit["host"] == "windows" and visit["mode"] == mode
+    assert not visit["errors"] and visit["host"] == DESKTOP and visit["mode"] == mode
     screens = visit["screens"]
     assert screens[-2]["action"] == "finished"
-    launches = [s["pid"] for s in screens if s["action"] == "opened-the-app"]
+    program = json.loads((OUT/"build.json").read_bytes())["executable"]
+    opened = [s for s in screens if s["action"] == "opened-the-app"]
+    assert all(s["executable"] == program for s in opened)
+    launches = [s["pid"] for s in opened]
     assert len(launches) == len(set(launches)) == (2 if mode == "reel" else 1)
     assert [s["pid"] for s in screens if s["action"] == "quit-the-app"] == launches
     arrivals = [s for s in visit["server"] if s["action"] == "compared"]
@@ -165,12 +135,37 @@ def build():
     shutil.copytree(KIT / "footage", app)
     run("types", "bun", "scripts/exact.mjs", "contract", "types", app / "app.contract",
         "-o", app / "app.contract.d.ts")
-    run("windows-app", "bun", "host/windows/build.mjs", app, limit=2700)
-    build = app / "dist-windows"
-    assert list(build.glob("*.exe"))
-    record(OUT / "build.json", {
-        p.relative_to(build).as_posix(): digest(p) for p in build.rglob("*") if p.is_file()
-    })
+    run("build-" + DESKTOP, "bun", BUILDER, app, limit=3600)
+    record(OUT/"build.json", product(app))
+
+
+def stamped(path):
+    return {"path": str(path.resolve(strict=True)), "sha256": digest(path)}
+
+
+def product(app):
+    paths = json.loads(subprocess.check_output(["bun", KIT/"program.mjs", app]))
+    files = set()
+    for asset in paths["assets"]:
+        path = Path(asset).resolve(strict=True)
+        files.update(p for p in (path.rglob("*") if path.is_dir() else [path]) if p.is_file())
+    return {"executable": stamped(Path(paths["binary"])), "assets": [stamped(p) for p in sorted(files)]}
+
+
+def running(pid):
+    if DESKTOP=="linux":
+        return Path(f"/proc/{pid}/exe").resolve(strict=True)
+    if DESKTOP=="macos":
+        import ctypes as c
+        proc = c.CDLL("/usr/lib/libproc.dylib").proc_pidpath
+        proc.argtypes, proc.restype = (c.c_int, c.c_void_p, c.c_uint32), c.c_int
+        buf = c.create_string_buffer(4096)
+        assert proc(pid, buf, len(buf)) > 0
+        return Path(os.fsdecode(buf.value))
+    return Path(subprocess.check_output([
+        "powershell", "-NoProfile", "-NonInteractive", "-Command",
+        f"(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').ExecutablePath",
+    ], text=True).strip())
 
 
 def drive():
@@ -186,12 +181,18 @@ def drive():
         parts.mkdir()
         out = OUT / mode
         out.mkdir()
-        run(mode, "bun", KIT / "drive.mjs", "windows", mode, app, films, parts, out)
+        run(mode, "bun", KIT / "drive.mjs", DESKTOP, mode, app, films, parts, out)
         verify(mode, films / movie["name"], parts, out)
+    assert product(app) == json.loads((OUT/"build.json").read_bytes())
 
 
 if __name__ == "__main__":
+    if sys.argv[1]=="identify":
+        print(json.dumps(stamped(running(int(sys.argv[2])))))
+        sys.exit(0)
+
     step, = sys.argv[1:]
+    os.environ["COMPARE_PYTHON"] = sys.executable
     if step != "prepare":
         assert git("rev-parse", "HEAD", "HEAD^{tree}").splitlines() == [PRODUCT, TREE]
     {"prepare": prepare, "build": build, "drive": drive}[step]()

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -34,7 +35,10 @@ async function quit() {
 async function launch() {
   await quit();
   s = await open({ host, storage, app, size: [448, 730], onProcess: p => { child = p; } });
-  note('opened-the-app', { pid: child.pid });
+  const executable = JSON.parse(execFileSync(process.env.COMPARE_PYTHON, [
+    '-I', join(import.meta.dir, 'visit.py'), 'identify', String(child.pid),
+  ], { encoding: 'utf8', timeout: 15000 }));
+  note('opened-the-app', { pid: child.pid, executable });
   return onNative(s, box);
 }
 

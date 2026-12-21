@@ -1,0 +1,87 @@
+name: Resume the upload on each desktop
+'on':
+  push:
+    branches:
+    - checks/resume-on-each-desktop-056e3a
+    paths:
+    - .github/upload-check/picker/**
+    - .github/workflows/each-desktop.yml
+permissions: {}
+jobs:
+  visit:
+    if: github.repository == 'expo/exact'
+    name: Send the movie on ${{ matrix.desktop }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - desktop: macos
+          os: xcode-27
+        - desktop: linux
+          os: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DESKTOP: ${{ matrix.desktop }}
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_GPU_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '3'
+      EXACT_FEEDBACK: '0'
+    steps:
+    - name: Get the sender and its test
+      run: |-
+        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+        git config core.autocrlf false
+        git config core.longpaths true
+        git fetch -q origin "$GITHUB_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+        python3 - <<'PY'
+        import os, subprocess
+        from pathlib import Path
+        temp = Path(os.environ["RUNNER_TEMP"])
+        (temp/"receipts").mkdir()
+        (temp/"picker"/"footage").mkdir(parents=True)
+        for name in ["sample.py","inbox.mjs","story.mjs","on-native.mjs","drive.mjs","program.mjs","visit.py","footage/app.json","footage/app.contract","footage/app.ts"]:
+            ref = os.environ["GITHUB_SHA"] + ":.github/upload-check/picker/" + name
+            with (temp/"picker"/name).open("xb") as file:
+                subprocess.run(["git", "cat-file", "blob", ref], check=True, stdout=file)
+        PY
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      with:
+        bun-version: 1.4.2
+        no-cache: true
+    - name: Select Xcode
+      if: runner.os == 'macOS'
+      run: echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >>"$GITHUB_ENV"
+    - name: Prepare Linux
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends pkg-config clang lld libudev-dev libinput-dev \
+          libdrm-dev libgbm-dev libxkbcommon-dev libfontconfig1-dev libfreetype-dev libwayland-dev \
+          libasound2-dev mesa-vulkan-drivers xvfb xauth
+    - name: Read the product and install its tools
+      run: |
+        python3 -I "$RUNNER_TEMP/picker/visit.py" prepare
+    - name: Build Footage
+      run: |
+        python3 -I "$RUNNER_TEMP/picker/visit.py" build
+    - name: Send the parts
+      run: |-
+        if [ "$DESKTOP" = linux ]; then
+          xvfb-run -a python3 -I "$RUNNER_TEMP/picker/visit.py" drive
+        else
+          python3 -I "$RUNNER_TEMP/picker/visit.py" drive
+        fi
+    - name: Keep both receipts and the app screens
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: the-${{ matrix.desktop }}-sender
+        path: ${{ runner.temp }}/receipts
+        retention-days: 7
+        if-no-files-found: error
