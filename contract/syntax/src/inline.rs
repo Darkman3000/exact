@@ -814,15 +814,16 @@ impl Ctx<'_> {
     }
 
     fn refuse(&mut self, id: &'static str, message: impl Into<String>, span: crate::Span) {
-        // A fill inlined at two `children` nodes meets its errors twice.
-        if self.errors.iter().any(|e| e.id == id && e.span == span) {
-            return;
+        // One timer can need a different repair for each caller's state.
+        let message = message.into();
+        let migration = matches!(self.mode, Expansion::Migration(_));
+        if !self
+            .errors
+            .iter()
+            .any(|e| e.id == id && e.span == span && (!migration || e.message == message))
+        {
+            self.errors.push(SyntaxError { id, message, span });
         }
-        self.errors.push(SyntaxError {
-            id,
-            message: message.into(),
-            span,
-        });
     }
 }
 

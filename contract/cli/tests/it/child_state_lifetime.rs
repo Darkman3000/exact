@@ -671,15 +671,18 @@ component Clock:
     assert_eq!(err.id, "syntax-child-request-state", "{err}");
 }
 
-fn check_timer_refusal(app: &super::diagnostics::App, source: &str, read: &str) {
+fn check_timer_refusal(app: &super::diagnostics::App, source: &str, reads: &[&str]) {
     let err = contract::compile(source).unwrap_err();
     assert_eq!(err.id, "syntax-child-request-state", "{err}");
-    assert!(err.message.contains(read), "{err}");
+    assert!(err.message.contains(reads[0]), "{err}");
     let path = app.write("app.contract", source);
     let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings.len(), reads.len(), "{warnings:?}");
     assert!(warnings[0].contains(&err.message), "{warnings:?}");
-    assert!(warnings[0].starts_with(&format!("app.contract:{}:", err.span)));
+    for (warning, read) in warnings.iter().zip(reads) {
+        assert!(warning.starts_with(&format!("app.contract:{}:", err.span)));
+        assert!(warning.contains(read), "{warning}");
+    }
 }
 
 #[test]
@@ -692,9 +695,11 @@ fn a_childs_task_cannot_use_an_enclosing_arms_state() {
         Outer()
 component Outer:
   state s = 10
+  state t = 20
   view:
     column:
       Clock(step=s)
+      Clock(step=t)
       Clock(step=s)
 component Clock(step: number):
   state n = 0
@@ -712,7 +717,7 @@ component Clock(step: number):
         ("mount:\n    every(1000", "when true:\n    after(step"),
         ("state n = 0", "state n = step"),
     ] {
-        check_timer_refusal(&app, &src.replace(from, to), "`s`");
+        check_timer_refusal(&app, &src.replace(from, to), &["`s`", "`t`"]);
     }
 }
 
@@ -741,7 +746,7 @@ component Clock(onTick: action):
     text("clock")
 "#;
     for body in ["count = 1", "let old = count"] {
-        check_timer_refusal(&app, &src.replace("count = 1", body), "`count`");
+        check_timer_refusal(&app, &src.replace("count = 1", body), &["`count`"]);
     }
     let valid = src
         .replace("if true:\n        Outer()", "Outer()")
