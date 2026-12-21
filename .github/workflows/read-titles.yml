@@ -1,0 +1,80 @@
+name: Compare each title with its own card
+'on':
+  push:
+    branches:
+    - checks/compare-the-titles-056e3a
+    paths:
+    - .github/workflows/read-titles.yml
+permissions: {}
+jobs:
+  gate:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 160
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+        - check: read-the-title-second
+          product: 96fc734ac061f3abbd26bdad5ec7b767be132239
+          product_tree: 4db86c8496d6ffc4df8bbaa5c22feeb9a4539232
+          base: ea9c27cd9065211b549f6c9c33010b979d7185de
+          base_tree: d52fa434e5302595dbff028d36bac0a24df820a5
+          order: main change
+        - check: read-the-title-first
+          product: 96fc734ac061f3abbd26bdad5ec7b767be132239
+          product_tree: 4db86c8496d6ffc4df8bbaa5c22feeb9a4539232
+          base: ea9c27cd9065211b549f6c9c33010b979d7185de
+          base_tree: d52fa434e5302595dbff028d36bac0a24df820a5
+          order: change main
+    env:
+      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
+      PRODUCT: ${{ matrix.product }}
+      PRODUCT_TREE: ${{ matrix.product_tree }}
+      BASE: ${{ matrix.base }}
+      BASE_TREE: ${{ matrix.base_tree }}
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      ORDER: ${{ matrix.order }}
+    steps:
+    - name: Read the pinned recipe
+      run: "git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git\
+        \ .\ngit fetch -q origin \"$GITHUB_SHA\"\ntest \"$(git rev-parse FETCH_HEAD)\" = \"$GITHUB_SHA\"\nmkdir\
+        \ \"$RUNNER_TEMP/receipts\"\ngit log -1 --format='%H %T %s' FETCH_HEAD >\"$RUNNER_TEMP/receipts/recipe.txt\"\
+        \ngit fetch -q origin \"$HARNESS\"\ntest \"$(git rev-parse FETCH_HEAD)\" = \"$HARNESS\"\ngit show FETCH_HEAD:.github/field-review/gate.sh\
+        \ >\"$RUNNER_TEMP/check.sh\"\ngit log -1 --format='%H %T' FETCH_HEAD >\"$RUNNER_TEMP/receipts/harness.txt\"\
+        \nsha256sum \"$RUNNER_TEMP/check.sh\" >>\"$RUNNER_TEMP/receipts/harness.txt\"\n\nd=\"$RUNNER_TEMP/document-checks\"\
+        \nmkdir \"$d\"\ngit fetch -q origin 5863fcd8c5f702309382b020cecf7b8027ea6f3f\ntest \"$(git rev-parse FETCH_HEAD)\"\
+        \ = 5863fcd8c5f702309382b020cecf7b8027ea6f3f\ngit archive 5863fcd8c5f702309382b020cecf7b8027ea6f3f:.github/document-checks\
+        \ compare-tests.py.patch | tar -xf - -C \"$d\"\ngit fetch -q origin c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d\n\
+        test \"$(git rev-parse FETCH_HEAD)\" = c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d\ngit show FETCH_HEAD:.github/document-checks/compare-tests.py\
+        \ >\"$d/compare-tests.py\"\n(\n  cd \"$d\"\n  echo '294724e755c7d425aa1670a3cbfe300a052c4ecc15f8a03abb9457753add759e\
+        \  compare-tests.py' | sha256sum -c -\n  patch -t -F 0 -p1 <compare-tests.py.patch\n  echo '4ee0992ea79217b731860a8f62c35b3cb8dda590e46c02d5c86e1253e93d9e4b\
+        \  compare-tests.py' | sha256sum -c -\n)\n\ngit fetch -q origin 447e032083551809f6b9828bff9576959e5a0d0b\n\
+        test \"$(git rev-parse FETCH_HEAD)\" = 447e032083551809f6b9828bff9576959e5a0d0b\ngit show FETCH_HEAD:.github/component-checks/browser.patch\
+        \ >\"$RUNNER_TEMP/browser.patch\"\ncd \"$RUNNER_TEMP\"\necho '053dbf1b2b851ef9a60e68278caed58742bb58ad0e2379114e21555a498b94cb\
+        \  check.sh' | sha256sum --check\npatch --batch --fuzz=0 -p1 <browser.patch\necho '56617ff13abc5bf8eccfe21625d42ea2460de9d086bfa73414c980d93c715c81\
+        \  check.sh' | sha256sum --check\nsha256sum browser.patch check.sh >receipts/with-browsers.txt\n"
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      with:
+        bun-version: 1.4.5
+        no-cache: 'true'
+    - name: Prepare the Linux build tools
+      run: "sudo apt-get update -qq\nsudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev\
+        \ \\\n  spirv-tools mesa-vulkan-drivers vulkan-tools valgrind\nrustup toolchain install 1.100.1 --profile\
+        \ minimal --no-self-update \\\n  --component clippy --component rustfmt --component llvm-tools \\\n  --target\
+        \ wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin\nJAVA_HOME=\"$JAVA_HOME_21_X64\"\
+        \ \"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\" \\\n  \"ndk;27.1.12297006\" </dev/null\n"
+    - name: Run the cold and warm gates
+      run: python3 -I -u "$RUNNER_TEMP/document-checks/compare-tests.py"
+    - name: Keep each verdict
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ matrix.check }}-gate
+        path: ${{ runner.temp }}/receipts
+        if-no-files-found: error
+        retention-days: '5'
