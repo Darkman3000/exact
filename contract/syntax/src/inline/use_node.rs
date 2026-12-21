@@ -335,16 +335,16 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
-    // Below a blocked arm every timer needs moving. Different fills and
-    // props can expose different descendants if prop sharing fails.
+    // A row, optional match or tab rules out every descendant timer.
+    // Only a different slot fill can then expose different declarations.
+    let placement_only = matches!(ctx.mode, Expansion::Migration(_)) && ctx.gates.contains(&None);
     if let Expansion::Migration(seen) = &mut ctx.mode {
-        let (site, caller) = if !children.is_empty() || !c.props.is_empty() || !c.injects.is_empty()
-        {
-            (*span, ctx.instance)
-        } else {
-            (c.span, 0)
+        let (site, caller) = match children.as_slice() {
+            [] => (c.span, None),
+            [Node::Children { .. }] => (c.span, Some(ctx.instance)),
+            _ => (*span, Some(ctx.instance)),
         };
-        if ctx.gates.contains(&None) && !seen.insert((site, caller, ctx.depth, ctx.site_depth)) {
+        if placement_only && !seen.insert((site, caller, ctx.depth, ctx.site_depth)) {
             return None;
         }
     }
@@ -932,15 +932,22 @@ fn prepare_use<'a>(
     } else {
         Cow::Borrowed(c.view.as_slice())
     };
-    if let Err(e) = share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx) {
-        ctx.refuse(e.id, e.message, e.span);
-        return None;
-    }
-    let provides = c
-        .provides
-        .iter()
-        .map(|b| (b.name.clone(), subst_expr(&b.expr, &mut child)))
-        .collect();
+    let provides = if placement_only {
+        // A refused prop must neither hide nested timers nor expand unshared.
+        child_subst.clear();
+        Vec::new()
+    } else {
+        if let Err(e) =
+            share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx)
+        {
+            ctx.refuse(e.id, e.message, e.span);
+            return None;
+        }
+        c.provides
+            .iter()
+            .map(|b| (b.name.clone(), subst_expr(&b.expr, &mut child)))
+            .collect()
+    };
     Some(Prepared {
         view,
         subst: child_subst,

@@ -52,6 +52,15 @@ fn sharing_past_the_placement_budget_is_refused_not_dropped() {
         "a refused prop must not expand into unshared copies"
     );
 
+    let row = source(3_000)
+        .replace("    Counted(", "    for i in [1] key=i\n      Counted(")
+        .replace("    text", "    column\n      Clock()\n      text");
+    let clock = "component Clock\n  state n = 0\n  task alarm mount\n    every(10, tick)\n  action tick\n    n = n + 1\n  view\n    text `${n}`\n";
+    let file = crate::parse(&(row + clock)).unwrap();
+    let warnings = super::migration_task_warnings(file);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].message.contains("`task alarm`"));
+
     // An unrelated large expression that never reads the computed prop is not
     // subject to the prop-sharing placement budget.
     let literals = vec!["1"; 4_096].join(", ");
