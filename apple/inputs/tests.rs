@@ -1272,20 +1272,35 @@ fn scroll_observation_uses_active_dialog_generation() {
         );
         let turns_before = plain.engine().unwrap().next_turn_index();
         let raw = (&mut plain as *mut exact_apple_session::Session).cast();
-        assert!(
-            unsafe {
-                crate::entries::exact_session_scrolled(
-                    raw,
-                    header.session,
-                    header.generation,
-                    &target,
-                    50.0,
-                    100.,
-                    false,
-                )
-            },
-            "plain scroll failed"
-        );
+        #[cfg(not(feature = "plain-scroll"))]
+        use crate::entries::exact_session_scrolled;
+        // Link by the name in Session.h, as a host does.
+        #[cfg(feature = "plain-scroll")]
+        unsafe extern "C" {
+            fn exact_session_scrolled(
+                session: *mut c_void,
+                identity: u64,
+                generation: u32,
+                target: *const Target,
+                offset: f64,
+                maximum: f64,
+                completed: bool,
+            ) -> bool;
+        }
+        let report = |maximum| unsafe {
+            exact_session_scrolled(
+                raw,
+                header.session,
+                header.generation,
+                &target,
+                50.,
+                maximum,
+                false,
+            )
+        };
+        #[cfg(feature = "plain-scroll")]
+        assert!(!report(f64::NAN));
+        assert!(report(100.), "plain scroll failed");
         let engine = plain.engine().unwrap();
         let turns = engine.turns(0);
         assert_eq!(engine.next_turn_index(), turns_before + 1);
