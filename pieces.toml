@@ -4680,7 +4680,7 @@ grow = [
   [53, "Apply AppKit list placements from the scene and send gesture notices and answers before scroll reports (LLP 1172.002.001 D2, D3)."],
   [348, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3.1)."],
   [-110, "Share Swift source selection with UIKit and reserve 250 recovered lines for AppKit changes (LLP 1252 D1)."],
-  [8, "Count worker date and time inputs that cannot read their text and report those probe steps as missed (LLP 1252 D3)."],
+  [10, "Count worker date and time inputs that cannot read their text and report those probe steps as missed (LLP 1252 D3)."],
 ]
 
 [[piece]]
