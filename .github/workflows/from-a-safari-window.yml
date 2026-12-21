@@ -12,7 +12,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    name: Build the release uploader for Safari
+    name: Choose a file and send part two from Safari
     env:
       PRODUCT: c6cce10d23557f2c74efc2382a224c5dc3fca762
       TREE: 814f8fb1c5be2dc3773cafd195a689752072f69e
@@ -21,6 +21,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       EXACT_FEEDBACK: '0'
+      FILM: 4091f202aea0a5578deed4246ffc79afc54d8f46
     steps:
     - name: Get the release and the test
       run: |-
@@ -45,6 +46,18 @@ jobs:
       with:
         bun-version: 1.4.2
         no-cache: true
+    - name: Check the UI driver
+      run: |-
+        set -euo pipefail; umask 077
+        visit="$RUNNER_TEMP/visit"
+        mkdir "$visit" "$visit/results"
+        cp -R "$RUNNER_TEMP/test" "$visit/kit"
+        git fetch -q --no-tags --filter=blob:none origin "$FILM"
+        test "$(git rev-parse FETCH_HEAD)" = "$FILM"
+        git show "$FILM:.github/upload-check/picker/sample.py" >"$visit/kit/sample.py"
+        cd "$visit"
+        shasum -a 256 kit/*.{swift,mjs,py,html} >results/checked
+        xcrun swiftc -O -parse-as-library kit/Click.swift kit/Choose.swift -o choose
     - name: Build the site
       run: |-
         set -euo pipefail
@@ -59,9 +72,10 @@ jobs:
         # Use the same source path when we open it so the static server can check the build.
         mkdir "$BASE"
         cp -R "$RUNNER_TEMP/test/footage" "$BASE/"
-        bun host/web-js/build.mjs "$BASE/footage" --production --render none --out "$site/page"
+        bun host/web/build.mjs "$BASE/footage" --render none --out "$site/page"
         python3 -I -c "import sys,json; assert json.load(open(sys.argv[1]))['production']" "$site/page/app.version.json"
         test "$(git rev-parse HEAD)" = "$PRODUCT" && test -z "$(git status --porcelain -uall)"
+        test -f "$site/page/.exact-build.json"
         (cd "$site" && find page -type f | LC_ALL=C sort | xargs shasum -a 256 >page.sha256)
     - name: Keep the page and its build record
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -70,6 +84,28 @@ jobs:
         path: |-
           ${{ runner.temp }}/to-open
           !${{ runner.temp }}/to-open/page.lock
+        if-no-files-found: error
+        include-hidden-files: true
+        retention-days: 7
+    - name: Send part two
+      run: |-
+        set -euo pipefail; umask 077
+        site="$RUNNER_TEMP/to-open"
+        repo="$PWD"
+        cd "$site" && shasum -a 256 -c page.sha256 >/dev/null
+        cd "$RUNNER_TEMP/visit"
+        cp "$site"/{product,host,test,inputs.sha256,page.sha256} results/
+        env -i HOME="$HOME" TMPDIR="$TMPDIR" USER="$USER" LANG=en_US.UTF-8 PATH="$PATH" \
+          EXACT_FEEDBACK=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$repo/target" \
+          python3 -EsBu kit/send.py "$repo" "$site/page"
+        cd "$repo" && test -z "$(git status --porcelain -uall)"
+        cd "$site" && shasum -a 256 -c page.sha256 >/dev/null
+    - name: Keep the clicks and received part hash
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: from-safari
+        path: ${{ runner.temp }}/visit/results
         if-no-files-found: error
         include-hidden-files: true
         retention-days: 7

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>One file</title>
+<main>
+  <h1>Open a video</h1>
+  <button>Choose clip…</button>
+  <input type="file" accept="video/*" hidden>
+  <p id="activation"></p><p id="name">Choose a clip to get started.</p><p id="size"></p>
+</main>
+<script type="module">
+  const get = name => document.querySelector(name);
+  const input = get('input');
+  get('button').onclick = event => {
+    get('#activation').textContent = event.isTrusted && navigator.userActivation.isActive ? 'A real click' : 'No activation';
+    input.showPicker();
+  };
+  input.onchange = () => {
+    const clip = input.files[0];
+    get('#name').textContent = clip.name;
+    get('#size').textContent = clip.size.toLocaleString('en-US') + ' bytes';
+  };
+</script>
