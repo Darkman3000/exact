@@ -745,6 +745,18 @@ component Clock(step: number):
     ] {
         check_timer_refusal(&app, &src.replace(from, to), "`s`");
     }
+    // The two identical uses share a remedy. A third reads another state.
+    let uses = src
+        .replace("state s = 10", "state s = 10\n  state t = 20")
+        .replacen("Clock(step=s)", "Clock(step=t)\n      Clock(step=s)", 1)
+        .replace("n + 1", "n + step");
+    let file = app.write("app.contract", &uses);
+    let warnings = contract::CompileSession::new().migration_task_warnings(&file, []);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].contains("`s`") && warnings[1].contains("`t`"),
+        "{warnings:?}"
+    );
 }
 
 #[test]

@@ -812,15 +812,14 @@ impl Ctx<'_> {
     }
 
     fn refuse(&mut self, id: &'static str, message: impl Into<String>, span: crate::Span) {
-        // A fill inlined at two `children` nodes meets its errors twice.
-        if self.errors.iter().any(|e| e.id == id && e.span == span) {
-            return;
+        // Repeated fills share a refusal. Different timer inputs need separate remedies.
+        let message = message.into();
+        let inputs = self.misplaced.is_some() && id == "syntax-child-request-state";
+        let same =
+            |e: &SyntaxError| e.id == id && e.span == span && (!inputs || e.message == message);
+        if !self.errors.iter().any(same) {
+            self.errors.push(SyntaxError { id, message, span });
         }
-        self.errors.push(SyntaxError {
-            id,
-            message: message.into(),
-            span,
-        });
     }
 }
 
