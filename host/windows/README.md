@@ -209,6 +209,13 @@ Previous, Next and automatic playback follow the new order.
 **Restore order** returns to the opening order and keeps the current
 track and time.
 
+With at least three tracks, choose **Shuffle** or press Ctrl+H
+in the queue. The playing or paused track moves to the top.
+Every other track follows in a new order, including any you already
+played. Shuffle changes the order once. Repeat all uses this same
+order each time. You can still move tracks or restore the original
+order.
+
 To keep this order, choose **Save playlist** and enter a new
 `.m3u8` name. Only the filenames in their current order go into the
 file. To reopen, select the new playlist and its tracks together.
@@ -656,6 +663,18 @@ To average the prices in the sample, select C8 and apply
 Each function takes one rectangular range. Labels and blanks are
 ignored. Zeroes count and formula errors carry through. An empty
 range gives zero except for `AVERAGE`, which gives `#DIV/0!`.
+
+Open [Restock.tsv](../../apps/sheet/Restock.tsv). In E2,
+`=IF(B2<C2,C2-B2,0)` orders only the missing pencils. Change B2
+from 6 to 14 and apply. E2 drops to zero and the total in F6 falls
+from 52 to 28. Press Ctrl+Z in the grid to undo.
+
+`IF` takes a test and two numeric expressions. Compare numbers with
+`=`, `<>`, `<`, `<=`, `>` or `>=`. A number alone is false at zero.
+Only the chosen expression reads cells. For example,
+`=IF(B2=0,0,C2/B2)` skips division when B2 is zero. Sheet checks the
+syntax of both expressions. Comparisons use the underlying numbers
+before display rounding. Use whole units for exact comparisons.
 
 For a total below the prices, select C2 and press Shift+Down five
 times. Choose **Sum in C8** beside the range address. This enters

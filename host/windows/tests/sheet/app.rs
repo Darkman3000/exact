@@ -2,6 +2,8 @@ use super::*;
 use exact_windows::{Display, Held, Input};
 use std::{sync::mpsc, time::Duration};
 
+#[path = "conditions.rs"]
+mod conditions;
 #[path = "history.rs"]
 mod history;
 #[path = "../document/retry.rs"]

@@ -600,27 +600,10 @@ fn mac_worker_wakes_the_owner_and_delivers_a_typed_reply() {
 }
 
 #[cfg(feature = "app-modules")]
-#[test]
-fn nested_imports_finish_while_the_scene_and_ordinary_replies_wait() {
-    use exact_apple_session::{
-        app_modules::{exact_app_modules_live, exact_app_modules_reply, exact_app_modules_take},
-        mac_calls::{
-            exact_mac_calls_close, exact_mac_calls_idle, exact_mac_calls_pump,
-            exact_mac_calls_start, exact_mac_calls_transfer,
-        },
-        Session,
-    };
-    use exact_engine_api::{Acknowledgement, Engine};
-    use exact_plan::{builder::PlanBuilder, TypeKind};
-    use std::{ffi::c_void, ptr::null_mut, sync::mpsc, time::Duration};
+mod native {
+    use exact_apple_session::{app_modules::exact_app_modules_take, Session};
+    use std::ffi::c_void;
 
-    type Signal = mpsc::Sender<bool>;
-    unsafe extern "C" fn wake(ctx: *mut c_void, refused: bool) {
-        let _ = (&*ctx.cast::<Signal>()).send(refused);
-    }
-    unsafe extern "C" fn release(ctx: *mut c_void) {
-        drop(Box::from_raw(ctx.cast::<Signal>()));
-    }
     type Starts = Vec<(u64, Vec<u8>)>;
     unsafe extern "C" fn start(
         ctx: *mut c_void,
@@ -640,16 +623,101 @@ fn nested_imports_finish_while_the_scene_and_ordinary_replies_wait() {
     unsafe extern "C" fn cancel(ctx: *mut c_void, id: u64) {
         (*ctx.cast::<Starts>()).push((id, b"cancelled".to_vec()));
     }
-    fn raw(session: &mut Session) -> *mut c_void {
+    pub(super) fn raw(session: &mut Session) -> *mut c_void {
         (session as *mut Session).cast()
     }
-    fn take(session: &mut Session) -> Starts {
+    pub(super) fn take(session: &mut Session) -> Starts {
         let mut starts = Starts::new();
         let ctx = (&mut starts as *mut Starts).cast();
         unsafe { exact_app_modules_take(raw(session), ctx, false, start, cancel) };
         starts
     }
+}
 
+#[cfg(feature = "app-modules")]
+#[test]
+fn swift_refusals_expose_only_public_codes_to_contract() {
+    use exact_apple_session::app_modules::exact_app_modules_reply;
+    use exact_engine_api::Acknowledgement;
+    use exact_plan::{builder::PlanBuilder, SourcesId};
+
+    let source = r#"
+component App:
+  resource item = read() as shape string else empty()
+  view:
+    text (match failure(item) { case some(f) => f.code, case none => "pending" })
+"#;
+    let mut plan = PlanBuilder::from_plan(contract::compile(source).unwrap());
+    plan.module(
+        SourcesId(0),
+        ("probe", "local/probe"),
+        "read",
+        false,
+        false,
+        "",
+        "",
+        "",
+    );
+    let plan = plan.finish().unwrap().encode();
+    for (body, expected) in [
+        ("busy", "busy"),
+        ("invalidArgument", "invalidArgument"),
+        ("busy: private", "error"),
+        ("", "error"),
+    ] {
+        let mut session = worker_session(&plan);
+        let mut scene = exact_scene::Snapshot::default();
+        let revision = session.take().unwrap();
+        scene.apply(&revision).unwrap();
+        assert!(session.acknowledge_revision(Acknowledgement {
+            session: revision.header.session,
+            revision: revision.header.revision,
+            generation: revision.header.generation,
+        }));
+        let [(ticket, target)] = native::take(&mut session).try_into().unwrap();
+        assert_eq!(target, b"local/probe.read");
+        let reply = |session: &mut _| unsafe {
+            exact_app_modules_reply(
+                native::raw(session),
+                ticket,
+                false,
+                body.as_ptr(),
+                body.len(),
+            )
+        };
+        assert!(reply(&mut session));
+        assert!(!reply(&mut session));
+        scene.apply(&session.take().unwrap()).unwrap();
+        let texts = &scene.tables().sides.texts;
+        assert!(
+            texts.values().any(|(_, s)| s == expected),
+            "{body}: {texts:?}"
+        );
+    }
+}
+
+#[cfg(feature = "app-modules")]
+#[test]
+fn nested_imports_finish_while_the_scene_and_ordinary_replies_wait() {
+    use exact_apple_session::{
+        app_modules::{exact_app_modules_live, exact_app_modules_reply},
+        mac_calls::{
+            exact_mac_calls_close, exact_mac_calls_idle, exact_mac_calls_pump,
+            exact_mac_calls_start, exact_mac_calls_transfer,
+        },
+    };
+    use exact_engine_api::{Acknowledgement, Engine};
+    use exact_plan::{builder::PlanBuilder, TypeKind};
+    use native::{raw, take};
+    use std::{ffi::c_void, ptr::null_mut, sync::mpsc, time::Duration};
+
+    type Signal = mpsc::Sender<bool>;
+    unsafe extern "C" fn wake(ctx: *mut c_void, refused: bool) {
+        let _ = (&*ctx.cast::<Signal>()).send(refused);
+    }
+    unsafe extern "C" fn release(ctx: *mut c_void) {
+        drop(Box::from_raw(ctx.cast::<Signal>()));
+    }
     let contract = r#"
 component App:
   resource label = title() as shape string else empty()

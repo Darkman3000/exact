@@ -570,6 +570,15 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     handle. Keep focus on the moved track, reveal it and save the new
     order. Check an old key after a move, a repeated title, completion
     of the same load and travel both ways through all 32 positions.
+  - **Shuffle** or Ctrl+H in the queue moves the current track to
+    the front. With at least three tracks, order all others once
+    using the window's 32-bit seed and a shuffle count in Contract.
+    If the entire order would stay the same, rotate the following
+    tracks by one. Keep the current load, time and repeat setting.
+    Save, Play next and Restore order use the same queue as after
+    a manual move. [Check](../host/windows/tests/player/app.rs)
+    completion, repeated titles, pause and reproducible variation
+    across seeds and steps on a complete 32-track export.
   - Keep one [MediaPlayer](https://learn.microsoft.com/en-us/uwp/api/windows.media.playback.mediaplayer)
     on a worker for the window. Give the worker the latest committed
     track and a single pending wake. Preserve a load across pause and
@@ -743,6 +752,16 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     and numeric results to the right. Keep labels, errors and
     formula sources on the left. Switching views changes neither
     the source nor the exported text.
+  - Evaluate `IF(test, yes, no)` with numeric arguments. The test
+    accepts one arithmetic expression or two joined by `=`, `<>`,
+    `<`, `<=`, `>` or `>=`. Zero alone is false. Compare finite
+    values before display rounding. Parse the whole conditional
+    before any reads. Count nested calls against the same syntax
+    depth of 24. Evaluate the test and only the chosen branch.
+    A skipped reference may fall outside the table. Never read
+    its value or update an aggregate from it. Fill translates
+    references in all three arguments. [Check skipped errors,
+    active cycles, a 512-row fill and reopening the edited order](../host/windows/tests/sheet/conditions.rs).
   - Offer to sum two or more selected cells in one column or row.
     Name the destination immediately below or to the right. Require
     empty source text there and an empty draft. Keep fill, copy and

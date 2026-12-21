@@ -246,6 +246,7 @@ type Reading = {
 
 module:
   async describe(label: string) -> Reading
+  async import(label: string) -> string
   value ready: boolean
   stream samples: string lossless(8)
   view meter-view:
@@ -276,10 +277,23 @@ must be listed. An import used only for its type brings in no provider.
   Commands targeting a hidden or retired instance can fail.
 
 TypeScript can await an operation from an async function in `app.ts`.
-To use the example declaration, import
-`import { describe as describeMeter } from "local/meter"` and call
-`await describeMeter({ label: "A" })`. Use `Uint8Array` for bytes.
-Keep subscriptions, published values and view bindings in Contract.
+For example, add `import { describe as describeMeter } from "local/meter"`
+and call `await describeMeter({ label: "A" })`.
+
+The module exports each operation under its declared name. Since
+`import` is a keyword, give it a local alias with
+`import { import as importWord } from "local/meter"` and call
+`await importWord({ label: "A" })`.
+
+Use `Uint8Array` for bytes. Keep subscriptions, published values and
+view bindings in Contract.
+
+On iOS and macOS, a Swift operation can throw `ModuleCallError.busy` or
+`ModuleCallError.invalidArgument`. In an app session, check the rejected
+error's `code` in TypeScript or `Failure.code` in Contract for `busy` or
+`invalidArgument`. For example, offer a retry for `busy`. The resource,
+field and detail stay private. Other Swift errors have no TypeScript code
+and use `error` in Contract.
 
 In `exact test`, set up a reply before the step that makes `app.ts` call
 a local module operation. For the starter's `read`, add
