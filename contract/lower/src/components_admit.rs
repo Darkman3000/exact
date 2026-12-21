@@ -743,6 +743,7 @@ pub(crate) fn prepare_with_expanded_tier(
             Err("has-host-or-ambient-decls")
         } else if c.tasks.iter().any(|t| {
             c.states.is_empty()
+                || expanded.conditional_timers.contains(&ci)
                 || t.kind == contract_syntax::TaskKind::Change
                 || !t.options.is_empty()
         }) {
