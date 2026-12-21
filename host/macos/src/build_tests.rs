@@ -404,6 +404,9 @@ fn delivery_records_the_host_features_a_plan_selects() {
     let before = features(source, &config);
     config.accessory = true;
     config.dock_when_open = true;
+    config
+        .named_windows
+        .insert("settings".into(), config.window.clone());
     assert_eq!(features(source, &config), before);
 }
 
