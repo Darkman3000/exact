@@ -136,6 +136,20 @@ export function probe() {{ return typeof fetch; }}"#
     check("./pkg/bridge", 1);
     app.write(metadata, r##"{"imports":{"#client":"./send.ts"}}"##);
     check("./pkg/bridge", 0);
+    app.write(
+        "package.json",
+        r##"{"imports":{
+            "#*":"./api.ts",
+            "#api/*":"./pkg/*.ts",
+            "#api/send":{"default":"./api.ts","import":"./http.ts"},
+            "#api/deep":{"import":{"browser":"./api.ts","default":"./http.ts"}},
+            "#api/*.js":{"types":"./api.ts","import":"./pkg/*.js","default":"./api.ts"}
+        }}"##,
+    );
+    check("#api/send.js", 0);
+    check("#api/send", 1);
+    check("#api/deep", 0);
+    check("#api/send.ts", 1);
 }
 
 #[test]

@@ -519,6 +519,62 @@ fn ts_source(
         .find(|p| mounted(p).as_ref().unwrap_or(p).is_file())
 }
 
+/// Use the most specific package import. Staging needs every possible
+/// target for type checking, but only the selected file can use a grant.
+#[cfg(feature = "ts-imports")]
+fn ts_target(text: &str, spec: &str) -> Option<String> {
+    use serde_json::value::RawValue;
+    #[derive(serde::Deserialize)]
+    struct Package<'a> {
+        #[serde(borrow)]
+        imports: BTreeMap<String, &'a RawValue>,
+    }
+    let imports = serde_json::from_str::<Package>(text).ok()?.imports;
+    let (value, capture) = if let Some(value) = imports.get(spec) {
+        (*value, None)
+    } else {
+        let (_, value, part) = imports
+            .iter()
+            .filter_map(|(pattern, value)| {
+                let (prefix, suffix) = pattern.split_once('*')?;
+                let part = spec.strip_prefix(prefix)?.strip_suffix(suffix)?;
+                (!part.is_empty() && !suffix.contains('*')).then_some((
+                    (prefix.len(), suffix.len()),
+                    *value,
+                    part,
+                ))
+            })
+            .max_by_key(|row| row.0)?;
+        (value, Some(part))
+    };
+    // Neutral ESM uses the first matching condition in declaration order.
+    // RawValue borrows that position even though the map sorts its keys.
+    fn active(raw: &str, depth: u8) -> Option<&str> {
+        let next = depth.checked_sub(1)?;
+        if raw.starts_with('{') {
+            let branches: BTreeMap<String, &RawValue> = serde_json::from_str(raw).ok()?;
+            return ["import", "default"]
+                .into_iter()
+                .filter_map(|key| active(branches.get(key)?.get(), next))
+                .min_by_key(|path| raw.substr_range(path).map(|r| r.start));
+        }
+        if raw.starts_with('[') {
+            let choices: Vec<&RawValue> = serde_json::from_str(raw).ok()?;
+            return choices
+                .into_iter()
+                .find_map(|choice| active(choice.get(), next));
+        }
+        Some(raw)
+    }
+    let target = serde_json::from_str::<String>(active(value.get(), 128)?).ok()?;
+    let Some(part) = capture else {
+        return Some(target);
+    };
+    // Bound repeated substitutions before allocating a filesystem path.
+    (part.len().saturating_mul(target.matches('*').count()) <= 128 * 1024)
+        .then(|| target.replace('*', part))
+}
+
 /// A package import names an exact file. A JavaScript extension may still
 /// refer to TypeScript, but an extensionless target gets no implicit suffix.
 #[cfg(feature = "ts-imports")]
@@ -533,8 +589,7 @@ fn ts_alias(
         .ancestors()
         .take_while(|p| p.starts_with(app))
         .find_map(|root| read(&root.join("package.json")).map(|text| (root, text)))?;
-    let package: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let target = package["imports"][spec].as_str()?;
+    let target = ts_target(&text, spec)?;
     if !target.starts_with("./")
         || target
             .split('/')
