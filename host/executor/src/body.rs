@@ -124,6 +124,7 @@ pub(super) fn resolve(
     };
     let (roots, grants, scope) = (roots.cloned(), grants.to_string(), request.grants.clone());
     let open = move |_: &AtomicBool, place: &Place| {
+        size(roots.as_ref(), &grants, scope.as_deref(), &source)?;
         let (file, start, len) = open_file(roots.as_ref(), &grants, scope.as_deref(), &source)?;
         let opened = Opened {
             file: Arc::new(file),
@@ -149,7 +150,6 @@ fn open_file(
     scope: Option<&str>,
     source: &BodyFrom,
 ) -> Result<(std::fs::File, u64, u64), Outcome> {
-    size(roots, grants, scope, source)?;
     let path = &source.path;
     let (grants, directories) = open_for(roots, grants, scope, path)?;
     let file = directories
@@ -659,50 +659,35 @@ pub(super) fn read_at_most(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, Outcome> {
     let path = &source.path;
-    let (grants, directories) = open_for(roots, grants, scope, path)?;
-    let file = directories
-        .open_file(&grants, path)
-        .map_err(|e| named(path, e))?;
-    let fs_error = |e: std::io::Error| refused(format!("exactBodyFrom {path}: filesystem: {e}"));
+    let (file, start, needed) = open_file(roots, grants, scope, source)?;
     let changed = || {
         refused(format!(
             "exactBodyFrom {path}: the file changed while it was read"
         ))
     };
-    let start = if source.range.is_some() {
-        // A file can change while this upload waits for buffer space.
-        let size = file.metadata().map_err(fs_error)?.len();
-        let (start, needed) = within(source, size)?;
-        if needed != cap {
-            return Err(changed());
-        }
-        start
-    } else {
-        0
-    };
+    // A file can change while the upload waits for buffer space.
+    if needed != cap {
+        return Err(changed());
+    }
     let limit = cap as usize + usize::from(source.range.is_none());
-    let mut bytes = Vec::with_capacity(limit);
-    while bytes.len() < limit {
+    let mut bytes = vec![0; limit];
+    let mut at = 0;
+    while at < limit {
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
             return Err(refused(format!("exactBodyFrom {path}: the request ended")));
         }
-        let at = bytes.len();
-        bytes.resize((at + CHUNK).min(limit), 0);
-        let n = loop {
-            match read_at(&file, &mut bytes[at..], start + at as u64) {
-                Ok(n) => break n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(fs_error(e)),
-            }
-        };
-        bytes.truncate(at + n);
-        if n == 0 {
-            break;
+        let end = (at + CHUNK).min(limit);
+        match read_at(&file, &mut bytes[at..end], start + at as u64) {
+            Ok(0) => break,
+            Ok(n) => at += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(refused(format!("exactBodyFrom {path}: filesystem: {e}"))),
         }
     }
-    if bytes.len() as u64 > cap || (source.range.is_some() && (bytes.len() as u64) < cap) {
+    if at as u64 != cap {
         return Err(changed());
     }
+    bytes.truncate(at);
     Ok(bytes)
 }
 

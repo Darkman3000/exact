@@ -636,38 +636,48 @@ fn a_file_body_over_64_mib_is_refused_unsent_naming_the_executor() {
 
 /// The file may change after sizing, while the upload waits for its buffer.
 #[test]
-fn a_part_charges_only_what_it_sends_and_refuses_if_that_length_changes() {
+fn a_file_upload_charges_its_selected_bytes_and_refuses_a_changed_length() {
     use std::io::{Seek, SeekFrom, Write};
     let _turn = one_at_a_time();
     let files = Files::new();
     let mut file = std::fs::File::create(files.0.join("tmp/video")).unwrap();
-    let start = 64 << 20;
+    let offset = 64 << 20;
+    let part = Some(offset);
     let url = "https://a.example.test/";
     for copies in [1, 2] {
         let (script, core, woke) = files.upload_host(copies == 2);
         let machine = core.machine.as_ref().unwrap();
         let mut base = None;
-        for (len_at_open, end, expected) in [
-            (3, Some(start), Ok(&b""[..])),
-            (3, None, Ok(&b"abc"[..])),
-            (4, None, Err("file changed")),
-            (2, None, Err("file changed")),
-            (4, Some(start + 2), Ok(&b"ab"[..])),
-            (1, Some(start + 2), Err("exceeds the file size")),
+        for (start, len_at_open, end, expected) in [
+            (part, 3, part, Ok(&b""[..])),
+            (part, 3, None, Ok(&b"abc"[..])),
+            (part, 4, None, Err("file changed")),
+            (part, 2, None, Err("file changed")),
+            (part, 4, Some(offset + 2), Ok(&b"ab"[..])),
+            (part, 1, Some(offset + 2), Err("exceeds the file size")),
+            (None, 2, None, Err("file changed")),
+            (None, 4, None, Err("file changed")),
         ] {
-            file.seek(SeekFrom::Start(start)).unwrap();
+            let at = start.unwrap_or(0);
+            file.seek(SeekFrom::Start(at)).unwrap();
             file.write_all(b"abc").unwrap();
-            file.set_len(start + 3).unwrap();
+            file.set_len(at + 3).unwrap();
             let change = file.try_clone().unwrap();
-            *machine.reader_hook.lock().unwrap() = Some(Arc::new(move |at, _| {
-                if at == asynch::ReaderPhase::Read {
-                    change.set_len(start + len_at_open).unwrap();
+            *machine.reader_hook.lock().unwrap() = Some(Arc::new(move |phase, _| {
+                if phase == asynch::ReaderPhase::Read {
+                    change.set_len(at + len_at_open).unwrap();
                 }
                 Ok(())
             }));
-            let request = Request::post_json(url, "")
-                .body_from_range("app:/tmp/video", start, end)
-                .independent_http(1024);
+            let post = Request::post_json(url, "").independent_http(1024);
+            let path = "app:/tmp/video";
+            let request = match start {
+                Some(start) => post.body_from_range(path, start, end),
+                None => post.body_from(path),
+            };
+            script
+                .refuse_next
+                .store(expected.is_err(), Ordering::SeqCst);
             core.run(job(1, request), None).unwrap();
             if let Ok(body) = expected {
                 script.wait_for(url);
@@ -680,9 +690,12 @@ fn a_part_charges_only_what_it_sends_and_refuses_if_that_length_changes() {
             match (expected, &collect(&core, &woke, 1)[0].1) {
                 (Ok(_), Outcome::Response(_)) => {}
                 (Err(why), Outcome::Failed { kind, message }) => {
+                    assert!(
+                        script.refuse_next.load(Ordering::SeqCst),
+                        "transport started after resize to {len_at_open}"
+                    );
                     assert_eq!(*kind, FailureKind::Refused);
                     assert!(message.contains(why), "{message}");
-                    assert_eq!(script.wait(0), 0, "a refused part started");
                 }
                 pair => panic!("length {len_at_open}, end {end:?}: {pair:?}"),
             }
