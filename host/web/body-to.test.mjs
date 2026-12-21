@@ -85,7 +85,7 @@ function serve() {
       return new Response(readFileSync(file), { headers: { 'content-type': 'text/javascript' } });
     }
     if (path === '/part') return request.text().then(body => new Response(body, {
-      headers: { 'x-size': request.headers.get('content-length') },
+      headers: { 'x-size': request.headers.get('content-length'), 'x-part': request.headers.get('x-part') ?? '' },
     }));
     if (path === '/big') {
       let at = 0;
@@ -139,9 +139,15 @@ test('both web hosts send just the requested bytes and refuse invalid ranges bef
         const r = await request({ method: 'PUT', url, headers: [], body: '', bodyFrom }, host);
         return [r.kind, r.status, new TextDecoder().decode(r.body)];
       };
-      const part = { path: 'app:/data/picked', start: 2, end: 5 };
-      const options = { method: 'PUT', exactBodyFrom: part };
-      const pending = ts.fetch(url, options);
+      const part = { path: 'app:/data/picked' };
+      const headers = new Headers(), options = { method: 'PUT', headers, exactBodyFrom: part };
+      const send = async (number, start, end) => {
+        headers.set('x-part', number);
+        Object.assign(part, { start, end });
+        const reply = await ts.fetch(url, options);
+        return [await reply.text(), reply.headers.get('x-size'), reply.headers.get('x-part')];
+      };
+      const pending = Promise.all([send('2', 2, 5), send('3', 5, 8)]);
       part.end = 11;
       const picked = await pending;
       const refused = await ts.fetch(url, options).then(() => 'sent', e => e.kind);
@@ -153,20 +159,20 @@ test('both web hosts send just the requested bytes and refuse invalid ranges bef
       }, new AbortController(), host.bodyFile);
       return {
         upload: [upload.status, new TextDecoder().decode(upload.body), progress.at(-1)],
-        picked: [await picked.text(), picked.headers.get('x-size')], refused,
+        picked, refused,
         sent: [await put(3, 7), await put(10), await put()],
         invalid: [await put(11), await put(5, 4), await put(0, 2 ** 53), await put(-1), await put(0, null)],
       };
     }, { grants, origin: site.origin });
     expect(out.upload).toEqual([200, '789', { loaded: 3, total: 3 }]);
-    expect(out.picked).toEqual(['234', '3']);
+    expect(out.picked).toEqual([['234', '3', '2'], ['567', '3', '3']]);
     expect(out.refused).toBe('Refused');
     expect(out.sent).toEqual([[0, 200, '3456'], [0, 200, ''], [0, 200, '0123456789']]);
     const shape = 'exactBodyFrom needs safe integer byte positions with 0 <= start <= end';
     const [past, ...invalid] = out.invalid;
     expect(past).toEqual([2, 0, expect.stringContaining('exactBodyFrom app:/data/file: start 11 exceeds the file size of 10 bytes')]);
     for (const r of invalid) expect(r).toEqual([2, 0, shape]);
-    expect(site.seen.filter(p => p === '/part')).toHaveLength(5);
+    expect(site.seen.filter(p => p === '/part')).toHaveLength(6);
   } finally { await browser.close(); site.server.stop(true); }
 }, 60_000);
 
