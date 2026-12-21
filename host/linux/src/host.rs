@@ -240,7 +240,7 @@ pub struct Host<
     size: (u32, u32),
     snapshot: Snapshot,
     pub(crate) navigation: crate::navigation::Navigation,
-    dark: bool,
+    palette: crate::paint::Palette,
     companion: TerminalCompanion,
     sheet: Option<Box<height::Sheet>>,
     pub(crate) menus: exact_core_engine::terminal_menus::Menus,

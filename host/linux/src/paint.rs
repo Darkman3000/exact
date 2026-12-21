@@ -10,8 +10,8 @@ use crate::frame::{faded, inner, pixel, Clip, Frame, Grid, Picture, Radii, Rect,
 use crate::navigation::Navigation;
 use exact_core_engine::{TerminalCompanion, TerminalNodeMeta};
 use exact_scene::text::WhiteSpace::{self, Nowrap, Pre};
-use exact_scene::{flag, state, Authored, ClipRect, Font, Heading, Kind, Paint, PaintOrder};
-use exact_scene::{Snapshot, Text, TextColour, TextStyle};
+use exact_scene::{flag, state, Authored, ClipRect, ColourRole, Font, Heading, Kind};
+use exact_scene::{Paint, PaintOrder, Snapshot, Text, TextColour, TextStyle};
 use std::collections::HashMap;
 
 mod offsets;
@@ -247,6 +247,7 @@ pub fn paint_native(view: &View<'_>, surface: Surface, native: &mut impl Native)
 fn paint_surface(view: &View<'_>, surface: Option<Surface>, native: &mut impl Native) -> Painted {
     let palette = Palette {
         dark: surface.is_some_and(|s| s.dark),
+        tint_images: surface.is_some(),
         ..Palette::default()
     };
     let nav = Navigation::read(view.snapshot, view.companion, None, palette);
@@ -629,7 +630,11 @@ fn node<'scene, const HARDWARE: bool>(
         let [x, y, w, h] = crate::frame::image_box(fit, rect.w, rect.h, iw, ih).map(|n| n as f32);
         let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
         let clip = grid.clip(from.clip);
-        let tint = from.surface.and(image.tint).map(|pair| palette.pick(pair));
+        let tint = match (palette.tint_images, image.tint_role) {
+            (false, _) => None,
+            (true, Some(id)) => ColourRole::of(id.into()).and_then(|r| palette.role(r)),
+            (true, None) => image.tint.map(|pair| palette.pick(pair)),
+        };
         out.frame
             .blit(picture, dest, mask, clip, |sample| match tint {
                 None => faded(sample, alpha),
@@ -766,6 +771,8 @@ fn node<'scene, const HARDWARE: bool>(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Palette {
     pub(crate) dark: bool,
+    /// A window applies each image’s tint. A basic picture keeps the supplied pixels.
+    pub(crate) tint_images: bool,
     pub(crate) styled: bool,
     pub(crate) accent: Option<[u32; 2]>,
     pub(crate) caret: Option<[u32; 2]>,
@@ -774,11 +781,11 @@ pub struct Palette {
 
 impl Palette {
     pub fn canvas(self) -> u32 {
-        self.role(exact_scene::ColourRole::Canvas).unwrap()
+        self.role(ColourRole::Canvas).unwrap()
     }
 
     fn canvas_text(self) -> u32 {
-        self.role(exact_scene::ColourRole::CanvasText).unwrap()
+        self.role(ColourRole::CanvasText).unwrap()
     }
 
     pub(crate) fn at(
@@ -821,7 +828,7 @@ impl Palette {
     }
 
     // Scene role indices are one-based. A literal color has no role.
-    pub fn role(self, role: exact_scene::ColourRole) -> Option<u32> {
+    pub fn role(self, role: ColourRole) -> Option<u32> {
         TerminalCompanion::neutral_role(role, self.dark, self.accent.map(|pair| self.pick(pair)))
     }
 

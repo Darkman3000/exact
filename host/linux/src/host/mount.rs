@@ -99,7 +99,7 @@ where
             size,
             snapshot: Snapshot::default(),
             navigation: Default::default(),
-            dark: false,
+            palette: Default::default(),
             companion: TerminalCompanion::default(),
             sheet: None,
             menus: Default::default(),
