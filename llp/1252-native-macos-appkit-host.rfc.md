@@ -375,6 +375,10 @@ release window and a virtualized list on the worker.
      128 static labels and 128 glyph views per session. Reuse only detached
      leaves whose drawing, input and accessibility state the host can reset.
      Detach eligible leaves even when their parent also retires.
+     A detached static label keeps its frame while clearing its drawing
+     and accessibility state. Place it before attachment, avoiding an
+     intermediate resize to zero. A zero scale skips placement, so reset
+     the frame on reuse for that hidden label.
      Keep editors, controls, pinned headers and externally hosted dialogs
      out of the pool. Disable both reuse paths while VoiceOver or Switch
      Control is active. Session teardown cancels the idle timer and releases

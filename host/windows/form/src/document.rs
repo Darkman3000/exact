@@ -64,6 +64,10 @@ impl SelectedNote {
         let file = exact_fs::documents::open_local_file(path)?;
         #[cfg(not(windows))]
         let file = File::open(path)?;
+        Self::snapshot(path, file)
+    }
+
+    pub fn snapshot(path: &Path, file: File) -> io::Result<Self> {
         let source = body(&file, 16 * 1024)?;
         Ok(Self {
             path: path.into(),
@@ -80,8 +84,7 @@ impl SelectedNote {
         self.source.strip_prefix(BOM).unwrap_or(&self.source)
     }
 
-    fn reopen(&self) -> io::Result<FileSession> {
-        let mut session = FileSession::acquire(&self.path)?;
+    fn verified_source(&self) -> io::Result<String> {
         let current = Self::read(&self.path)?;
         #[cfg(windows)]
         let same = exact_fs::documents::same_local_file(&self.file, &current.file)?;
@@ -97,7 +100,14 @@ impl SelectedNote {
                 "The note changed. Search again before editing.",
             ));
         }
-        session.original = Some(current.source);
+        Ok(current.source)
+    }
+
+    fn reopen(&self) -> io::Result<FileSession> {
+        // A stale choice must fail before creating a sidecar. Check again under the lease.
+        self.verified_source()?;
+        let mut session = FileSession::acquire(&self.path)?;
+        session.original = Some(self.verified_source()?);
         Ok(session)
     }
 }

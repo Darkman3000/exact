@@ -2,6 +2,9 @@ use exact_windows::{Display, Frame, Held, Input::*};
 
 #[path = "window/close.rs"]
 mod close;
+#[cfg(feature = "sheet")]
+#[path = "window/fields.rs"]
+mod fields;
 #[path = "window/slider.rs"]
 mod slider;
 

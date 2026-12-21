@@ -956,6 +956,10 @@ final class AppearanceChecks {
           }
         }
       }
+      for id in host.views.keys where host.layers[id] == nil {
+        guard let layer = host.directBoxPaint(id), layer.superlayer != nil else { continue }
+        read(snapshot.name(id), layer.backgroundColor)
+      }
       samples[stage] = reads
     }
     window.overrideUserInterfaceStyle = .light

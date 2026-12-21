@@ -28,8 +28,13 @@ pub fn companion() -> Result<Option<FormPlan>, String> {
 pub fn launch(plan: FormPlan) -> Result<(), String> {
     let mut paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     #[cfg(feature = "note-search")]
-    if matches!(paths.as_slice(), [arg] if arg.as_os_str() == "--find-notes") {
-        let Some((note, caret)) = crate::collection::choose()? else {
+    let mode = match paths.as_slice() {
+        [arg] => arg.to_str(),
+        _ => None,
+    };
+    #[cfg(feature = "note-search")]
+    if let Some(mode @ ("--find-notes" | "--notes-folder")) = mode {
+        let Some((note, caret)) = crate::collection::choose(mode == "--notes-folder")? else {
             return Ok(());
         };
         return unsafe {

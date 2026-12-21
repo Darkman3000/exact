@@ -7,6 +7,8 @@ type Note = {
 type Batch = {
   notes: Note[],
   skipped: number,
+  folder: bool,
+  tooMany: bool,
 }
 
 fn selected(notes: Note[], index: number) -> Note:
@@ -71,6 +73,10 @@ component SearchNotes:
     if id != "" && current.id == id:
       accepted = `${id}:${line}`
       close()
+  action chooseFiles:
+    if batch.folder && batch.notes.length == 0:
+      accepted = "files"
+      close()
   action cancel:
     close()
   action navigate(key: string, event: KeyboardEvent):
@@ -85,7 +91,7 @@ component SearchNotes:
       head title="Find in notes"
       row height=32 align-items="center" gap=10:
         column width=6 height=26 border-radius=3 background-color="light-dark(#b65939, #ec956e)"
-        text "Find in notes" flex=1 font-size=23 font-weight=700 color="light-dark(#283b36, #f4f3ec)"
+        text (batch.folder ? "Notes folder" : "Find in notes") testId="scope" flex=1 font-size=23 font-weight=700 color="light-dark(#283b36, #f4f3ec)"
         if reading:
           button "Back" press=review testId="back" aria-keyshortcuts="Escape" appearance="none" width=86 height=32 border-radius=6 background-color="light-dark(#e5e8e1, #344542)" color="light-dark(#364d48, #edede4)" font-size=15 display="flex" align-items="center" justify-content="center"
         else:
@@ -94,7 +100,9 @@ component SearchNotes:
       if pending(batch):
         text "Reading the selected notes…" font-size=16 color="light-dark(#38544a, #cfdbd6)"
       elif failed(batch):
-        text "Could not load these notes. Choose up to 32 files in one folder." testId="failure" font-size=16 color="light-dark(#a24022, #ffc4a6)"
+        text "Could not read the full selection. Choose local files or a smaller folder." testId="failure" font-size=16 color="light-dark(#a24022, #ffc4a6)"
+      elif batch.tooMany:
+        text "This folder has more than 32 Markdown entries. Choose up to 32 files here or press Ctrl+Shift+F in the editor." testId="too-many" font-size=16 color="light-dark(#38544a, #cfdbd6)"
       elif reading:
         row height=30 gap=12 align-items="center":
           text current.name testId="filename" flex=1 min-width=0 font-size=18 font-weight=600 color="light-dark(#263e36, #f2f4eb)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -130,7 +138,9 @@ component SearchNotes:
                       text (i == cursor && count > 0 ? passage : preview(hit.body, term)) testId=`snippet-${i}` font-size=14 color="light-dark(#455c55, #cedbd4)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                     if term != "" && i == cursor:
                       text (line > 0 ? `Line ${line}` : "File name") testId=`line-${i}` font-size=14 color="light-dark(#415b53, #d7e6dd)"
-      if !pending(batch) && !failed(batch):
+      if batch.folder && batch.notes.length == 0:
+        button "Choose files…" press=chooseFiles testId="choose-files" width=146 height=36 font-size=15 font-weight=600 border-radius=6 appearance="none" display="flex" align-items="center" justify-content="center" background-color="light-dark(#285b49, #abdbc7)" color="light-dark(#ffffff, #162d26)"
+      elif !pending(batch) && !failed(batch):
         row height=38 align-items="center" gap=14:
           if reading:
             text (count > 1 ? "← →  Matches · PgUp PgDn  Read · Esc  Back" : "PgUp PgDn  Read · Esc  Back") font-size=14 color="light-dark(#455c55, #cedbd4)" flex=1
