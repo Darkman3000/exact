@@ -916,7 +916,13 @@ pub(crate) fn binding(
 }
 pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
     let code = binding(plan, site, id)?.expr;
-    serde_json::from_str(&lower(plan, code, &Scope::default()).ok()?).ok()
+    let read = if plan.facts.derive_cache.get() || plan.facts.development {
+        crate::plan::direct(plan, code)?
+    } else {
+        crate::plan::direct_source(plan, code, None)?
+    };
+    (read.op == exact_plan::Opcode::Str)
+        .then(|| plan.str(exact_plan::StrId(read.args[0] as u32)).to_owned())
 }
 
 /// Maps internal `link window=` target sentinels lowered onto `PropId::Target`

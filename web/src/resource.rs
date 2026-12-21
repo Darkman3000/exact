@@ -1158,14 +1158,9 @@ fn nested(
                 if census.literal_regions && plan.empty_arm(a) {
                     return Ok((None, scope.clone()));
                 }
-                let inner = match region.kind {
-                    RegionKind::Each => scope.with(Some(v.clone()), index.clone(), false),
-                    RegionKind::Match if n == 0 => {
-                        scope.with(Some(v.clone()), None, subject.ends_with(".failure"))
-                    }
-                    _ => scope.with(None, None, false),
-                }
-                .in_region(id as u32);
+                let inner = scope
+                    .clone()
+                    .in_arm(plan, id, a, Some((&v, index.as_deref())));
                 let body = nested(plan, None, Some(a), census, &inner, split)?;
                 Ok((Some(body), inner))
             })

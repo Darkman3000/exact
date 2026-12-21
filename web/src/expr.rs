@@ -169,6 +169,7 @@ pub(crate) type RangeReads = std::rc::Rc<std::cell::RefCell<std::collections::BT
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
+    proof_derives: Option<analysis::ProofDerives>,
     pub(crate) pending_derives: Option<crate::derive::Pending>,
     pub(crate) gesture: bool,
     pub(crate) ordered: bool,
@@ -866,6 +867,9 @@ fn lower_checked(
                         return Ok(Some(lazy));
                     }
                     let d = &plan.derives[id as usize];
+                    if let Some(cache) = &scope.proof_derives {
+                        return analysis::proof_read(plan, scope, cache, id, option).map(Some);
+                    }
                     let mut value = lower_checked(
                         plan,
                         d.body,

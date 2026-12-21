@@ -23,12 +23,14 @@ pub(crate) mod binding_elide;
 pub(crate) mod bindings;
 mod build_entry;
 pub(crate) use build_entry::build_for;
+#[cfg(test)]
+use build_entry::compile_publication;
+use build_entry::compile_publication_warned;
 pub use build_entry::{
     build, build_dev, build_in_session, build_recorded, build_recorded_with_measure,
     build_recorded_with_test_hooks, build_unmeasured, build_with_cold_entries,
     build_with_page_drawer_for_lab, build_with_test_hooks, check, DevSession,
 };
-use build_entry::{compile_publication, compile_publication_warned};
 pub mod build_record;
 pub(crate) mod census;
 pub mod chunk_api;
@@ -250,6 +252,8 @@ fn prepare_for(
     checked: Option<&Compiled>,
     resolve: &mut ResolveInput,
 ) -> Result<Prepared, Vec<Diagnostic>> {
+    // Emission, fallback and diagnostics must all use the same source revision.
+    let mut local = None;
     let mut router_cache = plan::RouterCache::default();
     let mut prepare = |census: &mut census::Census, entries| {
         prepare_inner(
@@ -260,6 +264,7 @@ fn prepare_for(
             entries,
             drawing_transport,
             checked,
+            &mut local,
             resolve,
         )
     };
@@ -312,14 +317,9 @@ fn prepare_for(
         }
         (result, false) => {
             let app = options.app.canonicalize().unwrap();
-            let compiled;
-            let (plan, map) = if let Some(checked) = checked {
-                checked
-            } else {
-                compiled = compile_publication(&app.join("app.contract"), census)
-                    .expect("The emission plan already compiled");
-                &compiled
-            };
+            let (plan, map) = checked
+                .or_else(|| local.as_ref().map(|(source, _)| source))
+                .expect("emission needs a compiled plan");
             let mut errors = census.diagnostics(&plan::Plan::new(plan), map, &app);
             if let Err(d) = result {
                 errors.push(*d);
@@ -340,6 +340,7 @@ fn prepare_inner(
     cold_entries: ColdEntries,
     drawing_transport: drawing::Transport,
     checked: Option<&Compiled>,
+    local: &mut Option<(Compiled, Vec<String>)>,
     resolve: &mut ResolveInput,
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
@@ -366,11 +367,7 @@ fn prepare_inner(
         census.fragment_mode = Some(format!("--exact-mode-{root}--"));
     }
     let entry = app.join("app.contract");
-    let compiled_here;
-    let mut layout_warnings = Vec::new();
-    let (compiled, map) = if let Some(checked) = checked {
-        checked
-    } else {
+    if checked.is_none() && local.is_none() {
         let compiling = timed();
         let (compiled, map, lw) = compile_publication_warned(&entry, census).map_err(|errors| {
             let mut diagnostics = errors.into_iter().map(|error| {
@@ -385,14 +382,19 @@ fn prepare_inner(
             )
         })?;
 
-        layout_warnings = lw;
         finish_edit(
             compiling,
             "compile source",
             || json!({"nodes":compiled.nodes.len(),"bindings":compiled.bindings.len()}),
         );
-        compiled_here = (compiled, map);
-        &compiled_here
+        *local = Some(((compiled, map), lw));
+    }
+    let ((compiled, map), layout_warnings) = match checked {
+        Some(source) => (source, Vec::new()),
+        None => {
+            let (source, warnings) = local.as_ref().unwrap();
+            (source, warnings.clone())
+        }
     };
     if let Some(unpruned) = map.unpruned() {
         // The emitter checks references across arms, including those the
