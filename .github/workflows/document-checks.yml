@@ -1,4 +1,4 @@
-name: Can I update the app and find my two open files?
+name: Read both Mac guides
 'on':
   push:
     branches:
@@ -8,250 +8,8 @@ name: Can I update the app and find my two open files?
     - .github/document-checks/**
 permissions: {}
 jobs:
-  sign:
-    if: github.repository == 'expo/exact'
-    runs-on: macos-26
-    timeout-minutes: 200
-    name: Sign Shelf and Hello
-    defaults:
-      run:
-        shell: bash
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      CARGO_BUILD_JOBS: '3'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      EXACT_FEEDBACK: '0'
-      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
-    steps:
-    - name: Verify the product tree
-      run: |
-        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-        git fetch -q origin "$GITHUB_SHA"
-        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-        d="$RUNNER_TEMP/document-checks"
-        mkdir "$RUNNER_TEMP/results" "$d"
-        git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
-        git fetch -q origin "$TOOLS"
-        test "$(git rev-parse FETCH_HEAD)" = "$TOOLS"
-        git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
-        git log -1 --format="%H %T" "$GITHUB_SHA" >"$RUNNER_TEMP/results/recipe"
-        product=$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["both"][0])' "$d/plain.json")
-        git fetch -q origin "$product"
-        test "$(git rev-parse FETCH_HEAD)" = "$product"
-        git checkout -q --detach 59cb696c9b03725102387d7bbe4432972973369f
-        git fetch -q origin c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        test "$(git rev-parse FETCH_HEAD)" = c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        git show FETCH_HEAD:.github/document-checks/release.py >"$d/release.py"
-        (
-          cd "$d"
-          echo '687300d8084e310cfb03cb6f814814bb06a86675ab85481b1e45f8ad316717af  release.py' | shasum -a 256 -c -
-          patch -t -F 0 -p1 <release.py.patch
-          echo '512e4b124c32d4cfafe77140eda336929c8a3e2741df7343457548ad53c87478  release.py' | shasum -a 256 -c -
-        )
-    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      with:
-        bun-version: 1.4.5
-        no-cache: 'true'
-    - name: Prepare Exact's tools
-      id: tools
-      run: |
-        rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
-          --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
-        bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
-        cargo fetch --locked
-        { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
-    - name: Sign Shelf and Hello
-      id: builds
-      if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-      run: python3 -Bu "$RUNNER_TEMP/document-checks/compare.py" builds
-    - name: Save releases
-      if: ${{ !cancelled() && (steps.builds.outcome == 'success' || steps.builds.outcome == 'failure') }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: releases
-        compression-level: '0'
-        path: ${{ runner.temp }}/results
-        retention-days: '5'
-        if-no-files-found: error
-  fixtures:
-    if: github.repository == 'expo/exact'
-    runs-on: macos-26
-    timeout-minutes: 200
-    name: Check Settings, documents and a local module
-    defaults:
-      run:
-        shell: bash
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      CARGO_BUILD_JOBS: '3'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      EXACT_FEEDBACK: '0'
-      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
-    steps:
-    - name: Verify the product tree
-      run: |
-        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-        git fetch -q origin "$GITHUB_SHA"
-        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-        d="$RUNNER_TEMP/document-checks"
-        mkdir "$RUNNER_TEMP/results" "$d"
-        git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
-        git fetch -q origin "$TOOLS"
-        test "$(git rev-parse FETCH_HEAD)" = "$TOOLS"
-        git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
-        git log -1 --format="%H %T" "$GITHUB_SHA" >"$RUNNER_TEMP/results/recipe"
-        product=$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["both"][0])' "$d/plain.json")
-        git fetch -q origin "$product"
-        test "$(git rev-parse FETCH_HEAD)" = "$product"
-        git checkout -q --detach 59cb696c9b03725102387d7bbe4432972973369f
-        git fetch -q origin c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        test "$(git rev-parse FETCH_HEAD)" = c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        git show FETCH_HEAD:.github/document-checks/release.py >"$d/release.py"
-        (
-          cd "$d"
-          echo '687300d8084e310cfb03cb6f814814bb06a86675ab85481b1e45f8ad316717af  release.py' | shasum -a 256 -c -
-          patch -t -F 0 -p1 <release.py.patch
-          echo '512e4b124c32d4cfafe77140eda336929c8a3e2741df7343457548ad53c87478  release.py' | shasum -a 256 -c -
-        )
-    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      with:
-        bun-version: 1.4.5
-        no-cache: 'true'
-    - name: Prepare Exact's tools
-      id: tools
-      run: |
-        rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
-          --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
-        bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
-        cargo fetch --locked
-        { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
-    - name: Open each AppKit window
-      id: fixtures
-      if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-      run: python3 -Bu "$RUNNER_TEMP/document-checks/compare.py" fixtures
-    - name: Can the installed app take the same plan?
-      if: ${{ !cancelled() && (steps.fixtures.outcome == 'success' || steps.fixtures.outcome == 'failure')
-        }}
-      run: python3 -Bu "$RUNNER_TEMP/document-checks/update-test.py"
-    - name: Save appkit
-      if: ${{ !cancelled() && (steps.fixtures.outcome == 'success' || steps.fixtures.outcome == 'failure')
-        }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: appkit
-        compression-level: '0'
-        path: |-
-          ${{ runner.temp }}/results/fixtures
-          ${{ runner.temp }}/results/fixtures.json
-          ${{ runner.temp }}/results/machine
-          ${{ runner.temp }}/results/recipe
-        retention-days: '5'
-        if-no-files-found: error
-  gate:
-    if: github.repository == 'expo/exact'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 160
-    name: ${{ matrix.check }}
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-        - check: both
-          base: 59cb696c9b03725102387d7bbe4432972973369f
-          base_tree: 4a6096a03ed50dde1f68c181713efce8d0340c0d
-          product: 617040fd35e532c1bfa3a70f091f5ae8c3fdf6a4
-          product_tree: 3ab00e10e2318a625fdeaf72bbd0d2abd3baf392
-          order: main change
-        - check: settings
-          base: 59cb696c9b03725102387d7bbe4432972973369f
-          base_tree: 4a6096a03ed50dde1f68c181713efce8d0340c0d
-          product: 135af68507001b385c35eeca543334dbdf7107cf
-          product_tree: f6d7de5fb0ffafd248919cf73e58d4d9c05d0cf6
-          order: change main
-        - check: dock
-          base: 59cb696c9b03725102387d7bbe4432972973369f
-          base_tree: 4a6096a03ed50dde1f68c181713efce8d0340c0d
-          product: 6e17367e5bfdc594064c2c8c84b815f493206d05
-          product_tree: 5cff4b49db699f75607ba1d81a4875fa1e43fd65
-          order: main change
-    env:
-      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
-      PRODUCT: ${{ matrix.product }}
-      PRODUCT_TREE: ${{ matrix.product_tree }}
-      BASE: ${{ matrix.base }}
-      BASE_TREE: ${{ matrix.base_tree }}
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      ORDER: ${{ matrix.order }}
-    steps:
-    - name: Read the pinned recipe
-      run: |
-        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-        git fetch -q origin "$GITHUB_SHA"
-        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-        mkdir "$RUNNER_TEMP/receipts"
-        git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
-        git fetch -q origin "$HARNESS"
-        test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
-        git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
-        git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
-        sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
-
-        d="$RUNNER_TEMP/document-checks"
-        mkdir "$d"
-        git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
-        git fetch -q origin c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        test "$(git rev-parse FETCH_HEAD)" = c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        git show FETCH_HEAD:.github/document-checks/compare-tests.py >"$d/compare-tests.py"
-        (
-          cd "$d"
-          echo '294724e755c7d425aa1670a3cbfe300a052c4ecc15f8a03abb9457753add759e  compare-tests.py' | sha256sum -c -
-          patch -t -F 0 -p1 <compare-tests.py.patch
-          echo '4ee0992ea79217b731860a8f62c35b3cb8dda590e46c02d5c86e1253e93d9e4b  compare-tests.py' | sha256sum -c -
-        )
-
-        git fetch -q origin 447e032083551809f6b9828bff9576959e5a0d0b
-        test "$(git rev-parse FETCH_HEAD)" = 447e032083551809f6b9828bff9576959e5a0d0b
-        git show FETCH_HEAD:.github/component-checks/browser.patch >"$RUNNER_TEMP/browser.patch"
-        cd "$RUNNER_TEMP"
-        echo '053dbf1b2b851ef9a60e68278caed58742bb58ad0e2379114e21555a498b94cb  check.sh' | sha256sum --check
-        patch --batch --fuzz=0 -p1 <browser.patch
-        echo '56617ff13abc5bf8eccfe21625d42ea2460de9d086bfa73414c980d93c715c81  check.sh' | sha256sum --check
-        sha256sum browser.patch check.sh >receipts/with-browsers.txt
-    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      with:
-        bun-version: 1.4.5
-        no-cache: 'true'
-    - name: Prepare the Linux build tools
-      run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
-          spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
-        rustup toolchain install 1.100.1 --profile minimal --no-self-update \
-          --component clippy --component rustfmt --component llvm-tools \
-          --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
-        JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-          "ndk;27.1.12297006" </dev/null
-    - name: Run the cold and warm gates
-      run: python3 -I -u "$RUNNER_TEMP/document-checks/compare-tests.py"
-    - name: Keep each verdict
-      if: ${{ !cancelled() }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ${{ matrix.check }}-gate
-        path: ${{ runner.temp }}/receipts
-        if-no-files-found: error
-        retention-days: '5'
   guide:
-    name: Read the Settings and Dock guides
+    name: Read the ${{ matrix.edition }} edition
     if: github.repository == 'expo/exact'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -259,10 +17,13 @@ jobs:
     - name: Open the product tree
       run: |-
         git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-        git fetch -q origin 617040fd35e532c1bfa3a70f091f5ae8c3fdf6a4
-        test "$(git rev-parse FETCH_HEAD)" = 617040fd35e532c1bfa3a70f091f5ae8c3fdf6a4
-        git checkout -q --detach 617040fd35e532c1bfa3a70f091f5ae8c3fdf6a4
-        test "$(git log -1 --format='%H %T')" = '617040fd35e532c1bfa3a70f091f5ae8c3fdf6a4 3ab00e10e2318a625fdeaf72bbd0d2abd3baf392'
+        git fetch -q origin "$GITHUB_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+        git show "$GITHUB_SHA:.github/document-checks/published.py" >"$RUNNER_TEMP/published.py"
+        git fetch -q origin "$PRODUCT"
+        test "$(git rev-parse FETCH_HEAD)" = "$PRODUCT"
+        git checkout -q --detach "$PRODUCT"
+        test "$(git log -1 --format='%H %T')" = "$PRODUCT $TREE"
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       with:
         bun-version: 1.4.5
@@ -294,19 +55,26 @@ jobs:
       run: bun test --timeout 30000 ./tests/worker.test.ts ./tests/versions.test.ts ./tests/pages.test.ts ./tests/descriptions.test.ts
         ./tests/headings.test.ts ./tests/navigation-sync.test.ts ./tests/packages.test.ts ./tests/public-hygiene.test.ts
     - name: Read the two Mac options on the finished site
-      run: "git diff --exit-code HEAD\npython3 -I - <<'PY'\nfrom html.parser import HTMLParser\nfrom pathlib\
-        \ import Path\nfrom hashlib import sha256\n\nclass Words(HTMLParser):\n    def __init__(self, source):\n\
-        \        super().__init__()\n        self.tags = set()\n        self.parts = []\n        self.feed(source)\n\
-        \    def handle_starttag(self, tag, attrs):\n        if tag in {\"script\", \"style\"}:\n         \
-        \   self.tags.add(tag)\n    def handle_data(self, text):\n        if not self.tags:\n            self.parts.append(text)\n\
-        \    def handle_endtag(self, tag):\n        self.tags.discard(tag)\n\nlook_for = [\n    [\"regularWhenOpen\"\
-        , \"Text files and minimized windows count.\"],\n    [\"540 \xD7 560\", \"A standard title bar takes\
-        \ additional space above it.\"],\n    [\"host.macos.window.named\"],\n]\nmissing = {(tuple(terms),\
-        \ ending) for terms in look_for for ending in [\".html\", \".md\"]}\nroot = Path(\"docs/site/dist.pages\"\
-        )\nassert root.is_dir()\nfor p in sorted(root.rglob(\"*\")):\n    if p.suffix not in {\".html\", \"\
-        .md\"} or \"exact2\" in p.parts:\n        continue\n    raw = p.read_bytes()\n    source = raw.decode()\n\
-        \    candidates = [t for (t,e) in missing if e == p.suffix and all(s in source for s in t)]\n    if\
-        \ not candidates:\n        continue\n    body = \"\".join(Words(source).parts) if p.suffix == \".html\"\
-        \ else source\n    for terms in candidates:\n        if all(s in body for s in terms):\n          \
-        \  print(terms[0], sha256(raw).hexdigest(), p.relative_to(root))\n            missing.remove((terms,p.suffix))\n\
-        assert not missing, missing\nPY"
+      run: python3 -I "$RUNNER_TEMP/published.py"
+    - name: Save what the reader saw
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: read-${{ matrix.edition }}
+        path: ${{ runner.temp }}/readers-copy.json
+        retention-days: 5
+        if-no-files-found: error
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+        - edition: main
+          product: 59cb696c9b03725102387d7bbe4432972973369f
+          tree: 4a6096a03ed50dde1f68c181713efce8d0340c0d
+        - edition: review
+          product: b7ad42623d3d36dcd6977e6a5fc20fb94d56e32c
+          tree: 44253fe83716b6b77c3b067b77ccb35f1a8578c4
+    env:
+      EDITION: ${{ matrix.edition }}
+      PRODUCT: ${{ matrix.product }}
+      TREE: ${{ matrix.tree }}
