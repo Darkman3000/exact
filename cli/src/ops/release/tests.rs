@@ -61,7 +61,7 @@ component Badge
   hour: number
 component Clock
   state running = true
-  task pulse when running and true
+  task pulse when running and true key=running
     every(1000, tick)
   task stop mount
     after(5000, tick)
@@ -71,32 +71,28 @@ component Clock
     text "Clock"
 "#;
     std::fs::write(root.join("app.contract"), app).unwrap();
-    std::fs::write(root.join("clock.contract"), clock).unwrap();
+    let clock_path = root.join("clock.contract");
+    std::fs::write(&clock_path, clock).unwrap();
     std::fs::write(root.join("unrelated.contract"), app).unwrap();
-    let mut steps = Vec::new();
-    migration::migration_checklist(root, &mut steps).unwrap();
-    let warnings: Vec<_> = steps
-        .iter()
-        .filter(|s| s.contains("syntax-child-request-place"))
-        .collect();
-    assert_eq!(warnings.len(), 2, "{steps:?}");
-    for (site, child, task) in [
-        ("clock.contract:5:3", "Clock", "pulse"),
-        ("clock.contract:7:3", "Clock", "stop"),
+    let mut warnings = Vec::new();
+    migration::migration_checklist(root, &mut warnings).unwrap();
+    warnings.retain(|s| s.contains("syntax-child-request-place"));
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (line, header) in [
+        (5, "task pulse when visible && (gate) key=oldKey:"),
+        (7, "task stop when visible:"),
     ] {
+        let site = format!("clock.contract:{line}:3");
         assert!(
-            warnings.iter().any(|s| s.starts_with(site)
-                && s.contains(child)
-                && s.contains("Dashboard")
-                && s.contains(&format!("task {task} when visible"))
+            warnings.iter().any(|s| s.starts_with(&site)
+                && s.contains("`Clock`")
+                && s.contains("`Dashboard`")
+                && s.contains(header)
                 && s.contains("per instance")),
-            "{steps:?}"
+            "{warnings:?}"
         );
     }
-    assert_eq!(
-        std::fs::read_to_string(root.join("clock.contract")).unwrap(),
-        clock
-    );
+    assert_eq!(std::fs::read_to_string(clock_path).unwrap(), clock);
 }
 
 #[test]
