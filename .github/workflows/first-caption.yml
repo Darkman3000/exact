@@ -1,0 +1,94 @@
+name: Fit the date in its first box
+'on':
+  push:
+    branches:
+    - checks/fit-the-first-caption-056e3a
+    paths:
+    - .github/workflows/first-caption.yml
+    - .github/caption-checks/**
+permissions: {}
+jobs:
+  fit:
+    name: First fit on iOS ${{ matrix.ios }}
+    if: github.repository == 'expo/exact'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      IOS_VERSION: ${{ matrix.ios }}
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.ios }}.app/Contents/Developer
+      PRODUCT: 4797503fd19560a306a9ea8391d2b48b1ebb95e6
+      TREE: a871d228b2a8851f9540ff811cad683aeedf8edd
+      BASE: 44f7905be137ce84e5811b0010a3da20c63e2c97
+      EXACT_FEEDBACK: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      EXACT: ${{ github.workspace }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - runner: macos-26
+          ios: '26.5'
+        - runner: xcode-27
+          ios: '27.2'
+    steps:
+    - name: Read the product and the phone helper
+      env:
+        COLD: f7e517039fdcca3dd191d35fd12da85ccfa25192
+        RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+        WEB: cb39b0c7d810c278dce5138f0128601729ff4c14
+      run: |
+        mkdir "$RUNNER_TEMP/readings" "$RUNNER_TEMP/touch"
+        git init -q
+        git remote add origin https://github.com/expo/exact.git
+        for pin in "$BASE" "$GITHUB_SHA" "$PRODUCT" "$COLD" "$RECEIPTS" "$WEB"; do
+          git fetch -q --filter=blob:none --no-tags origin "$pin"
+          test "$(git rev-parse FETCH_HEAD)" = "$pin"
+        done
+        git switch -q --detach "$PRODUCT"
+        git show "$COLD:.github/cold-visit/visit.py" >"$RUNNER_TEMP/touch/cold.py"
+        git show "$RECEIPTS:.github/date-face/capture.py" >"$RUNNER_TEMP/touch/receipts.py"
+        git show "$WEB:.github/window-checks/ts-tools.sh" >"$RUNNER_TEMP/touch/ts-tools.sh"
+        git show "$GITHUB_SHA:.github/caption-checks/first-caption.py" >"$RUNNER_TEMP/touch/compare.py"
+        {
+          for rev in "$GITHUB_SHA" "$BASE" "$PRODUCT"; do git log -1 --format='%H %T' "$rev"; done
+          sw_vers && xcodebuild -version && uname -m
+          (cd "$RUNNER_TEMP/touch" && shasum -a 256 ./*.py ./*.sh)
+        } >"$RUNNER_TEMP/readings/visit.txt"
+        xcrun simctl list runtimes -j >"$RUNNER_TEMP/readings/runtimes.json"
+    - name: Typecheck each use of the button probe
+      run: python3 -E -s -B "$RUNNER_TEMP/touch/compare.py" preflight
+    - name: Keep the swift readings
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        path: ${{ runner.temp }}/readings
+        name: swift-${{ matrix.ios }}
+        if-no-files-found: error
+        retention-days: 2
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      with:
+        bun-version: 1.4.5
+        no-cache: true
+    - name: Prepare the pinned test tools
+      run: |
+        rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+          --component clippy --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+        bash "$RUNNER_TEMP/touch/ts-tools.sh"
+        rustc -Vv >"$RUNNER_TEMP/readings/compiler.txt"
+        cargo fetch --locked
+    - name: Compare the worker size with the mounted controls
+      id: visit
+      run: python3 -E -s -B "$RUNNER_TEMP/touch/compare.py" tests
+    - name: Keep the mounted readings
+      if: ${{ !cancelled() && (steps.visit.outcome == 'success' || steps.visit.outcome == 'failure') }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        path: ${{ runner.temp }}/readings
+        name: mounted-${{ matrix.ios }}
+        if-no-files-found: error
+        retention-days: 2
