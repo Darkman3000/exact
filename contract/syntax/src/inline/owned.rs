@@ -37,19 +37,13 @@ pub(super) fn names(c: &Component, n: u32) -> BTreeMap<String, String> {
 /// arms only, and `None` under a row, an optional `match` arm or a tab
 /// panel.
 fn placement(ctx: &Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
-    ctx.gates
-        .iter()
-        .try_fold(None, |shown: Option<Expr>, gate| {
-            let gate = gate.clone()?;
-            Some(Some(match shown {
-                None => gate,
-                Some(outer) => Expr::Binary(BinOp::And, Box::new(outer), Box::new(gate), span),
-            }))
-        })
+    ctx.gates.iter().try_fold(None, |shown, gate| {
+        gate.clone().map(|g| gated(shown, Some(g), span))
+    })
 }
 
-fn gated(shown: &Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
-    match (shown.clone(), own) {
+fn gated(shown: Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
+    match (shown, own) {
         (Some(s), Some(g)) => Some(Expr::Binary(BinOp::And, Box::new(s), Box::new(g), span)),
         (s, g) => s.or(g),
     }
@@ -131,7 +125,7 @@ pub(super) fn lift(
         }
         let (args, pages) = super::subst::subst_request(r, &mut renamed);
         let own = r.gate.as_ref().map(|g| subst_expr(g, &mut renamed));
-        let gate = gated(&shown, own, span);
+        let gate = gated(shown.clone(), own, span);
         let lifted = ResourceDecl {
             name: owned[&r.name].clone(),
             args,
@@ -233,6 +227,15 @@ fn callback(
     name
 }
 
+/// Find task declarations that need a root timer, including tasks inside
+/// slot fills. Migration needs only the view, before expanding action calls.
+pub fn misplaced_tasks(file: &File) -> BTreeSet<crate::Span> {
+    let mut tasks = BTreeSet::new();
+    let flags = (false, Expansion::Full);
+    expand_prepared(file, flags, None, None, Some(&mut tasks));
+    tasks
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -242,6 +245,12 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
+    if let Some(tasks) = &mut ctx.misplaced_tasks {
+        if shown.is_none() {
+            tasks.extend(c.tasks.iter().map(|t| t.span));
+        }
+        return Some(Vec::new());
+    }
     let Some(shown) = shown else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;
@@ -258,7 +267,7 @@ pub(super) fn lift_tasks(
     for t in &c.tasks {
         let (delay, action, at) = &t.timer;
         let own = t.gate.as_ref().map(|g| subst_expr(g, child));
-        let gate = gated(&shown, own, t.span);
+        let gate = gated(shown.clone(), own, t.span);
         let key = t.key.as_ref().map(|k| subst_expr(k, child));
         let delay = subst_expr(delay, child);
         // The action's substitution is a call with its captured props.
