@@ -179,16 +179,10 @@ final class MacControlServer {
     case "ping":
       return ["ok": true, "host": "macos"]
     case "open":
-      let url = (cmd["url"] as? String) ?? "/"
-      if let session = host.session {
-        let bytes = Array(url.utf8)
-        let ok = bytes.withUnsafeBufferPointer {
-          exact_session_open(session, $0.baseAddress, $0.count)
-        }
-        if ok { host.take() }
-        return showPayload(host, ok: ok)
-      }
-      return ["ok": false, "error": "session not ready"]
+      guard let session = host.session else { return ["ok": false, "error": "session not ready"] }
+      let ok = openMacSession(session, cmd["url"] as? String ?? "/")
+      if ok { host.take() }
+      return showPayload(host, ok: ok)
     case "show":
       return showPayload(host, ok: true)
     case "press":
@@ -225,10 +219,7 @@ final class MacControlServer {
       return showPayload(host, ok: ok)
     case "url":
       if let targetUrl = cmd["url"] as? String, !targetUrl.isEmpty, let session = host.session {
-        let bytes = Array(targetUrl.utf8)
-        let ok = bytes.withUnsafeBufferPointer {
-          exact_session_open(session, $0.baseAddress, $0.count)
-        }
+        let ok = openMacSession(session, targetUrl)
         if ok { host.take() }
         return showPayload(host, ok: ok)
       }
