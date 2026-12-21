@@ -421,15 +421,21 @@ fn imported(
         for (spec, bindings) in imports {
             if spec == "exact:http" {
                 *grants = None;
-            } else if spec.starts_with('.') {
-                let base = lexical(&dir.join(&spec));
-                if base.starts_with(app) {
-                    let path = ts_file(&base, &spec, |manifest| {
-                        loader.sources.consulted.push(manifest.to_owned());
-                        read(manifest)
-                    });
-                    next.extend(path.filter(|p| p.extension().is_none_or(|e| e != "json")));
-                }
+            } else if spec.starts_with(['.', '#']) {
+                let manifest = |path: &Path| {
+                    loader.sources.consulted.push(path.to_owned());
+                    read(path)
+                };
+                let path = if spec.starts_with('#') {
+                    ts_alias(app, dir, &spec, manifest)
+                } else {
+                    let base = lexical(&dir.join(&spec));
+                    if !base.starts_with(app) {
+                        continue;
+                    }
+                    ts_file(&base, &spec, manifest)
+                };
+                next.extend(path.filter(|p| p.extension().is_none_or(|e| e != "json")));
             } else if !spec.starts_with("exact:") && !spec.starts_with("node:") {
                 let package = names.entry((dir.to_path_buf(), spec)).or_default();
                 package.all |= bindings.all;
@@ -472,6 +478,46 @@ fn ts_entry(app: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+#[cfg(feature = "ts-imports")]
+fn ts_source(path: &Path, extensions: &[&str]) -> Option<PathBuf> {
+    let sources: &[&str] = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("js" | "jsx") => &["ts", "tsx"],
+        Some("mjs") => &["mts"],
+        Some("cjs") => &["cts"],
+        _ => &[],
+    };
+    std::iter::once(path.to_owned())
+        .chain(extensions.iter().map(|ext| path.with_added_extension(ext)))
+        .chain(sources.iter().map(|ext| path.with_extension(ext)))
+        .find(|p| p.is_file())
+}
+
+/// A package import names an exact file. A JavaScript extension may still
+/// refer to TypeScript, but an extensionless target gets no implicit suffix.
+#[cfg(feature = "ts-imports")]
+fn ts_alias(
+    app: &Path,
+    dir: &Path,
+    spec: &str,
+    mut read: impl FnMut(&Path) -> Option<String>,
+) -> Option<PathBuf> {
+    let (root, text) = dir
+        .ancestors()
+        .take_while(|p| p.starts_with(app))
+        .find_map(|root| read(&root.join("package.json")).map(|text| (root, text)))?;
+    let package: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let target = package["imports"][spec].as_str()?;
+    if !target.starts_with("./")
+        || target
+            .split('/')
+            .skip(1)
+            .any(|p| matches!(p, "." | ".." | "node_modules") || p.contains('\\'))
+    {
+        return None;
+    }
+    ts_source(&root.join(target), &[])
+}
+
 /// A relative import tries files before a package entry or directory index.
 /// Keep the native bundler's field order even for imports ending in a slash.
 #[cfg(feature = "ts-imports")]
@@ -483,18 +529,7 @@ fn ts_file(base: &Path, spec: &str, read: impl FnOnce(&Path) -> Option<String>) 
             .map(|ext| dir.join(format!("index.{ext}")))
             .find(|p| p.is_file())
     };
-    let file = |path: &Path| {
-        let sources: &[&str] = match path.extension().and_then(|ext| ext.to_str()) {
-            Some("js" | "jsx") => &["ts", "tsx"],
-            Some("mjs") => &["mts"],
-            Some("cjs") => &["cts"],
-            _ => &[],
-        };
-        std::iter::once(path.to_owned())
-            .chain(extensions.iter().map(|ext| path.with_added_extension(ext)))
-            .chain(sources.iter().map(|ext| path.with_extension(ext)))
-            .find(|p| p.is_file())
-    };
+    let file = |path: &Path| ts_source(path, &extensions);
     if !matches!(spec.rsplit('/').next(), Some("" | "." | "..")) {
         if let Some(path) = file(base) {
             return Some(path);
