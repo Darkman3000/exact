@@ -28,8 +28,8 @@ def run_one(id, page, arm, place, turn, track):
     nested = page == "at-the-edge"
     v.begin(f"{page}-{arm}-{place}-{turn}")
     app = v.install(id, name)
-    v.gesture(id, "open", app)
     try:
+        v.gesture(id, "open", app)
         args = []
         if arm != "exact":
             assert track is not None, "need the sample's actual frame"
@@ -39,7 +39,8 @@ def run_one(id, page, arm, place, turn, track):
         v.gesture(id, "snapshot")
         measured = on_page_zero(id, 700 if nested else 500)
         bottom = measured[1] // 3
-        x, y, dx, dy = {"reported": (345, 453, -110, 0), "bottom": (345, bottom-24, -110, 0),
+        x, y, dx, dy = {"advance": (345, 453, -240, 0),
+                        "reported": (345, 453, -110, 0), "bottom": (345, bottom-24, -110, 0),
                         "list": (205, bottom-140, 0, -225)}[place]
         v.log("pan", page=page, arm=arm, where=place, track=measured, start=[x,y], delta=[dx,dy])
         with v.film(id, "flick"):
@@ -57,23 +58,30 @@ def run_one(id, page, arm, place, turn, track):
         v.gesture(id, "close", required=False)
 
 def main(id):
-    tracks = {}
-    failed = False
-    for page in ("sample", "at-the-edge"):
-        rounds = [("reported", ["exact", "ordinary"]), ("reported", ["ordinary","exact","decisions"])]
-        if page == "at-the-edge":
-            rounds += [("bottom", ["ordinary", "exact"]), ("list", ["exact", "ordinary"])]
-        for turn, (place, arms) in enumerate(rounds):
-            for arm in arms:
-                if arm != "exact" and page not in tracks: continue
-                try:
-                    position = run_one(id, page, arm, place, turn, tracks.get(page))
-                    if arm == "exact": tracks[page] = position
-                except Exception:
-                    failed = True
-                    v.log("failed", reason=traceback.format_exc())
-        if page not in tracks: failed = True
-    if failed: raise RuntimeError("Some visits were incomplete. See their event logs.")
+    v.begin("first-launch")
+    app = v.install(id, "sample")
+    try:
+        v.gesture(id, "open", app, required=False)
+        v.shot(id, "first-launch")
+        v.gesture(id, "snapshot", required=False)
+    finally:
+        v.gesture(id, "close", required=False)
+    track = None
+    visits = 0
+    for turn, place in enumerate(["reported"] * 4 + ["advance"] * 2):
+        arms = ["ordinary", "exact"] if turn % 2 else ["exact", "ordinary"]
+        if turn in (1, 3): arms.append("decisions")
+        for arm in arms:
+            try:
+                measured = run_one(id, "sample", arm, place, turn, track)
+                if track is None:
+                    assert arm == "exact"
+                    track = measured
+                assert track == measured, (arm, turn, track, measured)
+                visits += 1
+            except Exception:
+                v.log("failed", reason=traceback.format_exc())
+    if visits != 14: raise RuntimeError(f"{visits}/14 visits finished")
 
 if __name__ == "__main__":
     v.use_gesture_tool()
