@@ -1,7 +1,6 @@
 //! Rewrite retired syntax, scoped CSS values and type-checked record copies.
 mod css;
 
-use crate::sources::{load_partial_in, read_entry_source};
 use contract_syntax::lex_raw::{scan_raw, RawKind};
 use contract_syntax::{Attr, Expr, File, Node, Span, SyntaxError, TemplatePart};
 use css::Scope;
@@ -57,9 +56,7 @@ impl crate::CompileSession {
                 cx.contract_overlays.insert(path, after.into());
             }
             cx.migration_target = selected.map(Path::to_owned);
-            let source = read_entry_source(cx, &root, entry).ok()?;
-            let (mut file, sources) =
-                load_partial_in(cx, entry, &source.text, &root, &mut Default::default()).ok()?;
+            let (mut file, sources) = crate::sources::migration_file(cx, entry, &root)?;
             // Resources and mutations share the task placement diagnostic.
             // Omit them here so a refusal cannot flag a valid task or hide nested uses.
             for child in file.components.iter_mut().skip(1) {
