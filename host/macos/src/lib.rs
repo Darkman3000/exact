@@ -90,6 +90,8 @@ pub struct MacosAppConfig {
     pub minimum_os: String,
     pub start_url: String,
     pub window: WindowConfig,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub named_windows: std::collections::BTreeMap<String, WindowConfig>,
     #[serde(default)]
     pub accessory: bool,
     #[serde(default)]
@@ -251,6 +253,15 @@ impl MacosAppConfig {
             w.height = size("height", w.height);
             w.min_width = size("minWidth", w.min_width);
             w.min_height = size("minHeight", w.min_height);
+            if let Some(named) = win.get("named") {
+                config.named_windows = std::collections::BTreeMap::deserialize(named)
+                    .map_err(|e| format!("host.macos.window.named: {e}"))?;
+                for (name, size) in &config.named_windows {
+                    let fields = named[name].as_object().map(|o| o.len());
+                    reject_if!(fields != Some(size.dimensions().len()) =>
+                        "host.macos.window.named.{name} accepts only width, height, minWidth and minHeight");
+                }
+            }
         }
         config.validate()?;
         Ok(config)
@@ -266,6 +277,7 @@ impl MacosAppConfig {
             minimum_os: DEFAULT_MIN_OS.to_owned(),
             start_url: "/".to_owned(),
             window: DEFAULT_WINDOW,
+            named_windows: Default::default(),
             accessory: false,
             store: false,
             rust_package: None,
@@ -302,6 +314,21 @@ impl MacosAppConfig {
         }
         if let Some(workspace) = &self.workspace {
             workspace.validate()?;
+        }
+        let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+        let mut names = std::collections::BTreeSet::new();
+        for (name, bounds) in &self.named_windows {
+            exact_apple_tool::build::validate_plist_xml_string("host.macos.window.named", name)?;
+            reject_if!(!exact_core_plan::native_tables::appkit_window_name(name)
+                || name.trim().is_empty()
+                || name == "main"
+                || name.contains(char::is_control) =>
+                "Invalid name in host.macos.window.named: {name:?}");
+            reject_if!(!names.insert(nfd.normalize(name)) =>
+                "Rename duplicate window.named key {name:?}");
+            bounds
+                .validate()
+                .map_err(|e| format!("named window {name:?}: {e}"))?;
         }
         self.window.validate()
     }
