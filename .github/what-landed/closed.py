@@ -122,11 +122,9 @@ def main():
             "migration_distinguishes_a_conditional_mutation_from_a_misplaced_task",
             "a_childs_task_reads_the_gate_key_delay_and_live_props_of_its_use",
         ])),
-        ("shared",lambda:regressions("compiled_components",[],[
+        ("sharing-and-breakpoints",lambda:regressions("all",["compiled_components::","vnext::llp1223_001::"],[
             "shared_def_timers_fire_per_instance_as_inline_does",
             "shared_def_timers_keep_each_instance_on_its_own_clock",
-        ])),
-        ("breakpoints",lambda:regressions("vnext",["llp1223_001::"],[
             "width_media_omits_unreachable_rows",
         ])),
     ]
