@@ -1,9 +1,9 @@
-//! IDs and native references are proved from the expanded plan.
+//! Prove IDs and native references from plan sites and their component calls.
 use super::{binding, literal, Printer};
 use crate::{expr::Scope, plan::Plan, resource::quote};
 use exact_kernel_style::PropId;
 use exact_plan::{Code, NodesId, RegionKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type MountedView = (
     exact_core_engine::SsrViewId,
@@ -194,7 +194,25 @@ pub(crate) struct Declarations {
     candidates: std::cell::RefCell<BTreeMap<String, Vec<usize>>>,
     dynamic: Vec<usize>,
     constants: BTreeMap<String, Vec<usize>>,
+    per_call: BTreeSet<usize>,
     open: Vec<(usize, IdText)>,
+}
+
+impl Declarations {
+    fn sites(&self, name: &str) -> &[usize] {
+        self.constants.get(name).map_or(&[], Vec::as_slice)
+    }
+}
+
+fn call_texts(plan: &Plan, site: usize, code: Code) -> Option<Vec<String>> {
+    let arm = plan.node(NodesId(site as u32)).arm?;
+    Scope::id_calls(plan, arm)?
+        .iter()
+        .map(|scope| match crate::expr::id_text(plan, code, scope)? {
+            IdText::Constant(text) => Some(text),
+            IdText::Edges { .. } => None,
+        })
+        .collect()
 }
 
 fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
@@ -205,6 +223,13 @@ fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
             let Some(id) = binding(plan, site, PropId::Id) else {
                 continue;
             };
+            if let Some(names) = call_texts(&proof, site, id.expr) {
+                declarations.per_call.insert(site);
+                for name in names {
+                    declarations.constants.entry(name).or_default().push(site);
+                }
+                continue;
+            }
             // Computed IDs and row keys still need the current scope's proof.
             if crate::routes::split::literal_value(plan, id.expr).is_none()
                 || repeated_site(plan, site)
@@ -304,11 +329,8 @@ fn repeated_target(name: &str) -> String {
 }
 
 fn unique_constant(plan: &Plan, name: &str) -> Result<usize, String> {
-    let declarations = declarations(plan);
-    let sites = declarations
-        .constants
-        .get(name)
-        .map_or(&[][..], Vec::as_slice);
+    let ids = declarations(plan);
+    let sites = ids.sites(name);
     let site = match sites {
         [site] => *site,
         [] => {
@@ -318,11 +340,7 @@ fn unique_constant(plan: &Plan, name: &str) -> Result<usize, String> {
         }
         _ => return Err(duplicate(plan, name, sites)),
     };
-    if declarations
-        .open
-        .iter()
-        .any(|(_, text)| text.could_be(name))
-    {
+    if ids.open.iter().any(|(_, text)| text.could_be(name)) {
         return Err(format!("id reference {name:?} non-constant id could take the same value; use a constant id or distinct literal prefix or suffix"));
     }
     Ok(site)
@@ -455,10 +473,7 @@ pub(crate) fn command_target(
         });
     };
     let copies = component_copies(plan)?;
-    let sites = declarations(plan)
-        .constants
-        .get(name)
-        .map_or(&[][..], Vec::as_slice);
+    let sites = declarations(plan).sites(name);
     let own = |site| {
         copies
             .get(site)
@@ -541,6 +556,10 @@ pub(super) fn reference_target(
             return Ok(target);
         }
     }
+    let ids = declarations(plan);
+    if ids.sites(name).iter().any(|s| ids.per_call.contains(s)) {
+        return unique_constant(plan, name);
+    }
     existing_target(plan, Some(site), name)
 }
 
@@ -606,6 +625,14 @@ pub(super) fn expression(
             .flatten()
         {
             resolve(&text)?
+        } else if let Some(texts) = scope
+            .component_def
+            .and_then(|_| call_texts(&plan.unselected(), site, binding.expr))
+        {
+            for text in texts {
+                resolve(&text)?;
+            }
+            retained()?
         } else {
             let reference = crate::expr::lower(plan, binding.expr, scope)?;
             match crate::expr::finite(plan, binding.expr, scope, &mut |v| resolve(v.text())) {
@@ -641,10 +668,5 @@ pub(super) fn expression(
             }
         }
     };
-    let name = if name.contains('-') {
-        format!("'{name}'")
-    } else {
-        name.into()
-    };
-    Ok(format!("{name}:{lowered}"))
+    Ok(super::script_attribute(name, &lowered))
 }

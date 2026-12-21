@@ -593,6 +593,87 @@ fn names_outside_the_current_scope_keep_the_caption() {
 }
 
 #[test]
+fn shared_inputs_resolve_label_ids_at_each_call() {
+    let source = r#"component App:
+  view:
+    column:
+      Entry(title="Front", labelID="a-label")
+      Entry(title="Back", labelID="b-label")
+
+component Entry(title: string, labelID: string):
+  view:
+    column:
+      text title id=labelID
+      input aria-labelledby=labelID
+"#;
+    let live = form(
+        r#"button "Flip" press=flip
+      Entry(title=(on ? "Updated" : "Front"), prefix="a")
+      Entry(title="Back", prefix="b")
+
+component Entry(title: string, prefix: string):
+  view:
+    column:
+      Field(title=title, prefix=prefix)
+
+component Field(title: string, prefix: string):
+  view:
+    column:
+      text title id=`${prefix}-label`
+      input aria-labelledby=`${prefix}-label`"#,
+    );
+    for valid in [source, &live] {
+        let (_temp, mut request) = fixture(valid);
+        for development in [false, true] {
+            request.development = development;
+            let site = prepare(&request).unwrap();
+            let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+            for name in ["a-label", "b-label"] {
+                for attr in ["id", "aria-labelledby"] {
+                    assert_eq!(html.matches(&format!(r#" {attr}="{name}""#)).count(), 1);
+                }
+            }
+        }
+    }
+    for (invalid, reason) in [
+        (source.replace("b-label", "a-label"), "target repeats"),
+        (
+            source.replacen(
+                "      Entry",
+                "      for item in [1, 2] key=item:\n        Entry",
+                1,
+            ),
+            "matches target sites []",
+        ),
+        (
+            source
+                .replacen("  view:", "  state name = \"a-label\"\n  view:", 1)
+                .replacen(
+                    "    column:",
+                    "    column:\n      text \"Other\" id=name",
+                    1,
+                ),
+            "non-constant id could take the same value",
+        ),
+        (
+            source.replace("id=labelID", "id=title"),
+            "matches target sites []",
+        ),
+        (
+            source.replacen(
+                "    column:",
+                "    column:\n      text \"Other\" id=\"a-label\"",
+                1,
+            ),
+            "declared more than once",
+        ),
+    ] {
+        let (_temp, request) = fixture(&invalid);
+        crate::regressions_tests::refused(&request, reason);
+    }
+}
+
+#[test]
 fn computed_ids_keep_the_caption() {
     let caption = &[("target", "Caption")];
     let ids = form(

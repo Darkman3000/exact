@@ -847,12 +847,15 @@ fn expression(
     } else {
         printer.live_text(plan, value, namespace)?
     };
-    let name = if name.contains('-') {
-        format!("'{name}'")
+    Ok(script_attribute(name, &value))
+}
+
+fn script_attribute(name: &str, value: &str) -> String {
+    if name.contains('-') {
+        format!("'{name}':{value}")
     } else {
-        name.into()
-    };
-    Ok(format!("{name}:{value}"))
+        format!("{name}:{value}")
+    }
 }
 
 /// Sources from app data may name browser network URLs or relative paths.

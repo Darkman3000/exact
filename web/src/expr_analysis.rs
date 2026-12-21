@@ -172,7 +172,7 @@ pub(crate) fn id_text(plan: &Plan, code: Code, scope: &Scope) -> Option<super::I
     let mut scope = scope.clone();
     scope.alternatives = true;
     scope.prove_id_text = true;
-    scope.proof_derives = Some(Default::default());
+    scope.proof_derives.get_or_insert_default();
     scope.string_choices = false;
     scope.finite_items = false;
     lower_checked(plan, code, &scope, None, &mut false, None)
@@ -243,6 +243,40 @@ impl Scope {
 
     pub fn at_arm(plan: &Plan, arm: impl Into<Option<ArmsId>>) -> Self {
         Self::default().with_arms(plan, plan.lexical_arms(arm.into()))
+    }
+
+    // Only component carriers can lead back to unconditional calls. A loop or
+    // branch on any path leaves the declaration to the ordinary row checks.
+    pub(crate) fn id_calls(plan: &Plan, arm: ArmsId) -> Option<Vec<Self>> {
+        fn calls(plan: &Plan, arm: ArmsId, root: &Scope) -> Option<Vec<Scope>> {
+            let mut scopes = Vec::new();
+            for call in &plan.component_uses {
+                let def = plan.component_def(call.def);
+                if def.arm != arm {
+                    continue;
+                }
+                let callers = match plan.caller_arm(call) {
+                    Some(parent) => calls(plan, parent, root)?,
+                    None => vec![root.clone()],
+                };
+                for caller in callers {
+                    root.spend(std::mem::size_of::<Scope>()).ok()?;
+                    let mut body = Scope::at_arm(plan, arm);
+                    body.budget.clone_from(&root.budget);
+                    let mut props = BTreeMap::new();
+                    // Prop text can complete an ID template without making the
+                    // prop a general constant for string operations.
+                    for (prop, arg) in def.props.iter().zip(call.args.iter()) {
+                        let text = id_text(plan, plan.arg(arg).expr, &caller);
+                        props.insert(prop.0, (None, text.map(Box::new)));
+                    }
+                    body.proof_derives = Some(Rc::new(RefCell::new(props)));
+                    scopes.push(body);
+                }
+            }
+            (!scopes.is_empty()).then_some(scopes)
+        }
+        calls(plan, arm, &Self::default().probe())
     }
 
     pub(crate) fn at_use(plan: &Plan, caller: &exact_plan::ComponentUsesRow) -> Self {
