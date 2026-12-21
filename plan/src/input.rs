@@ -161,6 +161,7 @@ pub struct Tables {
     /// Expressions read when gated or keyed one-shots arm.
     pub timer_delays: bool,
     /// Declared scalar literals for omitted fields.
+    #[cfg(exact_field_defaults)]
     pub field_defaults: bool,
 }
 
@@ -193,7 +194,8 @@ impl Tables {
         if self.refusals {
             mask |= crate::table_id::REFUSAL_MASK;
         }
-        if crate::table_id::DEFAULT_MASK != 0 && self.field_defaults {
+        #[cfg(exact_field_defaults)]
+        if self.field_defaults {
             mask |= crate::table_id::DEFAULT_MASK;
         }
         if self.timer_delays {
@@ -221,11 +223,11 @@ impl Tables {
         }
         macro_rules! select {
             ($extra:expr) => {{
-                if crate::table_id::DEFAULT_MASK != 0 && self.field_defaults {
-                    specialized!($extra | crate::table_id::DEFAULT_MASK)
-                } else {
-                    specialized!($extra)
+                #[cfg(exact_field_defaults)]
+                if self.field_defaults {
+                    return specialized!($extra | crate::table_id::DEFAULT_MASK);
                 }
+                specialized!($extra)
             }};
         }
         macro_rules! failures {

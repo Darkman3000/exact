@@ -257,7 +257,10 @@ fn main() {
     );
     let tables = format["tables"].as_array_mut().unwrap();
     let (_, field_defaults) = product::selected("../../plan");
-    if !field_defaults {
+    println!("cargo:rustc-check-cfg=cfg(exact_field_defaults)");
+    if field_defaults {
+        println!("cargo:rustc-cfg=exact_field_defaults");
+    } else {
         tables.retain(|t| t["default_extension"] != true);
     }
     if env::var_os("CARGO_CFG_EXACT_LITERAL_TIMERS").is_some() {
