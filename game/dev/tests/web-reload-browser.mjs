@@ -790,11 +790,14 @@ try {
     const style = document.createElement('style');
     style.id = 'game-css';
     style.textContent = `
+      canvas { visibility:hidden }
+      body:not(.zoom) #player-surface { visibility:visible }
       canvas { margin-left:40px; max-width:640px; position:relative; z-index:1; transform-origin:0 0 }
       @media(max-width:700px) { canvas { transform:scale(.5) } }
       .zoom canvas { transform:scale(.5); opacity:0; visibility:hidden; filter:blur(2px); clip-path:inset(1px) }`;
     document.head.append(style);
     const canvas = document.querySelector('canvas');
+    canvas.id = 'player-surface';
     canvas.style.cssText = 'width:100%;max-width:640px;height:360px;margin:auto';
     const { open } = await import('./host.mjs');
     await open(canvas);

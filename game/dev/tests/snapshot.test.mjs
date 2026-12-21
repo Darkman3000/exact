@@ -96,6 +96,11 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     writeFileSync(join(game.dir, 'web/Index.html'), 'course');
     const options = { pageFiles: new Set(['web/Index.html']) };
     const { page } = captureSnapshot(game, snap, options);
+    const html = { htmlFile: 'web/Index.html' };
+    const implicit = captureSnapshot(game, snap, { ...html, pageFiles: new Set() });
+    const exposed = captureSnapshot(game, snap, { ...html, ...options });
+    expect(implicit.page).toEqual(exposed.page);
+    expect(implicit.pageDigest).not.toBe(exposed.pageDigest);
     expect(page.get('web/Index.html').toString()).toBe('course');
     if (existsSync(join(game.dir, 'web/index.html'))) expect(page.get('web/index.html')?.toString()).toBe('course');
     else expect(page.has('web/index.html')).toBe(false);

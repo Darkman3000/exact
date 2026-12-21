@@ -132,25 +132,27 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     if (!before?.equals(lock)) changes.filesChanged++;
   }
 
-  const config = join(dstDir, 'page.mjs');
-  if (descriptor !== undefined && (fs.existsSync(config) ? fs.readFileSync(config, 'utf8') : null) !== descriptor) {
+  // Resolve aliases on the author's volume. All bytes still come from captured ordinary files.
+  function sourceFile(name) {
+    if (files.has(name)) return files.get(name);
+    const original = join(srcDir, name);
+    if (!fs.lstatSync(original, { throwIfNoEntry: false })?.isFile()) return;
+    const spelling = relative(fs.realpathSync.native(srcDir), fs.realpathSync.native(original));
+    return files.get(spelling.split(sep).join('/'));
+  }
+  if (descriptor !== undefined && (sourceFile('page.mjs')?.toString('utf8') ?? null) !== descriptor) {
     throw new Error('page.mjs changed. Restore the file or restart game dev');
   }
   const page = pageFiles && new Map();
   let pageDigest;
   if (page) {
-    const assets = createHash('sha256').update(JSON.stringify([descriptor, htmlFile, keyMap, defaultArgs]));
+    const assets = createHash('sha256').update(JSON.stringify([descriptor, htmlFile, keyMap, defaultArgs, [...pageFiles].sort()]));
     const names = new Set(pageFiles);
     const entry = htmlFile ?? 'web/index.html';
-    const index = join(dstDir, entry);
-    if (htmlFile || fs.statSync(index, { throwIfNoEntry: false })?.isFile()) names.add(entry);
+    const index = sourceFile(entry);
+    if (htmlFile || index) names.add(entry);
     for (const name of names) {
-      let bytes = files.get(name);
-      if (!bytes && !pageFiles.has(name) && name === entry && fs.existsSync(index)) {
-        // Resolve the HTML spelling on this volume. Only a frozen file can supply bytes.
-        const spelling = relative(fs.realpathSync.native(dstDir), fs.realpathSync.native(index));
-        bytes = files.get(spelling.split(sep).join('/'));
-      }
+      const bytes = name === entry && !pageFiles.has(name) ? index : files.get(name);
       if (!bytes) throw new Error(`Missing page file ${name}. Check files in page.mjs`);
       page.set(name, bytes);
       record(name, bytes, undefined, assets);

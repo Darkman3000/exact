@@ -197,6 +197,9 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       'zIndex', 'transform', 'transformOrigin', 'scale', 'rotate', 'translate',
       'opacity', 'filter', 'clipPath', 'visibility', 'imageRendering', 'borderRadius',
     ]) view.canvas.style[key] = authorCanvas.style[key];
+    // A rule for the author's ID can override a shared rule that hides every canvas.
+    const visibility = getComputedStyle(authorCanvas).visibility;
+    if (getComputedStyle(view.canvas).visibility !== visibility) view.canvas.style.visibility = visibility;
     const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
