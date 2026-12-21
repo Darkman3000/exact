@@ -29,6 +29,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
+pub use owned::migration_task_warnings;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -186,11 +187,9 @@ pub enum Owner {
     },
 }
 
-/// One component instantiation the inliner expanded (LLP 1035.005 D3):
-/// which component, which instantiation's view holds the use, and where the
-/// use is written there. The development map walks `parent` to render a
-/// node's chain (`Bubble ← Messages app.contract:459`); refusal diagnostics
-/// also trace supplied actions through it. None of it reaches the plan.
+/// An expanded use (LLP 1035.005 D3). Development maps follow `parent`
+/// to show the call chain. Diagnostics trace supplied actions through it.
+/// These locations stay out of the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     /// The component instantiated.
@@ -251,6 +250,7 @@ enum Expansion {
     Full,
     Typed,
     Pruned,
+    Migration,
 }
 
 fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<SyntaxError>) {
@@ -713,12 +713,8 @@ struct RouteVisit {
     depth: usize,
 }
 
-/// A `slot` component's fill: the nodes indented under its use, with what
-/// they are inlined against there — the use site's substitution, providers,
-/// own fill and instance. It is inlined at each `children` node it reaches,
-/// under the region arms around that node, so a fill shown twice, or once
-/// per row, is a separate instance each time, and a stateful child in it is
-/// owned by the arm around `children`, not the arm around the use.
+/// Each slot renders the supplied nodes in the caller’s scope.
+/// State belongs to the arms enclosing that particular slot (LLP 1017 P4c).
 struct Fill {
     nodes: Vec<Node>,
     named: BTreeMap<String, Vec<Node>>,
@@ -972,6 +968,10 @@ fn inline_nodes(
     subst: &mut Subst<'_, Expr>,
     ctx: &mut Ctx<'_>,
 ) -> Result<Vec<Node>, SyntaxError> {
+    if matches!(ctx.mode, Expansion::Migration) && matches!(ctx.gates.last(), Some(None)) {
+        owned::blocked_tasks(nodes, ctx);
+        return Ok(Vec::new());
+    }
     let mut out = Vec::with_capacity(nodes.len());
     for n in nodes {
         let is_site = !matches!(

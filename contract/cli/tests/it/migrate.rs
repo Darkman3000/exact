@@ -34,13 +34,29 @@ component Field:
       button("Save", press=save)
       for row in [1, 2] key=row:
         Result()
+        Result()
 
 component Result:
   resource label = load() as shape string
+  task hide mount:
+    after(3000, dismiss)
+  action dismiss:
+    let done = true
   view:
     column:
       text(label)
-      Clock()
+      Pair():
+        @unused:
+          Field()
+        Clock()
+
+component Pair:
+  slot unused
+  slot
+  view:
+    column:
+      children
+      children
 
 component Clock:
   state ticks = 0
@@ -53,8 +69,10 @@ component Clock:
 "#;
     let path = app.write("app.contract", source);
     let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for task in ["`task hide`", "`task refresh`"] {
+        assert!(warnings.iter().any(|w| w.contains(task)), "{warnings:?}");
+    }
 }
 
 #[test]
