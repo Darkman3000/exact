@@ -959,6 +959,11 @@ fn seeded_typeof_of_a_member_reads_the_absent_global() {
     "#;
     // Not the probe `typeof X.p`: refused at the top level of a package too.
     let reads = r#"
+        crypto.randomUUID typeof (crypto.randomUUID)()
+        .require        typeof (item.require)
+        crypto          helper.typeof(crypto)
+        crypto          typeof (crypto, 0)
+        navigator       typeof ((navigator)).userAgent
         navigator       navigator.userAgent
         navigator       typeof navigator?.userAgent
         navigator       typeof navigator["userAgent"]
@@ -971,6 +976,9 @@ fn seeded_typeof_of_a_member_reads_the_absent_global() {
     let admitted = r#"
         typeof navigator
         typeof navigator === "undefined"
+        typeof (crypto) !== "undefined"
+        typeof ((crypto.getRandomValues)) === "function"
+        typeof (( navigator /* host */ )) !== "undefined" && navigator.userAgent
         typeof navigator !== "undefined" && typeof navigator.userAgent === "string"
         typeof navigator !== "undefined" ? typeof navigator.userAgent : "absent"
         typeof process === "object" && typeof process.nextTick === "function"

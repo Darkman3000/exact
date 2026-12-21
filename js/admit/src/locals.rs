@@ -18,8 +18,8 @@ pub(crate) struct Locals {
     pub names: HashSet<(usize, usize)>,
     // Each computed member ends at its own closing bracket.
     pub numeric_members: HashSet<usize>,
-    /// Sorted `(start, end)` spans of TypeScript type annotations.
-    pub annotations: Vec<(usize, usize)>,
+    /// Sorted byte ranges of type annotations and redundant probe parentheses.
+    pub skipped: Vec<(u32, u32)>,
 }
 
 pub(crate) enum Scope {
@@ -91,23 +91,35 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
     if matches!(scope, Scope::Module) && might_use_intl(src) {
         intl_usage(src, &built.semantic, &mut locals);
     }
-    if parsed.program.source_type.is_typescript() {
-        // A type-only declaration cannot establish a runtime binding.
-        for node in built.semantic.nodes().iter() {
-            if let AstKind::TSTypeAnnotation(annotation) = node.kind() {
-                locals
-                    .annotations
-                    .push((annotation.span.start as usize, annotation.span.end as usize));
-            }
-        }
-        locals.annotations.sort_unstable_by_key(|&(start, _)| start);
-        return locals;
-    }
+    let typed = parsed.program.source_type.is_typescript();
     let scoping = built.semantic.scoping();
     let mut numbers: Option<HashSet<ReferenceId>> = None;
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
     for node in built.semantic.nodes().iter() {
         let span = match node.kind() {
+            AstKind::TSTypeAnnotation(a) => {
+                locals.skipped.push((a.span.start, a.span.end));
+                continue;
+            }
+            AstKind::UnaryExpression(op) if op.operator.is_typeof() => {
+                // Only unwrap the entire operand. A call or a grouped receiver
+                // still evaluates the name, as does a member of an absent global.
+                let inner = op.argument.without_parentheses();
+                let probe = match inner {
+                    Expression::Identifier(_) => true,
+                    Expression::StaticMemberExpression(m) => matches!(&m.object,
+                        Expression::Identifier(id) if !super::absent_global(id.name.as_str())),
+                    _ => false,
+                };
+                let outer = op.argument.span();
+                if probe && outer != inner.span() {
+                    locals.skipped.push((outer.start, inner.span().start));
+                    locals.skipped.push((inner.span().end, outer.end));
+                }
+                continue;
+            }
+            // A type-only declaration cannot establish a runtime binding.
+            _ if typed => continue,
             AstKind::ComputedMemberExpression(member) => {
                 let nums = numbers.get_or_insert_with(|| numeric_references(&built.semantic));
                 if numeric(&member.expression, Some(nums), 0) {
@@ -134,6 +146,7 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
             .names
             .insert((span.start as usize, span.end as usize));
     }
+    locals.skipped.sort_unstable();
     locals
 }
 

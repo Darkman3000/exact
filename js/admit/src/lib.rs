@@ -147,6 +147,14 @@ pub fn admit_source(
     inspect(&Bundle::new(src), 0..src.len(), origin, grants)
 }
 
+fn absent_global(name: &str) -> bool {
+    is_foreign_global(name) || is_nondeterministic_global(name) || name == "setTimeout"
+}
+
+fn restricted_member(name: &str) -> bool {
+    matches!(name, "constructor" | "eval" | "Function" | "require")
+}
+
 fn inspect(
     bundle: &Bundle<'_>,
     range: Range<usize>,
@@ -177,29 +185,30 @@ fn inspect(
         }
     };
 
-    if src.len() == bundle.src.len() && may_have_ts_type_annotation(&tokens) {
-        if bundle.locals.get().is_none() {
-            if let Some(ts_locals) = locals::parses_as_js_or_analyze_ts(src) {
-                let _ = bundle.locals.set(ts_locals);
+    let grouped = src.contains("typeof")
+        && tokens.windows(2).any(|pair| {
+            pair[1].kind == TokKind::LParen
+                && matches!(&pair[0].kind, TokKind::Ident(id) if id == "typeof")
+        });
+    let info = if grouped {
+        Some(locals())
+    } else if src.len() == bundle.src.len() && may_have_ts_type_annotation(&tokens) {
+        bundle.locals.get().or_else(|| {
+            let ts = locals::parses_as_js_or_analyze_ts(src)?;
+            Some(bundle.locals.get_or_init(|| ts))
+        })
+    } else {
+        None
+    };
+    if let Some(info) = info.filter(|info| !info.skipped.is_empty()) {
+        let mut spans = info.skipped.iter().peekable();
+        let mut end = 0;
+        tokens.retain(|tok| {
+            while let Some(&(_, stop)) = spans.next_if(|&&(start, _)| start as usize <= tok.start) {
+                end = end.max(stop as usize);
             }
-        }
-        if let Some(locals) = bundle.locals.get() {
-            let annotations = &locals.annotations;
-            if !annotations.is_empty() {
-                let mut cursor = 0usize;
-                let mut end = 0usize;
-                tokens.retain(|tok| {
-                    while cursor < annotations.len() && annotations[cursor].0 < tok.start {
-                        cursor += 1;
-                    }
-                    while cursor < annotations.len() && annotations[cursor].0 == tok.start {
-                        end = end.max(annotations[cursor].1);
-                        cursor += 1;
-                    }
-                    tok.start >= end
-                });
-            }
-        }
+            tok.start >= end
+        });
     }
 
     const BRACE_FN: u8 = 1 << 0;
@@ -374,10 +383,7 @@ fn inspect(
                         continue;
                     }
                     ConstStrEval::Value(key) => {
-                        if matches!(
-                            key.as_ref(),
-                            "eval" | "Function" | "constructor" | "require"
-                        ) {
+                        if restricted_member(&key) {
                             report.findings.push(Finding {
                                 symbol: format!("[\"{key}\"]"),
                                 line: tok.line,
@@ -433,10 +439,7 @@ fn inspect(
         // (e.g. `const {"constructor": make} = Math.abs`) — ALWAYS build-refused!
         if let TokKind::Str(key) = &tok.kind {
             if in_prop_key_pos
-                && matches!(
-                    key.as_ref(),
-                    "constructor" | "eval" | "Function" | "require"
-                )
+                && restricted_member(key)
                 && matches!(
                     tokens.get(i + 1).map(|t| &t.kind),
                     Some(TokKind::Other(':'))
@@ -461,10 +464,7 @@ fn inspect(
         // — ALWAYS build-refused across all origins!
         if prev_is_member {
             if let TokKind::Ident(prop) = &tok.kind {
-                if matches!(
-                    prop.as_ref(),
-                    "constructor" | "eval" | "Function" | "require"
-                ) {
+                if restricted_member(prop) {
                     report.findings.push(Finding {
                         symbol: format!(".{prop}"),
                         line: tok.line,
@@ -725,43 +725,24 @@ fn inspect(
                 continue;
             }
 
-            // Guarded probe 2: ONLY non-evaluating `typeof <ident>` or `typeof <ident>.<prop>`
-            // (must NOT be followed by `.`, `?.`, `(`, `[`, or `` ` ``).
             let mut absent_member = false;
             if prev_is_typeof {
-                let dot_member = if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Dot))
-                {
-                    match tokens.get(i + 2) {
-                        Some(Tok {
-                            kind: TokKind::Ident(m),
-                            end,
-                            ..
-                        }) => Some((m.as_ref(), i + 3, *end)),
-                        _ => None,
+                let member = tokens
+                    .get(i + 1)
+                    .filter(|t| t.kind == TokKind::Dot)
+                    .and_then(|_| static_member_after(&tokens, i));
+                let (sym, after_idx, end) = match &member {
+                    Some((m, next, end)) if !restricted_member(m) => {
+                        (format!("typeof {name}.{m}"), *next, *end)
                     }
-                } else {
-                    None
+                    _ => (format!("typeof {name}"), i + 1, tok.end),
                 };
-                let (sym, after_idx, end) = match dot_member {
-                    Some((m, next_i, e)) if !matches!(m, "constructor" | "eval" | "Function") => {
-                        (format!("typeof {name}.{m}"), next_i, e)
-                    }
-                    Some(_) => (String::new(), 0, 0),
-                    None => (format!("typeof {name}"), i + 1, tok.end),
-                };
-                let probe = !sym.is_empty()
-                    && tokens
-                        .get(after_idx)
-                        .is_none_or(|t| !is_continuation(&t.kind));
-                // The member form evaluates `<ident>` and throws where no native realm
-                // defines it, so a name this pass knows to be absent is checked below as
-                // a read. A package may hold the probe behind a guard this pass does not
-                // recognize, so there the read is trapped at the top level too.
-                absent_member = probe
-                    && dot_member.is_some()
-                    && (is_foreign_global(name)
-                        || is_nondeterministic_global(name)
-                        || name == "setTimeout");
+                let probe = tokens
+                    .get(after_idx)
+                    .is_none_or(|t| !is_continuation(&t.kind));
+                // A member probe evaluates its receiver. A dependency may keep that
+                // read behind a guard we cannot prove, even at module scope.
+                absent_member = probe && member.is_some() && absent_global(name);
                 if probe && !absent_member {
                     report.guarded_probes.push(Finding {
                         symbol: sym,
@@ -774,7 +755,7 @@ fn inspect(
                         reason: "recognized non-evaluating typeof feature-detection probe",
                     });
                     i = after_idx;
-                    if dot_member.is_none() && is_foreign_global(name) {
+                    if member.is_none() && is_foreign_global(name) {
                         if let Some(read) = guarded_read(&tokens, after_idx, name) {
                             report.guarded_probes.push(Finding {
                                 symbol: format!("{name}.{}", read.0),
@@ -818,9 +799,8 @@ fn inspect(
                 continue;
             }
 
-            let is_special = matches!(name_str, "crypto" | "Date" | "Math" | "setTimeout")
-                || is_foreign_global(name_str)
-                || is_nondeterministic_global(name_str);
+            let is_special =
+                matches!(name_str, "crypto" | "Date" | "Math") || absent_global(name_str);
             if !is_special {
                 i += 1;
                 continue;
@@ -1242,10 +1222,8 @@ fn guarded_read<'a>(
         return None;
     }
     let (prop, next, end) = static_member_after(tokens, i)?;
-    if matches!(
-        prop.as_ref(),
-        "constructor" | "eval" | "Function" | "require"
-    ) || is_assignment_target(tokens, i, next)
+    if restricted_member(&prop)
+        || is_assignment_target(tokens, i, next)
         || tokens.get(next).is_some_and(|t| is_continuation(&t.kind))
     {
         return None;
