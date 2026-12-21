@@ -27,29 +27,26 @@ pub struct BodyFrom {
 
 // The web host has its own JSON reader to keep serde out of its wasm.
 macro_rules! file_reader {
-    ($read:ident, $value:ident) => {
-        /// Decode the file option. Check the request with [`Request::body_from_refusal`].
-        pub fn $read(value: &$value) -> Result<Option<Box<Self>>, &'static str> {
-            let (path, range) = match value {
-                $value::Null => return Ok(None),
-                $value::String(path) => (path.as_str(), None),
-                _ => (
-                    value["path"].as_str().ok_or(INVALID_PATH)?,
-                    Some(FileRange {
-                        start: value["start"].as_u64().ok_or(INVALID_RANGE)?,
-                        end: value
-                            .get("end")
-                            .map(|v| v.as_u64().ok_or(INVALID_RANGE))
-                            .transpose()?,
-                    }),
-                ),
-            };
-            Ok(Some(Box::new(Self {
-                path: path.into(),
-                range,
-            })))
-        }
-    };
+    ($value:ident, $json:ident) => {{
+        let (path, range) = match $json {
+            $value::Null => return Ok(None),
+            $value::String(path) => (path.as_str(), None),
+            _ => (
+                $json["path"].as_str().ok_or(INVALID_PATH)?,
+                Some(FileRange {
+                    start: $json["start"].as_u64().ok_or(INVALID_RANGE)?,
+                    end: $json
+                        .get("end")
+                        .map(|v| v.as_u64().ok_or(INVALID_RANGE))
+                        .transpose()?,
+                }),
+            ),
+        };
+        Ok(Some(Box::new(Self {
+            path: path.into(),
+            range,
+        })))
+    }};
 }
 
 impl BodyFrom {
@@ -66,8 +63,15 @@ impl BodyFrom {
         part
     }
 
-    file_reader!(from_json, Json);
-    file_reader!(from_web_json, WebJson);
+    /// Decode the file option before checking the request with [`Request::body_from_refusal`].
+    pub fn from_json(value: &Json) -> Result<Option<Box<Self>>, &'static str> {
+        file_reader!(Json, value)
+    }
+
+    /// Decode the same option in the web host.
+    pub fn from_web_json(value: &WebJson) -> Result<Option<Box<Self>>, &'static str> {
+        file_reader!(WebJson, value)
+    }
 }
 
 impl Request {
