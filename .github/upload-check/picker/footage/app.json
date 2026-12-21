@@ -1,0 +1,22 @@
+{
+  "name": "Footage",
+  "id": "org.example.footage",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "name": "Footage",
+    "id": "org.example.footage"
+  },
+  "rust": false,
+  "host": {
+    "windows": {
+      "window": {
+        "width": 520,
+        "height": 680,
+        "minWidth": 340,
+        "minHeight": 400
+      }
+    },
+    "web": {}
+  }
+}

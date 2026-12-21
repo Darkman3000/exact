@@ -1,0 +1,51 @@
+import { randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { inbox } from './inbox.mjs';
+import { onNative } from './on-native.mjs';
+import { story } from './story.mjs';
+
+const [host, mode, app, films, parts, out] = process.argv.slice(2);
+const { open } = await import(pathToFileURL(resolve('scripts/agent.mjs')).href);
+const movies = JSON.parse(await readFile(join(films, 'where-each-frame-goes.json')));
+const box = await inbox(films, parts);
+const storage = 'footage-' + randomUUID();
+const screens = [], errors = [];
+const clean = text => text.replace(/\/put\/[^\s"'\\]*/g, '/put/[cut]');
+const note = (action, data) => {
+  console.log(action, data?.n ?? '');
+  screens.push({ action, at: performance.now(), ...data });
+};
+
+function failed(e) {
+  process.exitCode = 1;
+  errors.push(clean(String(e.stack ?? e)));
+}
+
+let s, child;
+async function quit() {
+  if (!s) return;
+  await s.close();
+  s = undefined;
+  note('quit-the-app', { pid: child.pid, exit: child.exitCode, signal: child.signalCode });
+}
+
+async function launch() {
+  await quit();
+  s = await open({ host, storage, app, size: [448, 730], onProcess: p => { child = p; } });
+  note('opened-the-app', { pid: child.pid });
+  return onNative(s, box);
+}
+
+try {
+  await story({ mode, launch, films, movies, box, note, out });
+  note('finished');
+} catch (e) {
+  failed(e);
+} finally {
+  await quit().catch(failed);
+  await box.finish().catch(failed);
+  const result = { host, mode, screens, server: box.events, errors };
+  await writeFile(join(out, 'visit.json'), clean(JSON.stringify(result, null, 2)));
+}
