@@ -598,7 +598,15 @@ component Clock(step: number):
       if on:
         text(n.toString(), testId="n")
 "#;
-    for src in [root, lifted] {
+    let scoped = lifted
+        .replace(
+            "    column:",
+            "    let visible = on\n    let half = 5\n    let step = half + half\n    column:",
+        )
+        .replace("if on:", "if visible:")
+        .replace("step=10", "step=step")
+        .replace("refresh mount:", "refresh when step > 0 key=step:");
+    for src in [root, lifted, &scoped] {
         let mut r = boot(src);
         r.advance_timed(2_500.0);
         assert_eq!(text(&r, "n"), "20");
@@ -734,6 +742,15 @@ component Clock(step: number):
   view:
     text(n.toString())
 "#;
+    let indirect = src
+        .replace("      Clock(step=s)\n      Clock(step=t)\n      Clock(step=s)",
+             "      let first = s\n      let next = t\n      Clock(step=first)\n      Clock(step=next)\n      Clock(step=first)");
+    let safe = indirect
+        .replace("let first = s", "let unused = s\n      let first = 10")
+        .replace("let next = t", "let next = 20")
+        .replace("n + 1", "n + step")
+        .replace("mount:", "when step > 0:");
+    assert_eq!(boot(&safe).timer_due_ms(), Some(1_000.0));
     for (from, to) in [
         ("n + 1", "n + step"),
         ("mount", "when step > 0"),
@@ -741,7 +758,9 @@ component Clock(step: number):
         ("mount:\n    every(1000", "when true:\n    after(step"),
         ("state n = 0", "state n = step"),
     ] {
-        check_timer_refusal(&app, &src.replace(from, to), &["`s`", "`t`"]);
+        for input in [src, &indirect] {
+            check_timer_refusal(&app, &input.replace(from, to), &["`s`", "`t`"]);
+        }
     }
 }
 
