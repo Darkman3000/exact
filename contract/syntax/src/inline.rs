@@ -34,6 +34,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
+pub use owned::migration_task_warnings;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -56,8 +57,7 @@ pub fn lifted(name: &str, n: u32) -> String {
     format!("{name}#{n}")
 }
 
-/// The sources a child may read itself: the device's facts, which hold no
-/// app data and open no request, the same for every instance.
+/// Device facts carry no app data and open no request. Every instance shares them.
 pub const DEVICE_FACTS: &[&str] = &["exactViewport", "exactPage"];
 
 /// Whether `r` reads a device fact, gated or not, as a child may declare.
@@ -254,6 +254,7 @@ enum Expansion {
     Full,
     Typed,
     Pruned,
+    Migration,
 }
 
 fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<SyntaxError>) {
