@@ -3,7 +3,7 @@ use exact_diag::{ids, Applicability, Fix};
 use exact_op::{Outcome, Request};
 use serde_json::{json, Value};
 
-use crate::parse::{nearest, refusal};
+use crate::parse::{nearest, refusal, suggest};
 
 fn files(files: &[FixtureFile]) -> Value {
     files
@@ -40,21 +40,15 @@ pub fn run(request: &Request) -> Outcome {
     };
     let Some(entry) = exact_diag::catalog::find(name) else {
         let (line, at) = super::target_at(request);
-        let mut d = refusal(
+        let d = refusal(
             ids::EXPLAIN_UNKNOWN_ID,
             format!("no diagnostic has the id `{name}`"),
             line.token(at),
         )
         .expected("an id from the diagnostic table")
         .actual(format!("`{name}`"));
-        if let Some(guess) = nearest(name, ENTRIES.iter().map(|e| e.id.name)) {
-            let fix = Fix::command(
-                format!("Did you mean `{guess}`?"),
-                Applicability::PossiblyWrong,
-                line.with(at, guess),
-            );
-            d = d.fix(fix);
-        }
+        let guess = nearest(name, ENTRIES.iter().map(|e| e.id.name));
+        let d = suggest(d, &line, at, guess);
         let list = Fix::command(
             "List the ids",
             Applicability::MachineApplicable,

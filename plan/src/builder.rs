@@ -14,7 +14,8 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 mod defaults;
 mod runs;
-use runs::Runs;
+mod sheets;
+mod timers;
 
 /// One face of a declared family, as [`PlanBuilder::font_family`] takes it:
 /// `@font-face`'s descriptors (LLP 1019 D2).
@@ -48,9 +49,9 @@ pub struct PlanBuilder {
     /// Equal type rows in insertion order, including a resumed plan's duplicates.
     types_by: HashMap<TypeKey, Vec<TypesId>, BuildHasherDefault<BodyHasher>>,
     types_indexed: usize,
-    /// Equal `args` and `params` runs share one span (see [`Runs`]).
-    args_by: Runs,
-    params_by: Runs,
+    /// Equal `args` and `params` runs share one span (see [`runs::Runs`]).
+    args_by: runs::Runs,
+    params_by: runs::Runs,
 }
 
 /// A `types` row's structure: what makes two rows equal.
@@ -165,11 +166,12 @@ impl PlanBuilder {
         if let Some(code) = self.bodies.get(&bytes) {
             return *code;
         }
+        let pool = self.plan.code_mut();
         let code = Code {
-            offset: self.plan.code.len() as u32,
+            offset: pool.len() as u32,
             len: bytes.len() as u32,
         };
-        self.plan.code.to_mut().extend_from_slice(&bytes);
+        pool.extend_from_slice(&bytes);
         self.bodies.insert(bytes, code);
         code
     }
@@ -671,13 +673,6 @@ impl PlanBuilder {
         RouteSplitsId(self.plan.route_splits.len() as u32 - 1)
     }
 
-    /// Allow a child sheet to join the selected detail on a supporting host.
-    pub fn route_inspector(&mut self, route: RoutesId) {
-        self.plan
-            .route_inspectors
-            .push(RouteInspectorsRow { route });
-    }
-
     /// Declare a non-default inbound window targeting policy on a route (`LLP 1212.000` D3).
     pub fn route_window(&mut self, route: RoutesId, policy: u32) -> RouteWindowsId {
         self.plan
@@ -840,6 +835,13 @@ impl PlanBuilder {
         self.plan.mutations[mutation.0 as usize].then = Some(action);
     }
 
+    /// Bind the private action that receives this send's failure.
+    pub fn set_mutation_failure(&mut self, mutation: MutationsId, action: ActionsId) {
+        self.plan
+            .mutation_failures
+            .push(MutationFailuresRow { mutation, action });
+    }
+
     /// `mutation … queue` (LLP 1092 D1), whose sends wait their turn, or
     /// `mutation … parallel` (LLP 1161.000 D1), whose sends run together.
     pub fn set_mutation_mode(&mut self, mutation: MutationsId, mode: MutationMode) {
@@ -906,6 +908,12 @@ impl PlanBuilder {
             substitute: self.str(substitute),
         };
         self.plan.modules.push(row);
+    }
+
+    /// Select a fallback JSON member for this HTTP source's status failures.
+    pub fn refusal(&mut self, source: SourcesId, field: &str) {
+        let field = self.str(field);
+        self.plan.refusals.push(RefusalsRow { source, field });
     }
 
     /// A source declared in Contract (LLP 1162.001): the runner answers
@@ -1053,14 +1061,12 @@ impl PlanBuilder {
         ActionsId(self.plan.actions.len() as u32 - 1)
     }
 
-    /// A timer that dispatches `action` at boot+`interval_ms`, then every
-    /// `interval_ms` — or, when `once`, never again.
+    /// Dispatch `action` after a fixed interval and repeat unless `once` is set.
     pub fn timer(&mut self, interval_ms: u32, action: ActionsId, once: bool) -> TimersId {
         self.timer_row(interval_ms, action, once, false)
     }
 
-    /// A frame task (LLP 1073): dispatches `action` once per presented
-    /// frame, or per virtual frame on a seek.
+    /// Dispatch once per presented or virtual frame (LLP 1073).
     pub fn frame_timer(&mut self, action: ActionsId) -> TimersId {
         self.timer_row(0, action, false, true)
     }
@@ -1116,8 +1122,7 @@ impl PlanBuilder {
         self.plan.timers[timer.0 as usize].name = self.str(name);
     }
 
-    /// `task … when gate key=key` (LLP 1092 D7, D9): the gate and the key as
-    /// plan code; `None` keeps the task ungated or unkeyed.
+    /// Omit the gate or key to leave that input unset (LLP 1092 D7, D9).
     pub fn set_timer_gate(&mut self, timer: TimersId, gate: Option<Code>, key: Option<Code>) {
         let row = &mut self.plan.timers[timer.0 as usize];
         if let Some(gate) = gate {
@@ -1130,8 +1135,15 @@ impl PlanBuilder {
         }
     }
 
-    /// A `sequence` (LLP 1125 D2): its gate, key and `play` arguments as
-    /// plan code, and its `ended=` action.
+    /// The delay of a gated or keyed one-shot, evaluated when the task arms.
+    #[cfg(not(exact_literal_timers))]
+    pub fn computed_after(&mut self, delay: Code, action: ActionsId) -> TimersId {
+        let timer = self.timer(0, action, true);
+        self.plan.timer_delays.push(TimerDelaysRow { timer, delay });
+        timer
+    }
+
+    /// A sequence with its gate, key, playback arguments and end action (LLP 1125 D2).
     pub fn sequence(&mut self, row: SequencesRow) -> SequencesId {
         self.plan.sequences.push(row);
         SequencesId(self.plan.sequences.len() as u32 - 1)
@@ -1295,8 +1307,7 @@ impl PlanBuilder {
         self.plan.resources[id.0 as usize].args = args;
     }
 
-    /// Over a list (LLP 1017.000 P4c): the list and the
-    /// key that reads the element, `[list, key]`.
+    /// Store the list and its element key as `[list, key]` (LLP 1017.000 P4c).
     pub fn set_resource_each(&mut self, id: ResourcesId, list: Code, key: Code) {
         let each = self.args(&[list, key]);
         self.plan.resources[id.0 as usize].each = each;

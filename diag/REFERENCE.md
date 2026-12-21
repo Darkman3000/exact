@@ -1,6 +1,6 @@
 # Diagnostic reference
 
-Generated from `diag/tables/diagnostics.toml` and `diag/fixtures/`; do not edit. `exact explain <id>` prints the same entry.
+Generated from `diag/tables/diagnostics.toml` and `diag/fixtures/`; do not edit. `exact explain <id>` prints the same entry. Contract compiler IDs, such as `type-unknown-name`, are in the [compiler diagnostic reference](../contract/reference/DIAGNOSTICS.md), and the static web build's `web.*` IDs in the [web build reference](../web/README.md#refusals).
 
 Choose a section by ID prefix.
 
@@ -9,7 +9,7 @@ Choose a section by ID prefix.
 - [Checks and fixes](#checks-and-fixes): `check.*`, `fmt.*`, `fix.*`, `verify.*`
 - [Sessions](#sessions): `session.*`
 - [Studio boards](#studio-boards): `studio.*`
-- [Development and delivery](#development-and-delivery): `dev.*`, `build.*`, `push.*`
+- [Development and delivery](#development-and-delivery): `dev.*`, `build.*`, `sign.*`, `push.*`
 
 ## Command line
 
@@ -54,7 +54,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, select, deselect, requests, answer, wait, provenance, lookup, inspect, set-token, set-style, undo, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles, test, verify, update, dev, fmt, check, setup, release, build, push, symbolicate, migrate, feedback, module
+    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, select, deselect, requests, answer, wait, provenance, lookup, inspect, set-token, set-style, undo, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles, test, verify, update, dev, fmt, check, setup, release, build, keys, sign, push, symbolicate, migrate, feedback, module
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -292,6 +292,8 @@ No diagnostic has that id. usage, error; emitted by cli.
 ```text
 `exact explain <id>` takes an id from the diagnostic table. `exact explain`
 lists them. When the word is close to an id, the record suggests it.
+For examples of compiler ids in brackets, such as `[type-unknown-name]`,
+see contract/reference/DIAGNOSTICS.md.
 
 Failing input:
   $ exact explain cli.unknown-verbb
@@ -731,8 +733,10 @@ Contract compiler check reported an error. finding, error; emitted by cli.
 ```text
 `exact check` runs the full multi-file Contract compiler (`parse`, `types`,
 `analyze`, `assert`, `lower`) and reports every error with its authored range
-and structured fixes (LLP 1223.003 D2). Machine-applicable edits apply directly
-with `exact check app.contract --json | exact fix -`.
+and structured fixes (LLP 1223.003 D2). Look up the compiler id in brackets,
+such as `[type-unknown-name]`, in contract/reference/DIAGNOSTICS.md for
+examples. Machine-applicable edits apply directly with
+`exact check app.contract --json | exact fix -`.
 
 Failing input:
   --- app.contract
@@ -785,6 +789,7 @@ Failing input:
     view:
       text("Title", aria-level=2)
   $ exact check --strict app.contract
+exact build ios --release --plan --strict
 
 Its record:
   warning[check.warning] finding: Contract compiler check reported a warning
@@ -1216,6 +1221,11 @@ without writing them (LLP 1172.024 V4). A fact is false only with a
 counterexample a fresh session replayed to the state the walk reached: its
 inputs from launch, and the checkpoint they reach. Replay them in a session
 that has no other journal, and change the app so the fact holds there.
+
+For `exact test`, each finding names the test and the failed check. The
+first finding shows the test's recorded inputs and final checkpoint if
+any input ran. The test can continue after a failed check. Rerun it with
+the same fixtures and compare the app's state at that step.
 
 Failing input:
   --- app.contract
@@ -2134,9 +2144,10 @@ It has no machine-applicable fix: its fixes are steps to complete.
 Code signing is unavailable on this host. environment, error; emitted by cli.
 
 ```text
-Apple `/usr/bin/codesign` is available on macOS only (`LLP 1242` D3). Pass
-`--unsigned` on Linux or non-Mac hosts to emit a deterministic unsigned `.app`
-bundle and `entitlements.plist` for external signing.
+For iOS devices, pass `--unsigned` and sign a copy externally with a
+provisioning profile and the inputs in `product.json` (LLP 1242 D3).
+For Simulator, macOS uses `/usr/bin/codesign`. On Linux set
+`EXACT_IOS_SIGNER` to the path of `rcodesign` or install it on `PATH`.
 
 Failing input:
   --- signing-unavailable
@@ -2182,6 +2193,32 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
+<a id="build.android-refused"></a>
+### `build.android-refused`
+
+The Android builder could not package the app. finding, error; emitted by cli.
+
+```text
+Check the builder's report. For an app-owned module, use libraries with
+supported contributions and list only permissions the app approves in
+`app.json` under `android.permissions` (LLP 1172.008.003 D3).
+
+Failing input:
+  --- android-stderr
+  exact-android-tool: local/scan -> reader.aar!/proguard.txt: unsupported Android library contribution. Use a library without consumer shrinker rules.
+  local/scan -> reader.aar!/AndroidManifest.xml: missing approval for android.permission.CAMERA. Approve it in app.json android.permissions or use a library without it.
+
+Its record:
+  error[build.android-refused] finding: The Android builder could not package the app
+    local/scan -> reader.aar!/proguard.txt: unsupported Android library contribution. Use a library without consumer shrinker rules.
+  local/scan -> reader.aar!/AndroidManifest.xml: missing approval for android.permission.CAMERA. Approve it in app.json android.permissions or use a library without it.
+    lost      No new Android APK was published.
+    fix       Retry after resolving the build errors: exact build android --json [a step to complete]
+    doc       diag/REFERENCE.md#build.android-refused
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
 <a id="build.producer-unavailable"></a>
 ### `build.producer-unavailable`
 
@@ -2206,6 +2243,30 @@ Its record:
     lost      No package or symbol archive was produced.
     fix       Inspect the build plan: exact build android --plan --json --release --profile play [a step to complete]
     doc       diag/REFERENCE.md#build.producer-unavailable
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="sign.refused"></a>
+### `sign.refused`
+
+Offline update signing could not complete. finding, error; emitted by cli.
+
+```text
+Use a new private directory for key generation. Sign the approved manifest with the matching release keys, bootstrap and a fresh sequence (LLP 1172.014 E5).
+
+Failing input:
+  $ exact keys config.json --out private
+exact sign config.json --keys private --bootstrap config.json --sha256 bad --sequence 1 --commit test
+  --- config.json
+  {"root_version":1}
+
+Its record:
+  error[sign.refused] finding: Offline update signing could not complete
+    supply a fresh bootstrap without root_text or root_version
+    lost      Nothing was published. Check the output directory before retrying.
+    fix       Review the signing inputs: exact help keys [a step to complete]
+    doc       diag/REFERENCE.md#sign.refused
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

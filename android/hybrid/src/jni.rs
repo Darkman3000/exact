@@ -8,13 +8,45 @@ use exact_scene::text::ResolvedStyle;
 use std::ffi::{c_char, c_void};
 use std::ptr;
 
-#[cfg(feature = "clipboard-writer")]
+// The owner supplies a live handle of the declared type or zero. Check any
+// further argument restrictions before borrowing, and keep each method's
+// return value for invalid input next to its signature.
+macro_rules! session_jni {
+    ($name:ident($env:ident, $session:ident: &$($borrow:ident)+ $(, $arg:ident: $ty:ty)* $(,)?)
+        -> $out:ty, fallback($fallback:expr) $(, reject($invalid:expr))? { $($body:tt)* }) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            $env: JNIEnv,
+            _class: JClass,
+            handle: JLong,
+            $($arg: $ty),*
+        ) -> $out {
+            if handle == 0 $(|| $invalid)? {
+                return $fallback;
+            }
+            let $session = session_jni!(@borrow handle, $($borrow)+);
+            $($body)*
+        }
+    };
+    (@borrow $handle:ident, mut $ty:ident) => {
+        &mut *($handle as *mut $ty)
+    };
+    (@borrow $handle:ident, $ty:ident) => {
+        &*($handle as *const $ty)
+    };
+}
+
+#[cfg(all(target_os = "android", feature = "clipboard-writer"))]
 mod clipboard;
 #[cfg(exact_dynamic_colours)]
 mod dynamic_colours;
 mod gestures;
 #[cfg(exact_layout_motion)]
 mod layout;
+#[cfg(exact_page)]
+mod page;
+#[cfg(all(exact_native, exact_android_placement))]
+mod placement;
 mod raw;
 #[cfg(test)]
 mod strings_tests;
@@ -26,8 +58,6 @@ use raw::{find_class, new_byte_array, read_byte_array, throw_refusal};
 #[cfg(all(feature = "tier2-text", exact_tier2_text))]
 pub(crate) mod tier2;
 mod window;
-
-pub use gestures::*;
 
 type JBoolean = u8;
 type JByte = i8;
@@ -304,16 +334,12 @@ impl JniMeasure {
             return None;
         }
         let cls = get_object_class(env, measurer);
-        let method = if cfg!(feature = "inline-text") {
-            get_method_id(
-                env,
-                cls,
-                b"measureRuns\0",
-                b"(Ljava/lang/String;FIIZFZFI[F[B)V\0",
-            )
+        let (name, signature): (&[u8], &[u8]) = if cfg!(feature = "inline-text") {
+            (b"measureRuns\0", b"(Ljava/lang/String;FIIZFFZFI[F[B)V\0")
         } else {
-            get_method_id(env, cls, b"measure\0", b"(Ljava/lang/String;FIIZFZFI[F)V\0")
+            (b"measure\0", b"(Ljava/lang/String;FIIZFFZFI[F)V\0")
         };
+        let method = get_method_id(env, cls, name, signature);
         delete_local_ref(env, cls);
         if method.is_null() {
             return None;
@@ -402,6 +428,9 @@ impl AndroidMeasure for JniMeasure {
                     },
                     JValue {
                         f: style.line_height.unwrap_or(0.0),
+                    },
+                    JValue {
+                        f: style.letter_spacing,
                     },
                     JValue {
                         z: u8::from(style.font_variant_numeric & 1 != 0),
@@ -533,21 +562,14 @@ unsafe fn window_font(env: JNIEnv, words: JWindowFont) -> Option<exact_core::sty
     font
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_takeKept(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JByteArray {
-    if handle == 0 {
-        return ptr::null_mut();
-    }
-    let session = &mut *(handle as *mut Session);
+session_jni!(Java_exact_android_Native_takeKept(
+    env, session: &mut Session
+) -> JByteArray, fallback(ptr::null_mut()) {
     match session.take_kept() {
         Some(bytes) => new_byte_array(env, &bytes),
         None => ptr::null_mut(),
     }
-}
+});
 
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -704,103 +726,54 @@ unsafe fn create_with_kept_and_ibc_inner(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_viewportCover(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 1;
-    }
-    let session = &*(handle as *const Session);
+session_jni!(Java_exact_android_Native_viewportCover(
+    _env, session: &Session
+) -> JBoolean, fallback(1) {
     u8::from(session.viewport_cover())
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_takeDelta(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JByteArray {
-    if handle == 0 {
-        return ptr::null_mut();
-    }
-    let session = &mut *(handle as *mut Session);
+session_jni!(Java_exact_android_Native_takeDelta(
+    env, session: &mut Session
+) -> JByteArray, fallback(ptr::null_mut()) {
     match session.take_delta() {
         Some(bytes) => new_byte_array(env, bytes),
         None => ptr::null_mut(),
     }
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_inFlightSeq(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JLong {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &*(handle as *const Session);
+session_jni!(Java_exact_android_Native_inFlightSeq(
+    _env, session: &Session
+) -> JLong, fallback(0) {
     session.in_flight_seq() as JLong
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_hasPendingRevision(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &*(handle as *const Session);
+session_jni!(Java_exact_android_Native_hasPendingRevision(
+    _env, session: &Session
+) -> JBoolean, fallback(0) {
     u8::from(session.has_pending_revision())
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_acknowledgeDelta(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_acknowledgeDelta(
+    _env, session: &mut Session,
     flight_seq: JLong,
     revision: JLong,
     generation: JInt,
-) -> JBoolean {
-    if handle == 0 || flight_seq <= 0 || revision < 0 || generation < 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0), reject(flight_seq <= 0 || revision < 0 || generation < 0) {
     u8::from(session.acknowledge_delta(flight_seq as u64, revision as u64, generation as u32))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_refuseDelta(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_refuseDelta(
+    _env, session: &mut Session,
     flight_seq: JLong,
     revision: JLong,
     generation: JInt,
-) -> JBoolean {
-    if handle == 0 || flight_seq <= 0 || revision < 0 || generation < 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0), reject(flight_seq <= 0 || revision < 0 || generation < 0) {
     u8::from(session.refuse_delta(flight_seq as u64, revision as u64, generation as u32))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_takeHttpRequests(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JByteArray {
-    if handle == 0 {
-        return ptr::null_mut();
-    }
-    let session = &mut *(handle as *mut Session);
+session_jni!(Java_exact_android_Native_takeHttpRequests(
+    env, session: &mut Session
+) -> JByteArray, fallback(ptr::null_mut()) {
     let reqs = session.take_http_requests();
     if reqs.is_empty() {
         return ptr::null_mut();
@@ -812,18 +785,11 @@ pub unsafe extern "C" fn Java_exact_android_Native_takeHttpRequests(
             ptr::null_mut()
         }
     }
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_takeAbortedHttp(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JByteArray {
-    if handle == 0 {
-        return ptr::null_mut();
-    }
-    let session = &mut *(handle as *mut Session);
+session_jni!(Java_exact_android_Native_takeAbortedHttp(
+    env, session: &mut Session
+) -> JByteArray, fallback(ptr::null_mut()) {
     let aborted = session.take_aborted_http();
     if aborted.is_empty() {
         return ptr::null_mut();
@@ -834,23 +800,16 @@ pub unsafe extern "C" fn Java_exact_android_Native_takeAbortedHttp(
         frame.extend_from_slice(&id.to_le_bytes());
     }
     new_byte_array(env, &frame)
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_completeHttp(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_completeHttp(
+    env, session: &mut Session,
     id: JLong,
     status: JInt,
     headers_frame: JByteArray,
     body: JByteArray,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     let Some(bytes) = read_byte_array(env, body) else {
         return 0;
     };
@@ -871,22 +830,15 @@ pub unsafe extern "C" fn Java_exact_android_Native_completeHttp(
         bytes,
         now_ms.max(0) as u64,
     ))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_failHttp(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_failHttp(
+    env, session: &mut Session,
     id: JLong,
     kind: JInt,
     message: JString,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     let msg = if message.is_null() {
         "network error".to_owned()
     } else {
@@ -898,45 +850,31 @@ pub unsafe extern "C" fn Java_exact_android_Native_failHttp(
         msg,
         now_ms.max(0) as u64,
     ))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_press(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_press(
+    _env, session: &mut Session,
     revision: JLong,
     node: JInt,
     generation: JInt,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     u8::from(session.press(
         revision as u64,
         node as u32,
         generation as u32,
         now_ms.max(0) as u64,
     ))
-}
+});
 
 #[cfg(all(exact_native, exact_hrefs))]
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_HrefNative_pressOrExternalHref(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_HrefNative_pressOrExternalHref(
+    env, session: &mut Session,
     revision: JLong,
     node: JInt,
     generation: JInt,
     now_ms: JLong,
-) -> JString {
-    if handle == 0 {
-        return ptr::null_mut();
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JString, fallback(ptr::null_mut()) {
     match session.press_or_external_href(
         revision as u64,
         node as u32,
@@ -946,24 +884,17 @@ pub unsafe extern "C" fn Java_exact_android_HrefNative_pressOrExternalHref(
         Some(url) => new_jstring(env, &url),
         None => ptr::null_mut(),
     }
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_text(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_text(
+    env, session: &mut Session,
     revision: JLong,
     node: JInt,
     generation: JInt,
     value: JString,
     secure: JBoolean,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     let Some(text) = try_read_jstring_utf16(env, value) else {
         return 0;
     };
@@ -975,85 +906,57 @@ pub unsafe extern "C" fn Java_exact_android_Native_text(
         secure != 0,
         now_ms.max(0) as u64,
     ))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_submit(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_submit(
+    _env, session: &mut Session,
     revision: JLong,
     node: JInt,
     generation: JInt,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     u8::from(session.submit(
         revision as u64,
         node as u32,
         generation as u32,
         now_ms.max(0) as u64,
     ))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_fieldEditQueued(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_fieldEditQueued(
+    _env, session: &Session,
     revision: JLong,
     node: JInt,
     generation: JInt,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &*(handle as *const Session);
+) -> JBoolean, fallback(0) {
     u8::from(session.field_edit_queued(revision as u64, node as u32, generation as u32))
-}
+});
 
 #[cfg(all(exact_native, exact_native_views))]
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_NativeMeasurement_report(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_NativeMeasurement_report(
+    _env, session: &mut Session,
     revision: JLong,
     node: JInt,
     generation: JInt,
     width: JFloat,
     height: JFloat,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     let target = exact_scene::Target::new(revision as u64, node as u32, generation as u32);
     u8::from(
         session.engine.set_native_intrinsic(target, (width, height))
             == exact_engine_api::Verdict::Accepted,
     )
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_nativeEvent(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_nativeEvent(
+    env, session: &mut Session,
     revision: JLong,
     node: JInt,
     generation: JInt,
     wire_kind: JInt,
     value: JString,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 || wire_kind < 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0), reject(wire_kind < 0) {
     let Some(payload) = try_read_jstring_utf16(env, value) else {
         return 0;
     };
@@ -1065,36 +968,22 @@ pub unsafe extern "C" fn Java_exact_android_Native_nativeEvent(
         payload,
         now_ms.max(0) as u64,
     ))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_scroll(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_scroll(
+    _env, session: &mut Session,
     node: JInt,
     offset: JFloat,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     u8::from(session.scroll(node as u32, f64::from(offset), now_ms.max(0) as u64))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_quietInterval(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_quietInterval(
+    env, session: &Session,
     node: JInt,
     out_arr: JFloatArray,
-) -> JBoolean {
-    if handle == 0 || out_arr.is_null() {
-        return 0;
-    }
-    let session = &*(handle as *const Session);
+) -> JBoolean, fallback(0), reject(out_arr.is_null()) {
     let Some((lo, hi)) = session.quiet_interval(node as u32) else {
         return 0;
     };
@@ -1103,20 +992,13 @@ pub unsafe extern "C" fn Java_exact_android_Native_quietInterval(
         std::mem::transmute(env_fn(env, FN_SET_FLOAT_ARRAY_REGION));
     set(env, out_arr, 0, 2, pair.as_ptr());
     1
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_back(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_back(
+    _env, session: &mut Session,
     now_ms: JLong,
     expected_visit: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     let now = now_ms.max(0) as u64;
     // Valid visit IDs start at 0 (`0 .. 2^53 - 1`); negative values denote unqualified direct Back.
     // Both `back` and `back_if_visit` enforce `no_open_dialogs()` so Activity Back never pops
@@ -1127,13 +1009,10 @@ pub unsafe extern "C" fn Java_exact_android_Native_back(
         session.back_if_visit(expected_visit as u64, now)
     };
     u8::from(ok)
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_resizeWindow(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_resizeWindow(
+    _env, session: &mut Session,
     width: JFloat,
     height: JFloat,
     font: JWindowFont,
@@ -1143,11 +1022,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_resizeWindow(
     inset_left: JFloat,
     keyboard: JFloat,
     now_ms: JLong,
-) -> JFloat {
-    if handle == 0 {
-        return f32::NAN;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JFloat, fallback(f32::NAN) {
     #[cfg(exact_material_type)]
     let font = {
         let Some(body) = window_font(_env, font) else {
@@ -1172,80 +1047,45 @@ pub unsafe extern "C" fn Java_exact_android_Native_resizeWindow(
     #[cfg(exact_material_type)]
     session.engine_mut().stage_window_font(None);
     bottom.unwrap_or(f32::NAN)
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_setDark(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_setDark(
+    _env, session: &mut Session,
     dark: JBoolean,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     u8::from(session.set_dark(dark != 0))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_lastError(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JString {
-    if handle == 0 {
-        return new_jstring(env, "");
-    }
-    let session = &*(handle as *const Session);
+session_jni!(Java_exact_android_Native_lastError(
+    env, session: &Session
+) -> JString, fallback(new_jstring(env, "")) {
     new_jstring(env, session.last_error())
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_setSurfaceRecord(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_setSurfaceRecord(
+    env, session: &mut Session,
     name: JString,
     json: JString,
-) -> JBoolean {
-    if handle == 0 || name.is_null() || json.is_null() {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0), reject(name.is_null() || json.is_null()) {
     let target = read_jstring(env, name);
     let payload = read_jstring(env, json);
     u8::from(session.set_surface_record(&target, &payload))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_takeSurfaceMessage(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JObjectArray {
-    if handle == 0 {
-        return ptr::null_mut();
-    }
-    let session = &mut *(handle as *mut Session);
+session_jni!(Java_exact_android_Native_takeSurfaceMessage(
+    env, session: &mut Session
+) -> JObjectArray, fallback(ptr::null_mut()) {
     let Some((target, text)) = session.take_surface_message() else {
         return ptr::null_mut();
     };
     new_string_array(env, &[target, text])
-}
+});
 
 #[cfg(any(not(exact_core_product), exact_clock))]
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_nextDeadline(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_nextDeadline(
+    env, session: &mut Session,
     out_arr: JDoubleArray,
-) -> JLong {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JLong, fallback(0) {
     if !out_arr.is_null() {
         let len_fn: extern "C" fn(JNIEnv, JArray) -> JSize =
             std::mem::transmute(env_fn(env, FN_GET_ARRAY_LENGTH));
@@ -1264,27 +1104,20 @@ pub unsafe extern "C" fn Java_exact_android_Native_nextDeadline(
         set(env, out_arr, 0, 2, pair.as_ptr());
     }
     scheduled.token as JLong
-}
+});
 
 #[cfg(any(not(exact_core_product), exact_clock))]
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_wakeDeadline(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_wakeDeadline(
+    _env, session: &mut Session,
     token: JLong,
     loader_now_ms: JLong,
-) -> JInt {
-    if handle == 0 || token == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JInt, fallback(0), reject(token == 0) {
     match session.wake_deadline(token as u64, loader_now_ms.max(0) as u64) {
         crate::WakeOutcome::Ignored => 0,
         crate::WakeOutcome::Ran => 1,
         crate::WakeOutcome::Refused => 2,
     }
-}
+});
 
 #[cfg(any(not(exact_core_product), exact_clock))]
 #[no_mangle]
@@ -1303,49 +1136,52 @@ pub unsafe extern "C" fn Java_exact_android_Native_setClockPaused(
 
 #[cfg(all(exact_native, exact_dialogs))]
 #[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_DialogNative_activateDialogAction(
+pub unsafe extern "C" fn Java_exact_android_DialogNative_resizeSheet(
     _env: JNIEnv,
     _class: JClass,
     handle: JLong,
+    node: JInt,
+    generation: JInt,
+    width: JFloat,
+    height: JFloat,
+) -> JBoolean {
+    let Some(session) = (handle as *mut Session).as_mut() else {
+        return 0;
+    };
+    session.resize_sheet(node as u32, generation as u32, width, height) as JBoolean
+}
+
+#[cfg(all(exact_native, exact_dialogs))]
+session_jni!(Java_exact_android_DialogNative_activateDialogAction(
+    _env, session: &mut Session,
     revision: JLong,
     action_node: JInt,
     generation: JInt,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     u8::from(session.activate_dialog_action(
         revision as u64,
         action_node as u32,
         generation as u32,
         now_ms.max(0) as u64,
     ))
-}
+});
 
 #[cfg(all(exact_native, exact_dialogs))]
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_DialogNative_dismissDialog(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_DialogNative_dismissDialog(
+    _env, session: &mut Session,
     dialog_node: JInt,
     generation: JInt,
     light_dismiss: JBoolean,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     u8::from(session.dismiss_dialog(
         dialog_node as u32,
         generation as u32,
         light_dismiss != 0,
         now_ms.max(0) as u64,
     ))
-}
+});
 
 #[no_mangle]
 pub unsafe extern "C" fn Java_exact_android_Native_destroy(
@@ -1411,4 +1247,24 @@ pub unsafe extern "C" fn Java_exact_android_LocalCalls_sample(
     };
     (&mut *(handle as *mut Session)).publish_local_sample(ticket as u64, sequence as u64, &bytes)
         as JBoolean
+}
+
+#[cfg(exact_android_open_url)]
+#[no_mangle]
+pub unsafe extern "system" fn Java_exact_android_OpenUrlNative_take(
+    env: JNIEnv,
+    _: JClass,
+    handle: JLong,
+    epoch: JLong,
+) -> JObjectArray {
+    let Some(session) = (handle as *mut Session).as_mut() else {
+        return ptr::null_mut();
+    };
+    let (issued, urls) = &mut session.open_urls;
+    let mut result = ptr::null_mut();
+    if *issued == epoch as u64 && !urls.is_empty() {
+        result = new_string_array(env, urls);
+    }
+    urls.clear();
+    result
 }

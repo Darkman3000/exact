@@ -1,5 +1,6 @@
 use super::{collect, entry, known, lower_checked, quote, Checked, Entry, Helper};
-use crate::plan::Plan;
+use crate::events::Template;
+use crate::{active, plan::Plan};
 use exact_plan::bytecode::Instruction;
 use exact_plan::{Code, Opcode, Stdlib, Value};
 use std::ops::Range;
@@ -64,42 +65,15 @@ pub(crate) fn guarded_dataset_resources(plan: &Plan) -> bool {
 }
 
 fn dataset_reads_runtime(plan: &Plan, code: Code) -> bool {
-    crate::active::walk(plan, vec![code])
-        .iter()
-        .any(|i| match i.op {
-            Opcode::LoadSlot
-            | Opcode::LoadItem
-            | Opcode::LoadIndex
-            | Opcode::LoadBound
-            | Opcode::LoadParam
-            | Opcode::LoadResource
-            | Opcode::PendingResource
-            | Opcode::CurrentResource
-            | Opcode::HasMoreResource
-            | Opcode::CappedResource
-            | Opcode::PendingMoreResource
-            | Opcode::FailedMoreResource
-            | Opcode::FailureMoreResource
-            | Opcode::FailedResource
-            | Opcode::FailureResource
-            | Opcode::PendingMutation
-            | Opcode::FailedMutation
-            | Opcode::FailureMutation => true,
-            Opcode::Call => matches!(
-                Stdlib::from_wire(i.args[0] as u8),
-                Some(
-                    Stdlib::PerformanceNow
-                        | Stdlib::Frame
-                        | Stdlib::RangeFrame
-                        | Stdlib::Measure
-                        | Stdlib::ElementFromPoint
-                        | Stdlib::ElementsFromPoint
-                        | Stdlib::QuerySelectorAll
-                        | Stdlib::SharedFiles
-                )
-            ),
-            _ => false,
-        })
+    active::walk(plan, vec![code]).iter().any(|i| match i.op {
+        Opcode::LoadSlot
+        | Opcode::LoadItem
+        | Opcode::LoadIndex
+        | Opcode::LoadBound
+        | Opcode::LoadParam => true,
+        Opcode::Call => Stdlib::from_wire(i.args[0] as u8).is_some_and(active::reads_host),
+        op => active::reads_request_state(op),
+    })
 }
 
 fn constant_dataset(plan: &Plan, code: Code) -> Option<Checked<String>> {
@@ -402,9 +376,7 @@ pub(crate) fn guard_resource_turn(
     js.push_str(&format!(
         "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
     ));
-    if finite {
-        js.push_str(include_str!("finite.js"));
-    }
+    js.push_if(finite, include_str!("finite.js"));
     // A refresh asks nothing of a resource whose gate is closed, so it marks nothing pending.
     let turn = include_str!("resource-turn.js");
     if plan.resources.iter().any(|r| !r.gate.is_empty()) {
@@ -436,12 +408,12 @@ pub(crate) fn guard_resource_turn(
             settle.as_str(),
         ),
         (
-            "if(resource.enabled)ask(index,before[index]===false);else cancel(resource);",
-            "effects.push(()=>{if(resource.enabled)ask(index,before[index]===false);else cancel(resource);});",
+            "if(resource.enabled)ask(index,before===false);else cancel(resource);",
+            "effects.push(()=>{if(resource.enabled)ask(index,before===false);else cancel(resource);});",
         ),
         ("gates();render();", "turn(()=>{});"),
     ] {
-        runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
+        runtime.patch(anchor, replacement)?;
     }
     Ok(runtime)
 }
@@ -467,20 +439,9 @@ fn infallible_status_recovery(plan: &Plan) -> bool {
                 .flat_map(|h| crate::active::handler_codes(plan, &h)),
         )
         .collect();
-    !crate::active::walk(plan, inputs).iter().any(|i| {
-        matches!(
-            i.op,
-            Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-        )
-    })
+    !crate::active::walk(plan, inputs)
+        .iter()
+        .any(|i| i.op != Opcode::LoadResource && crate::active::reads_resource(i.op))
 }
 
 fn status_text(plan: &Plan, code: Code) -> bool {

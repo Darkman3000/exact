@@ -1,7 +1,7 @@
 use super::{lower_checked, Entry, Scope};
 use crate::plan::Plan;
 use exact_plan::{ArmsId, Code, Opcode, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 // Root writes already go through the turn journal. Private rows and the router write directly,
 // so delay them when a later read (including an inlined let) can see the edit.
@@ -71,10 +71,6 @@ pub(crate) fn navigation_hints(
     carried: u32,
     hints: &mut BTreeSet<String>,
 ) -> bool {
-    let scope = Scope {
-        alternatives: true,
-        ..Scope::default()
-    };
     let mut navigation = Navigation {
         carried,
         hints,
@@ -84,7 +80,7 @@ pub(crate) fn navigation_hints(
     let result = lower_checked(
         plan,
         code,
-        &scope,
+        &Scope::default().probe(),
         Some(&mut errors),
         &mut false,
         Some(&mut navigation),
@@ -146,74 +142,56 @@ pub(crate) fn id_text(plan: &Plan, code: Code, scope: &Scope) -> Option<super::I
         .id_text()
 }
 
-/// Classify each enclosing match once. The cache lives only until the caller
-/// selects route arms, so a script emitter never skips effects of lowering.
-pub(crate) fn constant_guards(plan: &Plan, arms: &mut BTreeMap<u32, usize>, preserve: bool) {
-    let mut failures = vec![None; plan.regions.len()];
-    for (id, region) in plan.regions.iter().enumerate() {
-        if region.kind != exact_plan::RegionKind::When
-            || (preserve && arms.contains_key(&(id as u32)))
-        {
-            continue;
+/// Only the unselected plan can prove a guard for every document.
+/// Keep lowering effects on the temporary plan and share just the answers.
+pub(crate) fn constant_guards<'a>(plan: &'a Plan) -> &'a [(u32, usize)] {
+    plan.facts.view.constant_guards.get_or_init(|| {
+        #[cfg(all(test, debug_assertions))]
+        if let Some(work) = &plan.facts.publication_work.routing {
+            work.guard_scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let scope = crate::projection::enclosing_region_arm(plan, &region)
-            .map(|a| Scope::with_arm_cache(plan, a, &mut failures))
-            .unwrap_or_default();
-        if let Some(Value::Bool(yes)) = constant(plan, region.subject, &scope) {
-            arms.insert(id as u32, usize::from(!yes));
-        }
-    }
+        let plan = &plan.unselected();
+        let mut failures = vec![None; plan.regions.len()];
+        plan.regions
+            .iter()
+            .enumerate()
+            .filter(|(_, region)| region.kind == exact_plan::RegionKind::When)
+            .filter_map(|(id, region)| {
+                let scope = Scope::with_arm_cache(plan, region.arm, &mut failures);
+                let Some(Value::Bool(yes)) = constant(plan, region.subject, &scope) else {
+                    return None;
+                };
+                Some((id as u32, usize::from(!yes)))
+            })
+            .collect()
+    })
 }
 
 impl Scope {
-    pub fn at_arm(plan: &Plan, arm: ArmsId) -> Self {
-        Self::with_arm_cache(plan, arm, &mut [])
-    }
-    pub(crate) fn with_arm_cache(plan: &Plan, arm: ArmsId, failures: &mut [Option<bool>]) -> Self {
-        let mut arms = vec![];
-        let mut enclosing = Some(arm);
-        while let Some(arm) = enclosing {
-            let id = plan.arm(arm).region;
-            arms.push((arm, id));
-            enclosing = crate::projection::enclosing_region_arm(plan, &plan.region(id));
-        }
-        Self::default().with_arms(plan, arms, failures)
+    pub fn at_arm(plan: &Plan, arm: impl Into<Option<ArmsId>>) -> Self {
+        Self::with_arm_cache(plan, arm.into(), &mut [])
     }
 
-    /// A slot fill runs in its caller's scope. Its carrier arm adds no
-    /// frame, so row and match operands keep their original depths.
+    /// Sites in one analysis pass share a failure classification per match region.
+    /// Keep the cache local to the pass so script emission still selects its helpers.
+    pub(crate) fn with_arm_cache(
+        plan: &Plan,
+        arm: Option<ArmsId>,
+        failures: &mut [Option<bool>],
+    ) -> Self {
+        Self::default().with_arms(plan, plan.lexical_arms(arm), failures)
+    }
+
     pub(crate) fn at_use(plan: &Plan, caller: &exact_plan::ComponentUsesRow) -> Self {
-        let site = |u: &exact_plan::ComponentUsesRow| {
-            u.arm.or_else(|| {
-                u.parent
-                    .and_then(|n| crate::projection::enclosing_arm(plan, n))
-            })
-        };
-        let mut enclosing = site(caller);
-        let mut arms = Vec::new();
+        let arms = plan.lexical_arms(plan.caller_arm(caller));
         let mut scope = Self::default();
-        while let Some(arm) = enclosing {
-            let id = plan.arm(arm).region;
-            enclosing = crate::projection::enclosing_region_arm(plan, plan.region(id));
-            if enclosing.is_none() {
-                if let Some(fill) = plan
-                    .component_use_frames
-                    .iter()
-                    .find(|f| f.slot_arm == Some(arm))
-                {
-                    enclosing = site(plan.component_use(fill.use_id));
-                    continue;
-                }
-                if let Some((i, d)) = plan
-                    .component_defs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, d)| d.arm == arm)
-                {
-                    scope.component_def = Some((i as u32, d.props.start, d.props.len, id.0));
-                }
+        if let Some(&(arm, id)) = arms.last() {
+            if let Some((i, d)) =
+                (plan.component_defs.iter().enumerate()).find(|(_, d)| d.arm == arm)
+            {
+                scope.component_def = Some((i as u32, d.props.start, d.props.len, id.0));
             }
-            arms.push((arm, id));
         }
         scope.with_arms(plan, arms, &mut [])
     }

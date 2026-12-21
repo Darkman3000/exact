@@ -94,7 +94,7 @@ impl Resident {
             fs::remove_dir_all(source.parent().unwrap()).map_err(|e| e.to_string())?;
         }
         copy(app, source.parent().unwrap())?;
-        prebuilt::stamp_with(session, || Ok(output), &source, app, stage, None, None)
+        prebuilt::stamp_with(session, || Ok(output), &source, app, stage, None)
     }
 }
 pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
@@ -248,14 +248,27 @@ fn inspect(
             message
         }
     };
+    if let Err(error) = crate::admit::product_menus(plan) {
+        let message = error.to_string();
+        admission.push(error, message);
+    }
+    for refusal in crate::selection::kind_refusals(plan, true) {
+        let message = refusal.message();
+        for node in refusal.nodes {
+            let error = Failure::finding(&message, &["exact", "check", "ios"]);
+            admission.push(error, located(node.0 as usize, &message));
+        }
+    }
     let command = sharing::command_refusal(plan, !canvas.drawers.is_empty(), false);
     let placement = exact_apple_stamp::classify::unlinked_list_placement(plan);
     let wake = exact_apple_stamp::classify::unlinked_wakelock(plan);
-    for (_, message) in [command, placement, wake].into_iter().flatten() {
-        admission.push(message.into(), message.into());
-    }
-    if button_metrics::sized(plan) {
-        let message = button_metrics::UNSUPPORTED;
+    let audio = exact_apple_stamp::classify::unlinked_audio(plan);
+    let orientation = exact_apple_stamp::classify::unlinked_orientationlock(plan);
+    let delivery = exact_apple_stamp::classify::unlinked_delivery(plan);
+    for (_, message) in [command, placement, wake, orientation, audio, delivery]
+        .into_iter()
+        .flatten()
+    {
         admission.push(message.into(), message.into());
     }
     if swift_hooks::needs_gesture_bridge(plan) {
@@ -288,32 +301,15 @@ fn inspect(
     if !canvas.drawers.is_empty() {
         for (node, row) in plan.nodes.iter().enumerate() {
             if row.node_type == exact_schema::NodeType::Svg as u8 {
-                let message =
-                    "this Canvas 2D catalogue has no Svg companion; separate those compositions";
+                let message = crate::admit::CANVAS_SVG;
                 admission.push(
                     message.into(),
                     located(node, &format!("{message} (plan node {node})")),
                 );
             }
         }
-        if exact_core_link::plan_uses_material(plan) {
-            let message =
-                "plans combining Canvas and native glass/materials are not yet supported on Apple";
-            admission.push(message.into(), message.into());
-        }
-        if exact_core_link::plan_uses_video(plan) {
-            let message = "plans combining Canvas and <video> are not yet supported on Apple";
-            admission.push(message.into(), message.into());
-        }
-        if exact_core_link::plan_uses_native_tab_bar(plan) {
-            let message =
-                "plans combining Canvas and native UITabBarController are not yet supported on Apple";
-            admission.push(message.into(), message.into());
-        }
-        if exact_core_link::plan_uses_refresh(plan) {
-            let message =
-                "plans combining Canvas and pull-to-refresh are not yet supported on Apple";
-            admission.push(message.into(), message.into());
+        for message in crate::admit::canvas_hosts(plan, true) {
+            admission.push(message.clone().into(), message);
         }
     }
     let vector = exact_apple_stamp::vectors::bake(plan).unwrap_or_else(|error| {

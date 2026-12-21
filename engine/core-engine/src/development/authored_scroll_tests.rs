@@ -157,6 +157,73 @@ fn an_engine_a_host_may_present_leaves_each_request_to_the_host() {
     assert_eq!(travelled(&mut engine, "across"), [30., 0.]);
 }
 
+const MESSAGES: &str = r#"component App:
+  state count = 100
+  action append:
+    count = count + 1
+  action jump:
+    scrollIntoView("messages", count - 1, block="end", behavior="instant")
+  view:
+    column:
+      list id="messages" testId="port" virtualized=true listStyle="none" height=120 scroll-start="end" scrollFollowEnd=true:
+        for i in range(count) key=i:
+          view height=80 testId=`line-${i}`
+      button "Append" press=append testId="append"
+      button "Jump" press=jump testId="jump"
+"#;
+
+#[test]
+fn an_append_preserves_the_initial_page_while_reading_older_messages() {
+    let source = MESSAGES.replace("count = 100", "count = 4");
+    let (_dir, mut engine) = open(&source, true);
+    scroll(&mut engine, "port", ScrollMotion::Start);
+    press(&mut engine, "append");
+    assert_eq!(travelled(&mut engine, "port"), [0.; 2]);
+    node(&mut engine, "line-4");
+    press(&mut engine, "jump");
+    assert_eq!(travelled(&mut engine, "port"), [0., 280.]);
+}
+
+#[test]
+fn only_an_authored_window_places_and_follows_its_measured_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    std::fs::write(&entry, MESSAGES).unwrap();
+    let app = Compiled::new(&entry).unwrap();
+    let mut presented = CoreEngine::compiled(&app, 1).unwrap();
+    presented.open("/").unwrap();
+    assert_eq!(travelled(&mut presented, "port"), [0.; 2]);
+    let mut engine = CoreEngine::compiled_for_test(&app, 2, false).unwrap();
+    engine.open("/").unwrap();
+    let port = node(&mut engine, "port");
+    let at_end = |engine: &mut CoreEngine, last: &str| {
+        let position = engine.probe_window_position(port).unwrap();
+        assert!(position.maximum > 0.);
+        assert_eq!(position.offset, position.maximum);
+        let mut scene = exact_scene::Producer::new(1, 1).unwrap();
+        scene.walked(engine.walk().unwrap().unwrap()).unwrap();
+        let bottom = |id| {
+            let (_, y, _, h) = scene.snapshot().window_frame(id).unwrap();
+            f64::from(y + h)
+        };
+        assert_eq!(bottom(node(engine, last)) - bottom(port), position.offset);
+        assert!(matches!(
+            engine.sync(Question::Find {
+                test_id: "line-0".into()
+            }),
+            Ok(Answered::Node(None))
+        ));
+    };
+    at_end(&mut engine, "line-99");
+    press(&mut engine, "append");
+    at_end(&mut engine, "line-100");
+    scroll(&mut engine, "port", ScrollMotion::Start);
+    press(&mut engine, "append");
+    assert_eq!(travelled(&mut engine, "port"), [0.; 2]);
+    press(&mut engine, "jump");
+    at_end(&mut engine, "line-101");
+}
+
 /// A port bound to `x`, which two timers change 100 ms apart.
 const TIMED: &str = r#"component App:
   state x = 200
@@ -360,27 +427,7 @@ fn a_reveal_uses_the_id_mounted_by_the_action_and_reports_only_movement() {
 
 #[test]
 fn a_nested_reveal_moves_the_inner_clip_before_aligning_the_outer_one() {
-    let source = r#"component App:
-  action jump:
-    scrollIntoView("item", block="center", inline="end")
-  action nearest:
-    scrollIntoView("item", block="nearest")
-  view:
-    column:
-      button "Jump" press=jump testId="jump"
-      button "Nearest" press=nearest testId="nearest"
-      scroll width=200 height=160 testId="outer":
-        column height=250 flex-shrink=0
-        scroll width=200 height=100 flex-shrink=0 testId="inner" scrollTop=20:
-          column height=200 flex-shrink=0
-          scroll width=100 height=20 overflow-x="auto" overflow-y="hidden" scroll-padding-right=5 testId="across":
-            row:
-              column width=160 height=20 flex-shrink=0
-              column width=20 height=20 flex-shrink=0 id="item" scroll-margin-right=10
-              column width=200 height=20 flex-shrink=0
-          column height=200 flex-shrink=0
-        column height=250 flex-shrink=0
-"#;
+    let source = include_str!("../../tests/fixtures/nested-reveal.contract");
     let (_dir, mut engine) = open(source, true);
     for action in ["jump", "nearest"] {
         press(&mut engine, action);
@@ -388,6 +435,27 @@ fn a_nested_reveal_moves_the_inner_clip_before_aligning_the_outer_one() {
         assert_eq!(travelled(&mut engine, "inner"), [0., 160.]);
         assert_eq!(travelled(&mut engine, "outer"), [0., 220.]);
     }
+}
+
+#[test]
+fn orientation_resolves_after_resize_handlers_settle() {
+    let source = r#"component App:
+  state mode = "portrait"
+  action sized(width: number, height: number):
+    mode = (width > height ? "landscape" : "portrait")
+  view:
+    column width="100%" height=100 resize=sized orientationlock=mode
+"#;
+    let (_dir, mut engine) = open(source, true);
+    let lock = engine.orientationlock();
+    assert_eq!(lock.mask, 12);
+    assert_eq!(lock.revision, 1);
+    let narrow = Viewport {
+        width: 80.,
+        ..DEFAULT_VIEWPORT
+    };
+    assert_eq!(engine.resize(narrow), Verdict::Accepted);
+    assert_eq!(engine.orientationlock().mask, 3);
 }
 
 #[test]
@@ -532,7 +600,7 @@ fn a_resize_can_mount_an_image_whose_error_changes_the_size_again() {
         image "https://unserved.invalid/icon.jpg" width=20 height=20 error=fail
 "#;
     let (_dir, mut engine) = open(source, true);
-    engine.inspect.dev.as_mut().unwrap().offline_images = Some(Box::default());
+    engine.test_offline_images();
     press(&mut engine, "show");
     assert_eq!(engine.state(&["h".into()]).unwrap(), ["120"]);
     let turns = engine.turns(1);

@@ -1,4 +1,4 @@
-use crate::exact_runner::{Event, Kernel, Runner};
+use super::exact_runner::{Event, Kernel, Runner};
 use exact_plan::{bytecode::instructions, Opcode, Plan, Value};
 use std::path::Path;
 
@@ -33,6 +33,16 @@ component Child:
     button press=tap testId=`tap-${value}`:
       text "Tap"
 "#;
+
+#[test]
+fn lean_distinguishes_action_props_from_value_captures() {
+    let typed = NESTED.replace("callback: action", "callback: action(number)");
+    for source in [NESTED, &typed] {
+        let emitted = contract::lean::lean_components(source, "nested").unwrap();
+        assert_eq!(emitted.matches("action := true").count(), 2);
+        assert_eq!(emitted.matches("action := false").count(), 2);
+    }
+}
 
 #[test]
 fn only_dispatchable_lifted_actions_need_their_own_bodies() {

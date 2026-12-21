@@ -1,8 +1,6 @@
 //! Link configuration types, source book selectors, and region/route/clip link presets.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{regions, sites, state, support, theme, StyleUnit};
+use alloc::{string::String, vec::Vec};
 use exact_plan::Plan;
 
 pub use exact_plan::input::{IntoPlan, PlanInput, PlanRef};
@@ -16,8 +14,10 @@ pub struct SourceLinks {
     pub(crate) host_facts: Option<exact_core_data::host_facts::Project>,
     page: bool,
     pub(crate) accounts: bool,
+    pub(crate) public_account: bool,
     pub(crate) members: bool,
     pub(crate) paginated: bool,
+    pub(crate) failures: bool,
     pub(crate) lower: exact_core_data::DataLink,
     pub(crate) sends: bool,
     pub(crate) calls: bool,
@@ -92,26 +92,40 @@ impl SourceLinks {
         }
     }
 
-    /// Select member reconciliation only for a product that declares a family.
-    pub const fn with_members(&self) -> Self {
+    /// Activity-scoped account calls bypass the sealed partition's answer cache.
+    pub const fn with_public_account(&self) -> Self {
         Self {
-            members: true,
-            lower: match (self.sends, self.calls) {
-                _ if self.paginated => exact_core_data::paginated(self.sends, self.calls, true),
-                (false, _) => exact_core_data::MEMBER_READS,
-                (true, true) => exact_core_data::MEMBER_SOURCES,
-                (true, false) => exact_core_data::MEMBER_HTTP_SENDS,
-            },
+            public_account: true,
             ..*self
         }
     }
-    /// Link cursor requests only when the plan selects the pagination table.
-    pub const fn with_pages(&self) -> Self {
-        Self {
-            paginated: true,
-            lower: exact_core_data::paginated(self.sends, self.calls, self.members),
-            ..*self
-        }
+
+    const fn select(mut self) -> Self {
+        use exact_core_data::{paginated, sends_link, MEMBER_READS, READS};
+        self.lower = match (self.failures, self.paginated) {
+            (true, true) => sends_link::<true, 1>(self.calls, self.members),
+            (true, false) => sends_link::<false, 1>(self.calls, self.members),
+            (false, true) => paginated(self.sends, self.calls, self.members),
+            _ if self.sends => sends_link::<false, 0>(self.calls, self.members),
+            _ if self.members => MEMBER_READS,
+            _ => READS,
+        };
+        self
+    }
+
+    pub const fn with_members(mut self) -> Self {
+        self.members = true;
+        self.select()
+    }
+
+    pub const fn with_pages(mut self) -> Self {
+        self.paginated = true;
+        self.select()
+    }
+
+    pub const fn with_failures(mut self) -> Self {
+        self.failures = true;
+        self.select()
     }
 
     pub const fn has_schedule(&self) -> bool {
@@ -126,8 +140,10 @@ pub const READS: &SourceLinks = &SourceLinks {
     host_facts: None,
     page: false,
     accounts: false,
+    public_account: false,
     members: false,
     paginated: false,
+    failures: false,
     lower: exact_core_data::READS,
     sends: false,
     calls: false,
@@ -147,6 +163,13 @@ pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
 pub const SOURCES: &SourceLinks = &SourceLinks {
     schedule: true,
     ..*CALL_SENDS
+};
+pub const DYNAMIC_SOURCES: &SourceLinks = &SourceLinks {
+    members: true,
+    paginated: true,
+    failures: true,
+    lower: exact_core_data::DYNAMIC,
+    ..*SOURCES
 };
 pub const SCHEDULED_HTTP_SENDS: &SourceLinks = &SourceLinks {
     schedule: true,
@@ -267,7 +290,7 @@ pub type RegionShape =
 /// The entries that keep a keyed region's rows one occurrence at a time.
 #[derive(Clone, Copy)]
 pub struct KeptLinks {
-    pub(crate) fns: state::rows::Fns,
+    pub(crate) fns: &'static state::rows::Fns,
     /// The root's keyed region, when it is the root's only content.
     pub rows: fn(&dyn core::any::Any) -> Option<u32>,
     pub occurrences: RegionOccurrences,
@@ -330,6 +353,8 @@ pub(crate) fn held(a: &exact_plan::Value, b: &exact_plan::Value) -> bool {
 pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS | HIDDEN_TEXT;
 
 pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
+    #[cfg(not(exact_core_product))]
+    hostless_lists: false,
     tree: &regions::RegionTree {
         attach: exact_core::keyed::tree::attach,
         reconcile: |turn, parent, rows, old, live, siblings, publish| {
@@ -361,7 +386,7 @@ pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
 /// The region link with kept rows, for a plan with a keyed region.
 pub const KEYED_REGIONS: regions::RegionLinks = regions::RegionLinks {
     kept: Some(KeptLinks {
-        fns: state::rows::FNS,
+        fns: &state::rows::FNS,
         rows: |program| forest(program).ok()?.rows_region(),
         occurrences: |program, p, region, scope, kept| {
             forest(program)?.occurrences(region, p, scope, kept)
@@ -430,6 +455,10 @@ pub const CLIPBOARD_WRITER: u32 = 4;
 pub const WAKELOCK: u32 = 8;
 /// Admission only. BOUND_STYLE takes this position in the executable selection.
 pub const TEXT_ROOT: u32 = 16;
+/// The hostless test driver supplies image failures. MOUNTED_STYLE uses this bit at runtime.
+pub const IMAGE_ERRORS: u32 = 32;
+/// Admission only. The executable selection derives BORDERS independently.
+pub const ORIENTATIONLOCK: u32 = 64;
 /// A product whose plan executes compiled-once `component_defs`/`component_uses`.
 pub const COMPONENTS: u32 = 1 << 20;
 /// Opt-in hostless/SSR control admission (checkbox, switch, radio, range, select, date/time).
@@ -438,7 +467,7 @@ pub const CONTROLS: u32 = 1 << 21;
 pub const HOST_COMMANDS: u32 = 1 << 22;
 /// A session that can override the host's root font size.
 pub const ROOT_FONT: u32 = 1 << 30;
-/// Send a changed native scroll position to an authored action.
+/// Publish listeners for scroll position, completion and drag start.
 pub const SCROLL_ACTIONS: u32 = 1 << 31;
 /// Admission-only bit in `Links::property_mask` for a literal-colour target (LLP 1252 D2.2).
 /// The product's selection obtains this position from its column link.
@@ -505,10 +534,15 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         mask |= properties[i];
         i += 1;
     }
-    assert!(LITERAL_COLOURS & DECODE_COMPONENTS == 0);
-    assert!(
-        mask & (LITERAL_COLOURS | DECODE_COMPONENTS | CLIPBOARD_WRITER | WAKELOCK | TEXT_ROOT) == 0
-    );
+    let admission = LITERAL_COLOURS
+        | DECODE_COMPONENTS
+        | CLIPBOARD_WRITER
+        | WAKELOCK
+        | TEXT_ROOT
+        | IMAGE_ERRORS
+        | ORIENTATIONLOCK;
+    assert!(admission.count_ones() == 7);
+    assert!(mask & admission == 0);
     assert!(
         mask & (CARRIED | SCHEDULED | STATEFUL | STYLED | BOUND_STYLE | MOUNTED_STYLE | BORDERS)
             == 0

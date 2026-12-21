@@ -1,40 +1,65 @@
 use super::*;
+use contract_types::url::RASTER_DATA_IMAGE_PREFIXES;
+use exact_core_plan::BindingKey;
+use exact_schema::{PropId, StyleId};
+
+/// A release plan has to supply the raster header. The payload may arrive at runtime.
+pub fn uses_image_data(plan: &exact_plan::Plan) -> bool {
+    let raster = |s: &str| {
+        let s = s.trim_start_matches(' ');
+        RASTER_DATA_IMAGE_PREFIXES.iter().any(|prefix| {
+            s.get(..prefix.len())
+                .is_some_and(|h| h.eq_ignore_ascii_case(prefix))
+        })
+    };
+    let mut open = false;
+    for b in plan
+        .bindings
+        .iter()
+        .filter(|b| b.is_prop(PropId::ImageSource))
+    {
+        let mut found = false;
+        open |= !exact_core_plan::closed_string_words(plan, &b, |s| found |= raster(s));
+        if found {
+            return true;
+        }
+    }
+    // A helper or template may supply the header separately from a live payload.
+    open && plan.strings.iter().any(|s| raster(s))
+}
+
+/// Generate both Apple loaders from the same headers as Contract admission.
+pub fn image_data_swift(enabled: bool) -> String {
+    if !enabled {
+        return "import ImageIO\n@inline(__always) func imageDataURL(_: String, limit: Int) throws -> CGImageSource? { nil }\n".into();
+    }
+    format!(
+        "extension ImagePixels {{\n  static let dataHeaders = {RASTER_DATA_IMAGE_PREFIXES:?}\n  static let headerLimit = {}\n}}\n{}",
+        RASTER_DATA_IMAGE_PREFIXES.iter().map(|h| h.len()).max().unwrap(),
+        include_str!("../../../image-pipeline/ImageData.swift")
+    )
+}
 
 pub(super) const IMAGE_EDGES: &str = include_str!("../../../image-pipeline/ImageEdges.swift");
 
 pub(super) fn uses_symbol_paint(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && matches!(
-                exact_schema::StyleId::from_bit(b.id.into()),
-                Some(
-                    exact_schema::StyleId::SymbolRendering
-                        | exact_schema::StyleId::TextColor
-                        | exact_schema::StyleId::TintColor
-                )
-            )
-    })
+    use StyleId::*;
+    plan.bindings
+        .iter()
+        .any(|b| matches!(b.style_id(), Some(SymbolRendering | TextColor | TintColor)))
 }
 
 pub(super) fn uses_edges(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == exact_schema::PropId::SafeAreaExtend as u16
-    })
+    selection::native_property(plan, &[PropId::SafeAreaExtend])
 }
 
 pub(super) fn attach_sources(sources: &mut Vec<PathBuf>, image_load: bool) {
-    sources.extend(
-        ["ImageLoader", "ImageView", "ImageHost"]
-            .map(|n| root().join(format!("apple/swift/{n}.swift"))),
+    sources.group("swift", &["ImageLoader", "ImageView", "ImageHost"]);
+    sources.group(
+        "image-pipeline",
+        &["ImageDecodeScheduler", "ImageDiskCache", "ImagePixels"],
     );
-    sources.extend(
-        ["ImageDecodeScheduler", "ImageDiskCache", "ImagePixels"]
-            .map(|n| root().join(format!("apple/image-pipeline/{n}.swift"))),
-    );
-    if image_load {
-        sources.push(root().join("apple/swift/ImageLoad.swift"));
-    }
+    sources.swift(image_load, "swift/ImageLoad");
 }
 
 /// Select the callbacks separately. An app that handles only failures
@@ -47,27 +72,22 @@ pub struct ImageEvents {
 
 impl ImageEvents {
     pub fn select(plan: &exact_plan::Plan, images: bool, all: bool) -> Self {
-        let mut hooks = Self::default();
-        if !images {
-            return hooks;
-        }
-        if all {
+        if !images || all {
             return Self {
-                load: true,
-                error: true,
+                load: images,
+                error: images,
             };
         }
+        let mut hooks = Self::default();
         for node in plan
             .nodes
             .iter()
-            .filter(|node| node.node_type == exact_schema::NodeType::Image as u8)
+            .filter(|n| n.node_type == exact_schema::NodeType::Image as u8)
         {
-            for handler in node.handlers.iter() {
-                match plan.handler(handler).event {
-                    exact_plan::EventKind::Load => hooks.load = true,
-                    exact_plan::EventKind::Error => hooks.error = true,
-                    _ => {}
-                }
+            for id in node.handlers.iter() {
+                let event = plan.handler(id).event;
+                hooks.load |= event == EventKind::Load;
+                hooks.error |= event == EventKind::Error;
             }
         }
         hooks
@@ -78,15 +98,10 @@ impl ImageEvents {
     }
 
     pub(super) fn emit(self, out: &mut String) {
-        if !self.any() {
-            return;
-        }
-        out.push_str(IMAGE_LOAD_HOOKS);
-        if self.load {
-            out.push_str(IMAGE_LOADED);
-        }
-        if self.error {
-            out.push_str(IMAGE_FAILED);
+        crate::swift_sources! {out;
+            self.any() => [IMAGE_LOAD_HOOKS];
+            self.load => [IMAGE_LOADED];
+            self.error => [IMAGE_FAILED];
         }
     }
 }
@@ -109,13 +124,22 @@ const IMAGE_FAILED: &str = "\
 @MainActor @inline(__always) func notifyImageFailedHook(_ view: SessionView, _ id: UInt32, _ generation: UInt32, _ kind: UInt32, _ source: String, _ imageView: UIView?) { ImageLoadHost.notify(view, id: id, generation: generation, kind: kind, source: source, view: imageView, event: .imageerror) }
 ";
 
-pub(super) fn refresh_assets(bundle: &Path, app_dir: &Path, copy: bool) -> Result<()> {
+pub(super) fn refresh_assets(
+    bundle: &Path,
+    app_dir: &Path,
+    map: &contract::SourceMap,
+    copy: bool,
+) -> Result<()> {
     let assets = bundle.join("assets");
-    if assets.is_dir() {
-        fs::remove_dir_all(&assets).map_err(|e| e.to_string())?;
+    for dir in [&assets, &bundle.join("ExactImages")] {
+        if dir.is_dir() {
+            fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+        }
     }
     if copy && app_dir.join("assets").is_dir() {
         copy_assets(&app_dir.join("assets"), &assets)?;
+        exact_apple_stamp::stamp::bake_svg_images(bundle, map)
+            .map_err(|e| Failure::check(e.to_string()))?;
     }
     Ok(())
 }
@@ -256,6 +280,49 @@ mod tests {
                         .shown
                 );
             }
+        }
+    }
+
+    #[test]
+    fn image_data_decoder_follows_the_image_source() {
+        use crate::build::swift_hooks::SwiftHooks;
+        for (expression, selected) in [
+            (r#""assets/card.png""#, false),
+            (r#""https://cdn.example/photo""#, false),
+            (r#""symbol:star""#, false),
+            (r#""data:image/png,raw""#, false),
+            (r#""data:image/svg+xml;base64,AA==""#, false),
+            (r#""data:image/png;base64,AA==""#, true),
+            (r#"" DATA:IMAGE/GIF;BASE64,AA== ""#, true),
+            (r#"`https://cdn.example/${body}`"#, false),
+            (r#"`data:image/webp;base64,${body}`"#, true),
+            (
+                r#"body == "" ? "assets/photo.jpg" : "data:image/jpeg;base64,AA==""#,
+                true,
+            ),
+        ] {
+            let source = format!(
+                r#"component App:
+  state body = ""
+  view:
+    column:
+      text body
+      image ({expression})
+"#
+            );
+            let plan = contract::compile(&source).unwrap();
+            let mut links = String::new();
+            SwiftHooks {
+                images: true,
+                image_data: uses_image_data(&plan),
+                ..Default::default()
+            }
+            .emit(&mut links);
+            assert_eq!(
+                links.contains("Data(base64Encoded:"),
+                selected,
+                "{expression}"
+            );
         }
     }
 }

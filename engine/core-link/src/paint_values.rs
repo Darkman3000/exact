@@ -1,10 +1,9 @@
 //! The binding bridge decides validity and the meaning of a paint literal. A paint
 //! requiring an environment or a colour role has no fixed operand.
 use super::super::paint::{press_opacity_active, press_scale_active, PaintField, PaintOp};
-use crate::predicates::{active_text, has_style_value, TRANSLATIONS};
 use exact_kernel_style::svg::filter::{FilterFn, FilterList};
 use exact_kernel_style::{ColorValue, Dimension, RowValue, StyleId, StyleProps};
-use exact_plan::{BindingsId, BindingsRow, Plan, Value};
+use exact_plan::{BindingKind, BindingsId, BindingsRow, Opcode, Plan, Value};
 
 const _: () = {
     assert!(exact_motion::MAX_ANIMATIONS == exact_scene::motion::MAX_ANIMS);
@@ -68,7 +67,7 @@ pub(super) fn gradient(
 
 pub fn plan_uses_foreground_blur(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
+        b.kind == BindingKind::Style
             && b.id == StyleId::Filter as u16
             && super::super::binding_closed_values(plan, &b, |value| {
                 let filters = FilterList::parse(value.as_str()?)?;
@@ -76,6 +75,30 @@ pub fn plan_uses_foreground_blur(plan: &Plan) -> bool {
             })
             .is_none()
     })
+}
+
+pub(crate) fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
+    p.code_at(b.expr) == [Opcode::None as u8, Opcode::Return as u8]
+}
+
+pub(crate) fn active_text(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty()
+        && !t.eq_ignore_ascii_case("none")
+        && !t.eq_ignore_ascii_case("unset")
+        && !t.eq_ignore_ascii_case("initial")
+}
+
+pub(crate) const TRANSLATIONS: &[StyleId] = &[
+    StyleId::Translate,
+    StyleId::TranslatePercent,
+    StyleId::TranslateZ,
+];
+
+pub(crate) fn has_style_value(p: &Plan, b: &BindingsRow, styles: &[StyleId]) -> bool {
+    b.kind == BindingKind::Style
+        && styles.iter().any(|&id| b.id == id as u16)
+        && !literal_none(p, b)
 }
 
 // A dynamic expression can start producing a nonempty value after launch.
@@ -585,27 +608,6 @@ pub(super) fn parse(
             .is_finite()
             .then(|| PaintOp::press_scale(patch.press_scale.to_bits()));
     }
-    if f == PaintField::PressBackgroundColor {
-        let pair = match patch.press_background_color {
-            ColorValue::Fixed(c) => [c.0; 2],
-            ColorValue::LightDark(l, d) => [l.0, d.0],
-            ColorValue::Role(role) => super::resolve_role_pair(p, role)?,
-            ColorValue::Platform(pid) => {
-                match exact_kernel_style::style::roles::platform(pid)?.fallback {
-                    ColorValue::Fixed(c) => [c.0; 2],
-                    ColorValue::LightDark(l, d) => [l.0, d.0],
-                    _ => return None,
-                }
-            }
-            ColorValue::Wide(_) => match patch.press_background_color.fallback() {
-                ColorValue::Fixed(c) => [c.0; 2],
-                ColorValue::LightDark(l, d) => [l.0, d.0],
-                _ => return None,
-            },
-            _ => return None,
-        };
-        return Some(PaintOp::press_background_color(pair));
-    }
     match (f, patch.get(k)) {
         (PaintField::ForegroundBlur, RowValue::Filter(filters)) => {
             let radius = foreground_blur_radius(filters)?;
@@ -638,46 +640,52 @@ pub(super) fn parse(
         }
         (PaintField::Border(i), RowValue::Enum("currentcolor")) => Some(PaintOp::border_current(i)),
         (field, RowValue::ColorValue(colour)) => {
-            if let ColorValue::Role(role) = colour {
-                if allow_roles && matches!(field, PaintField::Background | PaintField::Border(_)) {
-                    return Some(PaintOp::role(field, role + 1));
+            let supports_roles = matches!(field, PaintField::Background | PaintField::Border(_));
+            let colour = match colour {
+                ColorValue::Platform(pid) if !allow_roles || !supports_roles => {
+                    exact_kernel_style::style::roles::platform(pid)?.fallback
                 }
-                if !matches!(field, PaintField::Background | PaintField::Border(_)) {
-                    return None;
-                }
-                let pair = super::resolve_role_pair(p, role)?;
-                return match field {
-                    PaintField::Background => Some(PaintOp::background(pair)),
-                    PaintField::Border(i) => Some(PaintOp::border(i, pair)),
-                    _ => None,
-                };
-            }
-            if let ColorValue::Platform(pid) = colour {
-                if allow_roles || !matches!(field, PaintField::Background | PaintField::Border(_)) {
-                    return None;
-                }
-                let pair = match exact_kernel_style::style::roles::platform(pid)?.fallback {
-                    ColorValue::Fixed(c) => [c.0; 2],
-                    ColorValue::LightDark(a, b) => [a.0, b.0],
-                    _ => return None,
-                };
-                return match field {
-                    PaintField::Background => Some(PaintOp::background(pair)),
-                    PaintField::Border(i) => Some(PaintOp::border(i, pair)),
-                    _ => None,
-                };
-            }
+                ColorValue::Wide(_) => colour.fallback(),
+                other => other,
+            };
             let pair = match colour {
+                ColorValue::Role(role) if allow_roles && supports_roles => {
+                    return Some(PaintOp::role(field, role + 1))
+                }
+                ColorValue::Role(role) => {
+                    let pair = super::resolve_role_pair(p, role)?;
+                    if supports_roles
+                        && exact_kernel_style::style::roles::follows_accent(role, false)
+                        && presents(p)
+                    {
+                        return match field {
+                            PaintField::Background => Some(PaintOp::accent_background(pair)),
+                            PaintField::Border(i) => Some(PaintOp::accent_border(i, pair)),
+                            _ => None,
+                        };
+                    }
+                    pair
+                }
                 ColorValue::Fixed(c) => [c.0; 2],
                 ColorValue::LightDark(a, b) => [a.0, b.0],
                 _ => return None,
             };
             match field {
                 PaintField::Background => Some(PaintOp::background(pair)),
+                PaintField::PressBackgroundColor => Some(PaintOp::press_background_color(pair)),
                 PaintField::Border(i) => Some(PaintOp::border(i, pair)),
                 _ => None,
             }
         }
         _ => None,
     }
+}
+
+fn presents(p: &Plan) -> bool {
+    use exact_plan::RoutePresentation::{ModalOnCompact, Sheet};
+    exact_core_plan::dialog_commands_required(p)
+        || exact_core_plan::needs_dialogs(p)
+        || p.routes
+            .iter()
+            .any(|r| matches!(r.presentation, Sheet | ModalOnCompact))
 }

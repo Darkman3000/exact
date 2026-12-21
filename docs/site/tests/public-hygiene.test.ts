@@ -113,10 +113,37 @@ describe('public-hygiene helpers', () => {
     const generated = '# CLI\n\nMentions LLP 1172.025 and owners.toml.\n\n- [ ] Stray task\n';
     expect(findHygieneProblems(generated, '@main/cli/REFERENCE.md').map(p => p.kind)).toEqual(['todo-checkbox']);
   });
+
+  test('the compiler reference allows design citations in reports and checks the surrounding guide', () => {
+    const page = [
+      'See LLP 1024.',
+      '```text',
+      '3:57 [lower-native-attr] message (LLP 1024 D1)',
+      '```',
+      'Run EXACT_BLESS.',
+      '```contract',
+      '// LLP 1024',
+      '```',
+    ].join('\n');
+    expect(findHygieneProblems(page, '@main/contract/reference/DIAGNOSTICS.md').map(p => [p.kind, p.line])).toEqual([
+      ['llp-citation', 1],
+      ['internal-harness', 5],
+      ['llp-citation', 7],
+    ]);
+  });
 });
 
 describe('published Exact Docs hygiene', () => {
   const publishedPages = sections.flatMap(section => section.pages).filter(page => !page.hidden);
+
+  test('the iOS guide prepares the Simulator catalogue before the first standalone build', () => {
+    const lines = readFileSync(join(SITE, 'pages/platforms/ios.md'), 'utf8').split(/\r?\n/);
+    const tool = 'cargo run --locked -p exact-apple-tool --';
+    const prebuild = lines.indexOf(`${tool} prebuild simulator`);
+    const build = lines.findIndex(line => line.startsWith(`${tool} build simulator --app `) && line.endsWith(' development'));
+    expect(prebuild).toBeGreaterThanOrEqual(0);
+    expect(build).toBeGreaterThan(prebuild);
+  });
 
   test('no new crate or app README.md files are added to navigation.ts', () => {
     const violations = publishedPages

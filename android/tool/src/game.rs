@@ -11,8 +11,6 @@ use crate::verify::{
 use crate::{Result, PAGE};
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
 use std::{env, fs, path::Path, path::PathBuf, process::Command};
 
 const PACKAGE: &str = "com.exact.game";
@@ -31,7 +29,7 @@ const LIBRARY: &str = "lib/arm64-v8a/libexact_surface.so";
 /// One bundle for each game `libexact_surface.so` registers, opened as `<game>.shaders`.
 const SHADERS: [&str; 2] = ["assets/drift.shaders", "assets/greybox.shaders"];
 /// The libraries the platform provides; the package carries no other.
-pub(crate) const PLATFORM: [&str; 7] = [
+const PLATFORM: [&str; 7] = [
     "libaaudio.so",
     "libandroid.so",
     "libc.so",
@@ -248,9 +246,16 @@ pub(crate) fn not_the_package(keystore: &Path, apk: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn keep_key(_: &Path, _: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
+    Err("Creating a persistent game key requires a Unix build host.".into())
+}
+
 /// Makes a key with `make` in an owner-only directory beside `keystore`, leaves it readable and
 /// writable by its owner alone, and links it as `keystore`.
+#[cfg(unix)]
 pub(crate) fn keep_key(keystore: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
     let made = io(
         tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
@@ -325,7 +330,7 @@ impl Tools for Signed<'_> {
         )?;
         let dynamic = run(
             self.sdk
-                .command(&self.sdk.nm.with_file_name("llvm-readelf"))
+                .command(&self.sdk.readelf)
                 .arg("--dynamic")
                 .arg(&library),
             "read libexact_surface.so dynamic section",
@@ -364,19 +369,7 @@ fn link_surface(workspace: &Path, sdk: &Sdk, stage: &Path) -> Result<()> {
             .args(["-p", "exact-game-android-surface", "--lib"]),
         "link libexact_surface.so",
     )?;
-    let library = stage.join(LIBRARY);
-    io(
-        fs::create_dir_all(library.parent().unwrap()),
-        "create native library directory",
-    )?;
-    run(
-        sdk.command(&sdk.strip)
-            .args(["--strip-all", "-o"])
-            .arg(&library)
-            .arg(surface_artifact(&messages)?),
-        "strip libexact_surface.so",
-    )?;
-    Ok(())
+    crate::build::strip_library(sdk, &surface_artifact(&messages)?, &stage.join(LIBRARY))
 }
 
 fn surface_artifact(messages: &str) -> Result<PathBuf> {
@@ -408,18 +401,24 @@ pub(crate) fn surface_links(exports: &str, dynamic: &str) -> Result<()> {
             "{LIBRARY} exports {exported:?}; expected only JNI_OnLoad"
         ));
     }
-    let needed: Vec<_> = dynamic
+    check_platform_needed(LIBRARY, dynamic)
+}
+
+pub(crate) fn check_platform_needed(entry: &str, dynamic: &str) -> Result<()> {
+    let mut needed = dynamic
         .lines()
         .filter(|line| line.contains("(NEEDED)"))
         .filter_map(|line| line.split_once("Shared library: [")?.1.strip_suffix(']'))
-        .collect();
-    match needed.iter().find(|name| !PLATFORM.contains(name)) {
-        Some(name) => Err(format!(
-            "{LIBRARY} needs {name}, which the platform does not provide; link it statically"
-        )),
-        None if needed.is_empty() => Err(format!("{LIBRARY} names no needed library")),
-        None => Ok(()),
+        .peekable();
+    if needed.peek().is_none() {
+        return Err(format!("{entry} names no needed library"));
     }
+    if let Some(name) = needed.find(|name| !PLATFORM.contains(name)) {
+        return Err(format!(
+            "{entry} needs {name}. Link it statically because Android does not provide it."
+        ));
+    }
+    Ok(())
 }
 
 /// Checks a signed game package: its entries and each bundle's framing, its library's load
