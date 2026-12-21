@@ -4,15 +4,11 @@ mod account;
 use crate::Result;
 use exact_module_schema::{local, BundleContribution, ModuleSchema, Target, TypeRef};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
 const API: &str = "package exact.android.app\n\nimport exact.android.*\n\n";
-
-fn package(id: &str) -> Result<String> {
-    Ok(local::kotlin_package(local::slug(id)?))
-}
 
 fn kotlin_type(t: &TypeRef) -> Result<String> {
     use TypeRef::*;
@@ -41,51 +37,85 @@ fn bound(max: Option<u32>) -> i32 {
 
 /// Emit typed Kotlin expressions instead of converting through a dynamically typed map.
 fn codec(t: &TypeRef, value: Option<&str>, depth: usize) -> String {
-    let item_var = format!("item{depth}");
+    use TypeRef::*;
+    let scalar = |method: &str| match value {
+        Some(v) => format!("out.{method}({v})"),
+        None => format!("args.{method}()"),
+    };
+    let var = format!("item{depth}");
+    let nested = |ty| codec(ty, value.map(|_| var.as_str()), depth + 1);
     match t {
-        TypeRef::Option { inner } => match value {
-            Some(v) => format!(
-                "out.option({v}) {{ {item_var} -> {} }}",
-                codec(inner, Some(&item_var), depth + 1)
-            ),
-            None => format!("args.option {{ {} }}", codec(inner, None, depth + 1)),
+        Unit => scalar("unit"),
+        Bool => scalar("boolean"),
+        Int { .. } => scalar("integer"),
+        Float { .. } => scalar("number"),
+        String { .. } => scalar("text"),
+        Bytes { .. } => scalar("bytes"),
+        Option { inner } => match value {
+            Some(v) => format!("out.option({v}) {{ {var} -> {} }}", nested(inner)),
+            None => format!("args.option {{ {} }}", nested(inner)),
         },
-        TypeRef::List { item, max_len } => match value {
-            Some(v) => format!(
-                "out.list({v}, {}) {{ {item_var} -> {} }}",
-                bound(*max_len),
-                codec(item, Some(&item_var), depth + 1)
-            ),
-            None => format!(
-                "args.list({}) {{ {} }}",
-                bound(*max_len),
-                codec(item, None, depth + 1)
-            ),
-        },
-        TypeRef::Named { name } => match value {
+        List { item, max_len } => {
+            let n = bound(*max_len);
+            match value {
+                Some(v) => format!("out.list({v}, {n}) {{ {var} -> {} }}", nested(item)),
+                None => format!("args.list({n}) {{ {} }}", nested(item)),
+            }
+        }
+        Named { name } => match value {
             Some(v) => format!("put_{name}(out, {v})"),
             None => format!("get_{name}(args)"),
         },
-        _ => {
-            let method = match t {
-                TypeRef::Unit => "unit",
-                TypeRef::Bool => "boolean",
-                TypeRef::Int { .. } => "integer",
-                TypeRef::Float { .. } => "number",
-                TypeRef::String { .. } => "text",
-                TypeRef::Bytes { .. } => "bytes",
-                _ => unreachable!("non-scalar type"),
-            };
-            match value {
-                Some(v) => format!("out.{method}({v})"),
-                None => format!("args.{method}()"),
-            }
-        }
+        Handle { .. } => unreachable!("non-scalar type"),
     }
 }
 
-fn bindings(schema: &ModuleSchema, names: &BTreeSet<String>) -> Result<String> {
-    let pkg = package(&schema.package_id)?;
+fn bindings(schema: &ModuleSchema, pkg: &str) -> Result<Option<String>> {
+    fn arguments(fields: &[exact_module_schema::FieldDecl]) -> Vec<(&str, &TypeRef)> {
+        fields.iter().map(|f| (f.name.as_str(), &f.ty)).collect()
+    }
+
+    // A selected slice grants updates the whole public surface recorded in the APK.
+    let mut operations = BTreeMap::new();
+    for op in &schema.operations {
+        operations.insert(op.name.clone(), (arguments(&op.args), &op.result, None));
+    }
+    for value in &schema.published_values {
+        operations.insert(value.name.clone(), (Vec::new(), &value.ty, None));
+    }
+    for stream in &schema.streams {
+        let name = &stream.name;
+        let encode = codec(&stream.item, Some("sample"), 0);
+        let latest = matches!(
+            stream.contract,
+            exact_module_schema::StreamContract::LatestValue { .. }
+        );
+        let invoke = format!("{pkg}.`{name}`(context) {{ sample: {} ->\n            val out = Answer()\n            {encode}\n            emit(out.finish(), {latest})\n        }}", kotlin_type(&stream.item)?);
+        operations.insert(name.clone(), (Vec::new(), &stream.item, Some(invoke)));
+    }
+    for view in &schema.views {
+        let tag = local::view_tag(&schema.package_id, &view.name);
+        for cmd in &view.commands {
+            let mut fields = arguments(&cmd.args);
+            let pairs = fields
+                .iter()
+                .enumerate()
+                .map(|(i, (name, _))| format!("\"{name}\" to a{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let invoke = format!(
+                "command(\"{tag}\", a{}, \"{}\", mapOf({pairs}))",
+                fields.len(),
+                cmd.name
+            );
+            fields.push(("target", &TypeRef::String { max_bytes: None }));
+            let name = format!("{}.{}", view.name, cmd.name);
+            operations.insert(name, (fields, &TypeRef::Unit, Some(invoke)));
+        }
+    }
+    if operations.is_empty() {
+        return Ok(None);
+    }
     let mut src = format!("package {pkg}\n\nimport exact.android.ExactModuleContext\nimport exact.android.ExactCommand\nimport exact.android.app.Arguments\nimport exact.android.app.Answer\n\n");
     for shape in &schema.shapes {
         let name = &shape.name;
@@ -111,54 +141,7 @@ fn bindings(schema: &ModuleSchema, names: &BTreeSet<String>) -> Result<String> {
         ));
     }
     src.push_str("internal suspend fun invokeExact(context: ExactModuleContext, operation: String, bytes: ByteArray, command: ExactCommand, emit: suspend (ByteArray, Boolean) -> Unit): ByteArray {\n    val args = Arguments(bytes)\n    val out = Answer()\n    when (operation) {\n");
-    for name in names {
-        let mut command = None;
-        let (args, result) = if let Some(op) = schema.operations.iter().find(|op| &op.name == name)
-        {
-            (op.args.clone(), op.result.clone())
-        } else if let Some(value) = schema
-            .published_values
-            .iter()
-            .find(|value| &value.name == name)
-        {
-            (Vec::new(), value.ty.clone())
-        } else if let Some(stream) = schema.streams.iter().find(|s| &s.name == name) {
-            let encode = codec(&stream.item, Some("sample"), 0);
-            let latest = matches!(
-                stream.contract,
-                exact_module_schema::StreamContract::LatestValue { .. }
-            );
-            command = Some(format!("{pkg}.`{name}`(context) {{ sample: {} ->\n            val out = Answer()\n            {encode}\n            emit(out.finish(), {latest})\n        }}", kotlin_type(&stream.item)?));
-            (Vec::new(), stream.item.clone())
-        } else if let Some((view, operation)) = name.split_once('.') {
-            let cmd = schema
-                .views
-                .iter()
-                .find(|v| v.name == view)
-                .and_then(|v| v.commands.iter().find(|c| c.name == operation))
-                .ok_or_else(|| format!("{} has no command {name}", schema.package_id))?;
-            let mut fields = cmd.args.clone();
-            let tag = local::view_tag(&schema.package_id, view);
-            let pairs = fields
-                .iter()
-                .enumerate()
-                .map(|(i, f)| format!("\"{}\" to a{i}", f.name))
-                .collect::<Vec<_>>()
-                .join(", ");
-            command = Some(format!(
-                "command(\"{tag}\", a{}, \"{operation}\", mapOf({pairs}))",
-                fields.len()
-            ));
-            fields.push(exact_module_schema::FieldDecl {
-                name: "target".into(),
-                ty: TypeRef::String { max_bytes: None },
-                optional: false,
-                doc: String::new(),
-            });
-            (fields, TypeRef::Unit)
-        } else {
-            bail!("{} has no Android operation {name}", schema.package_id);
-        };
+    for (name, (args, result, command)) in operations {
         src.push_str(&format!(
             "        \"{name}\" -> {{\n            args.start({})\n",
             args.len()
@@ -166,25 +149,25 @@ fn bindings(schema: &ModuleSchema, names: &BTreeSet<String>) -> Result<String> {
         let mut params = vec!["context".to_string()];
         // Contract lowers keyword arguments to one record, ordered by public field name.
         let mut wire = args.iter().enumerate().collect::<Vec<_>>();
-        wire.sort_by_key(|(_, f)| &f.name);
-        for (i, f) in wire {
+        wire.sort_by_key(|(_, (name, _))| *name);
+        for (i, (_, ty)) in wire {
             src.push_str(&format!(
                 "            val a{i}: {} = {}\n",
-                kotlin_type(&f.ty)?,
-                codec(&f.ty, None, 0)
+                kotlin_type(ty)?,
+                codec(ty, None, 0)
             ));
         }
         params.extend((0..args.len()).map(|i| format!("a{i}")));
         let invoke = command.unwrap_or_else(|| format!("{pkg}.`{name}`({})", params.join(", ")));
         src.push_str(&format!(
             "            args.end()\n            val value: {} = {invoke}\n            {}\n        }}\n",
-            kotlin_type(&result)?, codec(&result, Some("value"), 0)
+            kotlin_type(result)?, codec(result, Some("value"), 0)
         ));
     }
     src.push_str(
         "        else -> error(\"Unknown local operation\")\n    }\n    return out.finish()\n}\n",
     );
-    Ok(src)
+    Ok(Some(src))
 }
 
 fn write(dir: &Path, name: &str, src: &str) -> Result<()> {
@@ -291,8 +274,9 @@ pub fn stage_android_native_views(
             bail!("invalid local Android binding for {id}");
         }
         let mut schema = local::load(&root, id, Target::Android)?;
-        let module = root.join("modules").join(local::slug(id)?);
-        let pkg = package(id)?;
+        let slug = local::slug(id)?;
+        let module = root.join("modules").join(slug);
+        let pkg = local::kotlin_package(slug);
         let paths = schema.slices[0]
             .adapter_sources(Target::Android)
             .ok_or_else(|| format!("missing Android source for {id}"))?;
@@ -325,23 +309,12 @@ pub fn stage_android_native_views(
             ));
         }
         permissions.extend(approved);
-        // A selected slice grants updates the whole public surface recorded in the APK.
-        let mut operations = schema
-            .operations
-            .iter()
-            .map(|op| op.name.clone())
-            .chain(schema.published_values.iter().map(|v| v.name.clone()))
-            .chain(schema.streams.iter().map(|s| s.name.clone()))
-            .collect::<BTreeSet<_>>();
         for view in &schema.views {
             let tag = local::view_tag(id, &view.name);
             views.push_str(&format!(
                 "            \"{tag}\" to ExactNativeFactory.bind(m{idx}, \"{}\"),\n",
                 view.name
             ));
-            for command in &view.commands {
-                operations.insert(format!("{}.{}", view.name, command.name));
-            }
         }
         if !schema.views.is_empty() {
             providers.push_str(&format!(
@@ -349,8 +322,7 @@ pub fn stage_android_native_views(
             ));
             destroy.push_str(&format!("            if (m{idx}.isInitialized()) runCatching {{ m{idx}.value.destroy() }}\n"));
         }
-        if !operations.is_empty() {
-            let src = bindings(&schema, &operations)?;
+        if let Some(src) = bindings(&schema, &pkg)? {
             write(dir, &format!("bindings_{idx}.kt"), &src)?;
             calls.push_str(&format!(
                 "        \"{id}\" -> {pkg}.invokeExact(context, operation, arguments, command) {{ bytes, latest -> emitSample(context, bytes, latest) }}\n"
