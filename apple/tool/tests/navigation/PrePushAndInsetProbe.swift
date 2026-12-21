@@ -77,7 +77,9 @@ struct ExactSceneNode {
 @MainActor func refreshChromeBadges(_: SessionView, _: Set<UInt32>?, _: Set<UInt32>?) {}
 @MainActor func projectChromeBadge(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) {}
 @MainActor func allowZeroScrollSeed() -> Bool { false }
-@MainActor func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {}
+@MainActor func sceneContentDidLayoutHook(
+  _ view: SessionView, _ content: UIView, layout: Bool = false
+) {}
 @MainActor func scheduleModalBoundsSyncHook(_ view: SessionView) {}
 @MainActor func layoutSearchPanes(_ view: SessionView) {}
 @MainActor func searchSidebar(_ view: SessionView, _ outlet: UInt32, _ frame: CGRect) -> CGRect {

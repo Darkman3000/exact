@@ -3847,6 +3847,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [5, "Give Player a window-local seed to shuffle the complete selection in Contract (LLP 1197 D1)."],
   [9, "Share the app colour preference, title bar and native field colours across Windows hosts (LLP 1197 D5)."],
   [36, "Return an explicit choice from a packaged picker after its window closes successfully (LLP 1197 D1)."],
   [46, "List names on demand without retiring the current Files page and find the selected name before paging again (LLP 1197 D1)."],
