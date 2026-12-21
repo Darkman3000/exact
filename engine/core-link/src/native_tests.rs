@@ -89,6 +89,13 @@ fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
     assert!(err.contains("backward jump"), "{err}");
 }
 
+fn android_targets() -> [NativeTarget; 2] {
+    [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid].map(|host| NativeTarget {
+        host,
+        scene_admission: None,
+    })
+}
+
 #[test]
 fn android_links_both_colours_of_a_grouped_button_with_bound_disabled() {
     let plan = contract::compile(
@@ -117,11 +124,7 @@ fn android_links_both_colours_of_a_grouped_button_with_bound_disabled() {
                 && b.id == exact_kernel_style::StyleId::TextColor as u16
         })
         .unwrap();
-    for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid] {
-        let target = NativeTarget {
-            host,
-            scene_admission: None,
-        };
+    for target in android_targets() {
         let (links, _) = emit_for(&plan, false, false, false, Some(target), false, false).unwrap();
         for (name, role) in [
             ("-exact-tertiary-label", "-exact-tertiary-label"),
@@ -138,10 +141,34 @@ fn android_links_both_colours_of_a_grouped_button_with_bound_disabled() {
 }
 
 #[test]
+fn android_links_refuse_range_inputs_even_without_explicit_bounds() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    input type="range" aria-label="Level"
+"#,
+    )
+    .unwrap();
+    for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid] {
+        let target = NativeTarget {
+            host,
+            scene_admission: None,
+        };
+        let error = emit_for(&plan, false, false, false, Some(target), false, false)
+            .expect_err("Android has no range presenter");
+        assert!(
+            error.contains("range") && error.contains("button"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn android_links_refuse_missing_canvas_effects() {
     for (style, reason) in [
         (r#"transition="translate -exact-spring()""#, "translate"),
-        (r#"transition="all 1s, translate 0s""#, "opacity"),
+        (r#"transition="all 1s, translate 0s, rotate 0s""#, "opacity"),
+        (r#"transition="all 1s, translate 0s, opacity 0s""#, "rotate"),
         (r#"transition=(on ? "opacity 2s" : "none")"#, "opacity"),
         ("transition=timing", "literal"),
         (r#"border-right-style="dashed""#, "solid"),
@@ -157,13 +184,87 @@ fn android_links_refuse_missing_canvas_effects() {
 "#
         ))
         .unwrap();
-        for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid] {
-            let target = NativeTarget {
-                host,
-                scene_admission: None,
-            };
+        for target in android_targets() {
             let message = require_presenters(&plan, Some(target)).expect_err(style);
             assert!(message.contains(reason), "{style} received {message}");
+        }
+    }
+}
+
+fn feedback_plan(fixture: &str) -> Plan {
+    contract::compile(&format!(
+        r#"keyframes breathe:
+  0%, 100% opacity=1
+  50% opacity=0.4
+
+component App:
+  state count = 0
+  action reload:
+    count = count + 1
+  view:
+    column:
+      {fixture}
+"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn links_without_a_refresh_presenter_refuse_either_attribute_and_suggest_a_button() {
+    for owner in [
+        "scroll height=120 refresh=reload",
+        "list height=120 refreshing=false",
+    ] {
+        let plan = feedback_plan(owner);
+        let [canvas, hybrid] = android_targets();
+        for target in [Some(canvas), Some(hybrid), None] {
+            let error =
+                emit_for(&plan, false, false, false, target, false, false).expect_err(owner);
+            if target.is_none() {
+                assert!(error.contains("Table::Refresh"), "{error}");
+            }
+            assert!(
+                error.contains("Remove `refresh` and `refreshing`") && error.contains("button"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn android_links_press_feedback_and_omits_unplayed_keyframe_tracks() {
+    for (fixture, refusal) in [
+        (
+            r#"button "Press" press=reload -exact-press-opacity=0.5"#,
+            "Table::PressFeedback",
+        ),
+        (
+            r#"button appearance="none" press=reload:
+        :active:
+          scale=0.97
+        text "Press""#,
+            "Table::PressFeedback",
+        ),
+        (
+            r#"text "Pulse" animation="breathe 1s infinite""#,
+            "Table::KeyframeAnim",
+        ),
+        (
+            r#"text "Exit" -exact-exit-animation="breathe 1s""#,
+            "Table::KeyframeAnim",
+        ),
+    ] {
+        let plan = feedback_plan(fixture);
+        for target in android_targets() {
+            let (links, _) =
+                emit_for(&plan, false, false, false, Some(target), false, false).unwrap();
+            assert!(!links.contains("AnimEntry"), "{fixture}");
+        }
+        let refused = require_presenters(&plan, None).unwrap_err();
+        assert!(refused.contains(refusal), "{fixture}: {refused}");
+        if refusal == "Table::KeyframeAnim" {
+            let links = emit_uikit(&plan, false, false, true, false).unwrap();
+            assert!(links.contains("AnimEntry"), "{fixture}");
         }
     }
 }
@@ -185,17 +286,9 @@ fn android_placement_keeps_the_screen_and_clipboard_providers() {
         exact_core_plan::WAKELOCK | exact_core_plan::CLIPBOARD_WRITER
     );
     // A build without screen support must refuse the same plan on both targets.
-    let links = |host| {
-        let target = NativeTarget {
-            host,
-            scene_admission: None,
-        };
-        emit_for(&plan, false, false, false, Some(target), false, false)
-    };
-    assert_eq!(
-        links(AdmissionHost::AndroidCanvas),
-        links(AdmissionHost::AndroidHybrid)
-    );
+    let [canvas, hybrid] = android_targets()
+        .map(|target| emit_for(&plan, false, false, false, Some(target), false, false));
+    assert_eq!(canvas, hybrid);
 }
 
 #[test]

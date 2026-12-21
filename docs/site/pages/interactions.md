@@ -158,13 +158,15 @@ component Chapters:
 ```
 
 - Every host sends `scroll` and `scrollend`.
-- Android refuses `scrollIntoView` for an element. The list form, `scrollIntoView("list-id", key)`, scrolls to a row of a virtualized list on the web, iOS, macOS and Linux. Android accepts it, but does not scroll yet.
+- Use `scrollIntoView("end")` for the last element in this example. For a virtualized row, use `scrollIntoView("list-id", key)`. The Android presenter handles both.
 - `scrollBy("id", x, y)` works on the web, iOS and macOS.
 - There is no `scrollTo`.
 
 ### Pull to refresh
 
-`refresh` on a `list` or a `scroll` calls an action when the person pulls down, and `refreshing` shows the spinner while it is true. Only iOS draws pull to refresh. The web, macOS and Linux refuse it, and Android accepts it but draws nothing yet.
+On iOS, macOS and the web, set `refresh=reload` on a `list` or `scroll` to run `reload` when someone pulls down from the top and releases. Use a trackpad on macOS or a touch screen on the web. Set `refreshing` to `true` while the request runs and clear it on success or failure.
+
+Android has no pull-to-refresh control. Both `exact check android` and `exact build android` reject either attribute, even `refreshing=false`. For a screen shared with Android or Linux, omit both attributes and use a button such as `button "Refresh" press=reload`.
 
 ## Long and grouped lists
 
@@ -290,4 +292,6 @@ component Talk:
 
 ## Haptics
 
-The `haptic(kind)` action plays a haptic on iOS. `kind` is `"selection"`, `"success"`, `"warning"`, `"error"` or an impact such as `"impact-light"`. The web refuses it, and the other hosts accept it and play nothing.
+Call `haptic(kind)` in an action to request feedback after the action commits. Use `"selection"`, an impact such as `"impact-light"`, or an outcome such as `"success"`, `"warning"` or `"error"`.
+
+On iOS the command plays a haptic. On the web it uses `navigator.vibrate` when available. Selection and impacts request one pulse, success and warning request two, and error requests three. The browser and device decide whether to vibrate.

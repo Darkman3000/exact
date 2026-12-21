@@ -177,6 +177,54 @@ internal fun testNativeViewAndVideoGeometryProjectionParity() {
     assertClose(shown.leftDp, video.leftDp, "video follows the displayed frame")
     assertClose(shown.widthDp, video.widthDp, "video follows the displayed width")
 
+    // A poster can occupy a painted box without mounting a video player.
+    val boxScene = buildScene(KIND_BOX)
+    val box = boxScene.nodes.getValue(3)
+    val scroller = boxScene.nodes.getValue(2)
+    scroller.scrollY = 65f
+    requireHybridEquals(null, ExactVideoHost.projectVideoGeometry(boxScene, box), "a box cannot play video")
+    val poster = requireNotNull(projectMediaGeometry(boxScene, box))
+    assertClose(-5f, poster.topDp, "poster tracks the scroll")
+    assertClose(25f, poster.localClipTopDp, "poster clips at the scroll edge")
+    scroller.scrollY = 160f
+    requireHybridEquals(null, projectMediaGeometry(boxScene, box), "fully clipped poster")
+
+    // At 420 dpi this top is exactly halfway between two pixels.
+    scroller.y = 212f
+    scroller.scrollY = box.y
+    box.height = 88.1f
+    requireHybridEquals(212f, projectMediaGeometry(boxScene, box)?.topDp, "preserve the unscaled origin")
+
+    // A poster is content of the box. Its own clip can be tighter than the scroll port.
+    box.clipEnabled = true
+    box.clipX = 4f
+    box.clipY = 7f
+    box.clipW = 116f
+    box.clipH = 60f
+    val inset = requireNotNull(projectMediaGeometry(boxScene, box))
+    assertClose(4f, inset.localClipLeftDp, "poster follows the box clip")
+    assertClose(67f, inset.localClipBottomDp, "poster respects the clipped bottom")
+
+    scroller.scrollY = 0f
+    val turn = GestureController.TransformState().apply { rotateDeg = 45f }
+    fun turnedPoster() = projectMediaGeometry(boxScene, box) { if (it == box.id) turn else null }
+    val turned = requireNotNull(turnedPoster())
+    assertClose(4f, turned.localClipLeftDp, "rotation preserves the poster's left inset")
+    assertClose(7f, turned.localClipTopDp, "rotation preserves the poster's top inset")
+    assertClose(120f, turned.localClipRightDp, "rotation preserves the poster's right edge")
+    assertClose(67f, turned.localClipBottomDp, "rotation preserves the poster's bottom edge")
+    box.clipW = 0f
+    requireHybridEquals(null, turnedPoster(), "an empty clip stays empty after rotation")
+    box.flags = FLAG_SCROLLS
+    box.scrollY = 12f
+    assertClose(12f, requireNotNull(turnedPoster()).localClipTopDp, "poster scrolls with box content")
+
+    scroller.scrollY = box.y
+    box.kind = KIND_VIDEO
+    val player = requireNotNull(ExactVideoHost.projectVideoGeometry(boxScene, box))
+    assertClose(0f, player.localClipTopDp, "the player ignores its own content clip")
+    requireHybridEquals(212f, player.topDp, "the player keeps the same fractional edge as the poster")
+
     // Incoming route native-view conflict detection matches outgoing conflict fencing.
     val pbScene = SceneState().apply {
         roots = intArrayOf(1)
@@ -288,6 +336,48 @@ internal fun testNativeViewAndVideoGeometryProjectionParity() {
         occScene.coveredByLaterSibling(2, 0f, 0f, 100f, 100f, strictOpaqueUnrounded = true, requirePointerOpaque = true),
         "opaque pointer-events:auto child inside pointer-events:none parent still occludes",
     )
+}
+
+internal fun testFieldPlacement() {
+    val scene = SceneState()
+    val outer = SceneNode(1).apply {
+        flags = FLAG_SCROLLS
+        y = 56f
+        width = 160f
+        height = 96f
+        scrollY = 32f
+    }
+    val inner = SceneNode(2).apply {
+        parentId = outer.id
+        flags = FLAG_SCROLLS
+        x = 80f
+        y = 16f
+        width = 100f
+        height = 100f
+        scrollX = 20.1f
+    }
+    val field = SceneNode(3).apply {
+        parentId = inner.id
+        kind = KIND_FIELD
+        x = 12f
+        y = 4f
+        width = 120f
+        height = 48f
+    }
+    for (node in listOf(outer, inner, field)) scene.nodes[node.id] = node
+    with(FieldPlacement()) {
+        check(resolve(scene, field, 0, 2.5f))
+        check(port == inner.id && portX == 12f && portY == 4f)
+        check(x == 72f && y == 44f)
+        check(left == 8f && top == 12f && right == 88f && bottom == 48f)
+        check(resolve(scene, field, inner.id, 2.5f))
+        check(x == -8f && y == 4f && left == 8f && top == 0f && right == 108f)
+        outer.scrollY = 96f
+        check(resolve(scene, field, 0, 2.5f) && top >= bottom)
+        field.parentId = 0
+        check(resolve(scene, field, 0, 2.5f))
+        check(port == 0 && left == 0f && top == 0f && right == field.width && bottom == field.height)
+    }
 }
 
 internal fun testFieldReveal() {

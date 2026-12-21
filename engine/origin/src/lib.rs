@@ -307,7 +307,11 @@ impl Collecting {
                 platform: Box::new(PlainPlatform(host)),
                 column: exact_core_plan::StyleColumn::Web,
             };
-            CoreEngine::new_with_accounts(plan, session, inputs)
+            #[allow(unused_mut)]
+            let mut engine = CoreEngine::new_with_accounts(plan, session, inputs)?;
+            #[cfg(exact_native)]
+            engine.select_dialog_commands()?;
+            Ok(engine)
         })
     }
 
@@ -1015,7 +1019,7 @@ fn row_values<'a>(
 
 fn refusal(code: &'static str, message: &str, reason: &str) -> PortRefusal {
     PortRefusal {
-        code,
+        code: Some(code),
         message: message.into(),
         reason: reason.into(),
     }

@@ -1,5 +1,7 @@
 //! Single-session transactional route-template splitting, validation-safe derive pruning,
 //! and constant-derive folding.
+use crate::control_emission::pick;
+use crate::projection::nodes::LiveRows;
 use crate::{
     active, census::Census, chunk_api, native_route::SplitOutcome, plan::Plan, regions, resource,
     routes, tab_keys,
@@ -10,6 +12,45 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const TX_BOOT_MARK: &str = "/*tx.region.boot*/";
 pub(crate) const TX_VAL_MARK: &str = "/*tx.region.val*/";
+
+// The row writer reserves these sites before range and focus specialization.
+// Record their distances from the loader so edits to the view cannot move them.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Writer {
+    make: Option<usize>,
+    paint: Option<usize>,
+}
+
+impl Writer {
+    pub const MAKE: &str = "/*<tx.svg>*/";
+    pub const PAINT: &str = "/*<tx.art>*/";
+
+    pub fn record(js: &mut String) -> Self {
+        let mut take = |slot: &str| {
+            let at = js.find(slot)?;
+            js.replace_range(at..at + slot.len(), "");
+            Some(at)
+        };
+        Self {
+            make: take(Self::MAKE),
+            paint: take(Self::PAINT),
+        }
+    }
+
+    pub fn relative_to(&mut self, end: usize) {
+        self.make = self.make.map(|at| end - at);
+        self.paint = self.paint.map(|at| end - at);
+    }
+
+    fn install(self, html: &mut String, end: usize) -> Result<(), String> {
+        let paint = self.paint.ok_or("Missing deferred symbol writer")?;
+        html.insert_str(end - paint, "else if(row.paint)row.paint(node);");
+        if let Some(make) = self.make {
+            html.insert_str(end - make, "row.make?.()??");
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct TxDoc {
@@ -25,13 +66,12 @@ impl TxDoc {
     pub(crate) fn record(
         docs: &mut Vec<Self>,
         tx_route: Option<(String, bool, bool)>,
-        activation: &str,
+        split: bool,
         url: &str,
         file: &str,
         has_inline_tabs: bool,
     ) {
-        if let Some((route_name, has_reactive_each, has_cold_handlers)) =
-            tx_route.filter(|_| activation.contains(TX_BOOT_MARK))
+        if let Some((route_name, has_reactive_each, has_cold_handlers)) = tx_route.filter(|_| split)
         {
             let (url, file) = (url.to_owned(), file.to_owned());
             docs.push(Self {
@@ -479,15 +519,17 @@ pub(crate) fn split_tx(
         }
     }
 
-    let defer_nav = tx_docs.iter().all(|doc| {
-        files
-            .get(&doc.file)
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .is_some_and(|h| h.contains(crate::tx_opt::TX_COLD_NAV_MARK))
-    });
+    let defer_nav = tx_docs
+        .iter()
+        .all(|doc| census.boots[&doc.file].nav.is_some());
 
     // 2. Intersect top-level session bindings across all cold transactional documents so
     // shared template modules reference only names present in every cold session.
+    let shared = tx_docs
+        .iter()
+        .map(|doc| census.boots[&doc.file].rows)
+        .reduce(LiveRows::common)
+        .unwrap_or_default();
     let mut common_bound: Option<BTreeSet<String>> = None;
     let mut any_written: BTreeSet<String> = BTreeSet::new();
     let mut seen_route_shapes: BTreeSet<(&str, bool, bool, bool)> = BTreeSet::new();
@@ -548,6 +590,7 @@ pub(crate) fn split_tx(
 
     let mut any_hoisted_mutations = false;
     let mut any_dynamic_validators = false;
+    let mut artwork = BTreeSet::new();
     let mut raw_templates = BTreeMap::new();
     for (route_row, sample) in plan.routes.iter().zip(samples) {
         let name = plan.str(route_row.name).to_string();
@@ -560,6 +603,7 @@ pub(crate) fn split_tx(
         let mut selected_plan = plan.selection();
         selected_plan.facts.route_arms = Some(arms);
         selected_plan.facts.tx_split = true;
+        selected_plan.facts.motion.clone_from(&plan.facts.motion);
         selected_plan.facts.release_single_session = true;
         selected_plan.facts.authored_tab_keys = tabs.authored.clone();
         selected_plan.facts.derive_cache.set(derives_flag);
@@ -576,6 +620,7 @@ pub(crate) fn split_tx(
         local.row_markup.clone_from(&census.row_markup);
         local.scheme_cookie = census.scheme_cookie.clone();
         local.region_template = true;
+        local.defer_art = !shared.has_artwork();
         local.mixed = true;
         local.member_tables = Some(String::new());
         local.css_sheet = std::mem::take(&mut census.css_sheet);
@@ -607,11 +652,16 @@ pub(crate) fn split_tx(
             let mut_install =
                 crate::tx_opt::emit_sibling_mutation_registration(&selected_plan, &mut local)?;
             any_hoisted_mutations |= !mut_install.is_empty();
-            let helpers = selected_plan
-                .facts
-                .expr_helpers
-                .get()
-                .definitions(false, false)?;
+            let rows = selected_plan.facts.live_rows.take();
+            if rows.has_artwork() {
+                artwork.insert(name.clone());
+            }
+            let mut helpers = rows.helpers(plan, shared, local.defer_art);
+            let facts = &selected_plan.facts;
+            if facts.expr_finite.get() && !common_bound.contains("finite") {
+                crate::expr::Helper::Finite.require(&selected_plan);
+            }
+            helpers.push_str(&facts.expr_helpers.get().definitions(false, false)?);
             let mut derives = String::new();
             for body in selected_plan.facts.derive_functions.borrow().values() {
                 derives.push_str(body);
@@ -657,10 +707,19 @@ pub(crate) fn split_tx(
     let (mut closed_modules, context_literal) =
         chunk_api::close_templates(&raw_templates, &canonical_session)?;
     const SESSION_HELPERS: &[&str] = &[
+        "$art",
+        "$symbolRow",
+        "$symbolSource",
+        "$image",
+        "$media",
+        "$href",
+        "$mcss",
+        "finite",
         "kept",
         "derived",
         "region",
         "each",
+        "windowEach",
         "controlRow",
         "controlEditor",
         "controlPublish",
@@ -692,10 +751,7 @@ pub(crate) fn split_tx(
         .into_iter()
         .map(|(name, src)| (name, store_mod(src)))
         .collect();
-    let verify_js: String = include_str!("region-verified.js")
-        .lines()
-        .map(str::trim)
-        .collect();
+    let loader = crate::tx_wake::inline_loader();
     let nav_shim = nav_path.as_deref().map_or_else(String::new, |np| {
         format!(
             "const regionUrlMap={url_map_json},regionNavPath={};\
@@ -711,18 +767,18 @@ const loadNav=()=>navMod?Promise.resolve(navMod):(navLoad??=loadRegion(regionNav
     } else {
         (";", "")
     };
-    let mut_decl = if any_hoisted_mutations {
-        "function regionRegisterMutations(srcs,muts){for(const[s,req]of srcs)if(!sources[s])sources[s]=req;for(const[m,dec,th]of muts)if(!mutations[m].decode){mutations[m].decode=dec;mutations[m].then=th;}}"
-    } else {
-        ""
-    };
+    let mut_decl = pick(any_hoisted_mutations, "function regionRegisterMutations(srcs,muts){for(const[s,req]of srcs)if(!sources[s])sources[s]=req;for(const[m,dec,th]of muts)if(!mutations[m].decode){mutations[m].decode=dec;mutations[m].then=th;}}");
     type RouteMeta = (String, BTreeMap<String, String>, Option<(String, String)>);
     let mut route_meta: std::collections::HashMap<(&str, bool), RouteMeta> = Default::default();
     let mut entries = BTreeMap::new();
     for doc in tx_docs {
         let html = std::str::from_utf8(files.get(&doc.file).ok_or("Missing tx document")?)
             .map_err(|e| e.to_string())?;
-        let doc_has_keep = html.contains(",keep:1}");
+        let boot = census
+            .boots
+            .get_mut(&doc.file)
+            .ok_or("Missing transaction boot")?;
+        let doc_has_keep = boot.rows.kept;
         let (paths_json, base_integrity, base_map) = route_meta
             .entry((doc.route_name.as_str(), doc_has_keep))
             .or_insert_with(|| {
@@ -745,11 +801,7 @@ const loadNav=()=>navMod?Promise.resolve(navMod):(navLoad??=loadRegion(regionNav
             });
         let css_json = serde_json::to_string(&extract_inlined_classes(html)).unwrap();
         let route_lit = resource::quote(&doc.route_name);
-        let tabs_flag = if doc.has_inline_tabs {
-            "r._exactTabs=1;"
-        } else {
-            ""
-        };
+        let tabs_flag = pick(doc.has_inline_tabs, "r._exactTabs=1;");
         let load_fn = if doc_has_keep {
             format!(
                 "const coldRoute={route_lit};let coldReady=false,regionNavSeq=0,regionScope;\
@@ -765,24 +817,39 @@ const regionContext=()=>regionScope??={context_literal};\
 function regionLoad(name){{if(regionViews.has(name))return;if(!regionLoads.has(name)){{const p=regionPaths[name];if(!p)return Promise.reject(Error('Unknown region: '+name));regionLoads.set(name,loadRegion(p).then(m=>{{const f=m.default(regionContext());regionViews.set(name,f);return f;}}).finally(()=>regionLoads.delete(name)));}}return regionLoads.get(name);}}"
             )
         };
-        let boot_shim = format!(
+        let mut boot_shim = format!(
             "{tabs_flag}const regionPaths={paths_json},regionCss=new Set({css_json}){val_decl}{mut_decl}\
 function regionEnsureCss(rows){{let a='';for(const[k,v]of rows)if(!regionCss.has(k)){{regionCss.add(k);a+='.'+k+'{{'+v+'}}';}}if(a){{const s=document.createElement('style');s.textContent=a;document.head.appendChild(s);}}}}\
-{verify_js}\
-const regionIntegrity=()=>{{const m=document.querySelector('script[type=\"importmap\"]');return m?JSON.parse(m.textContent).integrity:null;}};\
-const loadRegion=path=>{{const i=regionIntegrity()?.['/'+path];if(!i)return Promise.reject(Error('Region integrity check failed: '+path));return verifiedRegion(path,i);}};\
-const regionViews=new Map([[{route_lit},coldView]]),regionLoads=new Map();\
+{loader}"
+        );
+        let suffix = format!(
+            "const regionViews=new Map([[{route_lit},coldView]]),regionLoads=new Map();\
 {load_fn}"
         );
+        boot_shim.push_str(&suffix);
+        *boot.split.as_mut().ok_or("Missing region boot offset")? += suffix.len();
         let init_expr = defer_nav
-            .then(|| crate::tx_opt::cold_nav_init(plan, &doc.route_name, &doc.url))
+            .then(|| crate::tx_opt::cold_nav_init(plan, &doc.route_name, &doc.url, boot))
             .transpose()?;
-        if html
+        let end = html
             .find(TX_BOOT_MARK)
-            .is_some_and(|p| html[p + TX_BOOT_MARK.len()..].contains(TX_BOOT_MARK))
-        {
+            .ok_or("Missing transaction loader")?;
+        if html[end + TX_BOOT_MARK.len()..].contains(TX_BOOT_MARK) {
             return Err(format!("Duplicate tx boot marker in {}", doc.file));
         }
+        let mut html = std::borrow::Cow::Borrowed(html);
+        if !boot.rows.has_artwork()
+            && artwork
+                .iter()
+                .any(|name| doc_has_keep || name != &doc.route_name)
+        {
+            boot.writer.install(html.to_mut(), end)?;
+        }
+        if let Some(expr) = &init_expr {
+            boot.nav_len = expr.len();
+            boot.session_len += expr.len() - crate::tx_opt::TX_COLD_NAV_MARK.len();
+        }
+        boot.extend_tail_removal(boot_shim.len() - TX_BOOT_MARK.len());
         let pairs = [
             (TX_BOOT_MARK, boot_shim.as_str()),
             (TX_VAL_MARK, val_repl),
@@ -792,15 +859,16 @@ const regionViews=new Map([[{route_lit},coldView]]),regionLoads=new Map();\
             ),
         ];
         let mut patched = crate::mutation::replace_many(
-            html,
+            &html,
             &pairs[..2 + usize::from(init_expr.is_some())],
             false,
         )
-        .unwrap_or_else(|| html.to_owned());
+        .ok_or("Missing transaction loader")?;
         let (mut boot_module, mut deferred_map) = (None, None);
         if let Some(deferred) =
-            crate::tx_wake::maybe_defer_boot(plan, defer_nav, doc, &patched, base_integrity, files)?
+            crate::tx_wake::maybe_defer_boot(plan, boot, doc, &patched, base_integrity, files)?
         {
+            boot.cold = false;
             patched = deferred.html;
             deferred_map = (!deferred.integrity.is_empty())
                 .then(|| regions::import_map_markup(&deferred.integrity));

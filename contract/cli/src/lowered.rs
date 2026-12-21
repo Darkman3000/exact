@@ -353,24 +353,26 @@ fn compile_loaded_lowered_with_holes(
     cx: &mut CompileCx<'_>,
     path: &Path,
     app_root: &Path,
-    file: File,
+    mut file: File,
     mut sources: sources::Sources,
     (capture, surfaces, profile, port, tier, host): Target<'_>,
     mut warned: Option<&mut Vec<CompileError>>,
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
+    let invalid_manifest = |message, file: &Path| {
+        vec![CompileError {
+            pass: "app",
+            id: "app-manifest".into(),
+            message,
+            file: Some(file.into()),
+            span: Span::default(),
+            related: Box::new([]),
+        }]
+    };
     if sources.manifest.is_none() {
-        let (manifest, bytes) = Manifest::read_with_source(app_root).map_err(|message| {
-            vec![CompileError {
-                pass: "app",
-                id: "app-manifest".into(),
-                message,
-                file: Some(path.into()),
-                span: Span::default(),
-                related: Box::new([]),
-            }]
-        })?;
+        let (manifest, bytes) = Manifest::read_with_source(app_root)
+            .map_err(|message| invalid_manifest(message, path))?;
         sources.manifest = Some(manifest);
         sources.manifest_bytes = bytes;
     }
@@ -378,6 +380,10 @@ fn compile_loaded_lowered_with_holes(
         .manifest
         .as_ref()
         .expect("compiler holds its manifest");
+    if sources.allow_web_options {
+        manifest::admit_external_paths(&mut file, &manifest.json)
+            .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
+    }
     if !sources.allow_web_options && manifest.json.get("event_streams").is_some() {
         return Err(vec![CompileError {
             pass: "app",
@@ -387,6 +393,30 @@ fn compile_loaded_lowered_with_holes(
             span: Span::default(),
             related: Box::new([]),
         }]);
+    }
+    if let (Some(streams), Some(root)) =
+        (manifest.json.get("event_streams"), file.components.first())
+    {
+        for resource in root
+            .resources
+            .iter()
+            .filter(|r| streams.get(&r.name).is_some())
+        {
+            let Some(source) = file.sources.iter().find(|s| s.name == resource.source) else {
+                continue;
+            };
+            if let Some(line) = source.lines.iter().find(|l| {
+                l.key == contract_syntax::SourceForm::Refusal.word()
+                    && matches!(l.refusal_field(false), Ok(Some(_)))
+            }) {
+                let error = contract_lower::LowerError {
+                    id: "source-line",
+                    message: format!("Event stream `{}` does not read error bodies. Remove `refusal` or clear the API default with `refusal none` on `{}`.", resource.name, source.name),
+                    span: line.span,
+                };
+                return Err(vec![sources.resolve(error.into())]);
+            }
+        }
     }
     // A target without the port refuses a collection: what it reports first is the
     // types' refusals, then the port's.
@@ -458,10 +488,31 @@ fn compile_loaded_lowered_with_holes(
     let strings = strings::load_with_manifest(&app_root, manifest).map_err(joined)?;
     let checking = holes_out.is_some();
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
+        if matches!(
+            host,
+            Some("ios" | "macos" | "android" | "linux" | "windows")
+        ) {
+            contract_lower::native_palette(plan);
+        }
         if let Some(routes) = &file.routes {
             let options = &manifest.json["web_routes"];
             let reserved = options["reserved_literals"] == true;
             let enabled = reserved && sources.allow_web_options;
+            if sources.allow_web_options {
+                for row in routes.rows.iter().filter(|r| r.pattern.contains('%')) {
+                    if exact_route::loc::url::web_path_key(&row.pattern, true).is_none() {
+                        let err = contract_lower::LowerError {
+                            id: "route-pattern",
+                            message: format!(
+                                "Use valid UTF-8 escapes without separators or NUL in {}",
+                                row.pattern
+                            ),
+                            span: row.span,
+                        };
+                        return Err(vec![sources.resolve(err.into())]);
+                    }
+                }
+            }
             let conflict = |later, enabled| {
                 contract_types::routes::conflict(
                     &file,
@@ -486,23 +537,24 @@ fn compile_loaded_lowered_with_holes(
             // Separate documents can use Unicode literals. Check captures for
             // overlap and leave output path conflicts to the publisher.
             let documents = sources.allow_web_options && !check_table && !reserved;
-            let checked = if plan.routes.iter().any(|r| {
-                plan.str(r.pages) == exact_plan::STATIC_PAGES
-                    || (documents && plan.str(r.pattern).contains(':'))
-            }) {
-                exact_core_route::check_open_patterns(plan)
-            } else if enabled {
-                let patterns: Vec<_> = routes
-                    .rows
+            let checked = if enabled {
+                // Static pages have already been checked against the literal paths.
+                let patterns: Vec<_> = plan
+                    .routes
                     .iter()
-                    .filter(|r| !r.notfound)
+                    .filter(|r| !r.notfound && plan.str(r.pages) != exact_plan::STATIC_PAGES)
                     .map(|r| exact_route::loc::PathPattern {
-                        name: &r.name,
-                        pattern: &r.pattern,
+                        name: plan.str(r.name),
+                        pattern: plan.str(r.pattern),
                         params: &[],
                     })
                     .collect();
                 exact_route::loc::check_reserved_path_patterns(&patterns)
+            } else if plan.routes.iter().any(|r| {
+                plan.str(r.pages) == exact_plan::STATIC_PAGES
+                    || (documents && plan.str(r.pattern).contains(':'))
+            }) {
+                exact_core_route::check_open_patterns(plan)
             } else if check_table || (reserved && !sources.allow_web_options) {
                 exact_core_route::canonical_url(plan, None).map(drop)
             } else {
@@ -623,6 +675,10 @@ fn compile_loaded_lowered_with_holes(
         }
         finish(plan)
     };
+    let mut sites = sites;
+    if let Some((plan, _)) = sites.as_mut().and_then(|s| s.unpruned.as_deref_mut()) {
+        finish_without_account(plan)?;
+    }
     let lowered = match lowered {
         LoweredPlan::Ordinary(mut plan) => {
             finish_without_account(&mut plan)?;
@@ -797,11 +853,39 @@ fn compile_file_lowered_with_holes<'a>(
         cap_diagnostics(all)
     };
     contract_analyze::check_routes_root(file, true).map_err(CompileError::from)?;
-    // The design server's retention build reuses the last types and
-    // expansion when the program is what they were checked from
-    // (`retained`); any other build checks them.
     let held = strings.clone();
     let verification = capture == CaptureSites::Verification;
+    // Only ordinary plans can skip lowering. Other calls collect additional outputs
+    // or finalize an account while lowering the collection port.
+    let cache_key = (cx.cache.is_some()
+        && !verification
+        && holes_out.is_none()
+        && !port
+        && warned.is_none()
+        && cx.retention.is_none())
+    .then(|| crate::cache::LoweredKey {
+        strings: held.clone(),
+        asset_root: asset_root.map(Path::to_path_buf),
+        manifest: manifest.cloned(),
+        capture,
+        profile,
+        tier,
+        declared_views: declared_views.clone(),
+    });
+    if let Some(key) = &cache_key {
+        if let Some(last) = cx
+            .cache
+            .as_deref_mut()
+            .and_then(|c| c.reuse_lowered(file, key))
+        {
+            let (plan, sites) = (last.plan.clone(), last.sites.clone());
+            if let Some(paths) = &mut cx.observed_paths {
+                paths.extend(last.icon_paths.iter().cloned());
+            }
+            return Ok((LoweredPlan::Ordinary(plan), sites));
+        }
+    }
+    // The design server can reuse checked types while rebuilding the plan.
     let reused = if verification {
         None
     } else {
@@ -864,10 +948,11 @@ fn compile_file_lowered_with_holes<'a>(
         stop: cx.retention.as_ref().map(|r| r.stop),
         keep_design_scan: cx.retention.is_some(),
         offered_design_scan: cx.retention.as_mut().and_then(|r| r.offered_scan.take()),
-        observe_icon_paths: cx.observed_paths.is_some(),
+        observe_icon_paths: cx.observed_paths.is_some() || cache_key.is_some(),
         capture_framing_census: false,
+        record_reads: cache_key.is_some(),
     };
-    let mut capture_slot = (cx.retention.is_some() || cx.observed_paths.is_some())
+    let mut capture_slot = (cx.retention.is_some() || lower_options.observe_icon_paths)
         .then(contract_lower::LowerCapture::default);
     let result = match analysis {
         Ok(analysis) => {
@@ -964,6 +1049,20 @@ fn compile_file_lowered_with_holes<'a>(
     };
     if let Some(warned) = warned {
         warned.extend(lower_warnings.into_iter().map(CompileError::warning));
+    }
+    if let (Some(key), Some(cap), Ok((LoweredPlan::Ordinary(plan), sites))) =
+        (cache_key, &mut capture_slot, &result)
+    {
+        if let (Some(cache), Some(reads)) = (cx.cache.as_deref_mut(), cap.reads.take()) {
+            cache.lowered = Some(Box::new(crate::cache::Lowered {
+                file: file.clone(),
+                key,
+                reads,
+                plan: plan.clone(),
+                sites: sites.clone(),
+                icon_paths: cap.icon_paths.clone(),
+            }));
+        }
     }
     if let (Some(paths), Some(cap)) = (&mut cx.observed_paths, &mut capture_slot) {
         paths.append(&mut cap.icon_paths);

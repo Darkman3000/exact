@@ -232,14 +232,13 @@ where
             true,
         )?;
         let (mut overlap, reach, gap, local) = session.port_observation(slot, Some(document))?;
-        // Omit side overlap for a port that clips x. UIKit adjusts only scrollable axes,
-        // so a side inset here is sideways travel. Under `always` UIKit adjusts every
-        // edge, and the writer needs the band to leave that adjustment in place.
-        let clipped_x = session
+        // System clearance must not create travel on a clipped axis. Under
+        // `always` UIKit adjusts every edge, so keep the full overlap.
+        let [clip_x, clip_y] = session
             .core()
             .computed_style(slot)
-            .is_some_and(|s| matches!(s.overflow[0], 1 | 4));
-        if clipped_x {
+            .map_or([false; 2], |s| s.overflow.map(|v| matches!(v, 1 | 4)));
+        if clip_x || clip_y {
             use exact_core::scene_delta::columns::Value;
             let always = session
                 .reader()
@@ -251,7 +250,11 @@ where
                         Some(Value::Str(text)) if text.with_str(|s| s.trim() == "always")
                     )
                 });
-            if !always {
+            if clip_y && !always {
+                overlap[0] = 0;
+                overlap[2] = 0;
+            }
+            if clip_x && !always {
                 overlap[1] = 0;
                 overlap[3] = 0;
             }
@@ -745,6 +748,18 @@ where
                 ))
             })
             .collect()
+    }
+
+    /// The first viewport sample can precede open. Once mounted, use the session's
+    /// cached request so layout callbacks do not scan the plan.
+    pub fn reads_native_hierarchy(&self, routed: bool) -> bool {
+        if routed && self.plan.router.is_none() {
+            return false;
+        }
+        self.session.as_ref().map_or_else(
+            || exact_core_plan::geometry_hierarchy(&self.plan),
+            |s| s.reads_native_hierarchy(),
+        )
     }
 
     /// The document root owns the window fit, even when a nested route declares its own.

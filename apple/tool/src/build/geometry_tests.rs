@@ -219,6 +219,9 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
         ("", false),
         (r#"-exact-scroll-inset-adjustment="scrollable-axes""#, true),
         (r#"-exact-scroll-content-inset="12px 0""#, true),
+        (r#"-exact-scroll-indicator-adjustment="none""#, true),
+        (r#"-exact-scroll-vertical-indicator-insets="2px""#, true),
+        (r#"-exact-scroll-horizontal-indicator-insets="3px""#, true),
     ] {
         let plan = contract::compile(&format!(
             "component App\n  view\n    scroll height=120 {declaration}\n      text \"Body\"\n"
@@ -227,6 +230,10 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
         let owner = owner_policy(&plan);
         assert_eq!(owner.scroll_policy, selected);
         assert_eq!(owner.enabled, selected);
+        let loaded = exact_apple_session::inset_readers::inset_readers(&plan);
+        assert_eq!(loaded.controller, selected, "{declaration}");
+        assert!(!loaded.padding && !loaded.regions && !owner.chain);
+        assert_eq!(loaded.scroll_credit, owner.scroll_content_inset);
         let hooks = crate::build::swift_hooks::SwiftHooks {
             owner,
             scroll: true,
@@ -278,6 +285,64 @@ component App
         assert!(!policy.owner_keyboard && !policy.regions && !policy.inset_padding);
         assert!(!selection::native_chain(&plan));
         assert_eq!(selection::appkit_window_insets(&plan), (false, false));
+    }
+}
+
+#[test]
+fn a_reloaded_plan_can_start_reading_native_view_guides() {
+    for (source, resident, dynamic_core) in [
+        (
+            include_str!("../../../development/app.contract"),
+            true,
+            false,
+        ),
+        (
+            include_str!("../../../../apps/hello/app.contract"),
+            false,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        for (reload, canvas) in [(true, false), (false, false), (true, true)] {
+            let mut owner = owner_policy(&plan);
+            let fold_env =
+                owner.select_geometry(&plan, resident && reload, dynamic_core && reload, canvas);
+            let hooks = crate::build::swift_hooks::SwiftHooks {
+                owner,
+                fold_env,
+                canvas,
+                resident: resident && reload,
+                development: reload,
+                scroll: true,
+                window_host: true,
+                viewport: true,
+                ..Default::default()
+            };
+            let mut out = String::new();
+            hooks.emit(&mut out);
+            for entry in [
+                "exact_session_reads_native_hierarchy",
+                "route != 0 && usesLoadedOwners(view)",
+                "func usesOwnerViewport(_ view: SessionView) -> Bool { usesLoadedOwners(view, routed: true) }",
+                "func usesScrollTerms(_ view: SessionView) -> Bool { usesLoadedOwners(view) }",
+                "view.scheduleOwnerReport(c)",
+                "exact_session_next_view_geometry(",
+                "exact_session_update_view_geometry(",
+                "FoldHost.sampleRegions(of: view",
+                "exact_session_next_scroll_sample(",
+            ] {
+                assert_eq!(
+                    out.contains(entry),
+                    reload && !canvas,
+                    "{entry} resident={resident} reload={reload} canvas={canvas}"
+                );
+            }
+            assert_eq!(owner.samples_bands(), reload && !canvas);
+            if !canvas {
+                assert_eq!(out.contains("func usesDocumentRegions("), reload);
+                assert_eq!(out.contains("func sendViewportSample("), reload);
+            }
+        }
     }
 }
 

@@ -192,7 +192,11 @@ fn node_location(site: exact_plan::NodesId, map: &contract::SourceMap, app: &Pat
 }
 
 fn authored_name(name: &str) -> String {
-    name.split_once('#').map_or(name, |(name, _)| name).into()
+    // A leading # belongs to a synthetic slot such as #locale.
+    name.split_once('#')
+        .filter(|(base, _)| !base.is_empty())
+        .map_or(name, |(base, _)| base)
+        .into()
 }
 
 fn persist_tainted_slots(plan: &Plan) -> BTreeSet<u32> {
@@ -224,39 +228,6 @@ fn persist_tainted_slots(plan: &Plan) -> BTreeSet<u32> {
     tainted
 }
 
-fn first_resource_read(plan: &Plan, code: exact_plan::Code) -> Option<u32> {
-    crate::active::walk(plan, vec![code])
-        .into_iter()
-        .find_map(|i| {
-            matches!(
-                i.op,
-                Opcode::LoadResource
-                    | Opcode::PendingResource
-                    | Opcode::FailedResource
-                    | Opcode::FailureResource
-                    | Opcode::CurrentResource
-                    | Opcode::HasMoreResource
-                    | Opcode::CappedResource
-                    | Opcode::PendingMoreResource
-                    | Opcode::FailedMoreResource
-                    | Opcode::FailureMoreResource
-            )
-            .then_some(i.args[0] as u32)
-        })
-}
-
-fn first_mutation_read(plan: &Plan, code: exact_plan::Code) -> Option<u32> {
-    crate::active::walk(plan, vec![code])
-        .into_iter()
-        .find_map(|i| {
-            matches!(
-                i.op,
-                Opcode::PendingMutation | Opcode::FailedMutation | Opcode::FailureMutation
-            )
-            .then_some(i.args[0] as u32)
-        })
-}
-
 fn expr_may_change_post_boot(
     plan: &Plan,
     code: exact_plan::Code,
@@ -268,8 +239,9 @@ fn expr_may_change_post_boot(
         .publication_work
         .native_route_timer_checks
         .update(|n| n + 1);
-    first_resource_read(plan, code).is_some()
-        || first_mutation_read(plan, code).is_some()
+    crate::active::walk(plan, vec![code])
+        .iter()
+        .any(|i| crate::active::reads_request_state(i.op))
         || crate::url_inputs::reads(plan, code, false).is_some()
         || crate::active::access(plan, code, Opcode::LoadSlot)
             .into_iter()
@@ -367,7 +339,11 @@ fn invariants<'a>(plan: &'a Plan) -> &'a Invariants {
             .map(|e| e.action.0)
             .chain(plan.tools.iter().map(|t| t.action.0))
             .chain(plan.sequences.iter().filter_map(|s| s.ended).map(|a| a.0));
-        let boot = extend_written(plan, &persisted, Written::default(), boot_actions);
+        let mut written = Written::default();
+        if let Some(locale) = plan.locale.filter(|_| crate::texts::enabled(plan)) {
+            written.slots.insert(locale.0);
+        }
+        let boot = extend_written(plan, &persisted, written, boot_actions);
         let resources = plan
             .resources
             .iter()
@@ -414,14 +390,16 @@ fn check_expr_reason_inner(
     location: Option<NodeLocation>,
     visiting: &mut BTreeSet<u32>,
 ) -> Option<Reason> {
-    if let Some(resource) = first_resource_read(plan, code) {
+    // A resource refusal takes precedence even if a mutation is read first.
+    let reads = crate::active::walk(plan, vec![code]);
+    if let Some(i) = reads.iter().find(|i| crate::active::reads_resource(i.op)) {
         return Some(Reason::Resource {
-            resource: authored_name(plan.str(plan.resources[resource as usize].name)),
+            resource: authored_name(plan.str(plan.resources[i.args[0] as usize].name)),
         });
     }
-    if let Some(mutation) = first_mutation_read(plan, code) {
+    if let Some(i) = reads.iter().find(|i| crate::active::reads_mutation(i.op)) {
         return Some(Reason::Mutation {
-            mutation: authored_name(plan.str(plan.mutations[mutation as usize].name)),
+            mutation: authored_name(plan.str(plan.mutations[i.args[0] as usize].name)),
         });
     }
     for slot in crate::active::access(plan, code, Opcode::LoadSlot)
@@ -669,8 +647,8 @@ pub(crate) fn prove(
         let site = runner.view_site(id).unwrap();
         let row = plan.node(site);
         let node = runner.view_node(id).unwrap();
-        let arm = crate::projection::enclosing_arm(plan, site);
-        for binding in row.bindings.iter().map(|b| plan.binding(b)) {
+        let arm = row.arm;
+        for binding in crate::plan::bindings(plan, &row) {
             if let Some(reason) = check_expr_reason(
                 plan,
                 binding.expr,
@@ -696,11 +674,8 @@ pub(crate) fn prove(
                 });
             }
         }
-        if let Some(href) = node.props.str(PropId::Href) {
-            let target = href.split('#').next().unwrap();
-            if target.starts_with('/') && !target.starts_with("//") {
-                targets.insert(target.to_string());
-            }
+        if let Some(target) = crate::routes::local_target(plan, node.props.str(PropId::Href)) {
+            targets.insert(target.to_string());
         }
     }
     for region in &plan.regions {
@@ -710,7 +685,7 @@ pub(crate) fn prove(
             && region.arm.is_none_or(|arm| active_arms.contains(&arm))
         {
             let location = region.parent.map(|site| node_location(site, map, app));
-            let arm = crate::projection::enclosing_region_arm(plan, region);
+            let arm = region.arm;
             for code in [region.subject, region.key] {
                 if let Some(reason) =
                     check_expr_reason(plan, code, arm, persisted, written, location.clone())

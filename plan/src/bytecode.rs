@@ -249,7 +249,7 @@ pub(crate) fn page_query_key_in(
                         continue;
                     }
                     LoadItem | LoadIndex | LoadBound | NativeProps | StoreSlot | Send | Command
-                    | Refresh | MoreResource | RetryResource => return Err(field),
+                    | CallActionProp | Refresh | MoreResource | RetryResource => return Err(field),
                     LoadSlot => {
                         if plan.slots.get(index as usize).ok_or(field)?.owner.is_some() {
                             return Err(field);

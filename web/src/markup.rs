@@ -1,14 +1,9 @@
 //! Reader pieces lower into the same elements and rows as ordinary text.
 #[path = "markup-row.rs"]
 pub(crate) mod row;
-use crate::{
-    lowering::Expr,
-    plan::Plan,
-    projection::{escape, record_region_link},
-    resource::quote,
-};
+use crate::{lowering::Expr, plan::Plan, projection::escape, resource::quote};
 use exact_kernel_style::PropId;
-use exact_plan::{BindingKind, NodesId};
+use exact_plan::NodesId;
 use std::collections::BTreeMap;
 
 struct Node {
@@ -37,11 +32,12 @@ impl Node {
         &self,
         site: Option<usize>,
         serial: &mut usize,
-        links: &mut Option<&mut Vec<String>>,
+        links: &mut Option<(&Plan, &mut Vec<String>)>,
     ) -> String {
-        if let Some(links) = links.as_deref_mut() {
-            if let Some(href) = self.attrs.get("href") {
-                record_region_link(links, href);
+        if let Some((plan, links)) = links {
+            let href = self.attrs.get("href").map(String::as_str);
+            if let Some(target) = crate::routes::local_target(plan, href) {
+                links.push(target.into());
             }
         }
         let n = *serial;
@@ -74,11 +70,7 @@ impl Node {
         } else {
             format!(
                 "children:[{}]",
-                self.children
-                    .iter()
-                    .map(|c| c.row(site, serial, suffix))
-                    .collect::<Vec<_>>()
-                    .join(",")
+                crate::resource::comma(self.children.iter().map(|c| c.row(site, serial, suffix)))
             )
         };
         format!(
@@ -96,7 +88,11 @@ impl Content {
         self.nodes.iter().all(|node| node.links_allowed(&allowed))
     }
 
-    pub(crate) fn html(&self, site: Option<usize>, mut links: Option<&mut Vec<String>>) -> String {
+    pub(crate) fn html(
+        &self,
+        site: Option<usize>,
+        mut links: Option<(&Plan, &mut Vec<String>)>,
+    ) -> String {
         let mut serial = 0;
         self.nodes
             .iter()
@@ -113,11 +109,7 @@ impl Content {
         let mut serial = 0;
         format!(
             "[{}]",
-            self.nodes
-                .iter()
-                .map(|n| n.row(site, &mut serial, suffix))
-                .collect::<Vec<_>>()
-                .join(",")
+            crate::resource::comma(self.nodes.iter().map(|n| n.row(site, &mut serial, suffix)))
         )
     }
 }
@@ -163,13 +155,7 @@ pub(crate) fn settled_content(
 }
 
 fn text_binding(plan: &Plan, site: NodesId) -> Result<Option<exact_plan::BindingsRow>, String> {
-    let binding = |prop| {
-        plan.node(site)
-            .bindings
-            .iter()
-            .map(|b| plan.binding(b))
-            .find(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
-    };
+    let binding = |prop| crate::plan::first_prop(plan, &plan.node(site), prop);
     let Some(markup) = binding(PropId::Markup) else {
         return Ok(None);
     };

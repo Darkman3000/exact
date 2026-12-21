@@ -552,6 +552,16 @@ pub struct Component {
     pub span: Span,
 }
 impl Component {
+    /// A component identity keeps the declaration spelling even if the loader
+    /// renamed the component to distinguish two files.
+    pub fn declared_name(&self) -> &str {
+        self.params
+            .identity
+            .as_deref()
+            .and_then(|identity| identity.rsplit_once('#'))
+            .map_or(&self.name, |(_, name)| name)
+    }
+
     /// Describe every required prop absent from a use, in declaration order.
     /// Called only after a missing argument is found; valid uses allocate nothing.
     pub fn missing_props_message(&self, args: &[Attr]) -> String {

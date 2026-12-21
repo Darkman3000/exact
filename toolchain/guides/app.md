@@ -63,8 +63,7 @@ Omit credentials, query strings and fragments from the URL.
 
 ### Create a trust root
 
-The [reference signer](../../tools/signer.rs) runs from a
-source checkout. For a new stream, save the build inputs in
+The installed CLI signs updates offline. For a new stream, save the build inputs in
 `config.json`. Replace the example domain, origin and binary values with
 those of the app. Include any installed `grants` and `linked_capabilities`.
 
@@ -85,7 +84,7 @@ The signer saves unencrypted Ed25519 PKCS#8 keys. Keep the entire
 directory outside the checkout and any published files.
 
 ```sh
-cargo run --locked -p exact-delivery --example signer -- keys ../private/notes config.json
+exact keys config.json --out ../private/notes
 cp ../private/notes/delivery.json ../my-app/delivery.json
 ```
 
@@ -101,13 +100,14 @@ a replacement binary before expiry.
 Prepare the manifest and blobs described below. Sign an initial recovery
 snapshot of the embedded generation with sequence 1. For a successor,
 use the digest approved by `exact push --check` and a higher sequence.
-Supply the source revision that produced the manifest. Run from the
-checkout, with `delivery.json` from the build.
+Supply the source revision that produced the manifest and the build’s
+`delivery.json`. For the recovery snapshot, compute the SHA-256 of the
+reviewed manifest bytes and use it as `approved_sha256`.
 
 ```sh
-cargo run --locked -p exact-delivery --example signer -- sign \
-  ../private/notes/release delivery.json next/manifest.json \
-  "$approved_sha256" 2 "$revision"
+exact sign next/manifest.json --keys ../private/notes/release \
+  --bootstrap delivery.json --sha256 "$approved_sha256" \
+  --sequence 2 --commit "$revision"
 ```
 
 The signer checks the exact manifest bytes, signs targets and a timestamp
@@ -135,10 +135,10 @@ exact push --check --bootstrap delivery.json --recovery prior/update.json \
   --candidate next/manifest.json --json
 ```
 
-Save `result.comparison` as `comparison`. Give the external release signer the
-exact manifest identified by `result.manifest_sha256` and `result.manifest_bytes`.
-The signer assigns a new sequence and returns signed update metadata in
-`next/update.json`. The CLI does not issue signatures.
+Save `result.comparison` as `comparison`. Review the manifest identified
+by `result.manifest_sha256` and `result.manifest_bytes`. Use that digest
+as `approved_sha256` with [exact sign](#sign-an-update). Bring the resulting
+`next/update.json` back to the staging machine.
 
 ```sh
 exact push --stage --bootstrap delivery.json --recovery prior/update.json \
@@ -149,6 +149,44 @@ Use a fresh directory under an existing parent. Check the release identities
 and the file receipts. The local result contains `stage/candidate.json` and
 verified blobs. Neither command changes a live origin, verifies that a device
 runs the named predecessor or tests recovery on hardware.
+
+### Check expressions for an iOS build
+
+Keep the unsigned `.app`, its sibling `linked-expressions.json` and a
+trusted copy of the release build receipt. Signing changes the executable
+digest. For a Mac worker build, extract the unsigned app from its archive
+or IPA and put the worker's top-level record beside the app.
+
+Set `record_sha256` to the 64 hex digits in the build receipt's artifact
+revision for `linked-expressions.json` (omit the `sha256:` prefix). For
+a worker build, use `files["linked-expressions.json"].sha256` from the
+verified `input.json`. Calculating the digest from the record you are
+checking would let edits to the body list pass undetected.
+
+Use the bundled bootstrap, which can differ from the source file.
+
+```sh
+exact push --check --ios-build "$record_sha256:App.app/App" \
+  --bootstrap App.app/delivery.json --recovery prior/update.json \
+  --candidate next/manifest.json --json
+```
+
+Require `result.ios_expressions.status` to be `checked` for each compatible
+installed build before signing. Each invocation checks one build. The signer
+runs independently. Pass the same option and bootstrap to `--stage`. For
+a local set, supply the option to both `--check` and `--publish`. Coverage
+must pass before any route stages. Changing or dropping the record invalidates
+approval. An unchanged publication retry acknowledges the earlier check.
+
+A missing or mismatched record stops the command with `not checked`.
+Dynamic world products and separate Canvas archives have no fixed record.
+Omitting the option skips the check and leaves the receipt unchanged.
+
+The check counts missing expression uses in `hello.plan`. If it reports
+`evaluator.body-unlinked`, ship a new binary or revert the edit. Coverage
+cannot establish update safety. It excludes styles and CSS keyframes,
+native providers, imported modules, `app.ibc` execution, origin collection
+writes, other builds and Android. Full `plan_decoding` stays `pending`.
 
 ## Show the release in the app
 

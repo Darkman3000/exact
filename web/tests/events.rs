@@ -23,6 +23,9 @@ mod recorded;
 use events::{admit, disposition, Attachment, Carried, Disposition};
 use exact_plan::EventKind as E;
 
+#[path = "support/activation.rs"]
+mod activation;
+
 #[test]
 fn every_generated_event_has_one_disposition() {
     let schema: serde_json::Value =
@@ -108,6 +111,53 @@ fn plain_toggle_button_passes_web_admission() {
 }
 
 #[test]
+fn event_payloads_only_require_a_picker_for_a_drop_that_takes_files() {
+    let source = r#"component App:
+  state count = 0
+  action receive(e: DragEvent):
+    count = count + e.files.length
+  view:
+    column drop=receive:
+      text count.toString()
+"#;
+    let (temp, result) = build_source(source);
+    assert_ne!(result.exit_code, 0);
+    assert!(
+        result
+            .findings
+            .iter()
+            .any(|d| d.message.contains("pickFiles")),
+        "{:?}",
+        result.findings
+    );
+    let app = temp.path().join("app");
+    std::fs::write(
+        app.join("app.contract"),
+        source
+            .replace("(e: DragEvent)", "")
+            .replace("e.files.length", "1"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.example.drop","name":"Drop"},"modules":["app-sources"]}"#,
+    )
+    .unwrap();
+    std::fs::write(app.join("app.ts"), "export const unused = 1").unwrap();
+    let out = temp.path().join("plain");
+    let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
+        app,
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.contains("dragover"));
+    assert!(!out.join("exact-modules.mjs").exists());
+}
+
+#[test]
 fn wheel_observer_publishes_without_commands_or_resources() {
     let html = published_html(
         r#"component App:
@@ -151,10 +201,11 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
         contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
     let runtime = include_str!("../src/resource.js");
     let anchor = "node.onclick=row.press||null;";
-    assert!(events::wire(&plan, runtime, anchor).is_ok());
+    let multi = plan.nodes.iter().any(|node| node.handlers.len > 1);
+    assert!(events::wire(&plan, multi, runtime, anchor).is_ok());
     for replacement in [String::new(), anchor.repeat(2)] {
         let seeded = events::replace_once(runtime, anchor, &replacement).unwrap();
-        assert!(events::wire(&plan, &seeded, anchor).is_err());
+        assert!(events::wire(&plan, multi, &seeded, anchor).is_err());
     }
 }
 
@@ -163,7 +214,7 @@ fn editor_and_key_attachment_are_selected_together() {
     for (input, controlled) in [(false, None), (true, None), (true, Some(true))] {
         let hooks = control_emission::RowHooks {
             control_dispatch: controlled,
-            ..Default::default()
+            ..control_emission::RowHooks::plain()
         };
         let (helper, rows) =
             events::row_wire(&[E::Keyup], true, false, input, &hooks, "", false).unwrap();
@@ -857,7 +908,7 @@ fn check_mechanism_costs(html: &str, plan: &exact_plan::Plan) {
         &control_emission::RowHooks {
             control_dispatch: Some(true),
             retired_events: events::hover(plan),
-            ..Default::default()
+            ..control_emission::RowHooks::plain()
         },
         "",
         false,
@@ -872,7 +923,8 @@ fn check_mechanism_costs(html: &str, plan: &exact_plan::Plan) {
     ] {
         let mut single = plan.clone();
         single.handlers.retain(|h| h.event == kind);
-        let helper = events::runtime(&single, input);
+        let multi = single.nodes.iter().any(|node| node.handlers.len > 1);
+        let helper = events::runtime_for_plan(&single, multi, input);
         let (raw, brotli) = bytes(helper.as_bytes());
         assert!(
             raw as i64 <= limits[name]["raw"].as_integer().unwrap(),
@@ -1022,7 +1074,7 @@ fn development_surfaces<'a>(apps: impl IntoIterator<Item = &'a str>) -> usize {
             .map(|row| row["file"].as_str().unwrap())
             .filter(|n| n.ends_with(".html") && *n != "404.html")
         {
-            let html = std::fs::read_to_string(out.join(name)).unwrap();
+            let html = activation::document(&out, name);
             assert!(surface_count_holds(&html), "{app}/{name}");
             let missing = html.replace("r.sessionHost=", "r.missingSurface=");
             assert!(!surface_count_holds(&missing), "missing surface seed");

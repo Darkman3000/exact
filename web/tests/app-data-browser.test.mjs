@@ -606,8 +606,8 @@ component App:
   }
 }, 30000);
 
-async function publishedPage(app, site, browser, env = process.env) {
-  const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site], {env});
+async function publishedPage(app, site, browser, {env = process.env, flags = [], init} = {}) {
+  const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site, ...flags], {env});
   expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -615,9 +615,121 @@ async function publishedPage(app, site, browser, env = process.env) {
     const path = new URL(route.request().url()).pathname;
     return route.fulfill({ path: join(site, path === '/' ? 'index.html' : path) });
   });
+  if (init) await page.addInitScript(init);
   await page.goto('https://app.test/');
   return page;
 }
+
+test('development test hooks read committed values and intercept reads, pages and saves', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'exact-test-hooks-'));
+  let browser;
+  try {
+    mkdirSync(join(app, 'modules/web'), {recursive: true});
+    writeFileSync(join(app, 'app.json'), JSON.stringify({
+      app: {id: 'dev.example.editor', name: 'Editor'}, modules: ['app-sources'],
+      web_settings: {version: 2, slots: {count: {}}},
+    }));
+    writeFileSync(join(app, 'modules/web/index.mjs'), `export function implementation() {
+      return {load: n => 'real ' + n, batch: () => ({token:null}), store: () => 'real save'};
+    }`);
+    writeFileSync(join(app, 'app.contract'), `type Page = { token: string? }
+type Draft = { title: string, tags: string[] }
+component App:
+  state unshown = "held"
+  state count = 0 persist
+  state textValue = "" persist
+  state selected = some(Draft(title="edit", tags=["one"]))
+  derive caption = count == 0 ? "before" : "after"
+  derive doubled = count + count
+  resource label = load(doubled) as shape string
+  resource feed = batch(cursor)
+    pages cursor: string
+    next page => page.token
+    limit 3
+    as shape Page
+  mutation saved as shape string
+  action change:
+    let next = count + 1
+    count = next
+    textValue = "changed"
+    selected = none
+    send saved = store(next)
+  view:
+    column:
+      if count == 0:
+        text caption
+      text label
+      text textValue
+      text feed.length.toString()
+      text (match selected { case some(d) => d.title, case none => "empty" })
+      text (match saved { case some(s) => s, case none => "waiting" })
+      button "Change" press=change
+`);
+    browser = await suiteBrowser();
+    const page = await publishedPage(app, join(app, 'site'), browser, {
+      flags: ['--dev', '--test-hooks'],
+      init: () => {
+        window.calls = [];
+        window.__exactSourceCall = (name, args, run) => {
+          calls.push([name, args]);
+          if (name === 'load' && args[0] === 0) return new Promise(resolve => { window.finish = resolve; });
+          if (name === 'store') return 'stub save';
+          return run();
+        };
+      },
+    });
+    await page.getByText('1', {exact:true}).waitFor();
+    await page.waitForFunction(() => typeof window.finish === 'function');
+    expect(await page.evaluate(() => {
+      const {read, has, pending} = __exactTest;
+      read('selected').tags.push('edited by the test');
+      return [has('selected'), read('selected'), read('feed'), has('constructor'), read('missing'), pending()];
+    })).toEqual([true, {title:'edit', tags:['one']}, [{token:null}], false, undefined, 1]);
+    await page.evaluate(() => finish('stub read'));
+    await page.getByText('stub read').waitFor();
+    await page.getByRole('button', {name:'Change'}).click();
+    await page.getByText('real 2').waitFor();
+    await page.getByText('waiting').waitFor({state:'detached'});
+    expect(await page.evaluate(() => {
+      const {read, pending, persistKeys} = __exactTest;
+      return {
+        state: [read('unshown'), read('caption'), read('count'), read('doubled'), read('selected')],
+        replies: [read('label'), read('saved'), pending()],
+        stored: [localStorage.getItem(persistKeys.count), localStorage.getItem(persistKeys.textValue)],
+        calls: calls.sort(),
+      };
+    })).toEqual({
+      state: ['held', 'after', 1, 2, null],
+      replies: ['real 2', 'stub save', 0],
+      stored: ['1', '"changed"'],
+      calls: [['batch', [null]], ['load', [0]], ['load', [2]], ['store', [1]]],
+    });
+  } finally {
+    await browser?.close();
+    rmSync(app, {recursive:true, force:true});
+  }
+}, 30000);
+
+test('development test hooks can replace a TypeScript answer normally baked into the page', async () => {
+  const site = mkdtempSync(join(tmpdir(), 'exact-test-answer-'));
+  const browser = await suiteBrowser();
+  try {
+    const page = await publishedPage('apps/web-fixture/data', join(site, 'out'), browser, {
+      flags: ['--dev', '--test-hooks'],
+      init: () => {
+        window.__exactSourceCall = (name, args, run) => name === 'countLetters' ? 17 : run();
+      },
+    });
+    await page.getByRole('link', {name:'Letter count'}).click();
+    await page.getByTestId('data-answer').waitFor();
+    await page.waitForFunction(() => __exactTest.pending() === 0);
+    expect(await page.getByTestId('data-answer').textContent()).toBe('17');
+    expect(await page.evaluate(() => __exactTest.read('answer'))).toBe(17);
+  } finally {
+    await browser.close();
+    rmSync(site, {recursive:true, force:true});
+  }
+}, 30000);
 
 test('a bundled app source loads its setting on demand and keeps state between calls', async () => {
   const app = mkdtempSync(join(tmpdir(), 'exact-app-sources-'));
@@ -648,7 +760,7 @@ export async function countLetters(text: string) {
     browser = await suiteBrowser();
     const env = { ...process.env, TEST_OFFSET: '0' };
     delete env.TEST_LETTER;
-    const page = await publishedPage(app, site, browser, env);
+    const page = await publishedPage(app, site, browser, {env});
     const answer = page.getByTestId('answer');
     expect(readFileSync(join(site, 'exact-app-modules/index.mjs'), 'utf8')).not.toContain('indexedDB');
     await answer.filter({ hasText: /^6$/ }).waitFor();
@@ -795,6 +907,7 @@ test('a hidden file picker sends typed metadata and saves via its app host', asy
       await page.getByRole('button', { name: 'Attach' }).click();
       await (await chooser).setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('memo') });
     }
+    expect(readFileSync(join(site, 'index.html'), 'utf8').includes('dataTransfer')).toBe(false);
     await pick('retired.txt');
     const toggle = page.getByRole('button', { name: 'Toggle picker' });
     await toggle.click();
@@ -806,6 +919,94 @@ test('a hidden file picker sends typed metadata and saves via its app host', asy
     await page.getByText('memo.txt text/plain').waitFor();
     await page.waitForFunction(() => window.saved);
     expect(await page.evaluate(() => window.saved)).toEqual([['picked', 'memo.txt']]);
+  } finally {
+    await browser?.close();
+    rmSync(app, { recursive: true, force: true });
+  }
+}, 30000);
+
+test('a file drop reaches only the nearest mounted receiver when the picker loads', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'exact-drop-'));
+  const site = join(app, 'site');
+  let browser;
+  try {
+    mkdirSync(join(app, 'modules/web'), { recursive: true });
+    writeFileSync(join(app, 'modules/web/index.mjs'), `await new Promise(resolve => window.enablePicker = resolve);
+    export function implementation() {
+      const files = new Map();
+      window.picked = [];
+      return {
+        pickFiles: list => Array.from(list, f => {
+          const path = 'doc:/' + (files.size + 1);
+          files.set(path, f);
+          window.picked.push(f.name);
+          return { path, name: f.name, type: f.type, size: f.size };
+        }),
+        saveFile: (path, name) => (window.saved ??= []).push([files.get(path).name, files.get(path).size, name]),
+      }
+    }`);
+    writeFileSync(join(app, 'app.json'), JSON.stringify({ app: { id: 'dev.example.drop', name: 'Drop' }, modules: ['app-sources'] }));
+    writeFileSync(join(app, 'app.contract'), `component App:
+  state result = ""
+  state shown = true
+  action toggle:
+    shown = !shown
+  action got(zone: string, e: DragEvent):
+    let detail = zone + " " + e.files.join(",") + " " + e.types.join(",") + " " + e.offsetX.toString() + "," + e.offsetY.toString()
+    result = detail + " " + e.clientX.toString() + "," + e.clientY.toString() + (e.shiftKey && !e.ctrlKey && e.altKey && !e.metaKey ? " shift-alt" : "")
+    match first(e.files)
+      case some(p)
+        saveFile("files", p, "copy.txt")
+      case none
+  view:
+    column:
+      button "Toggle" height=44 press=toggle
+      if shown:
+        column padding=10 drop=got("outer"):
+          column width=200 height=200 testId="zone" drop=got("inner")
+      text result testId="result"
+`);
+    browser = await suiteBrowser();
+    const page = await publishedPage(app, site, browser);
+    const zone = page.getByTestId('zone');
+    const client = await page.context().newCDPSession(page);
+    async function drop(names) {
+      const box = await zone.boundingBox();
+      const x = box.x + 20, y = box.y + 30;
+      const files = names.map(name => join(app, name));
+      for (const path of files) writeFileSync(path, 'memo');
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        await client.send('Input.dispatchDragEvent', {
+          type, x, y, modifiers: 9, data: { items: [], files, dragOperationsMask: 1 },
+        });
+      }
+      return [x, y];
+    }
+    await drop(['retired.txt']);
+    const toggle = page.getByRole('button', { name: 'Toggle' });
+    await toggle.click();
+    await zone.waitFor({ state: 'detached' });
+    await toggle.click();
+    await zone.evaluate(node => {
+      for (const type of ['dragover', 'drop']) {
+        node.addEventListener(type, e => { window[type] = e.defaultPrevented; }, { once: true });
+      }
+    });
+    const point = await drop(['memo.txt', 'second.txt']);
+    expect(await page.evaluate(() => [window.dragover, window.drop])).toEqual([true, true]);
+    await page.waitForFunction(() => typeof window.enablePicker === 'function');
+    await page.evaluate(() => window.enablePicker());
+    await page.waitForFunction(() => window.saved);
+    expect(await page.evaluate(() => [window.picked, window.saved])).toEqual([
+      ['memo.txt', 'second.txt'], [['memo.txt', 4, 'copy.txt']],
+    ]);
+    expect(await page.getByTestId('result').textContent()).toBe(`inner doc:/1,doc:/2 Files 20,30 ${point} shift-alt`);
+    expect(await zone.evaluate(node => {
+      const transfer = new DataTransfer();
+      transfer.setData('text/plain', 'a native text edit');
+      return ['dragover', 'drop'].map(type =>
+        node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer })));
+    })).toEqual([true, true]);
   } finally {
     await browser?.close();
     rmSync(app, { recursive: true, force: true });

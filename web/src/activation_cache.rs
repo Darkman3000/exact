@@ -23,6 +23,7 @@ pub(crate) struct ActivationInput {
     defer_cover: bool,
     defer_route_links: bool,
     development: bool,
+    test_hooks: bool,
     split_regions: bool,
     data_regions: bool,
     literal_regions: bool,
@@ -65,7 +66,8 @@ pub(crate) struct ActivationOutput {
     deferred_href: bool,
     rebind_controls: bool,
     cold_control: Option<bool>,
-    startup_boundary: bool,
+    boot: crate::tx_lazy::Boot,
+    row_helpers: String,
     css_uses_delta: Vec<(usize, usize)>,
     // Census deltas
     route_selectors: BTreeMap<(String, String), usize>,
@@ -127,8 +129,7 @@ pub(crate) struct ActivationCache {
 
 impl ActivationCache {
     /// Whether `resource::script` can be safely memoized for this build mode.
-    /// Development / paint-edit / provenance / fragment-embed builds record per-document
-    /// mutable site maps (`census.sites`, `census.paint`, `census.styles`), so stay uncached.
+    /// Development builds collect inspector and edit records while emitting the view.
     pub(crate) fn eligible(plan: &Plan, census: &Census) -> bool {
         !census.development
             && census.paint.is_none()
@@ -146,6 +147,7 @@ impl ActivationCache {
             defer_cover: census.defer_cover,
             defer_route_links: census.defer_route_links,
             development: census.development,
+            test_hooks: census.test_hooks,
             split_regions: census.split_regions,
             data_regions: census.data_regions,
             literal_regions: census.literal_regions,
@@ -250,7 +252,8 @@ fn capture_output(
         deferred_href: page.deferred_href,
         rebind_controls: page.rebind_controls,
         cold_control: page.cold_control,
-        startup_boundary: page.startup_boundary,
+        boot: page.boot,
+        row_helpers: page.row_helpers.clone(),
         css_uses_delta: census.css_sheet.diff_uses(prev_css_uses),
         route_selectors: census.route_selectors.clone(),
         mode_css,
@@ -289,7 +292,8 @@ fn apply_output(plan: &Plan, page: &mut Page, census: &mut Census, out: &Activat
     page.deferred_href |= out.deferred_href;
     page.rebind_controls |= out.rebind_controls;
     page.cold_control = out.cold_control;
-    page.startup_boundary |= out.startup_boundary;
+    page.boot = out.boot;
+    page.row_helpers.clone_from(&out.row_helpers);
 
     for (k, v) in &out.route_selectors {
         if census.route_selectors.get(k) != Some(v) {
@@ -379,7 +383,7 @@ impl TxRouteCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{census::Census, drawing, plan::ConstantDerives, prepare_for, Build, ColdEntries};
+    use crate::{census::Census, drawing, plan::ConstantDerives, prepare_for, ColdEntries};
 
     #[test]
     fn seeded_activation_cache_tx_split_constant_derives_matches_uncached() {
@@ -453,42 +457,26 @@ mod tests {
         .unwrap();
         std::fs::write(app.join("app.contract"), &src).unwrap();
 
+        let prepare = |out: &str, census: &mut Census| {
+            prepare_for(
+                &crate::tests::options(&app, &dir.path().join(out)),
+                census,
+                None,
+                ColdEntries::Automatic,
+                drawing::Transport::Worker,
+                None,
+                &mut std::path::Path::canonicalize,
+            )
+            .unwrap()
+        };
         let mut c_on = Census::default();
-        let on = prepare_for(
-            &Build {
-                app: app.clone(),
-                out: dir.path().join("on"),
-                development: false,
-                fragment: None,
-            },
-            &mut c_on,
-            None,
-            ColdEntries::Automatic,
-            drawing::Transport::Worker,
-            None,
-            &mut std::path::Path::canonicalize,
-        )
-        .unwrap();
+        let on = prepare("on", &mut c_on);
 
         let mut c_off = Census::default();
         std::rc::Rc::get_mut(&mut c_off.publication_work)
             .unwrap()
             .disable_activation_cache = true;
-        let off = prepare_for(
-            &Build {
-                app,
-                out: dir.path().join("off"),
-                development: false,
-                fragment: None,
-            },
-            &mut c_off,
-            None,
-            ColdEntries::Automatic,
-            drawing::Transport::Worker,
-            None,
-            &mut std::path::Path::canonicalize,
-        )
-        .unwrap();
+        let off = prepare("off", &mut c_off);
 
         assert_eq!(c_on.publication_work.row_label_scans.get(), 1);
         assert_eq!(c_off.publication_work.row_label_scans.get(), 1);

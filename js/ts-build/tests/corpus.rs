@@ -87,21 +87,23 @@ fn run_release_driver(
     sources: &[String],
     dep_root: Option<&Path>,
 ) -> [String; 3] {
+    let request = serde_json::json!({
+        "app_dir": app, "contract_dts": dts, "sources": sources,
+        "dep_root": dep_root, "dev": false, "skip_typecheck": false
+    });
+    run_driver(request).unwrap()
+}
+
+fn run_driver(request: serde_json::Value) -> Result<[String; 3], serde_json::Value> {
     let mut driver = Command::new(env!("CARGO_BIN_EXE_exact-ts-build"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let request = serde_json::json!({
-        "app_dir": app, "contract_dts": dts, "sources": sources,
-        "dep_root": dep_root, "dev": false, "skip_typecheck": false
-    });
     serde_json::to_writer(driver.stdin.take().unwrap(), &request).unwrap();
     let response = driver.wait_with_output().unwrap();
     assert!(response.status.success());
-    let files: Result<[String; 3], serde_json::Value> =
-        serde_json::from_slice(&response.stdout).unwrap();
-    files.unwrap()
+    serde_json::from_slice(&response.stdout).unwrap()
 }
 
 #[test]
@@ -242,9 +244,7 @@ fn corpus_in_tree_schema_library_tracks_origin_and_rewrites_lazy_trap() {
         .iter()
         .any(|m| m.path == "app.ts" && m.origin == "app"));
     assert!(
-        built
-            .bundle_mjs
-            .contains("ExactForbiddenGlobalError(\"window\")"),
+        built.bundle_mjs.contains("may not read `window`"),
         "expected LLP 1192 D3 lazy trap rewrite in node_modules:\n{}",
         &*built.bundle_mjs
     );
@@ -771,6 +771,37 @@ export function probe(): boolean { return typeof process === "undefined"; }
     assert_eq!(err.code(), "contract-ts-admission");
 }
 
+/// A dependency that reads `navigator` only behind `typeof navigator`, or probes
+/// `typeof navigator.userAgent` in an `if` block, builds to bytecode.
+#[test]
+fn a_package_reading_navigator_behind_its_guard_builds() {
+    let Some(_) = resolve_tools_or_skip("guarded_navigator") else {
+        return;
+    };
+    let app = tempfile::tempdir().unwrap();
+    let pkg = app.path().join("node_modules/agent");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"agent","main":"index.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("index.js"),
+        r#"export let agent = typeof navigator !== "undefined" ? navigator.userAgent : "none";
+if (typeof navigator !== "undefined") { agent += typeof navigator.userAgent; }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.ts"),
+        "// @ts-ignore\nimport { agent } from \"agent\";\nexport function ua(): string { return agent; }\n",
+    )
+    .unwrap();
+    let dts = "export interface TypeScriptSources { ua(): string }";
+    exact_js_ts_build::app_bytecode(app.path(), dts, &["ua".into()], BuildMode::Release).unwrap();
+}
+
 #[test]
 fn hoisted_local_imports_follow_runtime_edges_and_ignore_installed_namesakes() {
     use exact_js_ts_build::{build_with_hoisted_packages, watch_hoisted_inputs};
@@ -1050,6 +1081,7 @@ export function countLetters(text: string) { return text.length + word.length + 
                 req.expected_sources,
                 false,
                 false,
+                false,
                 None,
                 |path| {
                     observed.insert(path.to_owned());
@@ -1078,4 +1110,53 @@ export function countLetters(text: string) { return text.length + word.length + 
             assert_eq!(err.location.unwrap().file, workspace.join(suffix));
         },
     );
+}
+
+#[test]
+fn native_driver_checks_public_settings_before_type_checking_and_bundling() {
+    if resolve_tools_or_skip("native public settings").is_none() {
+        return;
+    }
+    let app = tempfile::tempdir().unwrap();
+    let run = |expr: &str, skip: bool| {
+        std::fs::write(
+            app.path().join("app.ts"),
+            format!("export function base() {{ return {expr}; }}"),
+        )
+        .unwrap();
+        run_driver(serde_json::json!({
+           "app_dir": app.path(),
+           "contract_dts": "export interface TypeScriptSources { base(): string | undefined }",
+           "sources": ["base"],
+           "settings": {"TEST_BASE": "https://api.example", "TEST_API": "https://contract.example"},
+           "contract_reads": ["TEST_API"],
+           "dev": skip,
+           "skip_typecheck": skip,
+        }))
+    };
+    for skip in [false, true] {
+        let [js, manifest, bytecode] = run("import.meta.env.TEST_BASE", skip).unwrap();
+        assert!(
+            js.contains("https://api.example") && !js.contains("import.meta"),
+            "{js}"
+        );
+        assert!(manifest.contains("TEST_BASE") && !manifest.contains("https://"));
+        assert!(bytecode.starts_with("49424330"));
+    }
+    for (expr, fix) in [
+        ("import.meta.env.UNKNOWN", "Declare UNKNOWN in app.json env"),
+        ("'unused'", "Remove unused TEST_BASE from app.json env"),
+        ("import.meta.env", "import.meta.env.NAME"),
+        ("import.meta.env['TEST_BASE']", "import.meta.env.NAME"),
+        (
+            "import.meta.env.TEST_BASE + import.meta.url",
+            "no module URL",
+        ),
+    ] {
+        let refusal = run(expr, false).unwrap_err();
+        assert!(
+            refusal["message"].as_str().is_some_and(|s| s.contains(fix)),
+            "{expr}: {refusal}"
+        );
+    }
 }

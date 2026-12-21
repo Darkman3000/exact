@@ -231,6 +231,8 @@ pub struct AudioTrack {
 pub enum AudioEvent {
     Ended,
     Error,
+    TimeUpdate(f64),
+    DurationChange(f64),
 }
 
 /// Companion snapshot locked to a specific `exact_scene::Revision` sequence number.
@@ -311,6 +313,17 @@ fn href(row: &TextNode) -> Option<String> {
 
 fn carried_str(row: &TextNode, prop: PropId) -> Option<String> {
     carried::owned_text(&row.properties, prop)
+}
+
+fn menu_action(row: &TextNode) -> Option<(Option<String>, bool)> {
+    let set = row.properties.carried()?;
+    let text = |key| carried::column_text(set.as_ref(), key);
+    let target = text(PropId::Popovertarget).and_then(|s| s.try_string().ok());
+    if target.is_none() {
+        text(PropId::Popover)?;
+    }
+    let hide = text(PropId::Popovertargetaction).is_some_and(|s| s.with_str(|a| a == "hide"));
+    Some((target, hide))
 }
 
 fn negative_tab_index(row: &TextNode) -> bool {
@@ -461,34 +474,24 @@ where
         &mut self,
         previous: Option<&TerminalCompanion>,
     ) -> Result<Option<(Revision, TerminalCompanion)>, String> {
-        #[cfg(not(exact_native))]
-        let was_ready = self
-            .session
-            .as_ref()
-            .is_some_and(|s| self.view.status.ready(s.core()));
-        if let Some(rev) = self.take_revision()? {
-            let companion = self.extract_terminal_companion::<SPARSE>(rev.header.revision);
-            return Ok(Some((rev, companion)));
+        // The first publication selects the presenter for this scene. Both
+        // companion hosts resolve menu targets and track open modals themselves.
+        #[cfg(exact_native)]
+        if self.view.last.is_none() {
+            self.view.sites.dialogs = false;
         }
-        #[cfg(not(exact_native))]
-        if was_ready
-            && previous.is_some_and(|prev| self.has_terminal_metadata_change::<SPARSE>(prev))
-        {
-            let roots = self
-                .view
-                .last
-                .as_ref()
-                .map(|proj| proj.tables.roots.clone())
-                .unwrap_or_default();
-            let rev = self.view.scene.empty_delta(&roots)?;
-            let session = self.session.as_mut().expect("a booted session");
-            session
-                .taken(&mut self.view.status, Some(rev.header.revision))
-                .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
-            let companion = self.extract_terminal_companion::<SPARSE>(rev.header.revision);
-            return Ok(Some((rev, companion)));
-        }
-        Ok(None)
+        let mut walked = false;
+        let rev = match self.take_revision_observing_edits(|_| walked = true)? {
+            Some(rev) => rev,
+            None if walked
+                && previous.is_some_and(|p| self.has_terminal_metadata_change::<SPARSE>(p)) =>
+            {
+                self.metadata_revision()?
+            }
+            None => return Ok(None),
+        };
+        let companion = self.extract_terminal_companion::<SPARSE>(rev.header.revision);
+        Ok(Some((rev, companion)))
     }
 
     #[cfg(feature = "desktop-audio")]
@@ -529,10 +532,20 @@ where
             AudioEvent::Error => {
                 self.companion_event(track.node, EventKind::Error, Some(Value::str("error")))
             }
+            AudioEvent::TimeUpdate(s) | AudioEvent::DurationChange(s) => {
+                let kind = match event {
+                    AudioEvent::TimeUpdate(_) if s >= 0.0 => EventKind::Timeupdate,
+                    AudioEvent::DurationChange(_) if s > 0.0 => EventKind::Durationchange,
+                    _ => return Ok(()),
+                };
+                if !s.is_finite() {
+                    return Ok(());
+                }
+                self.companion_event(track.node, kind, Some(Value::Number(s)))
+            }
         }
     }
 
-    #[cfg(not(exact_native))]
     fn has_terminal_metadata_change<const SPARSE: bool>(
         &self,
         previous: &TerminalCompanion,
@@ -566,8 +579,8 @@ where
             if negative_tab_index(row) != prev.negative_tab_index
                 || carried_bool(row, PropId::RetainFocus) != prev.retain_focus
                 || carried_str(row, PropId::Dataset) != prev.dataset
-                || carried_str(row, PropId::Popovertarget).as_deref()
-                    != prev.popover.as_ref().and_then(|p| p.target.as_deref())
+                || menu_action(row).as_ref().map(|(t, h)| (t, *h))
+                    != prev.popover.as_deref().map(|p| (&p.target, p.hide))
                 || string(row, StringProperty::Id) != prev.id
             {
                 return true;
@@ -630,59 +643,40 @@ where
         let mut out = Vec::new();
         #[cfg(not(exact_core_no_std))]
         if const { SELECT & exact_core_plan::HOST_COMMANDS != 0 } {
+            use crate::state::HostCommand::*;
+            use exact_plan::Value;
+            let text = |s: &str| alloc::vec![Value::str(s)];
             for cmd in core::mem::take(&mut self.window.pending_host_commands) {
-                match cmd {
+                let (name, args) = match cmd {
                     // The terminal collects its own scroll commands.
-                    crate::state::PendingHostCommand::Share(_)
-                    | crate::state::PendingHostCommand::SetPageZoom(_)
-                    | crate::state::PendingHostCommand::RevealInsets(..)
-                    | crate::state::PendingHostCommand::TextRange(..)
-                    | crate::state::PendingHostCommand::RemoveAllRanges
-                    | crate::state::PendingHostCommand::ScrollBy(..)
-                    | crate::state::PendingHostCommand::Reveal(..) => continue,
-                    crate::state::PendingHostCommand::FocusWindow => {
-                        out.push(("focus".into(), Vec::new()));
+                    Share(_) | SetPageZoom(_) | RevealInsets(..) | TextRange(..)
+                    | RemoveAllRanges | ScrollBy(..) | Reveal(..) => continue,
+                    FocusWindow => ("focus", Vec::new()),
+                    HideWindow => ("hideWindow", Vec::new()),
+                    ExitFullscreen => ("exitFullscreen", Vec::new()),
+                    SetWindowOpacity(bits) => {
+                        let value = Value::Number(f32::from_bits(bits).into());
+                        ("setWindowOpacity", alloc::vec![value])
                     }
-                    crate::state::PendingHostCommand::HideWindow => {
-                        out.push(("hideWindow".into(), Vec::new()));
-                    }
-                    crate::state::PendingHostCommand::ExitFullscreen => {
-                        out.push(("exitFullscreen".into(), Vec::new()));
-                    }
-                    crate::state::PendingHostCommand::SetWindowOpacity(bits) => {
-                        let value = exact_plan::Value::Number(f32::from_bits(bits).into());
-                        out.push(("setWindowOpacity".into(), alloc::vec![value]));
-                    }
-                    crate::state::PendingHostCommand::Focus(id) => {
-                        out.push(("focus".into(), alloc::vec![exact_plan::Value::str(&id)]));
-                    }
-                    crate::state::PendingHostCommand::ReplaceText(..) => {
+                    Focus(id) => ("focus", text(&id)),
+                    ReplaceText(..) => {
                         unreachable!("range replacement is only drained on Apple hosts")
                     }
-                    crate::state::PendingHostCommand::SelectText(id) => {
-                        out.push((
-                            "selectText".into(),
-                            alloc::vec![exact_plan::Value::str(&id)],
-                        ));
-                    }
-                    crate::state::PendingHostCommand::Blur => {
-                        out.push(("blur".into(), Vec::new()));
-                    }
-                    crate::state::PendingHostCommand::OpenUrl(url) => {
-                        out.push(("openURL".into(), alloc::vec![exact_plan::Value::str(&url)]));
-                    }
-                    crate::state::PendingHostCommand::SetScheme(scheme) => {
+                    SelectText(id) => ("selectText", text(&id)),
+                    Blur => ("blur", Vec::new()),
+                    #[cfg(exact_field_commands)]
+                    BlurField(id) => ("blur", text(&id)),
+                    OpenUrl(url) => ("openURL", text(&url)),
+                    SetScheme(scheme) => {
                         let name = match scheme {
                             1 => "light",
                             2 => "dark",
                             _ => "system",
                         };
-                        out.push((
-                            "setScheme".into(),
-                            alloc::vec![exact_plan::Value::str(name)],
-                        ));
+                        ("setScheme", text(name))
                     }
-                }
+                };
+                out.push((name.into(), args));
             }
         }
         if let Some(s) = self.session.as_mut() {
@@ -1146,13 +1140,11 @@ where
                 if site.declaration != exact_core_plan::lists::VIEW {
                     let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
                     if carried {
-                        let target = carried_str(row, PropId::Popovertarget);
-                        if target.is_some() || carried_str(row, PropId::Popover).is_some() {
+                        if let Some((target, hide)) = menu_action(row) {
                             meta.popover = Some(Box::new(terminal_menus::Popover {
                                 site: site.declaration,
                                 target,
-                                hide: carried_str(row, PropId::Popovertargetaction).as_deref()
-                                    == Some("hide"),
+                                hide,
                                 right: declaration.bindings.iter().any(|id| {
                                     let b = self.plan.binding(id);
                                     b.kind == exact_plan::BindingKind::Style

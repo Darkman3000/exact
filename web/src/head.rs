@@ -1,4 +1,5 @@
 //! The document owns metadata; embedded mounts never write it (LLP 1172.011 E14).
+use crate::control_emission::pick;
 use crate::plan::Plan;
 use crate::projection::props;
 use exact_kernel_style::PropId;
@@ -47,17 +48,20 @@ pub(crate) fn validate(id: PropId, value: Option<&str>) -> Result<(), String> {
     }
 }
 
-pub(crate) fn expression(id: PropId, value: String) -> Result<String, String> {
-    let guard = match id {
-        PropId::HeadCanonical => "$href",
-        PropId::HeadImage => "$image",
-        _ => return Ok(value),
-    };
+pub(crate) fn expression(plan: &Plan, id: PropId, value: String) -> Result<String, String> {
+    if !matches!(id, PropId::HeadCanonical | PropId::HeadImage) {
+        return Ok(value);
+    }
     if let Ok(url) = serde_json::from_str::<String>(&value) {
         validate(id, Some(&url))?;
         Ok(value)
     } else {
-        Ok(format!("{guard}({value})"))
+        let mut rows = plan.facts.live_rows.borrow_mut();
+        Ok(if id == PropId::HeadImage {
+            rows.image(&value)
+        } else {
+            rows.href(&value)
+        })
     }
 }
 
@@ -88,7 +92,7 @@ pub(crate) fn helper(plan: &Plan, census: &crate::census::Census) -> String {
     let fields = plan
         .view_nodes()
         .filter(|(_, node)| node.node_type == exact_kernel_style::NodeType::Head as u8)
-        .flat_map(|(_, node)| node.bindings.iter().map(|id| plan.binding(id)))
+        .flat_map(|(_, node)| crate::plan::bindings(plan, &node))
         .filter(|b| b.kind == exact_plan::BindingKind::Prop)
         .map(|b| b.id)
         .collect::<BTreeSet<_>>();
@@ -115,11 +119,10 @@ pub(crate) fn helper(plan: &Plan, census: &crate::census::Census) -> String {
 }
 
 pub(crate) fn patch_end(plan: &Plan, census: &crate::census::Census) -> &'static str {
-    if census.fragment.is_none() && census.embed.is_none() && enabled(plan) {
-        "if(parent===r)documentHead();"
-    } else {
-        ""
-    }
+    pick(
+        census.fragment.is_none() && census.embed.is_none() && enabled(plan),
+        "if(parent===r)documentHead();",
+    )
 }
 
 pub(crate) fn simple_patch(
@@ -127,37 +130,35 @@ pub(crate) fn simple_patch(
     template: &str,
     census: &crate::census::Census,
 ) -> Result<String, String> {
-    crate::active::events::replace_once(template, "/*head.patch-end*/", patch_end(plan, census))
+    use crate::active::events::replace_once;
+    let patch = replace_once(template, "/*head.patch-end*/", patch_end(plan, census))?;
+    if !census.sdui_document {
+        return Ok(patch);
+    }
+    let guard = "if(node.getAttribute(name)!==String(value))";
+    replace_once(
+        &patch,
+        guard,
+        &format!("{}{guard}", crate::sdui::publish::STYLE_WRITE),
+    )
 }
 fn query_independent(plan: &Plan) -> bool {
     if !plan.resources.is_empty() || !plan.mutations.is_empty() {
         return false;
     }
-    for (i, node) in plan
+    for node in plan
         .nodes
         .iter()
-        .enumerate()
-        .filter(|(_, n)| n.node_type == exact_kernel_style::NodeType::Head as u8)
+        .filter(|n| n.node_type == exact_kernel_style::NodeType::Head as u8)
     {
-        let mut codes = node
-            .bindings
-            .iter()
-            .map(|b| plan.binding(b).expr)
-            .collect::<Vec<_>>();
-        let mut parent = Some(exact_plan::NodesId(i as u32));
-        while let Some(id) = parent {
-            let node = plan.node(id);
-            let mut arm = node.arm;
-            while let Some(id) = arm {
-                let region = plan.region(plan.arm(id).region);
-                codes.extend([region.subject, region.key]);
-                arm = region.arm;
-            }
-            parent = node.parent;
-        }
-        if codes
-            .into_iter()
-            .any(|c| crate::url_inputs::reads(plan, c, false).is_some())
+        let guards = plan.arm_path(node.arm).flat_map(|(_, id)| {
+            let region = plan.region(id);
+            [region.subject, region.key]
+        });
+        if crate::plan::bindings(plan, &node)
+            .map(|b| b.expr)
+            .chain(guards)
+            .any(|code| crate::url_inputs::reads(plan, code, false).is_some())
         {
             return false;
         }
@@ -330,11 +331,8 @@ pub(crate) fn cold_documents(
             let node = runner
                 .view_node(id)
                 .ok_or("A cold document lost its node")?;
-            if let Some(raw) = node.props.str(PropId::Href) {
-                let target = raw.split('#').next().unwrap();
-                if target.starts_with('/') && !target.starts_with("//") {
-                    targets.insert(crate::routes::href(plan, target)?);
-                }
+            if let Some(target) = crate::routes::local_target(plan, node.props.str(PropId::Href)) {
+                targets.insert(crate::routes::href(plan, target)?);
             }
         }
         drop(runner);

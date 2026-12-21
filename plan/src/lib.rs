@@ -139,8 +139,8 @@ pub struct StrId(pub u32);
 /// string on the wire, as any `str` field (format.json and its digest are
 /// unchanged), but no [`StrId`], so `plan.str()` and the string pool don't
 /// take it. An even-odd icon's path starts `evenodd:`, which only
-/// `exact_kernel::Icon` strips; its one method (below) is the one way
-/// out, called by `exact_runner::icon_of` alone (a guard test holds that).
+/// `exact_schema::Icon` strips; its one method (below) is the one way
+/// out, called by `exact_core_plan::icons::icon_of` alone (a guard test holds that).
 ///
 /// Every way a row's path could be read as a string fails to compile. A sibling field reads as written:
 ///
@@ -218,8 +218,8 @@ impl core::fmt::Debug for IconPathId {
 }
 
 impl IconPathId {
-    /// The path's string id, for `exact_runner::icon_of` to hand
-    /// `exact_kernel::Icon::of_row`, the one reader of the marker. Call it
+    /// The path's string id, for `exact_core_plan::icons::icon_of` to hand
+    /// `exact_schema::Icon::of_row`, the one reader of the marker. Call it
     /// nowhere else.
     pub fn raw_for_icon(self) -> StrId {
         StrId(self.0)
@@ -1397,6 +1397,33 @@ impl Plan {
         self.fetches
             .iter()
             .find(|f| self.str(self.sources[f.source.0 as usize].name) == name)
+    }
+
+    /// A second top-level string to try after `reason` on HTTP failure.
+    pub fn refusal_field(&self, source: SourcesId) -> Option<&str> {
+        self.refusals
+            .binary_search_by_key(&source.0, |row| row.source.0)
+            .ok()
+            .map(|i| self.str(self.refusals[i].field))
+    }
+
+    fn validate_refusals(&self) -> Result<(), PlanError> {
+        let mut fetches = self.fetches.iter();
+        let mut previous = None;
+        for (i, row) in self.refusals.iter().enumerate() {
+            if previous.is_some_and(|id| id >= row.source.0)
+                || !fetches.any(|f| f.source == row.source)
+                || matches!(self.str(row.field), "" | "reason")
+            {
+                return Err(PlanError::BadReference {
+                    table: "refusals",
+                    row: i as u32,
+                    field: "source or field",
+                });
+            }
+            previous = Some(row.source.0);
+        }
+        Ok(())
     }
 
     /// A declared source's parts in `range`, each as `(name, value)`.

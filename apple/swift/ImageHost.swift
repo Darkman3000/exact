@@ -25,7 +25,7 @@ extension SessionView {
     #endif
   }
 
-  private func currentImage(
+  func currentImage(
     _ id: UInt32, _ generation: UInt32, _ source: String, _ kind: UInt32?
   ) -> Snapshot? {
     guard let snapshot, snapshot.node(id)?.generation == generation,
@@ -35,12 +35,7 @@ extension SessionView {
     return row?.kind == kind ? snapshot : nil
   }
 
-  func reportImageFailure(id: UInt32, generation: UInt32, kind: UInt32, source: String) {
-    guard currentImage(id, generation, source, kind) != nil else { return }
-    notifyImageFailedHook(self, id, generation, kind, source, nil)
-  }
-
-  private func queueImageSize(
+  func queueImageSize(
     _ session: UInt64, _ revision: UInt64, _ id: UInt32, _ generation: UInt32,
     _ source: String, _ size: CGSize?
   ) {
@@ -52,17 +47,6 @@ extension SessionView {
     guard !imageSizePosted else { return }
     imageSizePosted = true
     DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
-  }
-
-  func reportNaturalImageSize(
-    id: UInt32, generation: UInt32, kind: UInt32, source: String, size: CGSize?
-  ) {
-    guard let applied = currentImage(id, generation, source, kind) else { return }
-    queueImageSize(applied.header.session, applied.header.revision, id, generation, source, size)
-    syncImageLoadSourceHook(self, id, generation, kind, source)
-    if let size, size.width > 0, size.height > 0 {
-      notifyImageLoadedHook(self, id, generation, kind, source, nil)
-    }
   }
 
   func scheduleImagePriorityRebalance() {
@@ -103,14 +87,24 @@ extension SessionView {
     return nil
   }
 
-  func styledButtonSymbol(_ source: String, _ style: ExactSceneImageStyle?) -> UIImage? {
+  /// Returns the base symbol image and an optional monochrome tint color kept separate so
+  /// configured buttons can apply `imageColorTransformer` on non-glass styles and preserve
+  /// template vibrancy when untinted (`LLP 1069.011.001`).
+  func styledButtonSymbolParts(
+    _ source: String, _ style: ExactSceneImageStyle?
+  ) -> (image: UIImage, tint: UIColor?)? {
     guard let symbol = symbolImage(source) else { return nil }
     let tint = imageTint(style)
     if let paint = symbolPaint(style, tint),
       let configured = symbol.applyingSymbolConfiguration(paint)
     {
-      return configured
+      return (configured, nil)
     }
+    return (symbol, tint)
+  }
+
+  func styledButtonSymbol(_ source: String, _ style: ExactSceneImageStyle?) -> UIImage? {
+    guard let (symbol, tint) = styledButtonSymbolParts(source, style) else { return nil }
     return tint.map { symbol.withTintColor($0, renderingMode: .alwaysOriginal) } ?? symbol
   }
 
@@ -155,9 +149,10 @@ extension SessionView {
     #if !CANVAS
       let revision = snapshot.header.revision
     #endif
+    let frame = row?.kind == 0 ? snapshot.pixelRect(n.frame, in: snapshot.parent(id)) : n.frame
     let initialSize =
       (view.superview == nil || view.recycledImage || (n.frame.width > 0 && n.frame.height > 0))
-      ? n.frame.size : nil
+      ? frame.size : nil
     view.recycledImage = false
     let lazy = n.flags & SceneFlag.imageLazy != 0
     let frameInHost = view.window != nil ? view.convert(view.bounds, to: self) : n.frame
@@ -251,13 +246,13 @@ extension SessionView {
   }
 }
 
-@MainActor private func syncImageLoadSourceHook(
+@MainActor func syncImageLoadSourceHook(
   _: some UIView, _: UInt32, _: UInt32, _: UInt32, _: String
 ) {}
-@MainActor private func notifyImageLoadedHook(
+@MainActor func notifyImageLoadedHook(
   _: some UIView, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
 ) {}
-@MainActor private func notifyImageFailedHook(
+@MainActor func notifyImageFailedHook(
   _: some UIView, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
 ) {}
 @MainActor private func refreshChromeImage(_: some UIView, _: UInt32, _: UInt32) {}

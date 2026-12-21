@@ -158,6 +158,30 @@ for(n of [8,64]){{bindingCache.clear();regionCache.clear();covered=false;s0=0;vi
     }
 }
 #[test]
+fn viewport_rollback_leaves_list_captions_intact() {
+    let caption =
+        "const saved=snapshot();function cacheRefuse(){turn.error=error;}return verdict;}";
+    let source =
+        include_str!("../tests/route-loading/search/app.contract").replace("Pick", caption);
+    let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+    for development in [false, true] {
+        request.development = development;
+        let site = crate::prepare(&request).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(html.contains(&format!(">{caption}<")));
+        let emitted = |code: &str| {
+            site.files
+                .values()
+                .any(|bytes| std::str::from_utf8(bytes).is_ok_and(|s| s.contains(code)))
+        };
+        assert!(emitted(&format!(r#"text:"{caption}""#)));
+        assert!(emitted("const saved=snapshot();viewportBegin();"));
+        assert!(emitted("function cacheRefuse(){viewportRollback();"));
+        assert!(emitted("turn.error=error;}viewportEnd();return verdict;}"));
+    }
+}
+
+#[test]
 fn cache_refusal_requires_one_rollback_anchor() {
     assert!(rollback("function putBack(saved){", false).is_ok());
     assert!(rollback("restore(saved);turn.error=error;", true).is_ok());
@@ -185,6 +209,39 @@ fn seeded_binding_hooks_require_each_anchor_once() {
     }
 }
 
+pub(crate) const TEXT_BUTTON: &str = r#"component App:
+  state name = "Apple"
+  action clear:
+    name = ""
+  view:
+    column:
+      text (name.startsWith("Ap") ? "starts" : "other") testId="start"
+      text (name.endsWith("le") ? "ends" : "other") testId="end"
+      text (name.isEmpty() ? "empty" : name) testId="empty"
+      button "Clear" press=clear testId="run"
+"#;
+
+#[test]
+fn live_text_predicates_publish_with_the_runners_labels() {
+    use crate::expr_tests::{build, days::BUILD_ROUTE, engine};
+
+    let ids = ["start", "end", "empty"].map(String::from);
+    for route in ["", BUILD_ROUTE] {
+        let source = format!("{route}{TEXT_BUTTON}");
+        let html = build(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        let labels = engine(&source, &ids);
+        assert_eq!(labels["start"], "starts");
+        assert_eq!(labels["end"], "ends");
+        assert_eq!(labels["empty"], "Apple");
+        for id in &ids {
+            assert!(html.contains(&format!(">{}<", labels[id])), "{id}: {html}");
+        }
+        for call in [".startsWith(", ".endsWith(", ".length===0"] {
+            assert!(html.contains(call), "{call} missing for {source}");
+        }
+    }
+}
+
 #[test]
 fn scalar_handlers_check_the_division_once_before_writing() {
     let (_dir, mut request) = crate::regressions_tests::fixture(
@@ -207,7 +264,7 @@ fn scalar_handlers_check_the_division_once_before_writing() {
 }
 
 #[test]
-fn scroll_timeline_rows_print_as_css() {
+fn scroll_and_view_timeline_rows_print_as_css() {
     let (_dir, mut req) = crate::regressions_tests::fixture(
         r#"keyframes grow:
   from scale=0.5
@@ -217,7 +274,7 @@ component App:
   view:
     column timeline-scope="--feed":
       scroll height=100 scroll-timeline-name="--feed":
-        view height=400
+        view height=400 view-timeline="--card y 10% auto"
       view animation="grow 1s linear both" animation-timeline="--feed" animation-range="0% 50%" width=10 height=10
 "#,
     );
@@ -228,6 +285,9 @@ component App:
     for css in [
         "timeline-scope:--feed;",
         "scroll-timeline-name:--feed;",
+        "view-timeline-name:--card;",
+        "view-timeline-axis:y;",
+        "view-timeline-inset:10% auto;",
         "animation-timeline:--feed;",
         "animation-range:normal 50%;",
     ] {
@@ -281,4 +341,58 @@ component App:
     let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
     assert!(html.contains("animation-range:normal 50%;"), "{html}");
     assert!(html.contains("animation-range:normal;"), "{html}");
+}
+
+#[test]
+fn a_routed_link_takes_a_live_authored_colour() {
+    let app = r##"theme:
+  ink="#771177"
+routes nav:
+  home "/"
+    about "/about"
+component App:
+  state c = "#ff0000"
+  action follow(u: string):
+    nav = go(nav, u)
+    c = "#0000ff"
+  view:
+"##;
+    let root = r#"    link navigationKey=top(nav).id.toString() navigate=follow href=path("about") color=c:
+      text "About"
+"#;
+    let nested = r#"    column color="ink" navigationKey=top(nav).id.toString() navigate=follow:
+      link href=path("about") color=c:
+        text "About"
+      link href=path("about") color=c:
+        text "About" color-scheme="dark"
+"#;
+    let html = crate::expr_tests::build(&format!("{app}{nested}")).unwrap();
+    let (snapshot, _) = html.rsplit_once("<script>").unwrap();
+    assert!(snapshot.contains("color:#ff0000ff;"), "{snapshot}");
+
+    let view = |body: &str| {
+        let compiled = contract::compile(&format!("{app}{body}")).unwrap();
+        crate::resource::children(&Plan::new(&compiled), None, None, &mut Default::default())
+            .unwrap()
+    };
+    let root = view(root);
+    let nested = view(nested);
+    let probe = format!(
+        r#"import assert from 'node:assert/strict';
+const k = '';
+const links = s0 => [({root})[0], ...({nested})[0].children];
+for (const colour of ['#ff0000', '#0000FF']) {{
+  const rows = links(colour);
+  for (const link of rows) assert(link.attrs.style.includes('color:' + colour + ';'));
+  assert(rows[2].attrs.style.includes('--exact-mode-c:initial;'));
+}}
+assert.throws(() => links('blue'), /Expected #RRGGBB/);
+"#
+    );
+    let output = crate::tests::bun::run(&probe);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

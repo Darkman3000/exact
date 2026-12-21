@@ -72,15 +72,14 @@ impl AppCarriers {
         F: FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<M, String> + Send + 'static,
         M: FnMut(Asked) + Send + 'static,
     {
-        let module = Box::new(move |app: &Path, plan, hear| {
-            module(app, plan, hear).map(|ask| Box::new(ask) as ModuleAsk)
-        });
         Self {
             process,
             build: None,
             origin: None,
             prepare_collection: None,
-            module: Some(module),
+            module: Some(Box::new(move |app, plan| {
+                module_carrier(|hear| module(app, plan.encode(), hear))
+            })),
         }
     }
 
@@ -92,8 +91,7 @@ impl AppCarriers {
     }
 }
 
-pub(crate) type ModuleFactory =
-    Box<dyn FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<ModuleAsk, String> + Send>;
+type ModuleFactory = Box<dyn FnOnce(&Path, &exact_plan::Plan) -> Result<Hostless, String> + Send>;
 type ModuleAsk = Box<dyn FnMut(Asked) + Send>;
 
 /// Development observation of successful starts by a session's carrier launcher.
@@ -539,13 +537,11 @@ impl AppCarriers {
     }
 }
 
-pub(crate) fn module_carrier(
-    app: &Path,
-    plan: Vec<u8>,
-    module: ModuleFactory,
+fn module_carrier<M: FnMut(Asked) + Send + 'static>(
+    start: impl FnOnce(ModuleNotice) -> Result<M, String>,
 ) -> Result<Hostless, String> {
     let (mut carried, hear) = module_inbox();
-    carried.running = Some(Running::Module(module(app, plan, hear)?));
+    carried.running = Some(Running::Module(Box::new(start(hear)?)));
     Ok(carried)
 }
 
@@ -588,21 +584,33 @@ fn compile_module(
     if !app.join("app.ts").is_file() || app.join("data/Cargo.toml").is_file() {
         return Ok(Module::Process);
     }
-    let source =
-        std::fs::read_to_string(app.join("app.ts")).map_err(|e| format!("read app.ts: {e}"))?;
-    let bytes = match compile_app_entry(&source).map_err(|e| format!("compile app.ts: {e}"))? {
-        AppEntry::Standalone(bytes) => bytes,
-        AppEntry::NeedsBundle(import) => {
-            let build = build.ok_or_else(|| format!("compile app.ts importing {import:?}: run exact test with the TypeScript build tools"))?;
-            let declarations = map
-                .publication_declarations(plan, true, false)?
-                .ok_or("missing TypeScript declarations for app.ts")?;
-            let expected =
-                exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
-            (build.typescript)(app, &declarations.text, &expected)
-                .map_err(|e| format!("compile app.ts importing {import:?}: {e}"))?
+    let settings = map.app_settings()?;
+    let reason = if settings.is_empty() {
+        let source =
+            std::fs::read_to_string(app.join("app.ts")).map_err(|e| format!("read app.ts: {e}"))?;
+        match compile_app_entry(&source).map_err(|e| format!("compile app.ts: {e}"))? {
+            AppEntry::Standalone(bytes) => return Ok(Module::TypeScript(bytes)),
+            AppEntry::NeedsBundle(import) => format!("importing {import:?}"),
         }
+    } else {
+        "with public settings".into()
     };
+    let build = build.ok_or_else(|| {
+        format!("compile app.ts {reason}: run exact test with the TypeScript build tools")
+    })?;
+    let declarations = map
+        .publication_declarations(plan, true, false)?
+        .ok_or("missing TypeScript declarations for app.ts")?;
+    let sources =
+        exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
+    let bytes = (build.typescript)(crate::cli::TypeScriptInput {
+        app,
+        declarations: &declarations.text,
+        sources: &sources,
+        settings,
+        api_bases: map.api_bases(),
+    })
+    .map_err(|e| format!("compile app.ts {reason}: {e}"))?;
     Ok(Module::TypeScript(bytes))
 }
 

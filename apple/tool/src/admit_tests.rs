@@ -666,6 +666,38 @@ fn ios_accepts_dialog_sheet_options_and_refuses_plain_columns() {
 }
 
 #[test]
+fn a_button_opener_cannot_mask_an_invalid_popover_command() {
+    for command in [
+        r#"showPopover("details", source="absent")"#,
+        r#"showPopover("details", source=(on ? "absent" : "anchor"))"#,
+        r#"showPopover(on ? "missing" : "details")"#,
+        r#"hidePopover("missing")"#,
+    ] {
+        let source = format!(
+            r#"component App:
+  state on = true
+  action invoke:
+    {command}
+  view:
+    main:
+      button "Open" popovertarget="details"
+      button "Invoke" id="anchor" press=invoke
+      column id="details" popover="manual":
+        text "Details"
+"#
+        );
+        let (dir, plan) = compile_ios_plan(&source);
+        let errors = admit_ios_plan(&plan, dir.path(), false).expect_err(command);
+        assert!(
+            errors
+                .iter()
+                .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")),
+            "{command}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn uikit_admits_anchored_panels_and_rejects_unresolved_popover_targets() {
     let (dir, popover_plan) = compile_ios_plan(
         "component App:\n  view:\n    main:\n      button(popovertarget=\"menu\"):\n        text(\"Open\")\n      column(id=\"menu\", popover=\"auto\"):\n        text(\"Item\")\n",
@@ -676,12 +708,13 @@ fn uikit_admits_anchored_panels_and_rejects_unresolved_popover_targets() {
   view:
     main:
       button "Open" popovertarget="details" popovertargetaction="show"
-      column id="details" popover="manual" width=240 height=120:
+      column id="details" popover="manual" position-area="bottom span-right" width=240 height=120:
         text "Details"
         button "Done" popovertarget="details" popovertargetaction="hide"
 "#;
     let (dir, plan) = compile_ios_plan(anchored);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
+    assert!(!crate::selection::appearance(&plan));
     for invalid in [
         anchored.replace(
             "Open\" popovertarget=\"details",
@@ -695,6 +728,7 @@ fn uikit_admits_anchored_panels_and_rejects_unresolved_popover_targets() {
     ] {
         let (dir, plan) = compile_ios_plan(&invalid);
         let errors = admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+        assert!(errors.iter().any(|r| r.message.contains("position_area")));
         assert!(errors
             .iter()
             .any(|r| r.key.as_deref() == Some("host.ios.unpresented-popover")));
@@ -1190,5 +1224,55 @@ component App:
         if let Err(errors) = result {
             assert!(errors.iter().any(|e| e.key.as_deref() == Some("start_url")));
         }
+    }
+}
+
+#[test]
+fn page_button_opens_the_menu_beside_it() {
+    let source = r#"component App:
+  state picked = "First"
+  action pick(value: string):
+    picked = value
+  view:
+    main:
+      row:
+        button popovertarget="picker" aria-haspopup="menu" testId="choose":
+          text "Choose"
+        column id="picker" popover="auto" role="menu":
+          for a in ["First", "Second"] key=a:
+            button press=pick(a) popovertarget="picker" popovertargetaction="hide" role="menuitemradio" aria-checked=(a == picked) testId=a:
+              text a
+      text picked
+"#;
+    let (dir, plan) = compile_ios_plan(source);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    assert!(product_menus(&plan).unwrap());
+    for (from, to) in [
+        (
+            "        button popovertarget=",
+            "        button \"More\" popovertarget=\"picker\"\n        button popovertarget=",
+        ),
+        ("      row:", "      for n in [1, 2] key=n:"),
+        ("\"picker\"", "\"\""),
+        ("press=pick(a) ", ""),
+        ("action=\"hide\"", "action=\"show\""),
+        ("aria-checked=(a == picked) ", ""),
+        ("popover=\"auto\"", "popover=\"manual\""),
+        (
+            "button popovertarget=",
+            "button press=pick(\"x\") popovertarget=",
+        ),
+        ("text a", "text a\n              text a"),
+        (
+            "      text picked",
+            "      column id=\"picker\" popover=\"auto\" role=\"menu\":\n        text \"x\"",
+        ),
+        ("        column id=", "      row:\n        column id="),
+    ] {
+        let (dir, plan) = compile_ios_plan(&source.replace(from, to));
+        assert!(
+            admit_ios_plan(&plan, dir.path(), false).is_err(),
+            "{from} -> {to}"
+        );
     }
 }

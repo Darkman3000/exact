@@ -1,6 +1,6 @@
 use contract::SourceMap;
 use exact_diag::{Applicability, Diagnostic, Fix, Range};
-use exact_js_ts_build::{app_bytecode, BuildMode};
+use exact_js_ts_build::{calls, PublicEnv};
 use exact_plan::Plan;
 use std::{fs, path::Path};
 
@@ -24,8 +24,8 @@ pub(super) fn admit_origin(plan: &Plan, map: &SourceMap) -> super::Result<()> {
             Range::in_text(file.to_string_lossy(), text, range.start, range.end)
         });
         findings.push(refusal(
-            format!("The app source `{name}` needs `app.ibc`. An iOS account collection needs app.ts beside app.contract."),
-            "Remove the call or build without an origin collection to use app sources.",
+            format!("The app source `{name}` needs `app.ibc`."),
+            &format!("For an iOS account collection, export `{name}` from `app.ts` beside `app.contract`. For a local collection, remove the call."),
             range,
         ));
     }
@@ -60,14 +60,17 @@ pub(super) fn resolve(
             .ok_or("missing TypeScript declarations for app.ts")?;
         let expected =
             exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
-        let mode = if development {
-            BuildMode::Development {
-                skip_typecheck: false,
-            }
-        } else {
-            BuildMode::Release
-        };
-        return app_bytecode(dir, &declarations.text, &expected, mode).map(Some);
+        let env = PublicEnv::for_app(map.app_settings()?, map.api_bases().keys().cloned());
+        let actor = map.admitted_manifest().and_then(|(m, _)| m.data_actor());
+        return calls::compile_app(
+            dir,
+            &declarations.text,
+            &expected,
+            !development,
+            &env,
+            actor,
+        )
+        .map(Some);
     }
     if !authored && sidecar.is_file() {
         return fs::read(&sidecar)

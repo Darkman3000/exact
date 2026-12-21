@@ -96,6 +96,9 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
             host_bytes: exec_bytes.len() as u64,
             core_admission_digest: (engine == "core")
                 .then(|| exact_apple_stamp::manifest_impact::CORE_ADMISSION_DIGEST.to_string()),
+            scroll_policy: false,
+            view_margins: false,
+            system_bars: false,
             surface_set: ArtifactSurfaceSet {
                 artifact_kind: ArtifactKind::MainExecutable,
                 artifact_id: host_id.into(),
@@ -304,6 +307,87 @@ fn plan_grants_include_only_reachable_clipboard_writes() {
 }
 
 #[test]
+fn loaded_scroll_policies_require_a_capable_template() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"com.example.ports","name":"Ports"}}),
+    );
+    let scroll = "scroll_policy";
+    let margins = "view_margins";
+    let bars = "system_bars";
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let current = HostPackManifest::default_for(sdk);
+        for missing in [None, Some(scroll), Some(margins), Some(bars)] {
+            let mut data = serde_json::to_value(&current).unwrap();
+            if let Some(key) = missing {
+                data["hosts"][0].as_object_mut().unwrap().remove(key);
+            }
+            let manifest = &serde_json::from_value(data).unwrap();
+            let request = ClassifyRequest {
+                app_dir: app.path(),
+                overrides: Default::default(),
+                sdk,
+                host_target: Target::LinuxX64,
+                host_env: HostEnvironment::default(),
+                development_host: Some(DevelopmentHost {
+                    manifest,
+                    part_pin: None,
+                }),
+            };
+            for (required, declaration) in [
+                ("", ""),
+                ("", r#"status-bar-animation="fade""#),
+                (bars, r#"status-bar-style="auto""#),
+                (bars, "system-bars-hidden=false"),
+                (scroll, r#"-exact-scroll-content-inset="12px 0 -3px""#),
+                (scroll, r#"-exact-scroll-inset-adjustment="never""#),
+                (scroll, r#"-exact-scroll-indicator-adjustment="none""#),
+                (
+                    scroll,
+                    r#"-exact-scroll-vertical-indicator-insets="1px 2px""#,
+                ),
+                (
+                    scroll,
+                    r#"-exact-scroll-horizontal-indicator-insets="3px 4px""#,
+                ),
+                (margins, r#"-exact-layout-margins="12""#),
+                (margins, r#"-exact-directional-layout-margins="0 30 0 5""#),
+                (
+                    margins,
+                    r#"-exact-preserves-superview-layout-margins="true""#,
+                ),
+                (
+                    margins,
+                    r#"-exact-insets-layout-margins-from-safe-area="false""#,
+                ),
+                (
+                    margins,
+                    r#"-exact-respects-system-minimum-layout-margins="false""#,
+                ),
+            ] {
+                let source = format!("component App\n  view\n    scroll height=200 {declaration}\n      text \"Row\"\n");
+                fs::write(app.path().join("app.contract"), source).unwrap();
+                let result = classify(&request).unwrap();
+                let accepted = missing != Some(required);
+                assert_eq!(
+                    result.stampable, accepted,
+                    "{sdk:?} {declaration} {:?}",
+                    result.native_reasons
+                );
+                assert_eq!(
+                    result
+                        .native_reasons
+                        .iter()
+                        .any(|r| r.kind == format!("{required}_unlinked")),
+                    !accepted
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
     let app = TempDir::new().unwrap();
     write_hello_app(
@@ -331,32 +415,6 @@ fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
                 r#"orientationlock="current""#,
                 Some("orientationlock_unlinked"),
             ),
-            (
-                "start",
-                r#"-exact-respects-system-minimum-layout-margins="false""#,
-                Some("view_margins_unlinked"),
-            ),
-            (
-                "start",
-                r#"-exact-layout-margins="12""#,
-                Some("view_margins_unlinked"),
-            ),
-            (
-                "start",
-                r#"-exact-scroll-content-inset="12px""#,
-                Some("scroll_policy_unlinked"),
-            ),
-            (
-                "start",
-                r#"status-bar-style="auto""#,
-                Some("system_bars_unlinked"),
-            ),
-            (
-                "start",
-                "system-bars-hidden=false",
-                Some("system_bars_unlinked"),
-            ),
-            ("start", r#"status-bar-animation="fade""#, None),
             ("start", r#"wakelock="screen""#, Some("wakelock_unlinked")),
         ] {
             let source = format!(

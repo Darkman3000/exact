@@ -59,6 +59,8 @@ struct Table {
     #[serde(default)]
     failure_extension: bool,
     #[serde(default)]
+    refusal_extension: bool,
+    #[serde(default)]
     timer_extension: bool,
     fields: Vec<Field>,
 }
@@ -175,8 +177,8 @@ fn rust_type(c: &Codec) -> String {
 /// The `icons` row's `path` uses the `str` wire codec and the Rust type
 /// `IconPathId`, so nothing reads it as a string (LLP 1121 stage 14 C2).
 /// An even-odd icon's path carries its rule's `evenodd:` marker, which only
-/// `exact_kernel::Icon` strips; `IconPathId`'s one method is the way out,
-/// which `exact_runner::icon_of` alone calls (a guard test holds that).
+/// `exact_schema::Icon` strips; `IconPathId`'s one method is the way out,
+/// which `exact_core_plan::icons::icon_of` alone calls (a guard test holds that).
 fn icon_path(table: &str, field: &str) -> bool {
     table == "icons" && field == "path"
 }
@@ -293,6 +295,7 @@ fn validate(schema: &Schema) {
             usize::from(t.component_extension)
                 + usize::from(t.paginated_extension)
                 + usize::from(t.failure_extension)
+                + usize::from(t.refusal_extension)
                 + usize::from(t.timer_extension),
             usize::from(i > base_len),
             "list_maxima is the only extension in the base decoder"

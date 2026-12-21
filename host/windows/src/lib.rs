@@ -121,6 +121,14 @@ const LINKS: Links = Links {
     ..exact_core_link::dynamic(StyleColumn::Neutral)
 };
 
+#[cfg(any(feature = "range-text", feature = "text-export"))]
+const fn display_tables() -> exact_core_plan::native_tables::NativeTables {
+    let tables = exact_core_plan::native_tables::NativeTables::DYNAMIC;
+    #[cfg(feature = "range-text")]
+    let tables = tables.with_range_text();
+    tables
+}
+
 /// Read the selected regular file once, including a bound on concurrent growth.
 #[cfg(any(feature = "script-file", feature = "player"))]
 pub fn snapshot(path: &std::path::Path, limit: u64, too_large: &str) -> Result<Vec<u8>, String> {
@@ -190,6 +198,12 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// A packaged playlist may present video from the same window-local map.
     #[cfg(feature = "player")]
     const VIDEO: bool = false;
+    /// Deliver elapsed time and duration in seconds for the active media element.
+    #[cfg(feature = "player")]
+    const MEDIA_TIME: bool = false;
+    /// Accept fastSeek(id, seconds) on a loaded, timed media element.
+    #[cfg(feature = "player")]
+    const MEDIA_SEEK: bool = false;
     /// Publish play and pause for this window in the system media panel.
     /// Requires MEDIA_KEYS. Other apps can observe playback status.
     #[cfg(feature = "player")]
@@ -201,6 +215,10 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// The packaged application's app.json, supplied by the embedding.
     #[cfg(feature = "copy-text")]
     const MANIFEST: Option<&'static str> = None;
+    #[cfg(feature = "copy-text")]
+    fn output_manifest(&self) -> Option<&str> {
+        Self::MANIFEST
+    }
     /// Allow an application with a chosen-document write grant to export text.
     #[cfg(feature = "text-export")]
     const TEXT_EXPORT: bool = false;
@@ -249,6 +267,12 @@ impl Calls for LocalForm {
 impl Sources for LocalForm {
     const NAMES: &'static [&'static str] = &[];
     const SINGLE_INPUT: bool = true;
+    #[cfg(feature = "text-export")]
+    const TEXT_EXPORT: bool = true;
+    #[cfg(feature = "copy-text")]
+    fn output_manifest(&self) -> Option<&str> {
+        Some(&self.read.manifest)
+    }
     fn local_get(&self) -> Option<&LocalGet> {
         Some(&self.read)
     }
@@ -365,7 +389,9 @@ impl Program {
             exact_core_link::dynamic(StyleColumn::Neutral)
         };
         #[cfg(feature = "copy-text")]
-        let writer = match C::MANIFEST {
+        let output_manifest = _calls.output_manifest();
+        #[cfg(feature = "copy-text")]
+        let writer = match output_manifest {
             Some(json) if exact_core_plan::clipboard_writer_required(&plan) => {
                 let manifest = serde_json::from_str(json).map_err(|e| format!("app.json: {e}"))?;
                 exact_core_link::clipboard_writer(&plan, &manifest)?
@@ -375,6 +401,17 @@ impl Program {
         #[cfg(not(feature = "copy-text"))]
         let writer = false;
         let links = links.with_clipboard_writer(writer);
+        #[cfg(feature = "range-text")]
+        let links = if C::SINGLE_INPUT
+            && exact_core_plan::any_command(&plan, |name, _| name == "setRangeText")
+        {
+            Links {
+                native: Some(&const { display_tables() }),
+                ..links
+            }
+        } else {
+            links
+        };
         #[cfg(feature = "player")]
         let mut audio = _calls.audio().is_some();
         #[cfg(feature = "player")]
@@ -384,9 +421,17 @@ impl Program {
             use exact_core_plan::native_tables::NativeTables;
             Links {
                 native: Some(if video {
-                    &NativeTables::DESKTOP_VIDEO
+                    &const {
+                        NativeTables::DESKTOP_VIDEO
+                            .with_media_time(C::MEDIA_TIME)
+                            .with_media_seek(C::MEDIA_SEEK)
+                    }
                 } else {
-                    &NativeTables::DESKTOP_AUDIO
+                    &const {
+                        NativeTables::DESKTOP_AUDIO
+                            .with_media_time(C::MEDIA_TIME)
+                            .with_media_seek(C::MEDIA_SEEK)
+                    }
                 }),
                 ..links
             }
@@ -397,8 +442,7 @@ impl Program {
         let links = if C::TEXT_EXPORT
             && exact_core_plan::any_command(&plan, |name, n| name == "saveFile" && n == 4)
         {
-            use exact_core_plan::native_tables::NativeTables;
-            let manifest: serde_json::Value = serde_json::from_str(C::MANIFEST.unwrap_or("{}"))
+            let manifest: serde_json::Value = serde_json::from_str(output_manifest.unwrap_or("{}"))
                 .map_err(|e| format!("app.json: {e}"))?;
             if !manifest["grants"]
                 .as_array()
@@ -408,10 +452,15 @@ impl Program {
                     "saveFile with text requires the fs.write doc:/ grant in app.json".into(),
                 );
             }
-            let tables = &const { NativeTables::DYNAMIC.with_text_export() };
+            let tables = &const { display_tables().with_text_export() };
             #[cfg(feature = "player")]
             let tables = if audio {
-                &const { NativeTables::DESKTOP_AUDIO.with_text_export() }
+                &const {
+                    exact_core_plan::native_tables::NativeTables::DESKTOP_AUDIO
+                        .with_media_time(C::MEDIA_TIME)
+                        .with_media_seek(C::MEDIA_SEEK)
+                        .with_text_export()
+                }
             } else {
                 tables
             };
@@ -488,7 +537,11 @@ impl Program {
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
             ("focus", 1) | ("preventDefault", 0) | ("scrollIntoView", 4) => false,
             ("scrollIntoView", 7) if cfg!(feature = "list-seek") => false,
+            #[cfg(feature = "range-text")]
+            ("setRangeText", 2 | 4 | 5) if C::SINGLE_INPUT => false,
             ("copyText", 1) if writer => false,
+            #[cfg(feature = "player")]
+            ("fastSeek", 2) if C::MEDIA_SEEK && C::MEDIA_TIME => false,
             #[cfg(feature = "text-export")]
             ("saveFile", 4) if C::TEXT_EXPORT => false,
             _ => {
@@ -507,7 +560,7 @@ impl Program {
         }) {
             return Err("Windows preview does not support link targets".into());
         }
-        admission.require_supported()?;
+        exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
         Ok(Self {
             app: ExactApp::new(plan),
             #[cfg(windows)]
@@ -564,7 +617,7 @@ pub struct Targets {
 pub struct Message {
     input: Input,
     #[cfg(feature = "fields")]
-    edit: Option<exact_windows_editor::Edit>,
+    field: Option<field::Event>,
     #[cfg(all(windows, feature = "copy-text"))]
     press: Option<u64>,
     #[cfg(all(windows, feature = "text-export"))]
@@ -580,7 +633,7 @@ impl Targets {
         Message {
             input,
             #[cfg(feature = "fields")]
-            edit: None,
+            field: None,
             #[cfg(all(windows, feature = "copy-text"))]
             press: None,
             #[cfg(all(windows, feature = "text-export"))]
@@ -796,9 +849,10 @@ impl<C: Sources> Display<C> {
     fn receive(&mut self, message: Message) -> Result<Option<Input>, String> {
         let input = self.view.accept(&message);
         #[cfg(feature = "fields")]
-        if let (Some(_), Some(edit), Some(entry)) = (input, message.edit, self.view.entry.as_mut())
+        if let (Some(_), Some(event), Some(entry)) =
+            (input, message.field, self.view.entry.as_mut())
         {
-            entry.edit(&mut self.host, edit, message.version)?;
+            entry.deliver(&mut self.host, event, message.version)?;
         }
         Ok(input)
     }

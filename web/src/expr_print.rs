@@ -1,9 +1,8 @@
 use super::{
-    entry, function, function_helper, known, opcode, Checked, Condition, Disposition, Entry,
-    Helper, Scope,
+    call_form, entry, known, opcode, Checked, Condition, Disposition, Entry, Helper, Scope,
 };
 use crate::plan::Plan;
-use crate::resource::{guarded, quote};
+use crate::resource::{comma, guarded, quote};
 use exact_plan::bytecode::{
     js_binary_operator, js_number_literal, stdlib_list_stepped, stdlib_returns_option, Instruction,
     MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES,
@@ -198,8 +197,12 @@ pub(super) fn resource_failure(js: String) -> Entry {
 pub(super) fn resource_value(plan: &Plan, id: u32) -> Entry {
     use crate::resource::sources::{form, Form};
     let js = format!("resources[{id}].value");
-    match form(plan.type_(plan.resources[id as usize].ty).kind) {
-        Form::Scalar(_) => entry(js, true),
+    let kind = plan.type_(plan.resources[id as usize].ty).kind;
+    match form(kind) {
+        Form::Scalar(_) => Entry {
+            unbounded_text: kind == exact_plan::TypeKind::String,
+            ..entry(js, true)
+        },
         _ => unprojected_payload(js),
     }
 }
@@ -424,11 +427,7 @@ fn page_list_call(plan: &Plan, f: Stdlib, args: &[Entry]) -> Checked<Entry> {
         ),
         _ => return Err(format!("unhandled stepped page function {f:?}")),
     };
-    let args = args
-        .iter()
-        .map(|v| v.js.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    let args = comma(args.iter().map(|v| v.js.as_str()));
     let mut value = entry(
         format!("((a,b,c)=>{{{body}}})({args})"),
         matches!(f, Sum | Includes | IndexOf),
@@ -439,18 +438,10 @@ fn page_list_call(plan: &Plan, f: Stdlib, args: &[Entry]) -> Checked<Entry> {
     Ok(value)
 }
 
-/// The compiler supplies an empty string for the default locale and omitted digits.
+/// The compiler supplies an empty string for the default locale.
 pub(crate) fn check_format<'a>(f: Stdlib, text: impl Fn(usize) -> Option<&'a str>) -> Checked<()> {
-    if !f.localized() {
-        return Ok(());
-    }
-    let default_locale = text(f.arity() - 1) == Some("");
-    if f == Stdlib::FormatNumber {
-        if !default_locale || text(1) != Some("decimal") || text(2) != Some("") {
-            return Err(r#"For changing numbers on the web, use formatNumber(n, "decimal") with the default en-US locale"#.into());
-        }
-    } else if !default_locale {
-        return Err(format!("{f:?} in a format locale's table"));
+    if f.localized() && text(f.arity() - 1) != Some("") {
+        return Err(format!("Live {} needs the default en-US locale", f.name()));
     }
     Ok(())
 }
@@ -506,7 +497,8 @@ pub(super) fn call(
             });
         }
     }
-    check_format(f, |i| args[i].value.as_ref()?.as_str())?;
+    let text = |i: usize| args[i].value.as_ref()?.as_str();
+    check_format(f, text)?;
     let lists = [
         Stdlib::Concat,
         Stdlib::Flat,
@@ -515,12 +507,13 @@ pub(super) fn call(
         Stdlib::Range,
         Stdlib::SortBy,
     ];
-    let mut value = match function(f) {
+    let (disposition, helper) = call_form(f, text);
+    let mut value = match disposition {
         Disposition::Lowered(_) if f == Stdlib::ToString && args[0].needs_resource_projection => {
             Err("resource text needs a scalar projection".into())
         }
         Disposition::Lowered(form) => {
-            if let Some(helper) = function_helper(f) {
+            if let Some(helper) = helper {
                 *traps |= matches!(helper, Helper::Range);
                 helper.require(plan);
             }
@@ -540,6 +533,7 @@ pub(super) fn call(
         }
         _ => Err(format!("resource standard function:{f:?}")),
     }?;
+    value.unbounded_text = f.returns() == "string";
     // The escape helper checks expansion before allocating its output on every path.
     if ordered && f == Stdlib::EscapeHtml {
         *traps = true;

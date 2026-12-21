@@ -205,16 +205,35 @@ pub(crate) struct StyleTarget<'a> {
     pub call: Option<&'a SourceIdentity>,
 }
 
-impl<'a> From<&'a str> for StyleTarget<'a> {
-    fn from(test_id: &'a str) -> Self {
+impl<'a> StyleTarget<'a> {
+    pub(crate) fn new(
+        test_id: &'a str,
+        selected: Option<&'a SelectedSite>,
+        expect: Option<&'a str>,
+    ) -> Self {
         Self {
             test_id,
-            place: None,
-            expect: None,
-            revision: None,
-            component: None,
-            call: None,
+            place: selected.map(|site| &site.place),
+            expect,
+            revision: selected.map(|site| site.revision.as_str()),
+            component: selected.and_then(|site| site.component),
+            call: selected.and_then(|site| site.call.as_ref()),
         }
+    }
+}
+
+impl<'a> From<&'a str> for StyleTarget<'a> {
+    fn from(test_id: &'a str) -> Self {
+        Self::new(test_id, None, None)
+    }
+}
+
+fn style_rows(property: &str) -> Result<&'static [exact_kernel_style::StyleId], Refusal> {
+    match contract_lower::style_names::lookup(property) {
+        Some(contract_lower::tags::AttrTarget::Styles(rows)) => Ok(rows),
+        _ => Err(Refusal::Type(format!(
+            "`{property}` is no style property an element authors; set one such as `gap`"
+        ))),
     }
 }
 
@@ -307,12 +326,11 @@ fn style_text(text: &str, rows: &[exact_kernel_style::StyleId]) -> bool {
         return false;
     }
     let mut style = StyleProps::default();
-    let check = |value: &str| {
+    let mut check = |value: &str| {
         let value = StyleValue::Text(value.into());
         rows.iter()
             .all(|&row| value.unsets(row) || style.set_dynamic(row, &value).is_ok())
     };
-    let mut check = check;
     check(text)
         || (rows.len() > 1
             && exact_kernel_style::style::sides::values(text)
@@ -320,29 +338,42 @@ fn style_text(text: &str, rows: &[exact_kernel_style::StyleId]) -> bool {
                 .all(check))
 }
 
-/// Replay an already admitted edit against its recorded preimage.
-pub fn apply<'a>(
+#[cfg(test)]
+fn apply<'a>(
     text: &str,
     test_id: &str,
     property: &str,
     value: impl Into<StyleChange<&'a str>>,
 ) -> Result<(String, Vec<String>), Refusal> {
+    replay(text, None, test_id, property, value.into())
+}
+
+/// Replay an already admitted edit against its recorded preimage.
+pub(crate) fn replay(
+    text: &str,
+    place: Option<&Place>,
+    test_id: &str,
+    property: &str,
+    value: StyleChange<&str>,
+) -> Result<(String, Vec<String>), Refusal> {
     let file = parse(text)?;
-    let mut targets = Targets::default();
-    // The recorded edit already passed source-graph and compiler admission.
-    targets.read(Path::new("app.contract"), &file, test_id, false);
-    let target = targets.only(test_id, |path| path.display().to_string())?;
-    apply_to(
-        text,
-        file,
-        target.head,
-        test_id,
-        property,
-        value.into(),
-        None,
-        None,
-    )
-    .map(|(after, diff, _, _)| (after, diff))
+    let head = if let Some(place) = place {
+        declaration_at(text, &file, place).ok_or_else(|| {
+            Refusal::Target(
+                "The recorded declaration moved before replay. Reopen on the recorded source."
+                    .into(),
+            )
+        })?
+    } else {
+        let mut targets = Targets::default();
+        // The recorded edit already passed source-graph and compiler admission.
+        targets.read(Path::new("app.contract"), &file, test_id, false);
+        targets
+            .only(test_id, |path| path.display().to_string())?
+            .head
+    };
+    apply_to(text, file, head, test_id, property, value, None, None)
+        .map(|(after, diff, _, _)| (after, diff))
 }
 
 fn parse(text: &str) -> Result<File, Refusal> {
@@ -440,12 +471,7 @@ fn apply_to(
     compiled: Option<(&Compiled<'_>, &Path)>,
     expectation: Option<(&str, &str)>,
 ) -> Result<(String, Vec<String>, Span, Range<usize>), Refusal> {
-    use contract_lower::tags::AttrTarget;
-    let Some(AttrTarget::Styles(rows)) = contract_lower::style_names::lookup(property) else {
-        return Err(Refusal::Type(format!(
-            "`{property}` is no style property an element authors; set one such as `gap`"
-        )));
-    };
+    let rows = style_rows(property)?;
     let literal = match change {
         StyleChange::Set(value) => Some(literal(property, rows, value)?),
         StyleChange::Remove => None,
@@ -748,7 +774,7 @@ pub(crate) fn check_target<'a>(
 ) -> Result<Edit, Refusal> {
     let edit = locate_in_with(app, target, property, value, &[], None, host)?;
     edit.entry_only()?;
-    compile(&edit, false, |entry, texts| {
+    compile(&edit, "compile edit preflight", |entry, texts| {
         let mut session = contract::CompileSession::new();
         session.set_contract_overlays(texts);
         session.compile_path(entry)
@@ -757,17 +783,16 @@ pub(crate) fn check_target<'a>(
     Ok(edit)
 }
 
-pub(crate) fn locate<'a>(
+/// Resolve one authored element in the same graph the compiler loads.
+pub(crate) fn locate_in<'a, 't>(
     app: &Path,
-    target: StyleTarget<'_>,
+    target: impl Into<StyleTarget<'t>>,
     property: &str,
     value: impl Into<StyleChange<&'a str>>,
-    in_place: bool,
+    overlays: &[(PathBuf, String)],
 ) -> Result<Edit, Refusal> {
-    let timing = in_place
-        .then(exact_session_host::edit_timing::start)
-        .flatten();
-    let edit = locate_in_with(app, target, property, value, &[], None, None)?;
+    let timing = exact_session_host::edit_timing::start();
+    let edit = locate_in_with(app, target.into(), property, value, overlays, None, None)?;
     if timing.is_some() {
         exact_session_host::edit_timing::finish(
             timing,
@@ -778,90 +803,29 @@ pub(crate) fn locate<'a>(
     Ok(edit)
 }
 
-/// Resolve one authored element in the same graph the compiler loads.
-pub fn locate_in<'a>(
+/// Resolve a recorded style edit in the carrier's source graph, including any
+/// staged design. Replay uses the declaration the session already admitted.
+pub fn locate_record(
     app: &Path,
-    test_id: &str,
-    property: &str,
-    value: impl Into<StyleChange<&'a str>>,
-    overlays: &[(PathBuf, String)],
-) -> Result<Edit, Refusal> {
-    locate_in_with(app, test_id.into(), property, value, overlays, None, None)
-}
-
-/// Locate a style target in a host's private source directory, optionally using an overlaid
-/// design text when compiling a candidate before editing.
-pub fn locate_in_capture_with_design<'a>(
-    app: &Path,
-    host: &str,
-    test_id: &str,
-    property: &str,
-    value: impl Into<StyleChange<&'a str>>,
+    record: &exact_session_host::Record,
+    place: Option<&Place>,
     overlays: &[(PathBuf, String)],
     design: Option<(&Path, &str)>,
+    host: Option<&str>,
 ) -> Result<Edit, Refusal> {
-    locate_in_with(
-        app,
-        test_id.into(),
+    let exact_session_host::Record::SetStyle {
+        test_id,
         property,
         value,
-        overlays,
-        design,
-        Some(host),
-    )
-}
-
-/// Locate a style target in a host's private source directory.
-pub fn locate_in_capture<'a>(
-    app: &Path,
-    host: &str,
-    test_id: &str,
-    property: &str,
-    value: impl Into<StyleChange<&'a str>>,
-    overlays: &[(PathBuf, String)],
-) -> Result<Edit, Refusal> {
-    locate_in_capture_with_design(app, host, test_id, property, value, overlays, None)
-}
-
-/// Resolve one authored element in the same graph the compiler loads, with an optional design overlay.
-pub fn locate_in_with_design<'a>(
-    app: &Path,
-    test_id: &str,
-    property: &str,
-    value: impl Into<StyleChange<&'a str>>,
-    overlays: &[(PathBuf, String)],
-    design: Option<(&Path, &str)>,
-) -> Result<Edit, Refusal> {
-    locate_in_with(app, test_id.into(), property, value, overlays, design, None)
-}
-
-/// Replay a style edit at the declaration already admitted by the session, with an optional design overlay.
-pub fn locate_at_with_design<'a>(
-    app: &Path,
-    place: &Place,
-    test_id: &str,
-    property: &str,
-    value: impl Into<StyleChange<&'a str>>,
-    overlays: &[(PathBuf, String)],
-    design: Option<(&Path, &str)>,
-) -> Result<Edit, Refusal> {
-    let target = StyleTarget {
-        place: Some(place),
-        ..StyleTarget::from(test_id)
+    } = record
+    else {
+        unreachable!("only a style record names a style edit")
     };
-    locate_in_with(app, target, property, value, overlays, design, None)
-}
-
-/// Replay a style edit at the declaration already admitted by the session.
-pub fn locate_at<'a>(
-    app: &Path,
-    place: &Place,
-    test_id: &str,
-    property: &str,
-    value: impl Into<StyleChange<&'a str>>,
-    overlays: &[(PathBuf, String)],
-) -> Result<Edit, Refusal> {
-    locate_at_with_design(app, place, test_id, property, value, overlays, None)
+    let target = StyleTarget {
+        place,
+        ..StyleTarget::from(test_id.as_str())
+    };
+    locate_in_with(app, target, property, value, overlays, design, host)
 }
 
 fn locate_in_with<'a>(
@@ -1133,32 +1097,6 @@ fn element_at(file: &File, line: usize, col: usize) -> Option<Span> {
     })
 }
 
-pub(crate) fn replay_at(
-    text: &str,
-    place: &Place,
-    test_id: &str,
-    property: &str,
-    value: &StyleChange,
-) -> Result<String, Refusal> {
-    let file = parse(text)?;
-    let head = declaration_at(text, &file, place).ok_or_else(|| {
-        Refusal::Target(
-            "The recorded declaration moved before replay. Reopen on the recorded source.".into(),
-        )
-    })?;
-    apply_to(
-        text,
-        file,
-        head,
-        test_id,
-        property,
-        value.into(),
-        None,
-        None,
-    )
-    .map(|(after, _, _, _)| after)
-}
-
 impl Edit {
     pub(crate) fn relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
         path.strip_prefix(self.entry.parent().unwrap()).ok()
@@ -1213,7 +1151,7 @@ impl Edit {
 
 fn compile<T>(
     edit: &Edit,
-    mapped: bool,
+    stage: &str,
     compiler: impl FnOnce(&Path, Vec<(PathBuf, String)>) -> Result<T, contract::CompileError>,
 ) -> Result<T, contract::CompileError> {
     let timing = exact_session_host::edit_timing::start();
@@ -1224,11 +1162,7 @@ fn compile<T>(
     if timing.is_some() {
         exact_session_host::edit_timing::finish(
             timing,
-            if mapped {
-                "compile source"
-            } else {
-                "compile edit preflight"
-            },
+            stage,
             serde_json::json!({"accepted":compiled.is_ok(),"source_bytes":edit.after.len()}),
         );
     }
@@ -1241,7 +1175,7 @@ pub fn mapped_with_design(
     edit: &Edit,
     design: Option<(&Path, &str)>,
 ) -> Result<exact_session_host::CompiledStyle, contract::CompileError> {
-    compile(edit, true, |entry, texts| {
+    compile(edit, "compile source", |entry, texts| {
         mapped_source_with_design(entry, edit.path.clone(), texts, design)
     })
 }
@@ -1263,25 +1197,6 @@ pub fn mapped_source_with_design(
     if let Some((design_path, design_text)) = design {
         session.set_design_overlay(Some((design_path.to_path_buf(), design_text.into())));
     }
-    mapped_source_in(&mut session, entry, path)
-}
-
-/// Compile mapped source against the publication's held source overlays.
-pub fn mapped_source(
-    entry: &Path,
-    path: PathBuf,
-    texts: Vec<(PathBuf, String)>,
-) -> Result<exact_session_host::CompiledStyle, contract::CompileError> {
-    mapped_source_with_design(entry, path, texts, None)
-}
-
-/// Compile mapped source inside an explicit [`contract::CompileSession`] (which may hold a
-/// staged design overlay in addition to `.contract` overlays).
-pub fn mapped_source_in(
-    session: &mut contract::CompileSession,
-    entry: &Path,
-    path: PathBuf,
-) -> Result<exact_session_host::CompiledStyle, contract::CompileError> {
     let plan = session
         .compile_path_mapped_with_omissions(entry, true)
         .map_err(|errors| {
@@ -1316,43 +1231,38 @@ pub fn restored_token_value(design: &str, name: &str) -> Option<String> {
 /// Keep the compiler's repair. Only an unreadable input in a private copy
 /// gets the carrier's recovery instruction.
 pub fn compile_refusal(error: contract::CompileError, app: &Path, host: Option<&str>) -> Refusal {
-    let message = &error.message;
+    let message = error.message.as_str();
+    let file = error.file.as_deref();
     let input = match error.id.as_str() {
-        "contract-use-unreadable" | "contract-unreadable" => {
-            // An import has its range at the `use`; the read diagnostic names the target.
+        "contract-use-unreadable" | "contract-unreadable" | "data-unreadable" => {
+            // The primary range points to the declaration that names the unreadable file.
             let (prefix, reason) = message.rsplit_once(": ").unwrap_or(("", message));
-            let target = error
-                .related
-                .iter()
-                .find_map(|related| related.file.as_deref());
-            let path = prefix
-                .rsplit_once(": /")
-                .map_or(prefix, |(_, path)| &prefix[prefix.len() - path.len() - 1..]);
+            let target = error.related.iter().find_map(|r| r.file.as_deref());
+            let path = prefix.rfind(": /").map_or(prefix, |i| &prefix[i + 2..]);
             let path = Path::new(path);
-            if let Some(target) = target {
-                Some((target, reason))
-            } else if path.is_absolute() {
-                Some((path, reason))
-            } else {
-                error.file.as_deref().map(|path| (path, message.as_str()))
+            match target {
+                Some(target) => Some((target, reason)),
+                None if error.id == "data-unreadable" => None,
+                None if path.is_absolute() => Some((path, reason)),
+                None => file.map(|path| (path, message)),
             }
         }
-        "forma-unreadable" => error.file.as_deref().map(|path| {
+        "forma-unreadable" => file.map(|path| {
             let reason = message
                 .rsplit_once("`: ")
                 .map_or("cannot read the design", |(_, why)| why);
             (path, reason)
         }),
-        "lower-font-unreadable" => message.split_once('`').and_then(|(_, quoted)| {
-            let (path, reason) = quoted.split_once('`')?;
-            Some((
-                Path::new(path),
-                reason
-                    .trim_start()
-                    .strip_prefix("is unreadable: ")
-                    .unwrap_or("cannot read the font"),
-            ))
-        }),
+        "strings-unreadable" => file.map(|path| (path, message)),
+        "lower-font-unreadable" | "lower-sound-unreadable" => {
+            message.split_once('`').and_then(|(_, quoted)| {
+                let (path, reason) = quoted.rsplit_once('`')?;
+                let reason = reason
+                    .strip_prefix(" is unreadable: ")
+                    .unwrap_or("cannot read the asset");
+                Some((Path::new(path), reason))
+            })
+        }
         _ => None,
     };
     if let Some((path, reason)) = input {

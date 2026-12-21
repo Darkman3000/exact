@@ -14,7 +14,7 @@ fn service(origin: &str) -> LocalForm {
         post: format!("{origin}/api/chat"),
         read: LocalGet {
             url: format!("{origin}/api/tags"),
-            manifest: format!(r#"{{"grants":["net.fetch {origin}"]}}"#),
+            manifest: include_str!("../../../apps/local-chat/app.json").replace(ORIGIN, origin),
         },
     }
 }
@@ -25,6 +25,11 @@ fn seeded_only_the_declared_origin_and_path_can_connect() {
     let refused =
         |endpoint| Display::with_calls(plan.clone(), endpoint, (440, 360), 96, || {}).is_err();
     assert!(refused(service("http://127.0.0.1:1")));
+    for grant in ["net.fetch", "clipboard.write", "fs.write doc:/"] {
+        let mut missing = service(ORIGIN);
+        missing.read.manifest = missing.read.manifest.replace(grant, "unrelated");
+        assert!(refused(missing), "{grant}");
+    }
     for url in [
         "http://localhost:11434/api/tags",
         "http://127.0.0.1:0/api/tags",
@@ -194,6 +199,20 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
     }
 }
 
+fn point(app: &Display<LocalForm>, name: &str) -> (i32, i32) {
+    let node = app.host.find(name).unwrap();
+    let rect = app
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|control| control.node == node)
+        .unwrap()
+        .rect;
+    (rect.x + 8, rect.y + 8)
+}
+
 #[test]
 fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -205,6 +224,13 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         let _ = tx.send(());
     })
     .unwrap();
+    let (copy, copied) = mpsc::channel();
+    let (save, saved) = mpsc::channel();
+    app.host
+        .on_copy(move |text| copy.send(text.to_owned()).unwrap());
+    app.host.on_text_export(move |name, text| {
+        save.send((name.to_owned(), text.to_owned())).unwrap();
+    });
     let press = |app: &mut Display<LocalForm>, name: &str| {
         let target = app
             .host
@@ -248,6 +274,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         std::io::ErrorKind::WouldBlock
     );
     let button = app.host.find("send").unwrap();
+    let (send_x, send_y) = point(&app, "send");
     press(&mut app, "send");
     app.host.press(button).unwrap();
     assert!(app.host.find("send").is_none());
@@ -269,22 +296,244 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         r#"{"done":true,"message":{"role":"assistant","content":"Ocha"}}"#,
     );
     assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
+    assert!(
+        app.host.find("new-message").is_none(),
+        "keep the next draft"
+    );
+    assert!(app.host.find("copy-reply").is_some());
+    assert!(app.host.find("save-reply").is_some());
+    // A fast reply may arrive between two clicks at the Send position.
+    for input in [Input::Down(send_x, send_y), Input::Up(send_x, send_y)] {
+        app.dispatch(input, |f, _| Ok(f)).unwrap();
+    }
+    assert!(copied.try_recv().is_err() && saved.try_recv().is_err());
     assert_eq!(app.host.field_text(face.field.node), "another question");
+    press(&mut app, "review");
+    assert!(app.host.find("copy-reply").is_none());
+    assert!(app.host.find("save-reply").is_none());
+    assert!(app.host.find("previous").is_none());
+    press(&mut app, "include");
+    assert_eq!(app.host.text("previous").as_deref(), Some(question));
+    assert_eq!(app.host.text("context").as_deref(), Some("Ocha"));
+    press(&mut app, "include");
+    assert!(app.host.find("previous").is_none());
+    assert!(app.host.find("context").is_none());
+    press(&mut app, "include");
+    let edit = draft
+        .replace(0..draft.units(), "Say more")
+        .unwrap()
+        .unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert!(app.host.find("send").is_none());
+    press(&mut app, "review");
+    assert!(app.host.find("previous").is_none());
+    press(&mut app, "include");
+    assert_eq!(app.host.text("outgoing").as_deref(), Some("Say more"));
+    assert_eq!(app.host.text("destination").as_deref(), Some("Model: tea"));
+    let review = &app.host.presented().unwrap().scrollers[0];
+    assert!(
+        review.content <= review.port.h as f32 + 1.,
+        "short follow-up needs {} pixels in a {} pixel review",
+        review.content,
+        review.port.h
+    );
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+    let button = app.host.find("send").unwrap();
+    press(&mut app, "send");
+    app.host.press(button).unwrap();
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({
+            "model":"tea","stream":false,"messages":[
+                {"role":"user","content":question},
+                {"role":"assistant","content":"Ocha"},
+                {"role":"user","content":"Say more"}
+            ]
+        })
+    );
+    let edit = draft.replace(0..draft.units(), "Third").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    reply(
+        &mut app,
+        peer,
+        r#"{"done":true,"message":{"role":"assistant","content":"Green tea"}}"#,
+    );
+    press(&mut app, "older");
+    assert_eq!(app.host.text("question").as_deref(), Some(question));
+    assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
+    for name in ["copy-reply", "save-reply"] {
+        let (x, y) = point(&app, name);
+        app.dispatch(Input::Down(x, y), |f, _| Ok(f)).unwrap();
+        press(&mut app, "latest");
+        assert_eq!(point(&app, name), (x, y));
+        app.dispatch(Input::Up(x, y), |f, _| Ok(f)).unwrap();
+        assert!(copied.try_recv().is_err() && saved.try_recv().is_err());
+        press(&mut app, "older");
+    }
+    let keep = |app: &mut Display<LocalForm>, expected: &str| {
+        for name in ["copy-reply", "save-reply"] {
+            let (x, y) = point(app, name);
+            for event in [Input::Down(x, y), Input::Up(x, y)] {
+                app.dispatch(event, |f, _| Ok(f)).unwrap();
+            }
+        }
+        assert_eq!(copied.try_recv().unwrap(), expected);
+        assert_eq!(
+            saved.try_recv().unwrap(),
+            ("Model reply.md".into(), expected.into())
+        );
+        assert!(copied.try_recv().is_err() && saved.try_recv().is_err());
+    };
+    keep(&mut app, "Ocha");
+    press(&mut app, "latest");
+    keep(&mut app, "Green tea");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(app.host.field_text(face.field.node), "Third");
+    assert_eq!(app.host.text("reply").as_deref(), Some("Green tea"));
+    press(&mut app, "older");
+    press(&mut app, "review");
+    assert!(app.host.find("older").is_none());
+    assert_eq!(app.host.text("outgoing").as_deref(), Some("Third"));
+    assert!(app.host.find("previous").is_none());
+    press(&mut app, "include");
+    assert_eq!(app.host.text("previous").as_deref(), Some("Say more"));
+    assert_eq!(app.host.text("context").as_deref(), Some("Green tea"));
+    press(&mut app, "back");
+    press(&mut app, "model-1");
+    assert!(app.host.find("older").is_none());
+    press(&mut app, "review");
+    assert!(app.host.find("include").is_none());
+    press(&mut app, "send");
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        json["messages"],
+        serde_json::json!([{"role":"user","content":"Third"}])
+    );
+    let long = "A".repeat(70000);
+    reply(
+        &mut app,
+        peer,
+        &format!(r#"{{"done":true,"message":{{"role":"assistant","content":"{long}"}}}}"#),
+    );
+    assert!(app.host.find("history-limit").is_some());
+    assert!(app.host.find("output-limit").is_some());
+    assert!(app.host.find("copy-reply").is_none());
+    assert!(app.host.find("save-reply").is_none());
+    press(&mut app, "review");
+    assert!(app.host.find("context-limit").is_some());
+    assert!(app.host.find("include").is_none());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    press(&mut app, "revise");
     for invalid in [
         r#"{"done":false,"message":{"role":"assistant","content":"partial"}}"#,
         r#"{"done":true,"message":{"role":"user","content":"echo"}}"#,
         "not JSON",
     ] {
         press(&mut app, "review");
+        assert!(app.host.find("include").is_none());
         press(&mut app, "send");
         let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
         reply(&mut app, peer, invalid);
         assert!(app.host.find("uncertain").is_some());
+        assert!(app.host.find("copy-reply").is_none());
+        assert!(app.host.find("save-reply").is_none());
+        assert!(app.host.find("older").is_none());
         assert!(app.host.find("reply").is_none());
         assert!(app.host.find("send").is_none());
     }
+
+    press(&mut app, "review");
+    press(&mut app, "send");
+    let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    reply(
+        &mut app,
+        peer,
+        r#"{"done":true,"message":{"role":"assistant","content":"a\u0000b"}}"#,
+    );
+    assert!(app.host.find("output-limit").is_some());
+    assert!(app.host.find("copy-reply").is_none());
+    assert!(app.host.find("save-reply").is_none());
+
+    // Fill the history, then lose the reply that displaces its oldest pair.
+    for i in 1..=9 {
+        press(&mut app, "review");
+        press(&mut app, "send");
+        let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+        reply(
+            &mut app,
+            peer,
+            &format!(r#"{{"done":true,"message":{{"role":"assistant","content":"reply {i}"}}}}"#),
+        );
+        assert!(
+            app.host.find("new-message").is_some(),
+            "offer a fresh draft"
+        );
+        if i == 2 {
+            press(&mut app, "older");
+            assert!(app.host.find("new-message").is_none());
+            press(&mut app, "latest");
+            press(&mut app, "new-message");
+            let (revision, clear) = app.take_replacement().unwrap();
+            assert_eq!(revision, draft.revision());
+            assert_eq!(clear.range, Some([0, 4096]));
+            assert!(clear.text.is_empty());
+            assert!(!app.host.field_text(face.field.node).is_empty());
+            let edit = draft.replace(0..draft.units(), "").unwrap().unwrap();
+            app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+            assert!(app.host.find("new-message").is_none());
+            assert_eq!(app.host.text("reply").as_deref(), Some("reply 2"));
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            let edit = draft.replace(0..0, "Next").unwrap().unwrap();
+            app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+        }
+    }
+    press(&mut app, "review");
+    press(&mut app, "send");
+    let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    assert!(app.host.find("older").is_none());
+    reply(&mut app, peer, "not JSON");
+    assert!(app.host.find("new-message").is_none());
+    for i in (2..=9).rev() {
+        press(&mut app, "older");
+        assert_eq!(app.host.text("reply").unwrap(), format!("reply {i}"));
+    }
+    assert_eq!(
+        app.host.text("position").as_deref(),
+        Some("Earlier · 8 of 8")
+    );
+    press(&mut app, "newer");
+    assert_eq!(app.host.text("reply").as_deref(), Some("reply 3"));
+    let edit = draft.replace(0..draft.units(), "Fresh").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert_eq!(app.host.text("reply").as_deref(), Some("reply 3"));
+    assert!(app.host.find("uncertain").is_some());
+    press(&mut app, "review");
+    assert!(app.host.find("uncertain").is_some());
+    assert!(app.host.find("include").is_none());
+    assert_eq!(app.host.text("outgoing").as_deref(), Some("Fresh"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    press(&mut app, "send");
+    let (_, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        json["messages"],
+        serde_json::json!([{"role":"user","content":"Fresh"}])
+    );
 }

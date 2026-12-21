@@ -3,6 +3,7 @@ import UIKit
 enum ProbeTable { case viewmargins }
 enum SceneTable: UInt32 { case controllermargins, scrollposition }
 struct Revision {
+  var entries: [ExactSceneEntry] = []
   var scroll_positions: [ExactSceneScrollPosition] = []
   var nodes = [Node]()
   var controller_margins: [ExactSceneControllerMargins] = []
@@ -47,7 +48,8 @@ extension SessionView {
 }
 
 typealias GeometryScrollBase = UIScrollView
-let readsNativeHierarchy = true
+@MainActor func readsNativeHierarchy(_ view: SessionView) -> Bool { true }
+let readsOwnerBand = true
 let readsVerticalBarEdge = true
 
 @MainActor private func expectedBarEdge(_ view: UIView) -> UInt8 {

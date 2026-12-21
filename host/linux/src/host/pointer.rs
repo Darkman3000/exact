@@ -74,6 +74,11 @@ where
         self.settle()
     }
 
+    /// A passive repaint can wait until the current press resolves.
+    pub fn pointer_pressed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
     /// The pointer's button came up at a point: the control it went down on is pressed if
     /// the pointer is still on it.
     pub fn pointer_up(&mut self, x: f32, y: f32) -> Result<(), String> {
@@ -186,13 +191,12 @@ where
         self.slop = slop;
     }
 
-    /// The topmost control the presented frame shows at a point.
+    /// A disabled control still shields the controls below it.
     fn hit(&self, x: f32, y: f32) -> Option<u32> {
         let (x, y) = (x.floor() as i32, y.floor() as i32);
-        let controls = &self.presented.as_ref()?.controls;
-        let mut over = controls.iter().rev();
-        let shown = over.find(|control| control.rect.intersect(control.clip).contains(x, y));
-        shown.map(|control| control.node)
+        let mut controls = self.presented()?.controls.iter();
+        let hit = controls.rfind(|c| !c.pointer_ignored && c.rect.intersect(c.clip).contains(x, y));
+        hit.map(|c| c.node)
     }
 
     /// The scroll target and whether it is the only port at the point. At an edge only

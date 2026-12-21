@@ -5,7 +5,7 @@ use exact_scene::{
     Table, Text, TextColour, TextStyle,
 };
 #[cfg(exact_native)]
-use exact_scene::{Effect, FieldHints, Gesture, Material, ScrollPosition, SnapArea, SnapPort};
+use exact_scene::{ButtonFace, Effect, FieldHints, Gesture, ScrollPosition, SnapArea, SnapPort};
 #[cfg(exact_canvas_images)]
 use exact_scene::{ImageSource, ImageStyle};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -47,6 +47,14 @@ fn child_authored_inert(
         item.node.flags & flag::AUTHOREDINERT != 0
             || (parent_inert && (!entry_nodes.contains(&id) || snapshot.authored_inert(id)))
     })
+}
+
+fn update_inert(sent: &mut BTreeSet<u32>, id: u32, inert: bool) -> bool {
+    if inert {
+        sent.insert(id)
+    } else {
+        sent.remove(&id)
+    }
 }
 
 impl Session {
@@ -107,6 +115,8 @@ impl Session {
     fn whole_entries(&mut self, _gestures: &mut Vec<(u32, String)>) -> Vec<(u32, u8)> {
         self.sent_nodes.clear();
         self.sent_children.clear();
+        self.test_ids.clear();
+        self.prev_quiet.clear();
         #[cfg(all(exact_native, exact_scene_admission))]
         self.sent_scopes.clear();
         #[cfg(exact_dynamic_colours)]
@@ -152,7 +162,13 @@ impl Session {
         (f32::INFINITY, f32::NEG_INFINITY, across)
     }
 
-    pub(crate) fn encode_delta(&mut self, rev: &Revision, renewed: &[u32], force_whole: bool) {
+    pub(crate) fn encode_delta_with_ids(
+        &mut self,
+        rev: &Revision,
+        renewed: &[u32],
+        renamed: &[u32],
+        force_whole: bool,
+    ) {
         let whole = rev.header.whole != 0 || force_whole;
         let removed: Vec<u32> = rev
             .removals
@@ -171,6 +187,7 @@ impl Session {
             let was_inert = !self.sent_inert.is_empty();
             for &id in &removed {
                 self.sent_nodes.remove(&id);
+                self.test_ids.remove(&id);
                 self.sent_children.remove(&id);
                 // Preserve prior inert/entry/scope state when a node ID is replaced in place
                 // (`rev.removals` + `rev.nodes`) so the replacement diffs against its previous
@@ -192,6 +209,12 @@ impl Session {
             }
             let inert_active = self.snapshot.has_authored_inert() || was_inert;
             if inert_active {
+                let mut record_inert = |id| {
+                    let inert = self.snapshot.authored_inert(id);
+                    if update_inert(&mut self.sent_inert, id, inert) {
+                        inert_toggled.insert(id, inert);
+                    }
+                };
                 let entries_touched = !rev.entries.is_empty()
                     || rev.removals.iter().any(|r| r.table == Table::Entry as u32);
                 if entries_touched || !was_inert {
@@ -204,15 +227,7 @@ impl Session {
                     if was_inert {
                         for &id in self.sent_entry_nodes.union(&cur_entries) {
                             if self.snapshot.item(id).is_some() {
-                                let is_inert = self.snapshot.authored_inert(id);
-                                let changed = if is_inert {
-                                    self.sent_inert.insert(id)
-                                } else {
-                                    self.sent_inert.remove(&id)
-                                };
-                                if changed {
-                                    inert_toggled.insert(id, is_inert);
-                                }
+                                record_inert(id);
                             }
                         }
                     }
@@ -221,15 +236,7 @@ impl Session {
                 // `Snapshot::apply` requires every reparented node to carry a record in `rev.nodes`
                 // (`E17`), so checking `rev.nodes` catches both flag toggles and moved subtrees.
                 for n in &rev.nodes {
-                    let is_inert = self.snapshot.authored_inert(n.node);
-                    let changed = if is_inert {
-                        self.sent_inert.insert(n.node)
-                    } else {
-                        self.sent_inert.remove(&n.node)
-                    };
-                    if changed {
-                        inert_toggled.insert(n.node, is_inert);
-                    }
+                    record_inert(n.node);
                 }
             }
         }
@@ -300,6 +307,9 @@ impl Session {
             for &id in renewed {
                 add_mask(id, MASK_ALL);
             }
+            for &id in renamed {
+                add_mask(id, MASK_META_STR);
+            }
             // Only re-encode scrollables whose descendants changed, after removals, or when quiet
             // intervals shifted; avoids walking unchanged subtrees on unrelated single-node edits.
             let mut touched_scrolls: BTreeSet<u32> = BTreeSet::new();
@@ -352,12 +362,7 @@ impl Session {
                                     cid,
                                     cur_inert,
                                 );
-                                let cid_changed = if cid_inert {
-                                    self.sent_inert.insert(cid)
-                                } else {
-                                    self.sent_inert.remove(&cid)
-                                };
-                                if cid_changed {
+                                if update_inert(&mut self.sent_inert, cid, cid_inert) {
                                     add_mask(cid, MASK_GEOM);
                                     stack.push((cid, cid_inert));
                                 }
@@ -413,6 +418,10 @@ impl Session {
             #[cfg(exact_native)]
             for row in &rev.materials {
                 add_mask(row.node, MASK_PAINT);
+            }
+            #[cfg(exact_native)]
+            for row in &rev.button_faces {
+                add_mask(row.node, MASK_PAINT | MASK_META_STR);
             }
             #[cfg(all(exact_native, exact_scene_admission))]
             let need_scope_reparent =
@@ -559,6 +568,8 @@ impl Session {
                     Some(Table::Effect) => MASK_TEXT_STYLE,
                     #[cfg(exact_native)]
                     Some(Table::Material) => MASK_PAINT,
+                    #[cfg(exact_native)]
+                    Some(Table::ButtonFace) => MASK_PAINT | MASK_META_STR,
                     #[cfg(exact_dynamic_colours)]
                     Some(Table::ColourRoles) => MASK_PAINT | MASK_TEXT_STYLE,
                     #[cfg(exact_canvas_images)]
@@ -608,6 +619,17 @@ impl Session {
                     }
                     if item.node.flags & flag::SCROLLS != 0 {
                         mask |= MASK_SCROLL;
+                    }
+                    #[cfg(exact_native)]
+                    if (mask & MASK_GEOM) != 0
+                        && self
+                            .snapshot
+                            .row::<ButtonFace>(id)
+                            .is_some_and(|(face, _)| {
+                                face.corner_style == 5 && (face.flags & (1 << 5)) == 0
+                            })
+                    {
+                        mask |= MASK_PAINT;
                     }
                 }
                 if mask != 0 {
@@ -673,19 +695,6 @@ impl Session {
         gesture_updates: &[(u32, String)],
         removed_gestures: &[u32],
     ) {
-        // The engine reads every identifier in the scene, so ask only for a delta that writes one.
-        let writes_ids = (node_entries.iter()).any(|&(_, mask)| mask & MASK_META_STR != 0);
-        #[cfg(all(exact_native, exact_dialogs))]
-        let writes_ids = writes_ids || !self.dialogs.hidden_roots.is_empty();
-        if writes_ids {
-            let mut fresh = HashMap::new();
-            let next = (self.engine).test_identifiers(self.test_id_cursor, |_, id, name| {
-                fresh.insert(id, name.to_owned());
-            });
-            if let Some(cursor) = next {
-                (self.test_id_cursor, self.test_ids) = (Some(cursor), fresh);
-            }
-        }
         let host_dark = self.dark;
         #[cfg(test)]
         let ignore_colour_scope = self.seed_ignore_colour_scope;
@@ -701,9 +710,6 @@ impl Session {
         push_ids(&mut buf, removed);
         push_ids(&mut buf, renewed);
 
-        if whole {
-            self.prev_quiet.clear();
-        }
         push_u32(&mut buf, node_entries.len() as u32);
         let mut valued_entries: Vec<(u32, u32)> = Vec::new();
         for &(id, mask) in node_entries {
@@ -819,7 +825,11 @@ impl Session {
                 debug_assert_eq!(authored_inert, self.snapshot.authored_inert(id));
                 let across = feedback.is_some_and(|(_, _, across)| across);
                 // Scene bit 21 means checked in Android's accessibility flags.
+                let windowed = cfg!(exact_list_reveals)
+                    && feedback.is_some()
+                    && self.engine.list_rows(id).is_some();
                 let geometry = u8::from(covered || authored_inert)
+                    | (u8::from(windowed) << 7)
                     | (u8::from(across) << 1)
                     | (u8::from(n.flags & flag::AUTOFOCUS != 0) << 4);
                 #[cfg(exact_native)]
@@ -902,15 +912,16 @@ impl Session {
                     borders = channels.borders;
                 }
                 #[cfg(exact_native)]
-                if let Some((mat, _)) = self.snapshot.row::<Material>(id) {
-                    material::apply_material_fallback(
-                        mat,
-                        dark,
-                        &mut bg,
-                        &mut widths,
-                        &mut borders,
-                    );
-                }
+                material::apply_paint_fallbacks(
+                    &self.snapshot,
+                    id,
+                    n,
+                    dark,
+                    &mut bg,
+                    &mut widths,
+                    &mut borders,
+                    &mut corners,
+                );
                 if (bg & 0xFF) == 0 && !bare && crate::fields::field_surface(n.kind) {
                     #[cfg(exact_dynamic_colours)]
                     let fallback = self.dynamic_colours.palette.map(|p| {
@@ -1091,8 +1102,13 @@ impl Session {
 
             if mask & MASK_META_STR != 0 {
                 push_row_str(&mut buf, self.snapshot.row::<Label>(id));
-                let test_id = self.test_ids.get(&id).map_or("", String::as_str);
-                push_str(&mut buf, test_id);
+                let name = self.engine.test_identifier(id);
+                push_str(&mut buf, name.unwrap_or_default());
+                if let Some(name) = name {
+                    self.test_ids.insert(id, name.to_owned());
+                } else {
+                    self.test_ids.remove(&id);
+                }
                 #[cfg(exact_canvas_images)]
                 let image_url = match self.snapshot.row::<ImageSource>(id) {
                     Some((src, s)) if src.kind == 2 => crate::symbols::encode_symbol(s)
@@ -1266,6 +1282,8 @@ impl Session {
                     Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
                     Command::Focus(id) => [id, 3, 0, 0, 0, 0],
                     Command::Blur => [0, 4, 0, 0, 0, 0],
+                    #[cfg(exact_field_commands)]
+                    Command::BlurField(id) => [id, 4, 0, 0, 0, 0],
                     _ => unreachable!("only list and field commands enter this tail"),
                 };
                 buf.extend(words.into_iter().flat_map(u32::to_le_bytes));

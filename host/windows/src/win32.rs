@@ -532,11 +532,13 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 meta: GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0,
             };
             let name = match wparam as u16 {
-                VK_LEFT if held.alt => "BrowserBack",
+                VK_LEFT if held.alt => "ArrowLeft",
                 VK_UP if held.alt => "ArrowUp",
                 _ if message == WM_SYSKEYDOWN => {
                     return DefWindowProcW(hwnd, message, wparam, lparam)
                 }
+                #[cfg(feature = "range-text")]
+                VK_F2 => "F2",
                 VK_F5 => "F5",
                 VK_A if held.control => "a",
                 VK_F if held.control => "f",
@@ -642,7 +644,17 @@ fn engine<C: crate::Sources>(
         let playback = audio.map(|files| {
             let slot = targets.playback.clone();
             let publish = move |paused| transport::publish(handle, slot.as_deref(), paused);
-            let playback = playback::Playback::start(scope, files, wake, publish);
+            let playback = playback::Playback::start(
+                scope,
+                files,
+                C::MEDIA_TIME,
+                C::MEDIA_SEEK,
+                wake,
+                publish,
+            );
+            if C::MEDIA_SEEK {
+                display.host.on_media_seek(playback.seeker());
+            }
             if C::VIDEO {
                 display.host.pictures_with(playback.pictures());
             }
@@ -733,7 +745,7 @@ fn engine<C: crate::Sources>(
             }
             #[cfg(feature = "fields")]
             if C::SINGLE_INPUT && !minimized {
-                entry::publish(handle, &display)?;
+                entry::publish(handle, &mut display)?;
             }
             #[cfg(feature = "shortcut-menu")]
             if let Some(at) = request {
@@ -754,7 +766,13 @@ fn engine<C: crate::Sources>(
                             .get(&t.node)
                             .is_some_and(|meta| meta.semantic_tag.as_deref() != Some("audio"))
                     });
-                if let (Some(track), Some(event)) = (track, player.update(track, video, minimized))
+                // A clock repaint changes the revision stamped on queued controls.
+                if C::MEDIA_TIME && pending.is_none() {
+                    pending = rx.try_recv().ok();
+                }
+                let idle = C::MEDIA_TIME && pending.is_none() && !display.host.pointer_pressed();
+                if let (Some(track), Some(event)) =
+                    (track, player.update(track, video, minimized, idle))
                 {
                     display.host.audio_event(&track.clone(), event)?;
                     pending.get_or_insert_with(|| targets.capture(Input::Tick));

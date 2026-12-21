@@ -32,6 +32,49 @@ pub struct NativeReason {
     pub key: Option<String>,
 }
 
+pub fn standalone_sdk(sdk: Option<&str>, unsigned: bool) -> Result<SdkTarget, String> {
+    let sdk = SdkTarget::parse(sdk.unwrap_or("simulator")).map_err(|e| e.message)?;
+    if (sdk == SdkTarget::Device) != unsigned {
+        return Err("For dataActor use `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned` and sign the device bundle separately. Release awaits verification on a physical iPhone.".into());
+    }
+    Ok(sdk)
+}
+
+/// The standalone linker uses the manifest's identity and leaves device signing to the caller.
+pub fn standalone_plan(
+    request: &exact_op::Request,
+) -> Result<(SdkTarget, exact_op::Outcome), String> {
+    let sdk = standalone_sdk(request.string("sdk"), request.flag("unsigned"))?;
+    if [
+        "bundle-id",
+        "version",
+        "build-number",
+        "sign-identity",
+        "store-input",
+        "expect",
+        "notary-profile",
+    ]
+    .iter()
+    .any(|key| request.arg(key).is_some())
+        || request.flag("dmg")
+    {
+        return Err("dataActor uses the app.json identity. Run `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned` and sign the device bundle separately. Release awaits verification on a physical iPhone.".into());
+    }
+    let mut result = serde_json::json!({
+        "target":"ios","release":false,"profile":"direct","flavor":"development","sdk":sdk.as_str(),
+        "build_mode":"local-xcode","stampable":false,"distributable":false,
+        "permits_native_code_ota":false,"privacy_manifest":null,"symbol_archive":null
+    });
+    if request.flag("plan") {
+        result["state"] = serde_json::json!("prepared");
+    }
+    let text = format!(
+        "Link a standalone {} development bundle locally with Xcode.",
+        sdk.as_str()
+    );
+    Ok((sdk, exact_op::Outcome::new(result, text)))
+}
+
 fn push(
     out: &mut Vec<NativeReason>,
     kind: &str,
@@ -107,7 +150,15 @@ pub(crate) struct ClassifiedCompiled {
 }
 
 pub fn classify(req: &ClassifyRequest<'_>) -> Result<PlanClassification, StampError> {
-    Ok(classify_and_compile(req)?.classification)
+    classify_with_manifest(req).map(|(classification, _)| classification)
+}
+
+/// Let the source builder check native inputs against the same manifest as the stamp plan.
+pub fn classify_with_manifest(
+    req: &ClassifyRequest<'_>,
+) -> Result<(PlanClassification, contract::Manifest), StampError> {
+    let compiled = classify_and_compile(req)?;
+    Ok((compiled.classification, compiled.manifest))
 }
 
 pub(crate) fn classify_and_compile(
@@ -122,14 +173,13 @@ pub(crate) fn classify_and_compile(
     }
     let manifest = contract::Manifest::read(req.app_dir)
         .map_err(|e| StampError::new("stamp.manifest-invalid", format!("invalid app.json: {e}")))?;
+    manifest
+        .admit_data_actor(false, true)
+        .map_err(|why| StampError::new("stamp.manifest-invalid", why))?;
     let mut reasons = Vec::new();
     let compiled =
         contract::compile_path_ported_for_target(&contract_path, "ios").map_err(|errors| {
-            let messages = errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n");
+            let messages = contract::format_compile_errors(&errors);
             StampError::new(
                 "stamp.compile-failed",
                 format!("Contract compile failed: {messages}"),
@@ -172,8 +222,7 @@ pub(crate) fn classify_and_compile(
     let packages = plan.package_extensions();
     let (host, template) = if let Some(dev) = req.development_host {
         let template = dev.manifest.select_template(req.sdk)?;
-        let unused =
-            packages.is_empty() && unused_local_packages(req.app_dir, &manifest.json["packages"]);
+        let unused = unused_local_packages(req.app_dir, &manifest, &packages);
         classify_manifest(
             &manifest,
             template,
@@ -192,7 +241,13 @@ pub(crate) fn classify_and_compile(
         }
         scan_dir(req.app_dir, req.app_dir, template, unused, &mut reasons)?;
         if !is_collection {
-            classify_plan(&plan, &map, req.app_dir, template, &mut reasons)?;
+            let prior = reasons.len();
+            if let Some((full, sites)) = map.unpruned() {
+                classify_plan(full, sites, req.app_dir, template, &mut reasons)?;
+            }
+            if reasons.len() == prior {
+                classify_plan(&plan, &map, req.app_dir, template, &mut reasons)?;
+            }
         }
         let host = ClassifiedHost {
             part: req.sdk.part_name().into(),
@@ -276,12 +331,18 @@ pub(crate) fn classify_and_compile(
     })
 }
 
-// Listing a local package only makes it available. Before treating the directory
-// as inert, account for every entry. Explicit links and other native inputs
-// retain their own refusal reasons.
-fn unused_local_packages(root: &Path, packages: &serde_json::Value) -> bool {
+/// Listing a local package only makes it available. Ignore the modules directory
+/// only when the plan selects no packages and the manifest accounts for every entry.
+pub fn unused_local_packages(
+    root: &Path,
+    manifest: &contract::Manifest,
+    selected: &BTreeMap<&str, &str>,
+) -> bool {
     use exact_module_schema::local;
-    let ids: Vec<_> = match packages {
+    if !selected.is_empty() {
+        return false;
+    }
+    let ids: Vec<_> = match &manifest.json["packages"] {
         serde_json::Value::Array(list) => {
             let Some(ids) = list
                 .iter()
@@ -482,29 +543,23 @@ fn scan_dir(
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
+        let mut refuse = |kind: &str, detail: String| {
+            push(reasons, kind, detail, Some(&rel), None);
+        };
         if meta.is_dir() {
             if dir == root && s == "modules" && unused_local_packages {
                 continue;
             }
             if dir == root && matches!(s, "modules" | "worlds") {
-                push(
-                    reasons,
-                    "native_module_dir",
-                    format!("native directory `{rel}/`"),
-                    Some(&rel),
-                    None,
-                );
+                refuse("native_module_dir", format!("native directory `{rel}/`"));
             } else {
                 scan_dir(root, &path, template, unused_local_packages, reasons)?;
             }
         } else if meta.is_file() {
             if dir == root && s == "app.ts" && !template.has_ibex_runtime() {
-                push(
-                    reasons,
+                refuse(
                     "ibex_runtime_unlinked",
-                    "app.ts requires runtime/ibex3 in host surface_set",
-                    Some("app.ts"),
-                    None,
+                    "app.ts requires runtime/ibex3 in host surface_set".into(),
                 );
             }
             if path
@@ -512,13 +567,7 @@ fn scan_dir(
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| matches!(e, "swift" | "m" | "mm" | "c" | "cpp"))
             {
-                push(
-                    reasons,
-                    "native_source_file",
-                    format!("native source file `{rel}`"),
-                    Some(&rel),
-                    None,
-                );
+                refuse("native_source_file", format!("native source file `{rel}`"));
             }
         }
     }
@@ -607,7 +656,7 @@ fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
         .any(|b| b.kind == BindingKind::Prop && props.iter().any(|&prop| prop as u16 == b.id))
 }
 
-/// Only a linked UIKit host installs controller preferences (LLP 1105).
+/// A style or visibility binding selects controller preferences (LLP 1105).
 pub fn system_bars(plan: &Plan) -> bool {
     use exact_schema::PropId;
     uses_any_prop(plan, &[PropId::StatusBarStyle, PropId::SystemBarsHidden])
@@ -679,30 +728,31 @@ fn classify_plan(
             contract_reason(reasons, kind, message);
         }
     }
-    if uses_any_prop(plan, &exact_schema::safe_area::SCROLL_PROPERTIES) {
+    if !template.scroll_policy && uses_any_prop(plan, &exact_schema::safe_area::SCROLL_PROPERTIES) {
         contract_reason(
             reasons,
             "scroll_policy_unlinked",
-            "Authored scroll insets require a per-app UIKit link.",
+            "This host lacks the UIKit scroll policy writer. Update the host pack or build from source.",
         );
     }
-    if uses_any_prop(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
-        || uses_any_prop(
-            plan,
-            &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
-        )
+    if !template.view_margins
+        && (uses_any_prop(plan, &exact_schema::safe_area::MARGIN_PROPERTIES)
+            || uses_any_prop(
+                plan,
+                &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
+            ))
     {
         contract_reason(
             reasons,
             "view_margins_unlinked",
-            "View margins require a per-app UIKit link.",
+            "This host lacks the UIKit margin writers. Update the host pack or build from source.",
         );
     }
-    if system_bars(plan) {
+    if !template.system_bars && system_bars(plan) {
         contract_reason(
             reasons,
             "system_bars_unlinked",
-            "Status bar style and system bar visibility require a per-app UIKit link.",
+            "This host lacks UIKit system bar preferences. Update the host pack or build from source.",
         );
     }
     if crate::gesture::needs_gesture_bridge(plan) {
@@ -1043,6 +1093,7 @@ pub fn uikit_node_style<'p>(
     plan: &'p Plan,
     site: NodesId,
     opt_outs: &'p StyleOptOuts<'_, { u32::MAX }>,
+    anchored: &'p impl Fn(NodesId) -> bool,
 ) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + 'p {
     use exact_core_plan::presentation;
     let node = plan.node(site);
@@ -1059,6 +1110,8 @@ pub fn uikit_node_style<'p>(
                 || !presentation::may_have_gesture(plan, &node)
         };
         let carried = carried
+            // UIKit chooses the side for menus and panels anchored to their invoker.
+            || (id == StyleId::PositionArea as u32 && anchored(site))
             || (eligible && presentation::carries(plan, binding))
             || presentation::scale_origin(plan, &node, binding)
             || exact_scene::uikit_style(id).is_some_and(|r| r.1)
@@ -1081,9 +1134,10 @@ pub fn uikit_node_style<'p>(
 
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
+    let anchored = crate::popovers::anchored(plan, |_, _| false);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs);
+            let mut style = uikit_node_style(plan, NodesId(i as u32), &opt_outs, &anchored);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))

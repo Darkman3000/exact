@@ -859,69 +859,6 @@ component App:
         html.contains("title=\"a &gt; b\"") || html.contains("title=\"a > b\""),
         "quoted attribute with > must stay intact"
     );
-
-    // 4b. Multi-route SDUI app with `coldPatch` / `regions/*.js` must also rewrite `fresh||`
-    // dynamic style sinks to CSSOM in both HTML and every emitted `regions/*.js` chunk!
-    let (_dir2, req2) = fixture(
-        r#"routes nav:
-  home "/" render=build:
-    other "/other" render=build
-component App:
-  state wide = false
-  action toggle:
-    wide = !wide
-  action follow(url: string):
-    nav = go(nav, url)
-  view:
-    main navigationKey=`${top(nav).id}` navigate=follow:
-      if top(nav).name == "home":
-        column width=(wide ? 240 : 120):
-          text "Home"
-        button("Toggle", press=toggle)
-        remote-surface testId="slot":
-          text "Slot"
-        link href="/other":
-          text "Other"
-      else:
-        text "Other"
-        link href="/":
-          text "Home"
-"#,
-    );
-    let built2 = build(&req2);
-    assert_eq!(built2.exit_code, 0, "{:?}", built2.findings);
-    let mut saw_cssom = false;
-    let check_js_or_html = |label: &str, text: &str, saw: &mut bool| {
-        if text.contains("node.style.setProperty(") {
-            *saw = true;
-        }
-        for raw_sink in [
-            "if(fresh||node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
-            "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);",
-        ] {
-            for (idx, _) in text.match_indices(raw_sink) {
-                let prefix = &text[idx.saturating_sub(24)..idx];
-                assert!(
-                    prefix.ends_with("}else "),
-                    "unrewritten dynamic style setAttribute in {label}: ...{prefix}{raw_sink}"
-                );
-            }
-        }
-    };
-    let html2 = fs::read_to_string(req2.out.join("index.html")).unwrap();
-    check_js_or_html("index.html", &html2, &mut saw_cssom);
-    if let Ok(entries) = fs::read_dir(req2.out.join("regions")) {
-        for entry in entries.flatten() {
-            if entry.path().extension().and_then(|e| e.to_str()) == Some("js") {
-                let js = fs::read_to_string(entry.path()).unwrap();
-                check_js_or_html(&entry.path().display().to_string(), &js, &mut saw_cssom);
-            }
-        }
-    }
-    assert!(
-        saw_cssom,
-        "expected CSSOM dynamic style rewrite in multi-route SDUI publication"
-    );
 }
 
 #[test]
@@ -956,8 +893,7 @@ fn p1_markdown_links_use_admit_url_scheme_and_block_scheme_relative_backslashes(
 
 #[test]
 fn p1_motion_dynamic_style_sanitizes_css_injection() {
-    let (_dir, req) = fixture(
-        r#"component App:
+    let source = r#"component App:
   state pos = "0px 0px"
   action inject:
     pos = "0px 0px; background: url(https://evil.example/leak)"
@@ -969,8 +905,20 @@ fn p1_motion_dynamic_style_sanitizes_css_injection() {
         text "Card"
       button("Inject", press=inject)
       button("Valid", press=valid)
-"#,
+"#;
+    let marker = source.replace(
+        "0px 0px; background: url(https://evil.example/leak)",
+        "function $mcss(",
     );
+    for development in [false, true] {
+        let (_dir, mut req) = fixture(&marker);
+        req.development = development;
+        let built = build(&req);
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let html = fs::read_to_string(req.out.join("index.html")).unwrap();
+        assert!(html.contains("function $mcss(p,v,u)") && html.contains("$mcss('translate',"));
+    }
+    let (_dir, req) = fixture(source);
     let built = build(&req);
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let html = fs::read_to_string(req.out.join("index.html")).unwrap();

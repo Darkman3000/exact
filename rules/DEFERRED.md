@@ -112,8 +112,11 @@ Without one of the two, a reviewer refuses the change.
   unlinked substrate reads wait until every seeded real-world defect class fails closed on the
   shipped paths (D7).
 
+- **Android linked expression records** (LLP 1172.014 E2, E7). The beta waiver covers only the iOS release producer and its build-specific update check.
+
 ## Packages
 
+- **Push registration events for app-owned modules** are deferred to 1.0. Until then, iOS, macOS and Android refuse `requires notifications.push` on selected app-owned modules (LLP 1209.003 D2).
 - **More than the beta's packages.** The beta ships the locked 13 consumer-derived packages
   ([LLP 1209.003](../llp/1209.003-beta-packages-lifecycle-and-external-distribution.rfc.md) D1,
   amending LLP 1207 D5), each qualified on the web, iOS and Android on a device (or an explicit
@@ -121,7 +124,7 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-19)
+## Recorded beta waivers (2026-12-04, amended 2026-12-20)
 
 - **Web workspace routes** (LLP 1172.011 §1, LLP 1212.002 D3). The panel
   granted a narrow beta waiver on 2026-12-19 pending owner ratification.
@@ -136,6 +139,16 @@ Without one of the two, a reviewer refuses the change.
   and defer engine admission until an operation needs it. This covers
   interactive sessions only.
 
+- **Authored web tests** (LLP 1172.025.000 §1.1). The beta waiver granted
+  under the owner's delegation on 2026-12-20 awaits ratification. It covers
+  `exact test web` on an isolated development publication with a launch URL,
+  plain taps by test ID, whole-value typing, Back and exact text assertions.
+
+- **Declared HTTP refusal codes** (LLP 1172.000 E16). The panel granted
+  this beta waiver and renewed it on 2026-12-20, pending owner ratification.
+  A source can name one fallback field after `reason`. An `api` can set the
+  default. Nested paths and automatic field selection remain deferred.
+
 - **Local iPhone development signing** (LLP 1242 D3, LLP 1246 §3).
   The panel granted this beta waiver on 2026-12-19, pending owner
   ratification. It authorizes the Apple toolchain to sign a separate
@@ -144,12 +157,18 @@ Without one of the two, a reviewer refuses the change.
   verification is pending. Account access, automatic provisioning, device
   registration and installation remain outside this waiver.
 
-- **One TypeScript data actor per session and login** (LLP 1192 D1,
+- **One TypeScript data actor per session between navigation resets** (LLP 1192 D1,
   LLP 1209.001 D1). The panel granted this beta waiver on 2026-12-19,
   pending owner ratification, for the session client port. It covers one
-  declared source in ordinary iOS and macOS apps. Only the runtime is
-  implemented. New globals, durable state, streaming and heap migration
-  remain deferred.
+  declared source in ordinary standalone iOS and macOS development apps.
+  The Apple worker retains its realm from first use until navigation
+  resets, the session ends or code changes. Standalone apps must reset
+  navigation on every account change. Changing only the user in state
+  or following a guard redirect to login leaves the client intact.
+  Neither `exact check` nor `exact build` can detect a missing reset.
+  Release stays closed until the owner decides whether this contract
+  protects users and the client passes qualification on a physical iPhone.
+  New globals, durable state, streaming and heap migration remain deferred.
 
 - **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
   LLP 1266.003 D2). Granted on 2026-12-19 under the owner's delegation,
@@ -159,6 +178,12 @@ Without one of the two, a reviewer refuses the change.
   remain deferred. Recording on a locked physical iPhone is unverified.
   Withhold the support announcement until D7 passes and revert the waiver
   at beta exit if that evidence is missing.
+
+- **Web sign-out continuation** (LLP 1172.009 E5). The panel granted a
+  beta waiver under the owner's delegation on 2026-12-20, pending
+  ratification. After confirming local sign-out, only the initiating tab
+  may follow a destination on the account origin. The account server
+  controls any onward redirect to the provider.
 
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,
@@ -181,6 +206,16 @@ Without one of the two, a reviewer refuses the change.
   the owner's ratification. A changing value may use `formatNumber(n, "decimal")`
   in the default `en-US` locale. Explicit fraction digits, other styles and
   other format locales remain deferred for live calls.
+
+- **Live number styles on the web** (LLP 1172.011 E1 and E10). On
+  2026-12-20 the panel extended the live decimal waiver, pending owner
+  ratification. Live `formatNumber` calls may use currency, percent, compact
+  and decimal with explicit fraction digits in the default `en-US` locale.
+  Other format locales remain deferred. The contributor reports a shipping
+  app that displays changing prices, percentages and compact counts. The
+  app is unnamed and unverified. The Contract reference uses currency and percent
+  in its [dashboard pattern](../contract/reference/docs/patterns/dashboard/app.contract)
+  and [money recipe](../contract/reference/docs/recipes/money.md).
 
 - **Manual iOS update checks** (LLP 1207 D8, LLP 1172.014 E8), granted 2026-12-18 under the owner's delegation, pending ratification.
   The food log settings screen can call `deliveryCheck()` when the app
@@ -244,6 +279,10 @@ Without one of the two, a reviewer refuses the change.
   editor can use the panel’s typed colors in `::backdrop`, inline or in a
   reusable style, so a scheme change preserves the open draft. Native
   backdrop painting remains deferred.
+
+- **Sites sharing a web origin** (LLP 1172.011 E6). The panel granted a beta
+  waiver on 2026-12-19 pending owner ratification. It covers only root-relative
+  links under `web_routes.external_paths`. Local query rules stay unchanged.
 
 - **Web editor controls** (owner waiver, LLP 1172.011). The web host may draw authored keyboard
   outlines on native checkboxes, ranges and selects, position opt-in tooltips on resize and

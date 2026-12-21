@@ -1,4 +1,5 @@
 //! Static and live attribute rows share their element scope and value printer.
+use crate::events::Template;
 use crate::expr::{lower, Scope};
 use crate::plan::Plan;
 use exact_kernel_style::{PropId, PropValue};
@@ -7,8 +8,8 @@ use exact_kernel_style::{PropId, PropValue};
 pub(crate) mod destructive;
 #[path = "idref.rs"]
 pub(crate) mod idref;
-use idref::{instance_id, repeated_site};
-pub(crate) use idref::{site_scope, site_scope_cached, target_site, MountedIds};
+use idref::instance_id;
+pub(crate) use idref::{target_site, MountedIds};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {
@@ -134,6 +135,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ImageSource => Attribute("src", Printer::Image, Target::Image),
         P::Decoding => Attribute("decoding", Printer::String, Target::Image),
         P::DefaultSurface => Inert("the browser paints its default popover surface"),
+        P::GlassGroup => Inert("a glass group draws nothing and changes no layout off Apple hosts"),
         P::SafeAreaExtend => Inert("the browser paints the image within its authored box"),
         P::Loading => Attribute("loading", Printer::String, Target::Image),
         P::Fetchpriority => Attribute("fetchpriority", Printer::String, Target::Image),
@@ -264,7 +266,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ContextPreview => Behaviour("contextPreview needs a context-menu preview controller; use authored dialog content"),
         P::ContextTarget => Behaviour("contextTarget needs a context-menu presenter; use a button and showModal"),
         P::ContextMagnify => Behaviour("contextMagnify needs native preview gesture ownership; use authored dialog content"),
-        P::ToolbarPlacement => Behaviour("toolbarPlacement needs toolbar layout and overflow; use an authored header"),
+        P::ToolbarPlacement => Inert("the browser lays out the authored toolbar row where it is written"),
         P::BackgroundMaterial => Behaviour("backgroundMaterial needs material and backdrop compositing; use an authored background-color"),
         P::SwipeContent => Behaviour("swipeContent needs a swipe-action presenter and gesture ownership; use explicit buttons"),
         P::SwipeLeading => Behaviour("swipeLeading needs a swipe-action presenter and gesture ownership; use explicit buttons"),
@@ -301,7 +303,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::TargetX | P::TargetY | P::PreserveAlpha | P::SurfaceScale | P::DiffuseConstant |
         P::SpecularConstant | P::SpecularExponent | P::Azimuth | P::Elevation | P::LightX |
         P::LightY | P::LightZ | P::PointsAtX | P::PointsAtY | P::PointsAtZ |
-        P::LimitingConeAngle | P::GlassGroup | P::SymbolEffectValue | P::SharedElement |
+        P::LimitingConeAngle | P::SymbolEffectValue | P::SharedElement |
         P::MediaTitle | P::MediaArtist | P::MediaAlbum | P::MediaArtwork | P::SeekbackwardOffset |
         P::SeekforwardOffset | P::ColorSpace | P::ColorType | P::StatusBarStyle | P::StatusBarAnimation |
         P::ListRows | P::Wakelock | P::MidiInputs | P::NavigationInitialDetent |
@@ -332,6 +334,8 @@ pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
     hatch(binding)
         || (binding.kind == exact_plan::BindingKind::Prop
             && (binding.id == PropId::FocusGuide as u16
+                || binding.id == PropId::GlassGroup as u16
+                || binding.id == PropId::ToolbarPlacement as u16
                 || binding.id == PropId::KeyboardDismissMode as u16
                 || exact_kernel_style::safe_area::SCROLL_PROPERTIES
                     .iter()
@@ -341,15 +345,6 @@ pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
 
 pub(crate) fn hatch(binding: &exact_plan::BindingsRow) -> bool {
     binding.kind == exact_plan::BindingKind::Prop && binding.id == PropId::Hatch as u16
-}
-
-pub(crate) fn hatch_word(plan: &exact_plan::Plan, code: exact_plan::Code) -> Option<&str> {
-    use exact_plan::{Opcode, StrId};
-    let mut ops = exact_plan::bytecode::instructions(plan.code(code));
-    let word = ops.next()?.ok()?;
-    let end = ops.next()?.ok()?;
-    (word.op == Opcode::Str && end.op == Opcode::Return && ops.next().is_none())
-        .then(|| plan.str(StrId(word.args[0] as u32)))
 }
 
 pub(crate) use crate::events::dataset;
@@ -780,27 +775,34 @@ fn expression(
         return Ok("...{}".into());
     }
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
-        let value = match serde_json::from_str::<String>(value) {
-            Ok(raw) => {
-                href_url(&raw)?;
-                if raw.contains('#') {
-                    plan.facts.fragment_href.set(true);
-                }
-                crate::resource::quote(&if crate::routes::is_path_href(&raw) {
-                    crate::routes::href(plan, &raw)?
-                } else {
-                    raw
-                })
+        use crate::routes;
+        if let Ok(raw) = serde_json::from_str::<String>(value) {
+            href_url(&raw)?;
+            if raw.contains('#') {
+                plan.facts.fragment_href.set(true);
             }
-            Err(_) => {
-                plan.facts.route_href.set(true);
-                if !plan.facts.fragment_href.get() && crate::routes::fragment_link(plan, code) {
-                    plan.facts.fragment_href.set(true);
-                }
-                format!("routeHref({value})")
-            }
-        };
-        return Ok(format!("href:{value}"));
+            let base = raw.trim_start_matches(' ');
+            let href = if base.starts_with(['/', '\\']) && !routes::is_scheme_relative(base) {
+                routes::href(plan, &raw)?
+            } else {
+                return Ok(format!("href:{}", crate::resource::quote(&raw)));
+            };
+            let mut attrs = format!("href:{}", crate::resource::quote(&href));
+            attrs.push_if(
+                raw != href && routes::external(plan, &href),
+                ",'data-exact-local':1",
+            );
+            return Ok(attrs);
+        }
+        plan.facts.route_href.set(true);
+        if !plan.facts.fragment_href.get() && routes::fragment_link(plan, code) {
+            plan.facts.fragment_href.set(true);
+        }
+        return Ok(if plan.facts.route_options.external_paths.is_empty() {
+            format!("href:routeHref({value})")
+        } else {
+            format!("...((s,h=routeHref(s))=>({{href:h,'data-exact-local':+(s!==h)}}))({value})")
+        });
     }
     let (name, printer) = row(id, tag, namespace)?;
     if matches!(printer, Printer::Reference | Printer::References) {
@@ -828,21 +830,17 @@ fn expression(
             }
             Err(_) => format!("String({value}).trim().split(/\\s+/).join(' ')"),
         }
-    } else if printer == Printer::Image {
+    } else if matches!(printer, Printer::Image | Printer::Media) {
         match serde_json::from_str::<String>(value) {
             Ok(source) => {
-                image_url(&source)?;
+                match printer {
+                    Printer::Image => image_url(&source)?,
+                    _ => media_url(&source)?,
+                }
                 crate::resource::quote(&crate::assets::url_for(plan, &source))
             }
-            Err(_) => format!("$image({value})"),
-        }
-    } else if printer == Printer::Media {
-        match serde_json::from_str::<String>(value) {
-            Ok(source) => {
-                media_url(&source)?;
-                crate::resource::quote(&crate::assets::url_for(plan, &source))
-            }
-            Err(_) => format!("$media({value})"),
+            Err(_) if printer == Printer::Image => plan.facts.live_rows.borrow_mut().image(value),
+            Err(_) => plan.facts.live_rows.borrow_mut().media(value),
         }
     } else if printer == Printer::Href {
         let sink = if namespace == super::nodes::SVG {
@@ -855,15 +853,12 @@ fn expression(
                 href_url_for(&target, sink)?;
                 crate::resource::quote(&target)
             }
-            Err(_) => format!("$href({value})"),
+            Err(_) => plan.facts.live_rows.borrow_mut().href(value),
         }
     } else {
         value.into()
     };
-    // Keep the established value/type spelling so unused features cost no bytes.
-    let name = if matches!(name, "value" | "type") {
-        name.into()
-    } else if name.contains('-') {
+    let name = if name.contains('-') {
         format!("'{name}'")
     } else {
         name.into()
@@ -916,11 +911,8 @@ pub(crate) fn binding(
     site: usize,
     id: PropId,
 ) -> Option<exact_plan::BindingsRow> {
-    plan.node(exact_plan::NodesId(site as u32))
-        .bindings
-        .iter()
-        .map(|b| plan.binding(b))
-        .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
+    let node = plan.node(exact_plan::NodesId(site as u32));
+    crate::plan::first_prop(plan, &node, id)
 }
 pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
     let code = binding(plan, site, id)?.expr;
@@ -977,9 +969,6 @@ pub(crate) fn expression_scoped(
             .present(plan, site, value.parse().ok())?
             .map(|text| Ok(format!("'{name}':{}", crate::resource::quote(&text))))
             .unwrap_or_else(|| Err(format!("property {} has no site value", id.name())));
-    }
-    if id == PropId::Destructive && tag == "button" && !destructive::uses_ink(plan, site) {
-        return Ok("...{}".into());
     }
     if id == PropId::BackgroundMaterial {
         crate::expr::finite(plan, code, scope, &mut |value| match value.as_str() {
@@ -1045,25 +1034,12 @@ pub(crate) fn expression_scoped(
         })?;
     }
     if id == PropId::ImageSource && artwork::dynamic(plan, code) {
+        plan.facts.live_rows.borrow_mut().symbols = true;
         return Ok(format!("src:$symbolSource({})", retained()?));
     }
     if id == PropId::ImageSource && tag == "svg" {
-        let attributes = |source: &str| -> Result<String, String> {
-            let (view_box, paths) = symbol(plan, source)?;
-            let role = if has_prop(plan, site, PropId::AccessibilityRole) {
-                ""
-            } else {
-                ",role:'img'"
-            };
-            let symbol = crate::grouped::symbol_mark(plan, site, source)
-                .map(|(name, value)| format!(",'{name}':'{value}'"))
-                .unwrap_or_default();
-            Ok(format!(
-                "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}{symbol}",
-                crate::resource::quote(&view_box),
-                crate::resource::quote(&paths)
-            ))
-        };
+        plan.facts.live_rows.borrow_mut().artwork = true;
+        let attributes = |source: &str| artwork::live(plan, site, source);
         if let Ok(source) = serde_json::from_str::<String>(value) {
             return attributes(&source);
         }
@@ -1084,7 +1060,7 @@ pub(crate) fn expression_scoped(
     }
     if id == PropId::Id {
         if let Some(name) = idref::repeated_id(plan, site) {
-            return Ok(format!("id:{}", instance_id(plan, site, &name)));
+            return Ok(format!("id:{}", instance_id(plan, site, site, &name)));
         }
     }
     if id == PropId::AlertPart {
@@ -1094,11 +1070,7 @@ pub(crate) fn expression_scoped(
             return Ok("...{}".into());
         }
         let name = idref::alert_id(plan, site)?;
-        return Ok(if repeated_site(plan, site) {
-            format!("id:{}", instance_id(plan, site, &name))
-        } else {
-            format!("id:{}", crate::resource::quote(&name))
-        });
+        return Ok(format!("id:{}", instance_id(plan, site, site, &name)));
     }
     if id == PropId::AccessibilityLabel
         && literal(plan, site, PropId::AlertPart).as_deref() == Some("message")
@@ -1115,17 +1087,14 @@ pub(crate) fn expression_scoped(
     };
     let value = value.as_str();
     let mut out = expression(plan, code, id, value, tag, ns)?;
+    if id == PropId::Destructive && tag == "button" && destructive::has_local_color(plan, site) {
+        out.push_str(",'data-exact-own-ink':''");
+    }
     if id == PropId::AccessibilityRole && value == "\"alertdialog\"" {
         for (attr, target) in alert_targets(plan, site)? {
             let name = idref::alert_id(plan, target)?;
-            out.push_str(&format!(
-                ",'{attr}':{}",
-                if repeated_site(plan, target) {
-                    instance_id(plan, target, &name)
-                } else {
-                    crate::resource::quote(&name)
-                }
-            ));
+            let target = instance_id(plan, site, target, &name);
+            out.push_str(&format!(",'{attr}':{target}"));
         }
     }
     if id == PropId::ImageSource {
@@ -1248,14 +1217,9 @@ pub(crate) fn viewport_meta(plan: &Plan, fragment: bool) -> Result<String, (usiz
         }
         let mut selected = None;
         for (site, node) in plan.nodes.iter().enumerate() {
-            for binding in node
-                .bindings
-                .iter()
-                .map(|id| plan.binding(id))
-                .filter(|binding| {
-                    binding.kind == exact_plan::BindingKind::Prop && binding.id == prop as u16
-                })
-            {
+            for binding in crate::plan::bindings(plan, &node).filter(|binding| {
+                binding.kind == exact_plan::BindingKind::Prop && binding.id == prop as u16
+            }) {
                 if prop == PropId::InteractiveWidget && (fragment || root != Some(site)) {
                     return Err((
                         site,
@@ -1316,37 +1280,8 @@ pub(crate) fn attribute_at(
             .map(|text| format!(" {name}=\"{}\"", super::escape(&text)))
             .unwrap_or_default());
     }
-    if id == PropId::Destructive && tag == "button" && !destructive::uses_ink(plan, site) {
-        return Ok(String::new());
-    }
-    if id == PropId::ImageSource
-        && node.style.mask.has(exact_kernel_style::StyleId::TintColor)
-        && !value.as_str().is_some_and(|s| s.starts_with("symbol:"))
-    {
+    if id == PropId::ImageSource && node.style.mask.has(exact_kernel_style::StyleId::TintColor) {
         return Err(RASTER_TINT.into());
-    }
-    if id == PropId::ImageSource && value.as_str().is_some_and(|s| s.starts_with("symbol:")) {
-        let (view_box, _) = symbol(plan, value.as_str().unwrap())?;
-        let hidden = has_prop(plan, site, PropId::AccessibilityLabel)
-            && node
-                .props
-                .str(PropId::AccessibilityLabel)
-                .is_none_or(str::is_empty)
-            && !has_prop(plan, site, PropId::AccessibilityRole)
-            && !has_prop(plan, site, PropId::AccessibilityElementsHidden);
-        let symbol = crate::grouped::symbol_mark(plan, site, value.as_str().unwrap())
-            .map(|(name, value)| format!(" {name}=\"{value}\""))
-            .unwrap_or_default();
-        return Ok(format!(
-            " viewBox=\"{}\" width=\"1em\" height=\"1em\"{}{}{symbol}",
-            super::escape(&view_box),
-            if has_prop(plan, site, PropId::AccessibilityRole) {
-                ""
-            } else {
-                " role=\"img\""
-            },
-            if hidden { " aria-hidden=\"true\"" } else { "" }
-        ));
     }
     let target_id = |target: usize, name: &str| -> Result<String, String> {
         if idref::repeated_id(plan, target).is_none() {
@@ -1418,6 +1353,9 @@ pub(crate) fn attribute_at(
         return Ok(String::new());
     }
     let mut out = attribute_with_plan(Some(plan), id, value, tag, ns, &ids.names)?;
+    if id == PropId::Destructive && tag == "button" && destructive::has_local_color(plan, site) {
+        out.push_str(" data-exact-own-ink");
+    }
     if id == PropId::AccessibilityRole && value.as_str() == Some("alertdialog") {
         for (attr, target) in alert_targets(plan, site)? {
             let name = idref::alert_id(plan, target)?;
@@ -1467,9 +1405,6 @@ fn asset_runtime(plan: &Plan, base: String, name: &str) -> String {
         1,
     );
     format!("const {name}={table};{guard}")
-}
-pub(crate) fn href_runtime() -> String {
-    crate::sanitize::href_runtime_js(&[])
 }
 
 #[path = "symbol.rs"]

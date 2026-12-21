@@ -66,8 +66,8 @@ impl Expr {
         self.visit(&mut |expr| match expr {
             Self::Fits(_) => *into = into.with(expr::Helper::StringExtent),
             Self::CheckedConcat(_) => *into = into.with(expr::Helper::CheckedConcat),
-            Self::Function(f, _) => {
-                if let Some(helper) = expr::function_helper(*f) {
+            Self::Function(f, args) => {
+                if let (_, Some(helper)) = expr::call_form(*f, |i| args[i].text()) {
                     *into = into.with(helper);
                 }
             }
@@ -161,6 +161,13 @@ impl Expr {
         }
     }
 
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+
     fn known_value(&self) -> Option<Value> {
         match self {
             Self::Number(value) => Some(Value::Number(*value)),
@@ -212,7 +219,8 @@ impl Expr {
                 expr::primitive(*op, &operands, true)
             }
             Self::Function(f, args) => {
-                let Disposition::Lowered(form) = expr::function(*f) else {
+                let (Disposition::Lowered(form), _) = expr::call_form(*f, |i| args[i].text())
+                else {
                     unreachable!("admitted standard function {f:?}");
                 };
                 expr::print(form, &args.iter().map(js).collect::<Vec<_>>())
@@ -348,7 +356,10 @@ fn callable(f: Stdlib) -> bool {
     use Stdlib::*;
     let scalar = matches!(
         f,
+        IsEmpty | StartsWith | EndsWith |
         ToString | Trim | EscapeHtml | Length | IndexOf | Slice | Includes
+        // The runner rounds and compares as JavaScript's Math does.
+        | Floor | Ceil | Round | Max | Min
     );
     (scalar || f.localized()) && matches!(expr::function(f), Disposition::Lowered(_))
 }
@@ -533,9 +544,7 @@ fn lower_at(
     let mut choices = Vec::<Choice>::new();
     let mut joins = Vec::<(usize, Rc<Expr>, Frame, (usize, usize))>::new();
     let mut writes = Vec::new();
-    let ops = exact_plan::bytecode::instructions(plan.code(code))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("{e:?}"))?;
+    let ops = crate::plan::decode(plan, code).map_err(|e| format!("{e:?}"))?;
     let routed = plan.router.is_some();
     let checked = args.is_some() && !routed;
     for (index, i) in ops.iter().enumerate() {
@@ -637,10 +646,7 @@ fn lower_at(
             Opcode::Call => {
                 let f = Stdlib::from_wire(id as u8).ok_or("unknown standard function")?;
                 let args = operands(&mut frame.stack, f.arity())?;
-                expr::check_format(f, |i| match &*args[i] {
-                    Expr::Text(s) => Some(s),
-                    _ => None,
-                })?;
+                expr::check_format(f, |i| args[i].text())?;
                 call(plan, f, args)
             }
             Opcode::List => Expr::List(operands(&mut frame.stack, id as usize)?),
@@ -700,3 +706,7 @@ fn lower_at(
         temporaries: !ctx.used.is_empty(),
     })
 }
+
+#[cfg(test)]
+#[path = "lowering_tests.rs"]
+pub(crate) mod tests;

@@ -1,4 +1,5 @@
 //! The asynchronous slice is held to Engine::deliver until LLP 1172.011 step 3a.
+use crate::events::Template;
 pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
 use crate::mode;
@@ -11,6 +12,19 @@ type Checked<T> = Result<T, String>;
 pub(crate) mod range_rows;
 #[path = "view-arms.rs"]
 mod view_arms;
+/// Write a JavaScript argument or field list without staging the rendered items.
+pub(crate) fn comma(items: impl IntoIterator<Item = impl std::fmt::Display>) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (index, item) in items.into_iter().enumerate() {
+        if index != 0 {
+            out.push(',');
+        }
+        write!(out, "{item}").unwrap();
+    }
+    out
+}
+
 pub(crate) fn quote(s: &str) -> String {
     crate::sanitize::escape_inline_script(&serde_json::to_string(s).unwrap())
 }
@@ -35,7 +49,8 @@ fn extended_events(plan: &Plan) -> bool {
     )
 }
 fn independent_turns(plan: &Plan) -> bool {
-    !plan.component_defs.is_empty()
+    !plan.component_defs.is_empty() && crate::projection::nodes::turns(plan)
+        || crate::texts::enabled(plan)
         || plan.takes_mouse_record()
         || !plan.mutations.is_empty()
         || plan.facts.replies.enabled()
@@ -83,9 +98,6 @@ pub(crate) fn transactional(plan: &Plan) -> bool {
         .facts
         .transactional
         .get_or_init(|| transactional_fact(plan))
-}
-pub(crate) fn shadow_binding(b: &exact_plan::BindingsRow) -> bool {
-    b.kind == BindingKind::Style && b.id == exact_kernel_style::StyleId::BoxShadow as u16
 }
 pub(crate) fn has_live_style(plan: &Plan) -> bool {
     plan.view_bindings().any(|b| {
@@ -164,14 +176,15 @@ pub(crate) fn view(
     census: &mut Census,
     instances: bool,
 ) -> Checked<String> {
-    let mut scope = arm.map(|a| Scope::at_arm(plan, a)).unwrap_or_default();
+    let mut scope = Scope::at_arm(plan, arm);
     scope.turns = census.development || transactional(plan);
     scope.guarded_resource = !scope.turns && crate::expr::dataset::guarded_dataset_resources(plan);
     scope.flat = plan.facts.flat_view.get();
-    scope.instances = scope.flat && instances;
+    scope.instances = instances;
     scope.qualified_keys = repeat_keys_qualified(plan, instances, census.session_selection);
     let split = crate::routes::split::active(plan, census);
-    scope.root_text = scope.instances && !split && arm.is_none() && range_rows::root_text(plan);
+    scope.root_text =
+        scope.flat && instances && !split && arm.is_none() && range_rows::root_text(plan);
     nested(plan, parent, arm, census, &scope, split)
 }
 
@@ -198,7 +211,7 @@ fn nested(
     let outlet_literal =
         outlet_code.and_then(|code| crate::routes::split::literal_value(plan, code));
     let outlet = outlet_code.map_or(Ok(String::new()), |code| expr(plan, code))?;
-    let document_root = crate::bindings::containing_node(plan, parent, arm).is_none();
+    let document_root = crate::mode::dom_parent(plan, parent, arm).is_none();
     for (id, node) in plan.nodes_at(parent, arm) {
         if crate::tx_opt::is_unconditional_static_keep(
             plan,
@@ -206,6 +219,7 @@ fn nested(
             census.development,
             census.region_template,
         ) {
+            plan.facts.live_rows.borrow_mut().kept = true;
             rows.push((node.order, format!("{{key:'n{id}',keep:1}}")));
             continue;
         }
@@ -250,19 +264,15 @@ fn nested(
         let tag = match run {
             true => crate::projection::nodes::inline_run(
                 tag,
-                node.bindings.iter().any(|b| {
-                    let b = plan.binding(b);
-                    b.kind == BindingKind::Prop && b.id == PropId::Href as u16
-                }),
+                crate::plan::first_prop(plan, &node, PropId::Href).is_some(),
             ),
             false => tag,
         };
         census.input |= (tag == "input" && node.node_type != NodeType::Control as u8
             || matches!(tag, "select" | "input")
-                && node
-                    .handlers
-                    .iter()
-                    .any(|id| plan.handler(id).event == exact_plan::EventKind::Input))
+                && plan
+                    .events(&node)
+                    .any(|event| event == exact_plan::EventKind::Input))
             && node.handlers.len <= 1;
         census.events_multiple |= node.handlers.len > 1;
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
@@ -510,7 +520,7 @@ fn nested(
                         return Ok(());
                     }
                     if let Some(field) = head {
-                        let value = crate::head::expression(prop, value)?;
+                        let value = crate::head::expression(plan, prop, value)?;
                         attrs.push(format!("'data-head-{field}':{}", keep(census, value)?));
                     } else if inert_key {
                         if let Some(index) = crate::route_scroll::frame(plan, b.expr, scope) {
@@ -614,46 +624,54 @@ fn nested(
         }
         let mut choice = String::new();
         if let Some(site) = census.sites.get_mut(id) {
-            if editable_button {
-                site["button_layout"] = serde_json::json!(layout);
-            }
-            if let Some(selection) =
-                crate::provenance::selection_expression(plan, &census.selections, id, scope)?
-            {
+            if let Some(selection) = crate::provenance::selection_expression(
+                plan,
+                census.selections.as_ref().expect("development sites"),
+                id,
+                scope,
+            )? {
                 if retained_modes {
                     choice = format!(",selection:()=>{selection}");
                 } else {
                     attrs.push(format!("'data-selection':{selection}"));
                 }
             }
-            if let Some(tuple) = folded.filter(|_| !tokens.is_empty() && retained_modes) {
-                site["tuple"] = crate::mode::words(plan, tuple).join(" ").into();
-            }
-            site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
             attrs.push(format!("'data-site':{}", site_expr()));
-            let mut css = String::new();
-            let mut parts = Vec::new();
-            let mut paint_parts = paint_parts.into_iter().peekable();
-            for (index, part) in styles.iter().enumerate() {
-                if let Ok(part) = serde_json::from_str::<String>(part) {
-                    let start = css.len();
-                    css.push_str(&part);
-                    if let Some((binding, _)) = paint_parts.next_if(|(_, part)| *part == index) {
-                        parts.push((binding, start..css.len()));
+            // Each development view emits every route arm. Its fixed styles, token names
+            // and layout markers belong to the plan. Selection expressions use this scope.
+            if census.inspector.is_none() {
+                if editable_button {
+                    site["button_layout"] = serde_json::json!(layout);
+                }
+                if let Some(tuple) = folded.filter(|_| !tokens.is_empty() && retained_modes) {
+                    site["tuple"] = crate::mode::words(plan, tuple).join(" ").into();
+                }
+                site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
+                let mut css = String::new();
+                let mut parts = Vec::new();
+                let mut paint_parts = paint_parts.into_iter().peekable();
+                for (index, part) in styles.iter().enumerate() {
+                    if let Ok(part) = serde_json::from_str::<String>(part) {
+                        let start = css.len();
+                        css.push_str(&part);
+                        if let Some((binding, _)) = paint_parts.next_if(|(_, part)| *part == index)
+                        {
+                            parts.push((binding, start..css.len()));
+                        }
                     }
                 }
+                if let Some(paint) = &mut census.paint {
+                    paint.record(
+                        id,
+                        crate::paint_edit::Record {
+                            css: css.clone(),
+                            parts,
+                        },
+                        omitted_color,
+                    );
+                }
+                census.styles.insert(id, css);
             }
-            if let Some(paint) = &mut census.paint {
-                paint.record(
-                    id,
-                    crate::paint_edit::Record {
-                        css: css.clone(),
-                        parts,
-                    },
-                    omitted_color,
-                );
-            }
-            census.styles.insert(id, css);
             let suffix = link_ink.into_iter().chain(live_styles).collect::<Vec<_>>();
             attrs.push(format!(
                 "style:{}",
@@ -685,10 +703,7 @@ fn nested(
             if plan.facts.cold_region.is_some() && h.event == EventKind::Navigate {
                 continue;
             }
-            if crate::routes::input(plan)
-                && tag == "a"
-                && crate::snapshot::navigation(plan, node_site, true)
-            {
+            if tag == "a" && crate::snapshot::navigation(plan, node_site, true) {
                 let key = format!("handler {}", id.0);
                 if !census.drops(&key) {
                     census.record(key, "markup");
@@ -704,10 +719,7 @@ fn nested(
             let (mut body, captures_row) =
                 if let Some((_def_id, action_idx)) = plan.component_action_prop(h.action) {
                     let count = plan.action(h.action).params.len;
-                    let pass = (0..count)
-                        .map(|i| format!("p{i}"))
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    let pass = comma((0..count).map(|i| format!("p{i}")));
                     (format!("$f[{action_idx}]({pass});"), false)
                 } else {
                     crate::commands::handler_body(plan, census, &action_scope, &h, node_site, &site)
@@ -736,15 +748,18 @@ fn nested(
                 }
             };
             let link = tag == "a" && h.event == EventKind::Press;
-            if tag == "a" && plan.router.is_some() {
-                if plan.facts.route_options.client_shell && link {
-                    body.insert_str(0, &format!("if({})e.preventDefault();", plain_link()));
-                } else if census.development && !plan.facts.route_options.client_shell {
-                    body.insert_str(0, "e.preventDefault();");
+            if link && plan.router.is_some() {
+                if plan.facts.route_options.client_shell {
+                    body.insert_str(0, &format!("if({})e.preventDefault();", plain_link(plan)));
+                } else if census.development {
+                    body.insert_str(0, &crate::routes::dev_link_press(plan));
                 }
             }
             let routed_input =
                 scope.instances && plan.facts.route_inputs.contains(&(id.0 as usize));
+            if routed_input {
+                body = crate::control_emission::routed_payload(h.args.len, &body);
+            }
             let extra = crate::active::events::extended(h.event);
             if plan.view_event_name(&h).is_none()
                 && (extra || matches!(h.event, EventKind::Press | EventKind::Input))
@@ -762,13 +777,10 @@ fn nested(
                 let prefix = values
                     .iter()
                     .enumerate()
-                    .skip(usize::from(routed_input))
+                    .skip(usize::from(scope.flat && routed_input))
                     .map(|(i, v)| format!("const p{}={v};", authored + i))
                     .collect::<String>();
                 body = prefix + &body;
-            }
-            if routed_input {
-                body = crate::control_emission::routed_payload(h.args.len, &body);
             }
             let mode_arg = crate::window_mode::argument(plan);
             press = if let Some((shapes, _)) = shape {
@@ -781,7 +793,7 @@ fn nested(
                 body = crate::expr::event_arguments(plan, census, &action_scope, &h, &site, body);
                 let mut turn = format!("turn(({mode_arg})=>{{{body}}})");
                 if census.data_regions && link {
-                    turn = format!("/*split-blur{{*/if(/*}}split-blur*/{turn}/*split-blur{{*/==='Deferred'&&{})e.preventDefault();/*}}split-blur*/", plain_link());
+                    turn = format!("/*split-blur{{*/if(/*}}split-blur*/{turn}/*split-blur{{*/==='Deferred'&&{})e.preventDefault();/*}}split-blur*/", plain_link(plan));
                 }
                 if !(census.development || transactional(plan)) {
                     if scope.guarded_resource
@@ -999,7 +1011,7 @@ fn nested(
         let row = format!(
             "{{tag:'{tag}'{}{},{fields},{content}{interaction}{event}{inert}{split_row}{scroll_frame}{choice}{pins}{pin}{window}{focus}{media}{native_view}}}",
             if namespace == crate::projection::nodes::SVG {
-                format!(",ns:{}", quote(namespace))
+                props::artwork::namespace(namespace, &node, census.defer_art)
             } else {
                 String::new()
             },
@@ -1066,7 +1078,7 @@ fn nested(
                     .arms
                     .iter()
                     .nth(index)
-                    .is_none_or(|arm| plan.children(None, Some(arm)) == (&[][..], &[][..]))
+                    .is_none_or(|arm| plan.empty_arm(arm))
             })
         {
             continue;
@@ -1088,7 +1100,7 @@ fn nested(
                     let Some(arm) = region.arms.iter().nth(branch) else {
                         continue;
                     };
-                    if plan.children(None, Some(arm)) == (&[][..], &[][..]) {
+                    if plan.empty_arm(arm) {
                         continue;
                     }
                     (branch == 0).to_string()
@@ -1143,7 +1155,7 @@ fn nested(
                     let empty = (!census.literal_regions).then(|| "[]".to_owned());
                     return Ok((empty, scope.clone()));
                 }
-                if census.literal_regions && plan.children(None, Some(a)) == (&[][..], &[][..]) {
+                if census.literal_regions && plan.empty_arm(a) {
                     return Ok((None, scope.clone()));
                 }
                 let inner = match region.kind {
@@ -1271,42 +1283,18 @@ fn nested(
     rows.sort_by_key(|r| r.0);
     let root = parent.is_none() && arm.is_none();
     let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
-    let mut initializers = Vec::new();
-    if let Some(owner) = arm.filter(|_| parent.is_none()) {
-        let dynamic = plan
-            .slots
-            .iter()
-            .any(|s| s.owner == Some(owner) && sources::delayed(plan, s));
-        let framed_owner = plan
-            .component_def_frames
-            .iter()
-            .any(|df| df.slots.len > 0 && plan.component_def(df.def).arm == owner);
-        if dynamic || scope.instances || framed_owner {
-            for (i, id) in slots(plan).iter().enumerate() {
-                let slot = &plan.slots[*id as usize];
-                if slot.owner == Some(owner) {
-                    initializers.push(if sources::delayed(plan, slot) {
-                        let value = crate::list_maximum::admit(
-                            plan,
-                            slot.ty,
-                            census.expression(plan, slot.init, scope, &format!("slot:{id}")),
-                            plan.str(slot.name),
-                        );
-                        format!("routeLocal({i},k,()=>{value})")
-                    } else {
-                        format!("routeLocal({i},k)")
-                    });
-                }
-            }
-        }
+    let initializers = if let Some(owner) = arm.filter(|_| parent.is_none()) {
+        view_arms::initializers(plan, owner, census, scope)
     } else if root
         && plan
             .slots
             .iter()
             .any(|s| s.owner.is_none() && sources::delayed(plan, s))
     {
-        initializers.push("initialize()".into());
-    }
+        vec!["initialize()".into()]
+    } else {
+        Vec::new()
+    };
     if !initializers.is_empty() {
         return Ok(format!("({},[{rows}])", initializers.join(",")));
     }
@@ -1363,9 +1351,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         js.push_str(&sources::helpers(plan));
     }
     js.push_str("function scalar(v,t){if(typeof v!==t||(t==='number'&&!Number.isFinite(v)))throw Error('shape');return v}function array(v){if(!Array.isArray(v))throw Error('shape');return v}");
-    if !extended && sources::has_record(plan) {
-        js.push_str("function record(v,f){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('shape');return f.map(([n,d])=>{if(!Object.hasOwn(v,n))throw Error('shape');return d(v[n])})}");
-    }
+    js.push_if(!extended && sources::has_record(plan), "function record(v,f){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('shape');return f.map(([n,d])=>{if(!Object.hasOwn(v,n))throw Error('shape');return d(v[n])})}");
     let fetches = plan
         .resources
         .iter()
@@ -1410,7 +1396,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             .map(|a| expr(plan, plan.arg(a).expr))
             .collect::<Checked<Vec<_>>>()?;
         // An absent gate state is unevaluated; false is the engine's sleeping state.
-        let source = if extended {
+        let source = if extended || !plan.refusals.is_empty() {
             format!("source:{},", quote(plan.str(r.source)))
         } else {
             String::new()
@@ -1462,12 +1448,18 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         &(page.cold.bind_action(plan, false) + "node.onclick=row.press||null;"),
     );
     let runtime = crate::number_rows::wire(plan, runtime, false)?;
-    let runtime = crate::active::events::wire(plan, &runtime, "node.onclick=row.press||null;")?;
+    let mut runtime = crate::active::events::wire(
+        plan,
+        plan.multiple_handlers(),
+        &runtime,
+        "node.onclick=row.press||null;",
+    )?;
+    crate::projection::nodes::specialize(plan, page, &mut runtime)?;
     let runtime = runtime.as_str();
     if plan
         .nodes
         .iter()
-        .any(|n| !n.handlers.is_empty() && crate::admission::repeated(plan, n.parent, n.arm))
+        .any(|n| !n.handlers.is_empty() && plan.repeated(n.arm))
     {
         js.push_str(&runtime.replace(
             "node.onclick=row.press||null;",

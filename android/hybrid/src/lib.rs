@@ -168,7 +168,7 @@ pub struct Session {
     pub(crate) dynamic_colours: dynamic_colours::DynamicColourState,
     pub(crate) gesture_nodes: BTreeSet<u32>,
     pub(crate) prev_gesture_styles: HashMap<u32, (u8, [u32; 6])>,
-    pub(crate) test_id_cursor: Option<(u64, u64)>,
+    dynamic_test_ids: bool,
     pub(crate) test_ids: HashMap<u32, String>,
     pub(crate) delta_buf: Vec<u8>,
     dark: bool,
@@ -176,6 +176,7 @@ pub struct Session {
     pub(crate) flight: FlightState,
     pub(crate) next_flight_seq: u64,
     pub(crate) need_whole_delta: bool,
+    take_failed: bool,
     #[cfg(any(exact_back_fence, not(target_os = "android")))]
     pub(crate) snapshot_back_top: Option<u64>,
     #[cfg(any(exact_back_fence, not(target_os = "android")))]
@@ -249,9 +250,16 @@ impl Session {
         &mut self.engine
     }
 
-    #[inline]
-    fn run_engine(&mut self) -> Verdict {
-        self.engine.run()
+    fn post_one(&mut self, event: Event, now_ms: u64) -> bool {
+        if self.engine.post(event) != Verdict::Queued {
+            return false;
+        }
+        let verdict = self.engine.run();
+        self.pump_loader(now_ms);
+        matches!(
+            verdict,
+            Verdict::Accepted | Verdict::Idle | Verdict::Dropped
+        )
     }
 
     /// Run queued engine work until `Idle`, returning the last non-idle verdict (`LLP 1246.000` D3).
@@ -398,6 +406,12 @@ impl Session {
             }
             d
         };
+        let plan = engine.plan();
+        let dynamic_test_ids = plan.bindings.iter().any(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_core_plan::vocab::PropId::TestId as u16
+                && exact_core_plan::direct(&plan.code_at(b.expr), exact_plan::Opcode::Str).is_none()
+        });
         Self {
             engine,
             #[cfg(exact_native)]
@@ -422,14 +436,15 @@ impl Session {
             dynamic_colours: dynamic_colours::DynamicColourState::default(),
             gesture_nodes: BTreeSet::new(),
             prev_gesture_styles: HashMap::new(),
-            test_id_cursor: None,
-            test_ids: HashMap::with_capacity(256),
+            dynamic_test_ids,
+            test_ids: HashMap::new(),
             delta_buf: Vec::with_capacity(16 * 1024),
             dark: false,
             pending_theme_refresh: false,
             flight: FlightState::Idle,
             next_flight_seq: 0,
             need_whole_delta: false,
+            take_failed: false,
             #[cfg(any(exact_back_fence, not(target_os = "android")))]
             snapshot_back_top: None,
             #[cfg(any(exact_back_fence, not(target_os = "android")))]
@@ -622,12 +637,7 @@ impl Session {
         }
         #[cfg(not(exact_native))]
         {
-            if self.engine_mut().post(event) != Verdict::Queued {
-                return false;
-            }
-            let v = self.run_engine();
-            self.pump_loader(now_ms);
-            matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
+            self.post_one(event, now_ms)
         }
     }
 
@@ -805,12 +815,7 @@ impl Session {
             motion: ScrollMotion::Offset(offset),
             position: None,
         };
-        if self.engine_mut().post(event) != Verdict::Queued {
-            return false;
-        }
-        let v = self.run_engine();
-        self.pump_loader(now_ms);
-        matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
+        self.post_one(event, now_ms)
     }
 
     /// Post and run a back navigation event, refusing while a native dialog is open or opening.

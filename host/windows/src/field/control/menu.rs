@@ -115,14 +115,43 @@ unsafe fn build(
     #[cfg(feature = "field-markdown")]
     if !private && writable && store.markdown()?.is_some() {
         separator()?;
-        for (index, (_, label)) in STYLES.iter().enumerate() {
-            add(FORMAT + index as u32, *label, !store.is_composing())?;
+        for (id, label) in Control::markdown_commands() {
+            add(id, label, !store.is_composing())?;
         }
     }
     Ok(menu)
 }
 
 impl Control {
+    /// Reuse the editor's command IDs and captions in a document menu.
+    #[cfg(feature = "field-markdown")]
+    pub fn markdown_commands() -> impl Iterator<Item = (u32, PCWSTR)> {
+        STYLES
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, label))| (FORMAT + i as u32, label))
+    }
+
+    #[cfg(feature = "field-markdown")]
+    pub unsafe fn format_selection(
+        &self,
+        window: &dyn FieldHost,
+        id: u32,
+        target: EditTarget,
+    ) -> Result<()> {
+        if id < FORMAT
+            || window.closing()
+            || GetFocus() != self.hwnd
+            || self.store().edit_target() != Some(target)
+        {
+            return Ok(());
+        }
+        if let Some(&(style, _)) = STYLES.get((id - FORMAT) as usize) {
+            self.edit_key(window, EditKey::Format(style), 1)?;
+        }
+        Ok(())
+    }
+
     unsafe fn menu_anchor(&self, store: &Store, param: LPARAM) -> Result<POINT> {
         if param.0 as u32 != u32::MAX {
             let point = POINT {
@@ -250,11 +279,7 @@ impl Control {
                 }
             }
             #[cfg(feature = "field-markdown")]
-            FORMAT.. => {
-                if let Some(&(style, _)) = STYLES.get((command - FORMAT) as usize) {
-                    self.edit_key(window, EditKey::Format(style), 1)?;
-                }
-            }
+            FORMAT.. => self.format_selection(window, command, target)?,
             _ => (),
         }
         Ok(())

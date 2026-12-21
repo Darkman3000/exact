@@ -1,9 +1,9 @@
-//! Resolve menu ownership in the mounted navigation entry. Authored ids
+//! Resolve menus within a parent or navigation entry. Authored ids
 //! can repeat across visits, including the ids of submenu actions.
 use super::*;
 
 pub(super) const POPOVER_ERR: &str =
-    "UIKit requires a named popover, alert dialog, navigation bar menu or link menu";
+    "UIKit requires a named popover, alert dialog, button menu or link menu";
 
 #[derive(Default)]
 pub(super) struct Menus {
@@ -166,16 +166,38 @@ impl Dialogs {
         }
         for &node in flat.difference(&nested) {
             let name = self.roots[&node].id.as_ref().ok_or(POPOVER_ERR)?;
-            let mut found = false;
-            for (item, _) in sides.chrome_items.values() {
-                if self.parts.get(&item.node).is_some_and(|(p, press)| {
+            let opens = |id| {
+                self.parts.get(&id).is_some_and(|(p, press)| {
                     !press
                         && points_to(p, name)
                         && p.carried()
                             .is_some_and(|c| c.get(PropId::Popovertargetaction as u16).is_none())
-                }) && item_at(item.route)?.children.contains(&node)
-                {
+                })
+            };
+            let mut found = false;
+            for (item, _) in sides.chrome_items.values() {
+                if opens(item.node) && item_at(item.route)?.children.contains(&node) {
                     if result.openers.insert(item.node, node).is_some() {
+                        return Err(POPOVER_ERR.into());
+                    }
+                    found = true;
+                }
+            }
+            if found {
+                continue;
+            }
+            // A page menu has one sibling button and no groups.
+            if parents.values().any(|&owner| owner == node) {
+                return Err(POPOVER_ERR.into());
+            }
+            let parent = reader
+                .resolve(node)
+                .and_then(|id| reader.get(id)?.layout?.parent)
+                .and_then(|id| reader.get(id))
+                .ok_or(POPOVER_ERR)?;
+            for &id in &item_at(parent.number)?.children {
+                if opens(id) && item_at(id)?.node.kind == Kind::Button as u32 {
+                    if found || result.openers.insert(id, node).is_some() {
                         return Err(POPOVER_ERR.into());
                     }
                     found = true;

@@ -120,3 +120,55 @@ component Label(tap: action()):
         }
     );
 }
+
+#[test]
+fn a_slot_and_its_writers_keep_each_field_and_case_selection() {
+    let (found, _) = walk_images(
+        r#"type Photo = { caption: string, file: string }
+component App:
+  state selected = Photo(caption="assets/unused", file="assets/Initial")
+  action pick(next: Photo):
+    selected = next
+  view:
+    column:
+      image selected.file alt="Original" width=32 height=32
+      image selected.file.toLowerCase() alt="Lower" width=32 height=32
+      button "Pick" press=pick(Photo(caption="assets/ignored", file="assets/Next"))
+"#,
+    );
+    assert_eq!(
+        found,
+        [
+            "assets/next",
+            "assets/initial",
+            "assets/Next",
+            "assets/Initial"
+        ]
+    );
+}
+
+#[test]
+fn action_prop_calls_supply_the_bound_images() {
+    let (mut found, _) = walk_images(
+        r#"component App:
+  state selected = "assets/start"
+  state label = ""
+  action pick(path: string):
+    selected = path
+  action rename(path: string):
+    label = path
+  view:
+    column:
+      image selected alt=label width=32 height=32
+      Card(path="assets/chosen", choose=pick)
+      Card(path="assets/unused", choose=rename)
+component Card(path: string, choose: action(string)):
+  action tap:
+    choose(path)
+  view:
+    button "Pick" press=tap
+"#,
+    );
+    found.sort();
+    assert_eq!(found, ["assets/chosen", "assets/start"]);
+}

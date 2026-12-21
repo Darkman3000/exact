@@ -377,6 +377,23 @@ component App:
 }
 
 #[test]
+fn seeded_computed_list_estimate_explains_the_required_height() {
+    let source = r#"component App:
+  state height = 42
+  view:
+    list virtualized=true estimated-item-height=height height=120:
+      for item in ["A", "B"] key=item:
+        text item height=42
+"#;
+    refused(
+        contract::compile(source).unwrap(),
+        "positive literal height",
+    );
+    let fixed = source.replace("estimated-item-height=height", "estimated-item-height=42");
+    Display::boot(contract::compile(&fixed).unwrap(), (320, 240), 96).unwrap();
+}
+
+#[test]
 fn seeded_unlinked_sources_and_images_are_refused_at_boot() {
     let source = r#"type Word = { word: string }
 component App:
@@ -502,7 +519,17 @@ fn seeded_route_opens_at_its_url_and_uses_the_app_router() {
     }
     assert_eq!(display.host.text("heading").as_deref(), Some("About"));
     display
-        .dispatch(Stroke("BrowserBack", Held::default(), false), |f, _| Ok(f))
+        .dispatch(
+            Stroke(
+                "ArrowLeft",
+                Held {
+                    alt: true,
+                    ..Held::default()
+                },
+                false,
+            ),
+            |f, _| Ok(f),
+        )
         .unwrap();
     assert_eq!(display.host.text("heading").as_deref(), Some("Item"));
     assert_eq!(display.host.url(), "/items/a");
@@ -974,6 +1001,62 @@ mod entry {
           text item height=32 testId=item
 "#;
     #[test]
+    fn seeded_native_replacement_needs_a_linked_unique_editor() {
+        let source = r#"component App:
+  state query = ""
+  action update(value: string):
+    query = value
+  action fill:
+    setRangeText("query", "Tea")
+  view:
+    column:
+      button "Fill" press=fill testId="fill" height=32
+      input id="query" value=query input=update aria-label="Filter" maxlength=80 height=38
+"#;
+        let boot = |source: &str| {
+            Display::with_calls(
+                contract::compile(source).unwrap(),
+                App,
+                (360, 200),
+                96,
+                || {},
+            )
+        };
+        #[cfg(not(feature = "range-text"))]
+        assert!(boot(source).err().unwrap().contains("setRangeText"));
+        #[cfg(feature = "range-text")]
+        {
+            for command in ["setRangeText(\"query\", \"second\")", "focus(\"fill\")"] {
+                let repeated = source.replace("  view:", &format!("    {command}\n  view:"));
+                assert!(boot(&repeated).err().unwrap().contains("one setRangeText"));
+            }
+            for (source, accepted) in [
+                (source.replace("id=\"query\"", "id=\"other\""), false),
+                (
+                    source.replace("testId=\"fill\"", "id=\"query\" testId=\"fill\""),
+                    false,
+                ),
+                (source.to_owned(), true),
+            ] {
+                let mut app = boot(&source).unwrap();
+                app.dispatch(Expose, |f, _| Ok(f)).unwrap();
+                app.host.press(app.host.find("fill").unwrap()).unwrap();
+                assert_eq!(app.take_replacement().is_some(), accepted);
+                if accepted {
+                    app.host.press(app.host.find("fill").unwrap()).unwrap();
+                    let (face, shown) = app.input_face().unwrap();
+                    let mut draft =
+                        exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+                    let edit = draft.replace(0..0, "Coffee").unwrap().unwrap();
+                    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+                    assert!(app.take_replacement().is_none());
+                    assert_eq!(app.host.field_text(face.field.node), "Coffee");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn seeded_input_error_names_the_field_and_assignment_order() {
         let source = SOURCE
             .replace("  action update", "  state row = 1\n  action update")
@@ -1090,6 +1173,163 @@ mod entry {
     }
 
     #[test]
+    fn seeded_submit_uses_the_current_draft_without_becoming_a_writer() {
+        let source = SOURCE
+            .replace(
+                "  action update",
+                "  state term = \"Waiting\"\n  action search:\n    term = query\n  action update",
+            )
+            .replace("input=update", "submit=search input=update")
+            .replace("text query", "text term");
+        let open = |s: &str| {
+            Display::with_calls(contract::compile(s).unwrap(), App, (360, 200), 96, || {})
+        };
+        let mut app = open(&source).unwrap();
+        assert!(open(&source.replace("term = query", "query = \"\"")).is_err());
+        assert!(contract::compile(&source.replace("input value", "textarea value")).is_err());
+        let show = |frame, _| Ok(frame);
+        app.dispatch(Expose, show).unwrap();
+        let (face, shown) = app.input_face().unwrap();
+        assert!(face.submit);
+        let field = face.field;
+        let mut draft = exact_windows_editor::Document::new(field, shown, "").unwrap();
+        let targets = app.targets();
+        let edit = draft.replace(0..0, "海🦊").unwrap().unwrap();
+        let submit = targets.submit(field, shown, edit.revision);
+        app.dispatch(FieldFocus(true), show).unwrap();
+        let mut pending = None;
+        let mut input = Some(submit);
+        let event = app
+            .sample(targets.edit(edit), &mut pending, || input.take())
+            .unwrap();
+        app.deliver(event, show).unwrap();
+        let submit = pending.unwrap();
+        assert!(app.input_face().unwrap().1 > shown);
+        let mut replaced = field;
+        replaced.generation += 1;
+        for invalid in [
+            targets.submit(field, shown, 0),
+            targets.submit(field, shown, 2),
+            targets.submit(field, 0, 1),
+            targets.submit(field, u64::MAX, 1),
+            targets.submit(replaced, shown, 1),
+            exact_windows::Targets::default().submit(field, shown, 1),
+        ] {
+            app.deliver(invalid, show).unwrap();
+        }
+        app.dispatch(FieldFocus(false), show).unwrap();
+        app.deliver(targets.submit(field, shown, 1), show).unwrap();
+        assert_eq!(app.host.text("result").as_deref(), Some("Waiting"));
+        app.dispatch(FieldFocus(true), show).unwrap();
+        app.deliver(submit, show).unwrap();
+        assert_eq!(app.host.text("result").as_deref(), Some("海🦊"));
+        let clear = draft.replace(0..3, "").unwrap().unwrap();
+        app.deliver(targets.edit(clear), show).unwrap();
+        app.deliver(targets.submit(field, shown, 1), show).unwrap();
+        assert_eq!(app.host.text("result").as_deref(), Some("海🦊"));
+    }
+
+    #[test]
+    fn seeded_queued_draft_edits_preserve_every_splice_and_the_next_target() {
+        let source = r#"component App:
+  state query = ""
+  state pressed = false
+  action update(value: string):
+    query = value
+  action choose:
+    pressed = true
+  view:
+    column:
+      input value=query input=update aria-label="Filter" maxlength=80 height=38
+      button "Choose" press=choose height=28
+      text query testId="result"
+      if pressed:
+        text "Pressed" testId="pressed"
+"#;
+        let mut app = Display::with_calls(
+            contract::compile(source).unwrap(),
+            App,
+            (360, 200),
+            96,
+            || {},
+        )
+        .unwrap();
+        let show = |f, _| Ok(f);
+        app.dispatch(Expose, show).unwrap();
+        let targets = app.targets();
+        let (face, shown) = app.input_face().unwrap();
+        let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+        let mut edit =
+            |range, text: &str| targets.edit(draft.replace(range, text).unwrap().unwrap());
+        let first = edit(0..0, "海");
+        let mut input = [
+            edit(1..1, "🦊"),
+            edit(0..1, "茶"),
+            edit(3..3, "葉"),
+            targets.capture(Down(10, 50)),
+            targets.capture(Up(10, 50)),
+        ]
+        .into_iter();
+        let mut pending = None;
+        let event = app.sample(first, &mut pending, || input.next()).unwrap();
+        let mut frames = 0;
+        app.deliver(event, |f, _| {
+            frames += 1;
+            Ok(f)
+        })
+        .unwrap();
+        assert_eq!(app.host.text("result").as_deref(), Some("茶🦊葉"));
+        assert_eq!(app.host.field_text(face.field.node), "茶🦊葉");
+        assert!((1..=2).contains(&frames));
+        app.deliver(pending.take().unwrap(), show).unwrap();
+        app.deliver(input.next().unwrap(), show).unwrap();
+        assert!(app.host.find("pressed").is_none());
+        for event in [Down(10, 50), Up(10, 50)] {
+            app.dispatch(event, show).unwrap();
+        }
+        assert!(app.host.find("pressed").is_some());
+    }
+
+    #[test]
+    fn seeded_queued_draft_stops_at_eight_and_keeps_the_first_other_message() {
+        let plan = contract::compile(SOURCE).unwrap();
+        let mut app = Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+        let show = |f, _| Ok(f);
+        app.dispatch(Expose, show).unwrap();
+        let targets = app.targets();
+        let (face, shown) = app.input_face().unwrap();
+        let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+        let mut input = (0..9).map(|i| targets.edit(draft.replace(i..i, "a").unwrap().unwrap()));
+        let mut pending = None;
+        let event = app
+            .sample(input.next().unwrap(), &mut pending, || input.next())
+            .unwrap();
+        app.deliver(event, show).unwrap();
+        assert_eq!(app.host.field_text(face.field.node), "aaaaaaaa");
+        assert!(pending.is_none());
+        app.deliver(input.next().unwrap(), show).unwrap();
+        assert_eq!(app.host.field_text(face.field.node), "aaaaaaaaa");
+
+        let next = draft.replace(9..9, "b").unwrap().unwrap();
+        let mut marked = draft.replace(10..10, "c").unwrap().unwrap();
+        marked.composing = true;
+        let mut input = Some(targets.edit(marked));
+        let event = app
+            .sample(targets.edit(next), &mut pending, || input.take())
+            .unwrap();
+        app.deliver(event, show).unwrap();
+        assert_eq!(app.host.field_text(face.field.node), "aaaaaaaaab");
+        let composing = pending.take().unwrap();
+        let event = app
+            .sample(composing, &mut pending, || {
+                panic!("read through composition")
+            })
+            .unwrap();
+        app.deliver(event, show).unwrap();
+        assert_eq!(app.host.field_text(face.field.node), "aaaaaaaaabc");
+    }
+
+    #[test]
     fn seeded_persistent_input_keeps_one_draft_while_results_change() {
         let plan = contract::compile(SOURCE).unwrap();
         assert!(Display::boot(plan.clone(), (360, 200), 96).is_err());
@@ -1125,7 +1365,13 @@ mod entry {
             .unwrap();
         assert!(display.host.find("Tea").is_some());
         assert!(display.deliver(targets.edit(second.clone()), show).is_err());
-        display.deliver(targets.edit(first), show).unwrap();
+        let mut pending = None;
+        let mut input = Some(exact_windows::Targets::default().edit(second.clone()));
+        let event = display
+            .sample(targets.edit(first), &mut pending, || input.take())
+            .unwrap();
+        display.deliver(event, show).unwrap();
+        display.deliver(pending.unwrap(), show).unwrap();
         assert!(display.host.find("Tea").is_none());
         assert!(display.host.find("海").is_some());
         display.deliver(targets.edit(second), show).unwrap();

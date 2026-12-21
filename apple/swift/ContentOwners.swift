@@ -54,6 +54,16 @@ private final class OwnerReport {
   OwnerReport.forContent(content).deliver(content)
 }
 
+@MainActor func flushPushLayout(_ host: SessionView, _ revision: Revision) -> Bool {
+  for entry in revision.entries {
+    guard let page = host.controllers[entry.visit], host.isPushing(page),
+      let content = page.viewIfLoaded as? SceneContent
+    else { continue }
+    OwnerReport.forContent(content).deliver(content)
+  }
+  return host.pendingPushOwner != nil
+}
+
 @MainActor func refreshPresentedRoute(_ host: SessionView, _ nav: UINavigationController) {
   guard let content = nav.topViewController?.viewIfLoaded as? SceneContent,
     content.window != nil
@@ -62,9 +72,8 @@ private final class OwnerReport {
 }
 
 extension SessionView {
-  // UIKit may call both layout and safe-area callbacks during apply. Resolve the
-  // mount again after layout, either inside the resize animation or on the next turn.
-  func scheduleOwnerReport(_ content: SceneContent) {
+  // Coalesce layout and safe-area callbacks for the same mount during apply.
+  func scheduleOwnerReport(_ content: SceneContent, animated: Bool = false) {
     guard content.host === self, let node = UInt32(exactly: content.tag),
       let entry = entryByNode[node],
       acceptsOwner(self, entry.route), let generation = snapshot?.node(node)?.generation
@@ -73,6 +82,11 @@ extension SessionView {
     let idle = report.pending == nil
     report.host = self
     report.pending = (node, generation, entry.visit, entry.route)
+    if animated, acknowledgement == nil, UIView.areAnimationsEnabled,
+      UIView.inheritedAnimationDuration > 0
+    {
+      return report.deliver(content)
+    }
     guard idle else { return }
     DispatchQueue.main.async { [weak content] in
       guard let content else { return }

@@ -162,14 +162,15 @@ pub struct PaintInputs<'a> {
     pub symbol_palette: Option<Palette>,
     pub tint: Option<Tint>,
     pub corners: [[f32; 2]; 4],
+    pub corners_written: bool,
     pub placeholder: Option<[u32; 2]>,
     pub z_index: Option<i32>,
     pub opacity: Option<f32>,
     pub fill: Option<VectorColor>,
     pub stroke: Option<VectorColor>,
-    /// Radius, stroke width and stroke opacity on an individual shape.
+    /// Radius, stroke width, stroke opacity, cx, cy, x, y, rx and ry, in field order.
     #[cfg(any(not(exact_core_product), exact_vectors))]
-    pub vector_metrics: [f32; 3],
+    pub vector_metrics: [f32; 9],
     pub translate: Option<[f32; 2]>,
     pub translate_percent: Option<[f32; 2]>,
     pub translate_z: Option<f32>,
@@ -401,15 +402,18 @@ impl PaintOp {
     }
     corner!(points, Points, |out, [n, _], [i, _], _| {
         out.corners[i as usize] = [f32::from_bits(n); 2];
+        out.corners_written = true;
     });
     corner!(em, Em, |out, [n, _], [i, _], basis| {
         let font = basis.row.layout.map_or(16., |l| l.text.size(l.font_size));
         out.corners[i as usize] = [font * f32::from_bits(n); 2];
+        out.corners_written = true;
     });
     corner!(percent, Percent, |out, [n, _], [i, _], basis| {
         out.corners[i as usize] = basis.size.map(|v| {
             (f64::from(v) * f64::from(f32::from_bits(n)) / 100.).min(f64::from(f32::MAX)) as f32
         });
+        out.corners_written = true;
     });
     pub fn rem(i: u8, n: f32) -> Option<Self> {
         let valid = n >= 0. && (n * exact_core::style_ir::range::FONT_SIZE_END).is_finite();
@@ -420,6 +424,7 @@ impl PaintOp {
                 |out, [n, _], [i, _], basis| {
                     out.corners[i as usize] =
                         [basis.core.body_font().points() * f32::from_bits(n); 2];
+                    out.corners_written = true;
                 },
             )
         })
@@ -537,7 +542,7 @@ impl Op {
             Declaration::Paint(op) => {
                 let mut detail = match op.field {
                     #[cfg(any(not(exact_core_product), exact_vectors))]
-                    F::VectorMetric(i) if i < 3 => [u32::from(i), 0],
+                    F::VectorMetric(i) if i < 9 => [u32::from(i), 0],
                     F::Border(i) | F::Corner(i) if i < 4 => [u32::from(i), 0],
                     F::VectorMetric(_)
                     | F::Border(_)
@@ -735,6 +740,7 @@ impl PaintRows {
         (0..plan.nodes.len() as u32).any(|id| (self.prepare_node)(self, plan, &mut cache, id) >= 2)
     }
 
+    #[cfg(any(test, not(exact_core_no_std)))]
     pub(crate) fn reads_body(&self, plan: &Plan, id: u32) -> bool {
         self.body_dependency(plan, id, &mut BodyReads::new())
     }
@@ -1392,44 +1398,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-#[test]
-fn linking_root_corners_leaves_unmounted_paint_cold() {
-    use crate::{vocab::StyleId, DYNAMIC};
-    use exact_plan::builder::PlanBuilder;
-
-    for (length, relative) in [("1rem", true), ("8px", false)] {
-        let mut builder = PlanBuilder::new(1, 1);
-        builder.theme_token("radius", "", length, 1, &[]);
-        let corner = BindingsRow {
-            kind: BindingKind::Style,
-            id: StyleId::BorderRadiusTopLeft as u16,
-            expr: builder.constant(&Value::str("radius")),
-            written: true,
-        };
-        for i in 0..512 {
-            builder.node(0, None, None, i, &[corner], &[], None);
-        }
-        let plan = builder.finish().unwrap();
-        let unit = DYNAMIC.styles.unwrap();
-        let rows =
-            prepare::<true, true, { crate::ROOT_FONT }>(&plan, unit.parse, None, None).unwrap();
-        let mut core = CoreSession::new(1);
-        let work = crate::state::work_tests::allocation_work(|| {
-            if let Some(link) = rows.link_body {
-                link(&rows, &plan, &mut core, &[]);
-            }
-        });
-        eprintln!("{length} root paint link (allocations, bytes) {work:?}");
-        assert!(
-            work.0 < 64,
-            "{length} root paint link allocated {} times",
-            work.0
-        );
-        assert_eq!(rows.link_body.is_some(), relative);
-        assert_eq!(rows.reads_body(&plan, 511), relative);
-        assert!(rows.cache.borrow().pages.is_empty());
-        assert_eq!(rows.ops.len.get(), 0);
-        rows.warm(&plan, &[NodesId(511)]);
-        assert_eq!(rows.reads_body(&plan, 511), relative);
-    }
-}
+#[cfg(test)]
+#[path = "paint_link_tests.rs"]
+mod link_tests;

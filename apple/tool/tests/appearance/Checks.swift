@@ -1,5 +1,12 @@
 import UIKit
 
+#if SNAP
+  private final class NarrowRail: SnapScroll {
+    var coasting = false
+    override var isDecelerating: Bool { coasting }
+  }
+#endif
+
 final class ReferenceSnap: NSObject, UIScrollViewDelegate {
   var mode = 0
   func scrollViewWillEndDragging(
@@ -183,13 +190,17 @@ final class AppearanceChecks {
       if native == nil && disabled && host.seeded("css-disabled-dims") { actual.alpha *= 0.5 }
       check(actual.isEnabled == expected.isEnabled, "disabled state")
       check(abs(actual.alpha - expected.alpha) < 0.000001, "disabled alpha")
-      let a = colour(native?.currentTitleColor ?? label?.textColor, host.traitCollection)
+      let a = colour(
+        native?.titleLabel?.textColor ?? native?.currentTitleColor ?? label?.textColor,
+        host.traitCollection)
       let b = colour(expected.currentTitleColor, host.traitCollection)
       check(
         a != nil && b != nil && zip(a!, b!).allSatisfy { abs($0 - $1) < 0.000001 },
         "authored disabled ink")
       if let native {
-        check(!native.adjustsImageWhenDisabled, "automatic image dimming")
+        check(
+          native.configuration != nil || !native.adjustsImageWhenDisabled, "automatic image dimming"
+        )
       } else {
         check(
           actual.accessibilityTraits.contains(.notEnabled) == !expected.isEnabled,
@@ -216,6 +227,9 @@ final class AppearanceChecks {
           check(
             page.x == expected && pages.snapDragOrigin == nil,
             "page at \(page.x) expected \(expected)")
+          if stage == 0 {
+            checkNarrowRail(host, pages, reverse: reverse)
+          }
         }
       } else {
         check(false, "pager missing")
@@ -276,6 +290,30 @@ final class AppearanceChecks {
       finish()
     }
   }
+  #if SNAP
+    private func checkNarrowRail(_ host: SessionView, _ pages: UIScrollView, reverse: Bool) {
+      // Use the same five 100-point cards in a port wide enough to disable native paging.
+      let rail = NarrowRail(frame: CGRect(x: 0, y: 0, width: 200, height: 40))
+      rail.tag = pages.tag
+      rail.contentSize = pages.contentSize
+      func x(_ offset: CGFloat) -> CGFloat { reverse ? 300 - offset : offset }
+      func flick(_ start: CGFloat, interrupting: Bool = false) -> CGFloat {
+        rail.contentOffset.x = x(start)
+        rail.coasting = interrupting
+        MainActor.assumeIsolated { beginSnapDrag(host, rail) }
+        rail.contentOffset.x = x(start + 20)
+        var target = CGPoint(x: x(300), y: 0)
+        host.scrollViewWillEndDragging(
+          rail, withVelocity: CGPoint(x: reverse ? -1 : 1, y: 0), targetContentOffset: &target)
+        return target.x
+      }
+      check(flick(0) == x(100), "first narrow stop")
+      check(flick(60) == x(100), "a fresh drag starts at the current offset")
+      check(flick(90, interrupting: true) == x(200), "interrupted flick advances past \(x(100))")
+      check(flick(200) == x(300), "a drag at the stop advances once")
+    }
+  #endif
+
   func checkGroupedLines(_ host: SessionView, _ snapshot: Snapshot) {
     let labels = host.views.values.compactMap { $0 as? UILabel }
     guard let label = labels.first(where: { $0.text == "Atlas" }),
@@ -453,6 +491,27 @@ final class AppearanceChecks {
       return
     }
     checkMountedPaint(host)
+    let reply = host.views.values.first { $0.accessibilityIdentifier == "reply" } as? UILabel
+    if stage < 2 {
+      let expected = "bold and code\n\n• item one\n• item two"
+      check(reply?.text == expected, "Markdown list \(reply?.text ?? "")")
+      if let runs = reply?.attributedText, runs.string == expected {
+        let bold = runs.attribute(.font, at: stage == 0 ? 0 : 9, effectiveRange: nil) as? UIFont
+        let code = runs.attribute(.font, at: stage == 0 ? 9 : 0, effectiveRange: nil) as? UIFont
+        check(bold?.fontDescriptor.symbolicTraits.contains(.traitBold) == true, "missing bold")
+        check(code?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true, "missing code")
+      } else {
+        check(false, "missing Markdown attributes")
+      }
+    } else {
+      check(reply?.text == "`bold` and **code** - item one - item two", "markup stayed enabled")
+    }
+    let nested = host.views.values.first { $0.accessibilityIdentifier == "nestedReply" } as? UILabel
+    let nestedRuns = nested?.attributedText
+    let tree =
+      nestedRuns?.string == "Read 🌲 tree"
+      ? nestedRuns?.attribute(.font, at: 8, effectiveRange: nil) as? UIFont : nil
+    check(tree?.fontDescriptor.symbolicTraits.contains(.traitBold) == true, "nested Markdown font")
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")
     check(label.bounds.height > 0, "paragraph has no height")
@@ -1004,7 +1063,9 @@ final class AppearanceChecks {
     #endif
     for id in snapshot.all {
       let name = snapshot.name(id)
-      let mounted = name == "Clipped content" ? host.views[id]?.layer : host.layers[id]
+      let mounted =
+        name == "Clipped content"
+        ? host.views[id]?.layer : host.layers[id] ?? host.directBoxPaint(id)
       if let layer = mounted,
         !name.isEmpty, layer.superlayer != nil
       {
@@ -1054,6 +1115,10 @@ final class AppearanceChecks {
         let previous = mountedPaintLayers()
         let started = CACurrentMediaTime()
         for id in repeated.prefix(count) {
+          // Exercise layer reuse on repaint even when the style inputs are identical.
+          if let layer = host.layers[id] {
+            host.paintCache.removeValue(forKey: ObjectIdentifier(layer))
+          }
           host.style(id)
           if host.seeded("replaces-mounted-paint-root"), let original = host.layers[id],
             let parent = original.superlayer
@@ -1116,6 +1181,11 @@ final class AppearanceChecks {
 
 #if APPEARANCE
   extension SessionView {
+    func directBoxPaint(_ id: UInt32) -> CALayer? {
+      guard let box = views[id] as? SceneBox, box.layer.backgroundColor != nil else { return nil }
+      return box.layer
+    }
+
     #if DEVELOPMENT
       func paintLayers(_ roots: [CALayer]) -> [CALayer] {
         var pending = roots
@@ -1131,7 +1201,8 @@ final class AppearanceChecks {
       }
 
       func paintCensus(_ roots: [CALayer]) -> [String: Int] {
-        let painted = Set(layers.values.map(ObjectIdentifier.init))
+        var painted = Set(layers.values.map(ObjectIdentifier.init))
+        painted.formUnion(views.keys.compactMap(directBoxPaint).map(ObjectIdentifier.init))
         let clipped = Set(
           views.compactMap { (id, view) -> ObjectIdentifier? in
             let clip: ExactSceneClipRect? = snapshot?.row(id, .cliprect)

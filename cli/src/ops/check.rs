@@ -17,6 +17,36 @@ const CANVAS_ROTATION: &str =
 const ANDROID_DETENT: &str =
     "Remove `navigationDetent` from this element. Android applies it only to `dialog` sheets.";
 
+fn check_actor(
+    request: &Request,
+    host: &str,
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+) -> Result<(), String> {
+    let Some((manifest, _)) = map
+        .admitted_manifest()
+        .filter(|(m, _)| m.data_actor().is_some())
+    else {
+        return Ok(());
+    };
+    let arg = |name| request.args.get(name).and_then(|_| request.string(name));
+    let flag = |name| request.flags.get(name) == Some(&true);
+    let standalone = matches!(host, "ios" | "macos" | "preview")
+        && arg("host-pack").is_none()
+        && !flag("export-host-pack")
+        && !flag("allow-unpinned-host-pack")
+        && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+    manifest.admit_data_actor(
+        standalone,
+        !flag("release") && arg("profile").unwrap_or("direct") == "direct",
+    )?;
+    if host == "ios" {
+        exact_apple_stamp::classify::standalone_sdk(arg("sdk"), flag("unsigned"))?;
+        exact_apple_tool::build::actor::check(plan, map)?;
+    }
+    Ok(())
+}
+
 fn diag_id_for(error: &contract::CompileError) -> Id {
     if error.is_warning() {
         return match error.id.as_str() {
@@ -117,10 +147,13 @@ pub(super) fn configured(request: &Request, target: &str, stdin: bool) -> Option
         return None;
     }
     let manifest = contract::Manifest::read(path.parent()?).ok()?;
-    let hosts = ["ios", "macos", "android", "web", "linux"]
+    let mut hosts = ["ios", "macos", "android", "web", "linux"]
         .into_iter()
         .filter(|&host| manifest.json["host"][host].is_object())
         .collect::<Vec<_>>();
+    if hosts.is_empty() && manifest.data_actor().is_some() {
+        hosts.push("ios");
+    }
     if hosts.is_empty() {
         return None;
     }
@@ -283,14 +316,10 @@ pub(super) fn check_source(
             }
             Ok(Collection(coll)) => {
                 let admission = match host {
-                    "linux" => super::linux::collection(
-                        coll.map.compiled_app_root(),
-                        coll.envelope,
-                        &coll.plan,
-                        false,
-                        false,
-                    )
-                    .map(|_| ()),
+                    "linux" => {
+                        super::linux::collection(&coll.map, coll.envelope, &coll.plan, false, false)
+                            .map(|_| ())
+                    }
                     "macos" => exact_macos::admit::admit_collection(&coll),
                     _ => Ok(()),
                 };
@@ -343,6 +372,10 @@ pub(super) fn check_source(
     };
     for item in &report.diagnostics {
         let err = &item.error;
+        if let Some(finding) = err.module_finding() {
+            findings.push(finding);
+            continue;
+        }
         let id = diag_id_for(err);
         let is_generic = id == ids::CHECK_FINDING || id == ids::CHECK_WARNING;
         let mut diag = compiler_diagnostic(id, err);
@@ -388,6 +421,9 @@ pub(super) fn check_source(
     }
     if let Some((host, plan, ref map, is_origin)) = admission_plan {
         let app_dir = map.compiled_app_root();
+        if let Err(why) = check_actor(request, host, &plan, map) {
+            findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
+        }
         let ctx = admit::AdmissionContext {
             plan: &plan,
             map,
@@ -417,6 +453,11 @@ pub(super) fn check_source(
                     .with_orientationlock(host == "ios")
             }
             .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan));
+            let links = if host == "android" {
+                exact_core_link::android_accounts(links, &plan)
+            } else {
+                links
+            };
             let admission_host = match host {
                 "macos" => AdmissionHost::AppKit,
                 "ios" => AdmissionHost::UIKit,
@@ -447,7 +488,24 @@ pub(super) fn check_source(
                 is_origin,
                 engine_admitted,
             ) {
-                Err(errors) => ios_refusals = errors,
+                Err(errors) => {
+                    for error in errors {
+                        if let Some(mut range) = error.range {
+                            range.file = rel_display(
+                                &request.cwd,
+                                &app_dir.join(range.file).to_string_lossy(),
+                            );
+                            findings.push(admit::host_finding(
+                                error.message,
+                                error.key,
+                                error.guidance,
+                                vec![range],
+                            ));
+                        } else {
+                            ios_refusals.push(error);
+                        }
+                    }
+                }
                 Ok(omitted) if from_source => {
                     for key in omitted {
                         let field = format!("apple.permissions.{key}");
@@ -505,7 +563,7 @@ pub(super) fn check_source(
         };
         if host == "linux" {
             if !is_origin {
-                match super::linux::check(app_dir, &plan) {
+                match super::linux::check(map, &plan) {
                     Ok(app) => {
                         if app.provider(&plan).has_activities() {
                             use exact_linux_api::activity;
@@ -517,20 +575,40 @@ pub(super) fn check_source(
                 }
             }
         } else if host == "android" {
-            for issue in exact_core_link::android_style_refusals(&plan) {
+            if request.verb == "build" && request.string("host-pack").is_some() {
+                for (present, feature) in [
+                    (exact_core_plan::has_app_sources(&plan), "app sources"),
+                    (
+                        exact_core_link::plan_uses_native_views(&plan),
+                        "native views",
+                    ),
+                ] {
+                    if present {
+                        refuse(
+                            format!("Android host packs do not support {feature}."),
+                            None,
+                            Some("Build this app on macOS or Linux without --host-pack.".into()),
+                            Default::default(),
+                        );
+                    }
+                }
+            }
+            if plan.account_call().is_some() {
+                if let Err(reason) = exact_android_tool::account_provider(app_dir) {
+                    refuse(
+                        reason,
+                        Some("auth.android".into()),
+                        None,
+                        Default::default(),
+                    );
+                }
+            }
+            for issue in exact_core_link::android_presenter_refusals(&plan) {
                 refuse(
                     issue.message,
                     Some(issue.key),
                     Some(issue.repair),
                     issue.sites,
-                );
-            }
-            if exact_core_plan::any_command(&plan, admit::element_reveal) {
-                refuse(
-                    "Android does not support `scrollIntoView(id)` for elements.".into(),
-                    Some("command.scrollIntoView".into()),
-                    None,
-                    Default::default(),
                 );
             }
             if exact_core_link::plan_uses_vectors(&plan) {
@@ -572,9 +650,13 @@ pub(super) fn check_source(
                 }
             }
         } else if host == "macos" {
-            if let Err(refusals) =
-                exact_macos::admit::check_macos_plan(&plan, app_dir, is_origin, engine_admitted)
-            {
+            if let Err(refusals) = exact_macos::admit::check_macos_plan(
+                &plan,
+                app_dir,
+                Some(map),
+                is_origin,
+                engine_admitted,
+            ) {
                 for r in refusals {
                     refuse(r.message, r.key, r.guidance, r.sites);
                 }
@@ -649,13 +731,5 @@ fn read_bounded_stdin<R: std::io::Read>(reader: R, limit: usize) -> std::io::Res
 }
 
 #[cfg(test)]
-mod stdin_bound_tests {
-    use super::*;
-
-    #[test]
-    fn read_bounded_stdin_enforces_limit() {
-        assert_eq!(read_bounded_stdin(&b"ok"[..], 2).unwrap(), "ok");
-        let err = read_bounded_stdin(&b"too"[..], 2).expect_err("must reject oversized stdin");
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    }
-}
+#[path = "check_tests.rs"]
+mod tests;

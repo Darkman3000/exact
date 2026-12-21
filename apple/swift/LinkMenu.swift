@@ -5,12 +5,6 @@ final class LinkMenu: UIContextMenuInteraction {
   // Two different links can produce identical visible actions. The menu
   // opened last owns those actions even when neither aim changed a row.
   private static let token = NSObject()
-  private static func begin(_ host: SessionView) -> NSObject {
-    let opening = NSObject()
-    objc_setAssociatedObject(
-      host, Unmanaged.passUnretained(token).toOpaque(), opening, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    return opening
-  }
 
   let id: UInt32
   let generation: UInt32
@@ -41,7 +35,9 @@ final class LinkMenu: UIContextMenuInteraction {
     guard let scene = host.snapshot, let menu = source(host) else { return nil }
     let before = scene.header
     let destination = scene.hrefValue(id)
-    let opening = LinkMenu.begin(host)
+    let opening = NSObject()
+    let key = Unmanaged.passUnretained(Self.token).toOpaque()
+    objc_setAssociatedObject(host, key, opening, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     let valid: @MainActor (Snapshot) -> Bool = { [weak host, weak self, weak opening] live in
       guard opening != nil, let host, let self, let root = self.source(host) else { return false }
       return before.session == live.header.session && before.generation == live.header.generation
@@ -52,15 +48,11 @@ final class LinkMenu: UIContextMenuInteraction {
       guard let host, let self, let current = host.snapshot, host.acknowledgement == nil,
         valid(current), let target = current.nativeTarget(self.id),
         host.postNativeInput(target, .contextmenu)
-      else {
-        complete([])
-        return
-      }
+      else { return complete([]) }
       // A repeated aim may succeed without changing any row.
       host.runPosted(shown: true, immediately: host.canResolveMenuNow) { [weak host] delivered in
         guard delivered, let host, let applied = host.snapshot, valid(applied) else {
-          complete([])
-          return
+          return complete([])
         }
         complete(menuElements(host, applied, menu, valid: valid))
       }
@@ -73,8 +65,7 @@ final class LinkMenu: UIContextMenuInteraction {
   // Only use one while a previous input is still in flight.
   static func menu(_ host: SessionView, _ provider: @escaping Provider) -> UIMenu? {
     guard host.canResolveMenuNow else {
-      let deferred = UIDeferredMenuElement { complete in provider(complete) }
-      return UIMenu(children: [deferred])
+      return UIMenu(children: [UIDeferredMenuElement(provider)])
     }
     var items: [UIMenuElement] = []
     provider { items = $0 }
@@ -96,14 +87,9 @@ func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) 
   guard view is UIControl else { return }
   let current = view.interactions.first { $0 is LinkMenu } as? LinkMenu
   let binding: ExactSceneContextMenu? = node.flatMap { host.snapshot?.row($0.node, .contextmenu) }
-  if let current {
-    if binding != nil, current.id == node?.node, current.generation == node?.generation,
-      current.delegate === host
-    {
-      return
-    }
-    view.removeInteraction(current)
-  }
+  let sameLink = current?.id == node?.node && current?.generation == node?.generation
+  if binding != nil && sameLink && current?.delegate === host { return }
+  if let current { view.removeInteraction(current) }
   if let node, binding != nil { view.addInteraction(LinkMenu(host, node)) }
 }
 
@@ -132,9 +118,7 @@ extension SessionView: UIContextMenuInteractionDelegate {
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
   ) -> UIContextMenuConfiguration? {
-    guard let link = interaction as? LinkMenu, let opening = link.opening(self) else {
-      return nil
-    }
+    guard let opening = (interaction as? LinkMenu)?.opening(self) else { return nil }
     return UIContextMenuConfiguration(identifier: opening.id, previewProvider: nil) {
       [weak self] _ in
       guard let self else { return nil }

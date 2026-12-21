@@ -34,11 +34,20 @@ component Now
 - **The answer** is the JSON at `pointer` (`/data/items/0`), read field by field: other
   fields are left out, an absent `option` is `none`, anything else missing is `shape`.
   Rename in a `derive`.
-- **A failure** can be `offline`, `timeout` or `refused`. For an HTTP error, Exact reads
-  a top-level string `reason` from the JSON body. Only successful replies use `pointer`.
-  For example, a 409 with `{"reason":"duplicate_post"}` sets both `failure(x).reason`
-  and `failure(x).code` to `"duplicate_post"`. Without a nonempty string, `reason`
-  is `""` and `code` is `"error"`.
+- **A failure** can be `offline`, `timeout` or `refused`. Only successful replies use `pointer`.
+
+## Read a refusal code
+
+If your server returns `{"status":"error","error":"not_available"}` on HTTP 409,
+add `refusal "error"` to the source. Both `failure(x).code` and `failure(x).reason`
+then read `"not_available"`. Set the line on an `api` to share it. A source can
+override it with another field or clear it with `refusal none`. Clear the
+default on event streams because they never read an error body. Omit
+`refusal` on `remote X3RS` sources, which stream binary frames.
+
+A nonempty top-level string `reason` always wins, even when `error` holds a
+message. Exact ignores nested values, empty strings and other JSON types.
+If neither field supplies a code, `code` is `"error"` and `reason` is `""`.
 
 ## GraphQL through your backend
 

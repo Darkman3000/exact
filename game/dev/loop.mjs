@@ -812,16 +812,14 @@ export function createWebBuildLoop({
         result = await run({ game, snapshotDir, env: budget });
         if (!result?.ok) throw new Error(result?.stderr || result?.message || `no output from ${part}`);
         return result;
-      } catch (error) {
-        // A repair can reach disk during either compiler before the first watcher notification.
+      } finally {
+        timings[key] = (timings[key] ?? 0) + (result?.[key] ?? Math.round(performance.now() - started));
+        // An edit can reach disk before the first watch notification, even on success.
         if (initialDigest && !pending && !signal?.aborted) {
           stage = 'snapshot';
           pending = capture().digest !== initialDigest;
           stage = part;
         }
-        throw error;
-      } finally {
-        timings[key] = (timings[key] ?? 0) + (result?.[key] ?? Math.round(performance.now() - started));
       }
     }
     try {

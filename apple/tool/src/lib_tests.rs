@@ -336,8 +336,12 @@ fn build_request_checks_the_plan_before_prebuilding() {
       column id="picker" popover="auto" role="menu":
         button "Photo" press=pick popovertarget="picker" popovertargetaction="hide"
 "#;
+    fs::write(&unsupported, menu).unwrap();
+    build::resident::Resident::preflight("picker", &staging).unwrap();
+    let admitted = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(admitted.findings[0].message, PREBUILD);
     for source in [
-        menu.to_owned(),
+        menu.replace("button \"Add\"", "row:\n        button \"Add\""),
         menu.replace(
             "button \"Add\" popovertarget",
             "button \"Add\" press=pick contextmenu=pick contextPopover",

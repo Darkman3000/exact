@@ -3,7 +3,7 @@
 //! Results merge in route order.
 
 use super::*;
-use crate::diagnostic::refusal;
+use crate::control_emission::pick;
 use std::collections::BTreeSet;
 
 /// What every route of one publication reads.
@@ -95,11 +95,13 @@ pub(crate) fn project(
         without_drawing,
         readers,
     } = alone;
+    let mut development_scripts = BTreeMap::<String, Vec<&str>>::new();
     let mut tab_cache = BTreeMap::new();
     let mut list_hint_cache = list_hint::Cache::default();
     let mut tx_route_cache = activation_cache::TxRouteCache::default();
     let timed = || shared.edit_measure.then(edit_timing::start).flatten();
-    for (url, file) in docs {
+    for (index, (url, file)) in docs.iter().enumerate() {
+        OpenStage::Project(index + 1, docs.len()).report(options, census)?;
         census.css_sheet.next_doc();
         census.mode_css.clone_from(shared.control_mode_css);
         let pattern_shell = shared.shells.contains(file) || file == "404.html";
@@ -115,13 +117,11 @@ pub(crate) fn project(
             .collect::<std::collections::BTreeSet<_>>();
         let starting = timed();
         let runner = plan.boot(url);
-        if starting.is_some() {
-            edit_timing::finish(
-                starting,
-                "boot route",
-                json!({"route":url,"nodes":plan.nodes.len()}),
-            );
-        }
+        crate::finish_edit(
+            starting,
+            "boot route",
+            || json!({"route":url,"nodes":plan.nodes.len()}),
+        );
         let projecting = timed();
         let mut own_selection = false;
         let (mut page, route_proof, route_draws, tx_route_name) = runner
@@ -284,16 +284,12 @@ pub(crate) fn project(
                 }
                 d
             })?;
-        if projecting.is_some() {
-            edit_timing::finish(
-                projecting,
-                "project route",
-                json!({
-                    "route":url,"scratch_html":page.html.len(),"ranges":page.elements.len(),
-                    "sites":census.sites.len(),"style_records":census.styles.len()
-                }),
-            );
-        }
+        crate::finish_edit(projecting, "project route", || {
+            json!({
+                "route":url,"scratch_html":page.html.len(),"ranges":page.elements.len(),
+                "sites":census.sites.len(),"style_records":census.styles.len()
+            })
+        });
         let comparing = timed();
         if file == "404.html" {
             for (key, d) in &mut census.refusals {
@@ -307,10 +303,8 @@ pub(crate) fn project(
         }
         let root_css = if page.root_height {
             projection::styles::ROOT_CHAIN
-        } else if routes::joined(plan) {
-            "html,body{height:100%}"
         } else {
-            ""
+            pick(routes::joined(plan), "html,body{height:100%}")
         };
         let paint_scheme =
             page.paired_paint || shared.control_paired_paint || census.edit_scheme != "light dark";
@@ -330,13 +324,7 @@ pub(crate) fn project(
                     .unwrap_or_else(|| plan.viewport_reads()),
                 page.autofocus,
             )
-            .map_err(|why| {
-                refusal(
-                    diagnostic::STATIC,
-                    why,
-                    "Preserve the platform activation guard",
-                )
-            })?
+            .map_err(|why| diagnostic::unsupported(why, "Preserve the platform activation guard"))?
         } else {
             String::new()
         };
@@ -383,11 +371,10 @@ pub(crate) fn project(
         layout_css.push_str(html_css(&page.animation_style, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.grouped_style, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.drag_style, HtmlCss::StyleElement).as_ref());
-        if page.destructive_ink {
-            let button_scheme =
-                (scheme.is_none() && census.scheme_cookie.is_none()).then_some(census.edit_scheme);
-            layout_css.push_str(&projection::props::destructive::stylesheet(button_scheme));
-        }
+        let button_scheme =
+            (scheme.is_none() && census.scheme_cookie.is_none()).then_some(census.edit_scheme);
+        page.destructive_ink
+            .append_css(&mut layout_css, button_scheme);
         let insets = census.local_insets
             | shared.pointer_local_insets
             | projection::styles::reads_local_inset(&page.grouped_style);
@@ -397,7 +384,7 @@ pub(crate) fn project(
         }
         let cover = page.covered || census.embed.is_some() && routes::joined(plan);
         let route_css = if cover && page.split_style.is_empty() {
-            output::covering_css(output::plan_has_tabpanel(plan))
+            output::covering_css(plan)
         } else {
             &page.split_style
         };
@@ -410,23 +397,34 @@ pub(crate) fn project(
             census.edit_sheets.insert(file.clone(), root_css.clone());
         }
         if census.edit_only {
-            if comparing.is_some() {
-                edit_timing::finish(
-                    comparing,
-                    "collect script parts and viewport policy",
-                    json!({"route":url}),
-                );
-            }
+            crate::finish_edit(
+                comparing,
+                "collect script parts and viewport policy",
+                || json!({"route":url}),
+            );
             continue;
+        }
+        // Group the finished scripts. Control hooks and launch code can differ by route.
+        if census.defer_activation() {
+            development_scripts
+                .entry(std::mem::take(&mut page.activation))
+                .or_default()
+                .push(file);
         }
         if !viewport.is_empty() {
             page.html.insert_str(0, &viewport);
         }
         let html = if let Some(embed) = &census.embed {
             embed_build::bundle_module(plan, &page, &root_css, embed, census.app_id.as_deref())
+                .map_err(projection::unsupported)?
         } else if let Some(root) = &options.fragment {
             embed_build::fragment_document(root, scheme, &mode_css, &layout_css, &page.html)
         } else {
+            if page.boot.split.is_some() || page.boot.cold {
+                page.boot.cold &= viewport.is_empty();
+                page.boot.launch = !page.request_head.html.is_empty();
+                census.boots.insert(file.clone(), page.boot);
+            }
             output::open_document(
                 shared.title,
                 shared.lang,
@@ -501,7 +499,7 @@ pub(crate) fn project(
         region_tx::TxDoc::record(
             &mut out.tx_docs,
             tx_route_name,
-            &page.activation,
+            page.boot.split.is_some(),
             url,
             file,
             out.tabs_by_document.contains_key(file),
@@ -510,6 +508,13 @@ pub(crate) fn project(
             out.document_files.insert(file.clone());
         }
         out.files.insert(file.clone(), html.into_bytes());
+    }
+    if let Some(inspector) = census.inspector.take() {
+        inspector.publish(
+            &mut out.files,
+            development_scripts,
+            plan.facts.replies.enabled(),
+        );
     }
     Ok(())
 }

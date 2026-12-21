@@ -5,6 +5,7 @@ use super::{
     needs_router, quote_rows, route_name, scalar, selection, stack_views, template_selection,
     writes_router, Document, Files, Handoff, GUARD,
 };
+use crate::events::Template;
 use crate::{active, census::Census, plan::Plan, projection, resource};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,6 +102,7 @@ pub(super) fn split_drafts(
         }
         local.length_stops = census.length_stops.clone();
         local.literal_regions = literal_build;
+        local.sdui_document = census.sdui_document;
         local.region_template = true;
         local.shared_region_url = shared_url.is_some();
         local.member_tables = (!literal_build).then(String::new);
@@ -414,8 +416,7 @@ pub(super) fn split_drafts(
                 literal_build,
                 redirects,
                 timers: carries_timers,
-                covering,
-                tabpanel_covering: crate::output::plan_has_tabpanel(plan),
+                covering: crate::output::covering_script_if(plan, covering),
                 keep_covering,
                 route_url: shared_url.unwrap_or_default(),
                 paths: &paths,
@@ -431,6 +432,7 @@ pub(super) fn split_drafts(
                 ""
             };
             loader(
+                plan,
                 &kernel,
                 manifest,
                 &hint_setup,
@@ -488,9 +490,7 @@ pub(super) fn split_drafts(
         for (file, activation, mut cold, source, needs_cover, index) in cold_documents {
             let press = source.zip(press_module.as_deref());
             let code = &mut cold.code;
-            if covering && needs_cover {
-                code.push_str("regionState.needsCover=true;");
-            }
+            code.push_if(covering && needs_cover, "regionState.needsCover=true;");
             if let Some(url) = url_module.as_deref() {
                 let ready = "regionState.loadTemplate=regionModules.regionLoader(verifiedRegion);";
                 let install = match press {
@@ -593,7 +593,7 @@ fn navigation_manifest(plan: &Plan, paths: &str) -> String {
         .map(|r| {
             [
                 serde_json::json!(plan.str(r.name)),
-                serde_json::json!(plan.str(r.pattern)),
+                serde_json::json!(crate::routes::codec::pattern_literals(plan.str(r.pattern))),
                 serde_json::json!(r.notfound),
             ]
         })

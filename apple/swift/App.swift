@@ -247,6 +247,7 @@ class ScreenController: LaunchScreen {
   #endif
   private var count = 1
   #if OBSERVATION
+    var firstSlot = 0
     var observer: FrameObserver?
   #endif
   override func loadView() {
@@ -369,9 +370,11 @@ class ScreenController: LaunchScreen {
     }
   #endif
   private func slot(_ index: Int, of area: CGRect) -> CGRect {
-    CGRect(
-      x: area.minX, y: area.minY + area.height * CGFloat(index) / CGFloat(count),
-      width: area.width, height: area.height / CGFloat(count))
+    #if OBSERVATION
+      let index = firstSlot + index
+    #endif
+    let h = area.height / CGFloat(count)
+    return CGRect(x: area.minX, y: area.minY + h * CGFloat(index), width: area.width, height: h)
   }
   func open(_ location: String) {
     sessions.forEach { $0.open(location) }

@@ -1,4 +1,4 @@
 {
   "app": { "name": "Local Chat", "id": "dev.exact.local-chat" },
-  "grants": ["net.fetch http://127.0.0.1:11434"]
+  "grants": ["net.fetch http://127.0.0.1:11434", "clipboard.write", "fs.write doc:/"]
 }

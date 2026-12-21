@@ -6,6 +6,153 @@ use std::{
 };
 use windows_core::HSTRING;
 
+const SAVE_AS: VIRTUAL_KEY = VIRTUAL_KEY(0x100);
+
+pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
+    use windows_core::Owned;
+    let bar = Owned::new(CreateMenu()?);
+    let file = Owned::new(CreatePopupMenu()?);
+    for (key, label) in [
+        (VK_O, w!("&Open…\tCtrl+O")),
+        (VK_S, w!("&Save\tCtrl+S")),
+        (SAVE_AS, w!("Save &As…\tCtrl+Shift+S")),
+        (VK_W, w!("&Close\tCtrl+W")),
+    ] {
+        AppendMenuW(*file, MF_STRING, key.0.into(), label)?;
+    }
+    AppendMenuW(*bar, MF_POPUP, file.0 as usize, w!("&File"))?;
+    std::mem::forget(file); // The bar now owns the submenu.
+    if markdown {
+        let format = Owned::new(CreatePopupMenu()?);
+        for (id, label) in Control::markdown_commands() {
+            AppendMenuW(*format, MF_STRING, id as usize, label)?;
+        }
+        AppendMenuW(*bar, MF_POPUP, format.0 as usize, w!("F&ormat"))?;
+        std::mem::forget(format);
+    }
+    SetMenu(hwnd, Some(*bar))?;
+    std::mem::forget(bar); // The window destroys the bar.
+    Ok(())
+}
+
+impl Window {
+    pub(super) unsafe fn prepare_format(&self, popup: HMENU) -> Result<()> {
+        self.format_target.set(None);
+        if popup.is_invalid() || popup != GetSubMenu(GetMenu(self.hwnd), 1) {
+            return Ok(());
+        }
+        let mut enabled = MF_GRAYED;
+        if let Some(field) = self.field(GetFocus()) {
+            if !self.closing() && field.prepare_command(self)? {
+                let store = field.store();
+                if !store.is_read_only() && store.markdown()?.is_some() {
+                    self.format_target.set(store.edit_target());
+                    enabled = MF_ENABLED;
+                }
+            }
+        }
+        for (id, _) in Control::markdown_commands() {
+            let _ = EnableMenuItem(popup, id, MF_BYCOMMAND | enabled);
+        }
+        Ok(())
+    }
+
+    pub(super) unsafe fn document_key(&self, msg: &MSG) -> Result<bool> {
+        if msg.message != WM_KEYDOWN
+            || GetKeyState(VK_CONTROL.0.into()) >= 0
+            || GetKeyState(VK_MENU.0.into()) < 0
+        {
+            return Ok(false);
+        }
+        let key = VIRTUAL_KEY(msg.wParam.0 as u16);
+        let key = match (key, GetKeyState(VK_SHIFT.0.into()) < 0) {
+            (VK_O | VK_W, false) => key,
+            (VK_S, true) => SAVE_AS,
+            _ => return Ok(false),
+        };
+        if msg.lParam.0 & (1 << 30) == 0 {
+            self.document_command(key)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) unsafe fn document_command(&self, key: VIRTUAL_KEY) -> Result<()> {
+        let target = self.format_target.take();
+        if self.closing() || self.picker.active() {
+            return Ok(());
+        }
+        if key == VK_W {
+            self.request_close();
+            return Ok(());
+        }
+        let Some(field) = self.field(GetFocus()) else {
+            return Ok(());
+        };
+        if key == VK_S {
+            self.save(&field, false)?;
+        } else if key == SAVE_AS {
+            self.picker.choose(self, Some(&field))?;
+        } else if key == VK_O && field.prepare_command(self)? && !self.closing() {
+            // An independent picker leaves the current window's save and recovery loop live.
+            let open =
+                std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+            if let Err(error) = open {
+                MessageBoxW(
+                    Some(self.hwnd),
+                    &HSTRING::from(error.to_string()),
+                    w!("Could not open the file picker"),
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+        } else if let Some(target) = target {
+            field.finish_input(self)?;
+            field.format_selection(self, key.0.into(), target)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Picker {
+    active: Cell<bool>,
+    deferred: Cell<Option<String>>,
+}
+
+impl Picker {
+    pub(super) fn active(&self) -> bool {
+        self.active.get()
+    }
+
+    unsafe fn choose(&self, window: &Window, field: Option<&Control>) -> Result<()> {
+        if self.active.replace(true) {
+            return Ok(());
+        }
+        let ready = match field {
+            Some(field) => field.prepare_command(window)?,
+            None => true,
+        };
+        if ready && !window.closing() {
+            match crate::files::save_as(window.hwnd) {
+                Ok(Some(path)) if !window.closing() => return window.post(Event::SaveAs(path)),
+                Ok(_) => (),
+                Err(error) => {
+                    MessageBoxW(
+                        Some(window.hwnd),
+                        &HSTRING::from(error),
+                        w!("Could not choose a file"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                }
+            }
+        }
+        self.active.set(false);
+        if let Some(error) = self.deferred.take() {
+            Notice::warn(window, &error);
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Saves {
     name: Option<String>,
     deadline: Option<Instant>,
@@ -16,7 +163,13 @@ pub(super) struct Saves {
 pub(super) struct Notice {
     title: String,
     error: Option<String>,
-    closing: bool,
+    kind: Kind,
+}
+
+enum Kind {
+    Save,
+    SaveAs { retry: bool },
+    Close,
 }
 
 impl Saves {
@@ -29,28 +182,17 @@ impl Saves {
         };
         if let Some(path) = file {
             form.bind_document(&path)?;
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            saves.notice = Some(Notice {
-                title: name.clone(),
-                error: None,
-                closing: false,
-            });
-            saves.name = Some(name);
+            saves.name = Some(path.file_name().unwrap().to_string_lossy().into_owned());
+            saves.report(None, Kind::Save);
         }
         Ok(saves)
     }
 
     pub fn changed(&mut self) {
-        if let Some(name) = &self.name {
-            if self.deadline.is_none() && !self.failed {
-                // Bound the first unsaved edit even if typing never pauses.
-                self.deadline = Some(Instant::now() + Duration::from_millis(400));
-                self.notice = Some(Notice {
-                    title: format!("• {name}"),
-                    error: None,
-                    closing: false,
-                });
-            }
+        if self.name.is_some() && self.deadline.is_none() && !self.failed {
+            // Bound the first unsaved edit even if typing never pauses.
+            self.deadline = Some(Instant::now() + Duration::from_millis(400));
+            self.report(None, Kind::Save);
         }
     }
 
@@ -60,6 +202,14 @@ impl Saves {
     }
 
     pub fn checkpoint(&mut self, form: &mut Form) {
+        // Publish a failed Save As before retrying an overdue original.
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|n| matches!(n.kind, Kind::SaveAs { .. }))
+        {
+            return;
+        }
         if self.wait() == Some(Duration::ZERO) {
             self.write(form, false);
         }
@@ -72,49 +222,83 @@ impl Saves {
 
     pub(super) fn write(&mut self, form: &mut Form, closing: bool) {
         if self.name.is_some() {
-            self.report(form.save_document().err(), closing);
+            self.deadline = None;
+            let error = form.save_document().err();
+            self.failed = error.is_some();
+            self.report(error, if closing { Kind::Close } else { Kind::Save });
         }
     }
 
-    pub(super) fn recover(&mut self, form: &mut Form, path: &Path) {
-        if !self.failed {
-            return;
+    pub(super) fn save_as(&mut self, form: &mut Form, path: &Path) {
+        let error = form.save_document_as(path).err();
+        if error.is_none() {
+            self.name = Some(path.file_name().unwrap().to_string_lossy().into_owned());
+            self.deadline = None;
+            self.failed = false;
         }
-        match form.save_document_as(path) {
-            Ok(()) => {
-                self.name = Some(path.file_name().unwrap().to_string_lossy().into_owned());
-                self.report(None, false);
-            }
-            Err(error) => self.report(Some(format!("{}: {error}", path.display())), false),
-        }
+        self.report(
+            error.map(|e| format!("{}: {e}", path.display())),
+            Kind::SaveAs { retry: self.failed },
+        );
     }
 
-    fn report(&mut self, error: Option<String>, closing: bool) {
+    fn report(&mut self, mut error: Option<String>, kind: Kind) {
         let Some(name) = &self.name else { return };
-        self.deadline = None;
-        self.failed = error.is_some();
+        if let Some(message) = &mut error {
+            if self.failed {
+                message.push_str(&format!(
+                    "\n\nAutomatic saving has stopped. Press Ctrl+S to retry saving {name}."
+                ));
+            } else {
+                message.push_str(&format!("\n\nAutomatic saving continues in {name}."));
+            }
+        }
         let title = if self.failed {
             format!("Unsaved · {name}")
+        } else if self.deadline.is_some() {
+            format!("• {name}")
         } else {
             name.clone()
         };
-        self.notice = Some(Notice {
-            title,
-            error,
-            closing,
-        });
+        self.notice = Some(Notice { title, error, kind });
     }
 }
 
 impl Notice {
+    unsafe fn warn(window: &Window, error: &str) {
+        MessageBoxW(
+            Some(window.hwnd),
+            &HSTRING::from(error),
+            w!("Could not save"),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+
     pub unsafe fn show(&self, window: &Window) -> Result<()> {
         SetWindowTextW(window.hwnd, &HSTRING::from(self.title.as_str()))?;
+        // The modal picker pumps messages. Keep the latest save result until
+        // cancellation or the worker's ordered reply to Save As.
+        if let Kind::SaveAs { retry } = self.kind {
+            window.picker.active.set(false);
+            window.picker.deferred.take();
+            if !retry {
+                if let Some(error) = &self.error {
+                    Self::warn(window, error);
+                }
+                return Ok(());
+            }
+        } else if window.picker.active() && matches!(self.kind, Kind::Save) {
+            window.picker.deferred.set(self.error.clone());
+            return Ok(());
+        }
         let Some(error) = &self.error else {
             return Ok(());
         };
-        if self.closing {
+        if matches!(self.kind, Kind::Close) {
             window.shutdown.set(Shutdown::Open);
-            let message = format!("{error}\n\nChoose No to keep editing. Press Ctrl+S to retry or choose a new name if saving fails again.\n\nDiscard unsaved edits and close?");
+            let message = format!(
+                "{error}\n\nChoose No to keep editing.\n\nDiscard unsaved edits and close?"
+            );
             if MessageBoxW(
                 Some(window.hwnd),
                 &HSTRING::from(message),
@@ -125,7 +309,8 @@ impl Notice {
                 PostQuitMessage(0);
             }
         } else if !window.closing() {
-            let message = format!("{error}\n\nAutomatic saving has stopped. Choose No to keep editing and Ctrl+S to retry.\n\nSave under a new name and continue editing the new file?");
+            let message =
+                format!("{error}\n\nSave under a new name and continue editing the new file?");
             if MessageBoxW(
                 Some(window.hwnd),
                 &HSTRING::from(message),
@@ -133,18 +318,7 @@ impl Notice {
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
             ) == IDYES
             {
-                match crate::files::save_as(window.hwnd) {
-                    Ok(Some(path)) => window.post(Event::SaveAs(path))?,
-                    Ok(None) => (),
-                    Err(error) => {
-                        MessageBoxW(
-                            Some(window.hwnd),
-                            &HSTRING::from(error.as_str()),
-                            w!("Could not choose a file"),
-                            MB_OK | MB_ICONWARNING,
-                        );
-                    }
-                }
+                window.picker.choose(window, None)?;
             }
         }
         Ok(())

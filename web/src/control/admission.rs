@@ -231,10 +231,7 @@ fn control(plan: &Plan, site: usize, node: &NodesRow) -> Option<Option<Kind>> {
 /// asks for the verdict.
 fn literal_type<'a>(plan: &'a Plan, site: usize) -> Option<&'a str> {
     let binding = props::binding(plan, site, PropId::Type)?;
-    let mut code = exact_plan::bytecode::instructions(plan.code(binding.expr));
-    let (text, end) = (code.next()?.ok()?, code.next()?.ok()?);
-    (text.op == Opcode::Str && end.op == Opcode::Return && code.next().is_none())
-        .then(|| plan.str(exact_plan::StrId(text.args[0] as u32)))
+    crate::plan::literal_string(plan, binding.expr)
 }
 
 fn model(plan: &Plan, site: usize) -> Vec<exact_plan::BindingsRow> {
@@ -315,10 +312,7 @@ fn enclosing(
 
 /// Every expression a node carries: its attributes, its styles and its drawing arguments.
 fn codes(plan: &Plan, node: &NodesRow) -> Vec<(exact_plan::BindingsRow, Code)> {
-    let mut codes: Vec<_> = node
-        .bindings
-        .iter()
-        .map(|id| plan.binding(id))
+    let mut codes: Vec<_> = crate::plan::bindings(plan, node)
         .map(|b| (b, b.expr))
         .collect();
     if let (Some(surface), Some(first)) = (node.surface, codes.first().copied()) {
@@ -437,40 +431,26 @@ impl<'a> ColdS0<'a> {
         eval_run(&steps, self.plan, &mut S0Scope(self)).ok()
     }
 
-    fn absent(&self, mut parent: Option<NodesId>, mut arm: Option<ArmsId>) -> bool {
-        loop {
-            if let Some(arm_id) = arm {
-                let reg_id = self.plan.arm(arm_id).region;
-                let region = self.plan.region(reg_id);
-                if self.plan.route_arm(reg_id.0).is_none()
-                    && matches!(region.kind, RegionKind::When | RegionKind::Match)
-                {
-                    if let Some(arm_idx) = region.arms.iter().position(|a| a == arm_id) {
-                        if let Some(val) = self.eval(region.subject) {
-                            let unmatched = match (region.kind, val) {
-                                (RegionKind::When, Value::Bool(cond)) => {
-                                    (arm_idx == 0 && !cond) || (arm_idx == 1 && cond)
-                                }
-                                (RegionKind::Match, Value::Option(None)) => arm_idx == 0,
-                                (RegionKind::Match, Value::Option(Some(_))) => arm_idx == 1,
-                                _ => false,
-                            };
-                            if unmatched {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                parent = region.parent;
-                arm = region.arm;
-            } else if let Some(pid) = parent {
-                let node = self.plan.node(pid);
-                parent = node.parent;
-                arm = node.arm;
-            } else {
+    fn absent(&self, arm: Option<ArmsId>) -> bool {
+        self.plan.arm_path(arm).any(|(arm, id)| {
+            let region = self.plan.region(id);
+            if self.plan.route_arm(id.0).is_some()
+                || !matches!(region.kind, RegionKind::When | RegionKind::Match)
+            {
                 return false;
             }
-        }
+            let Some(index) = region.arms.iter().position(|a| a == arm) else {
+                return false;
+            };
+            // Arm zero is the true or some branch. Test the opposite arm.
+            match (region.kind, self.eval(region.subject)) {
+                (RegionKind::When, Some(Value::Bool(cond))) => index == usize::from(cond),
+                (RegionKind::Match, Some(Value::Option(value))) => {
+                    index == usize::from(value.is_some())
+                }
+                _ => false,
+            }
+        })
     }
 }
 
@@ -481,7 +461,7 @@ fn classify(plan: &Plan) -> Admission {
     let cold_s0 = ColdS0::new(plan);
     let in_doc = |parent: Option<NodesId>, arm: Option<ArmsId>| {
         (plan.facts.route_arms.is_none() || crate::regions::included(plan, parent, arm))
-            && !cold_s0.as_ref().is_some_and(|s0| s0.absent(parent, arm))
+            && !cold_s0.as_ref().is_some_and(|s0| s0.absent(arm))
     };
     // Each control: its one binding to state is its value or checked, loading directly a
     // root slot that no other control binds.
@@ -544,7 +524,7 @@ fn classify(plan: &Plan) -> Admission {
             controls.insert(site, None);
             continue;
         };
-        if crate::admission::repeated(plan, node.parent, node.arm) {
+        if plan.repeated(node.arm) {
             facts.entry("repeated").or_insert(bound_at);
         }
         if owners.insert(slot, site).is_some() {
@@ -882,69 +862,48 @@ mod tests {
                 "      input type=\"checkbox\" checked=b change=setB aria-label=\"B\"{rest}\n"
             ))
         };
-        for (clause, routed, state, view) in [
-            ("dependent-attribute", true, PAIR.to_string(), second(" disabled=a")),
-            ("dependent-attribute", false, PAIR.to_string(), second(" disabled=a")),
-            ("dependent-attribute", true, PAIR.to_string(), second(" inert=a")),
-            (
-                "dependent-presence",
-                true,
-                PAIR.to_string(),
-                boxes("      if !a\n        input type=\"checkbox\" checked=b change=setB aria-label=\"B\"\n"),
-            ),
-            (
-                "dependent-ancestor",
-                true,
-                PAIR.to_string(),
-                boxes("      column inert=a\n        input type=\"checkbox\" checked=b change=setB aria-label=\"B\"\n"),
-            ),
-            ("shared-slot", true, PAIR.to_string(), second("").replace("checked=b", "checked=a")),
-            ("indirect-binding", true, PAIR.to_string(), second("").replace("checked=b", "checked=(!b)")),
-            (
-                "foreign-writer",
-                true,
-                PAIR.replace("    saved = `${a},${b}`\n", "    saved = `${a},${b}`\n    b = false\n"),
-                second(""),
-            ),
-            (
-                "reader-form",
-                true,
-                PAIR.replace("    b = v\n", "    if v\n      b = v\n"),
-                second(""),
-            ),
-            (
-                "reader-form",
-                true,
-                PAIR.replace("    b = v\n", "    b = v\n    saved = \"b\"\n"),
-                second(""),
-            ),
-            (
-                "reader-form",
-                true,
-                PAIR.replace("  action setB(v: bool)\n    b = v\n", ""),
-                second("").replace(" change=setB", ""),
-            ),
-            (
-                "foreign-writer",
-                true,
-                PAIR.to_string(),
-                second("").replace(" change=setB", ""),
-            ),
-            (
-                "gesture-derive",
-                true,
-                format!("  derive shown = a\n{}", PAIR.replace("${a},", "${shown},")),
-                second(""),
-            ),
-            (
-                "unrecorded-choice",
-                true,
-                PAIR.to_string(),
-                second("").replace(SAVE, ""),
-            ),
+        let plain = second("");
+        let no_change = plain.replace(" change=setB", "");
+        let check = |clause, state: &str, view: &str| {
+            assert_eq!(class(true, state, view), clause, "{state}{view}");
+        };
+        let disabled = second(" disabled=a");
+        check("dependent-attribute", PAIR, &disabled);
+        assert_eq!(class(false, PAIR, &disabled), "dependent-attribute");
+        check("dependent-attribute", PAIR, &second(" inert=a"));
+        for (clause, ancestor) in [
+            ("dependent-presence", "if !a"),
+            ("dependent-ancestor", "column inert=a"),
         ] {
-            assert_eq!(class(routed, &state, &view), clause, "{state}{view}");
+            let nested = boxes(&format!(
+                "      {ancestor}\n        input type=\"checkbox\" checked=b change=setB aria-label=\"B\"\n"
+            ));
+            check(clause, PAIR, &nested);
         }
+        check(
+            "shared-slot",
+            PAIR,
+            &plain.replace("checked=b", "checked=a"),
+        );
+        check(
+            "indirect-binding",
+            PAIR,
+            &plain.replace("checked=b", "checked=(!b)"),
+        );
+        let foreign = PAIR.replace(
+            "    saved = `${a},${b}`\n",
+            "    saved = `${a},${b}`\n    b = false\n",
+        );
+        check("foreign-writer", &foreign, &plain);
+        for body in ["    if v\n      b = v\n", "    b = v\n    saved = \"b\"\n"] {
+            check("reader-form", &PAIR.replace("    b = v\n", body), &plain);
+        }
+        let no_writer = PAIR.replace("  action setB(v: bool)\n    b = v\n", "");
+        check("reader-form", &no_writer, &no_change);
+        check("foreign-writer", PAIR, &no_change);
+        let derived = format!("  derive shown = a\n{}", PAIR.replace("${a},", "${shown},"));
+        check("gesture-derive", &derived, &plain);
+        check("unrecorded-choice", PAIR, &plain.replace(SAVE, ""));
         let field = format!("  action edit(v: string)\n    name = v\n{TEXT}");
         let view =
             format!("      input value=name input=edit press=save aria-label=\"Name\"\n{SAVE}");
@@ -986,12 +945,7 @@ mod tests {
         std::fs::write(dir.path().join("app.json"), manifest).unwrap();
         let source = format!("routes nav\n  home \"/\"\ncomponent App\n  state a = false\n  state b = false\n  state saved = false\n  action edit(v: bool)\n    a = v\n  action other(v: bool)\n    b = v\n  action save\n    saved = a\n  view\n    column\n      input type=\"checkbox\" checked=a change=edit aria-label=\"A\"\n      input type=\"checkbox\" checked={second} aria-label=\"B\"\n      button \"Save\" press=save\n");
         std::fs::write(dir.path().join("app.contract"), source).unwrap();
-        let built = crate::build(&crate::Build {
-            app: dir.path().into(),
-            out: dir.path().join("site"),
-            development: false,
-            fragment: None,
-        });
+        let built = crate::build(&crate::tests::options(dir.path(), &dir.path().join("site")));
         assert_eq!(built.exit_code, 0, "{:?}", built.findings);
         built.text
     }
@@ -1136,6 +1090,14 @@ mod tests {
         assert!(result.is_null(), "{result}");
     }
 
+    fn check_route(base: &Plan, url: &str, class: &str, refused: bool) {
+        let runner = base.boot(url).unwrap();
+        let mut plan = Plan::for_projection(base, runner.plan());
+        plan.facts.route_arms = Some(crate::regions::selection(base, &runner));
+        assert_eq!(for_plan(&plan).decision.class, class, "{url}");
+        assert_eq!(outside(&plan), refused, "{url}");
+    }
+
     #[test]
     fn seeded_route_scoped_and_mutation_then_admission() {
         let with_then = concat!(
@@ -1163,30 +1125,15 @@ mod tests {
         let base = Plan::new(&raw);
         assert_eq!(for_plan(&base).decision.class, "shared-slot");
 
-        let home_runner = base.boot("/").unwrap();
-        let mut home_plan = Plan::for_projection(&base, home_runner.plan());
-        home_plan.facts.route_arms = Some(crate::regions::selection(&base, &home_runner));
-        assert_eq!(for_plan(&home_plan).decision.class, "editors");
-        assert!(!outside(&home_plan));
-
-        let other_runner = base.boot("/other").unwrap();
-        let mut other_plan = Plan::for_projection(&base, other_runner.plan());
-        other_plan.facts.route_arms = Some(crate::regions::selection(&base, &other_runner));
-        assert_eq!(for_plan(&other_plan).decision.class, "shared-slot");
-        assert!(outside(&other_plan));
+        check_route(&base, "/", "editors", false);
+        check_route(&base, "/other", "shared-slot", true);
 
         let sync_clear = with_then.replace(
             "button \"Join\" press=submitVip",
             "button \"Join\" press=submitVip\n        button \"Reset\" press=afterVip",
         );
         let raw_sync = contract::compile(&sync_clear).unwrap();
-        let base_sync = Plan::new(&raw_sync);
-        let home_sync_runner = base_sync.boot("/").unwrap();
-        let mut home_sync_plan = Plan::for_projection(&base_sync, home_sync_runner.plan());
-        home_sync_plan.facts.route_arms =
-            Some(crate::regions::selection(&base_sync, &home_sync_runner));
-        assert_eq!(for_plan(&home_sync_plan).decision.class, "foreign-writer");
-        assert!(outside(&home_sync_plan));
+        check_route(&Plan::new(&raw_sync), "/", "foreign-writer", true);
     }
 
     #[test]
@@ -1218,40 +1165,20 @@ mod tests {
             "          case none\n",
             "            column\n",
         );
-        {
-            let raw = contract::compile(base_src).unwrap();
-            let base = Plan::new(&raw);
-            let runner = base.boot("/order").unwrap();
-            let mut order_plan = Plan::for_projection(&base, runner.plan());
-            order_plan.facts.route_arms = Some(crate::regions::selection(&base, &runner));
-            assert_eq!(for_plan(&order_plan).decision.class, "editors");
-            assert!(!outside(&order_plan));
-        }
-        {
-            let seed1 = base_src.replace(
+        let check_order = |source: &str, class, refused| {
+            let raw = contract::compile(source).unwrap();
+            check_route(&Plan::new(&raw), "/order", class, refused);
+        };
+        check_order(base_src, "editors", false);
+        let always_visible = base_src.replace(
                 "        match activeItem\n          case some(item)\n            input value=modifierNotes input=editNotes aria-label=\"Notes\"\n          case none\n            column\n",
                 "        input value=modifierNotes input=editNotes aria-label=\"Notes\"\n",
             );
-            let raw = contract::compile(&seed1).unwrap();
-            let base = Plan::new(&raw);
-            let runner = base.boot("/order").unwrap();
-            let mut order_plan = Plan::for_projection(&base, runner.plan());
-            order_plan.facts.route_arms = Some(crate::regions::selection(&base, &runner));
-            assert_eq!(for_plan(&order_plan).decision.class, "foreign-writer");
-            assert!(outside(&order_plan));
-        }
-        {
-            let seed2 = base_src.replace(
+        check_order(&always_visible, "foreign-writer", true);
+        let conditional = base_src.replace(
                 "        input value=customerName input=editName aria-label=\"Customer name\"\n",
                 "        button \"Toggle\" press=toggleCheckout\n        if showCheckout\n          input value=customerName input=editName aria-label=\"Customer name\"\n",
             );
-            let raw = contract::compile(&seed2).unwrap();
-            let base = Plan::new(&raw);
-            let runner = base.boot("/order").unwrap();
-            let mut order_plan = Plan::for_projection(&base, runner.plan());
-            order_plan.facts.route_arms = Some(crate::regions::selection(&base, &runner));
-            assert_eq!(for_plan(&order_plan).decision.class, "dependent-presence");
-            assert!(outside(&order_plan));
-        }
+        check_order(&conditional, "dependent-presence", true);
     }
 }
