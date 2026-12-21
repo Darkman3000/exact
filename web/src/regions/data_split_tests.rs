@@ -1238,6 +1238,8 @@ component App:
     let deferred = [
         (mode, "Mode", 20),
         ("editor", "Derived editor", 20),
+        ("session.active && editor", "Nested access", 20),
+        ("(open || session.active) && editor", "Either access", 20),
         (mixed, "Mixed", 20),
         (r#"open && "generator" == page"#, "Reversed late", 20),
         ("valuation", "Valuation", 320),
@@ -1253,6 +1255,12 @@ component App:
         (r#"page == "home" || open"#, "Unrestricted", 20),
         (optional, "Optional", 20),
         ("available", "Derived optional", 20),
+        ("editor || open", "Alternative", 20),
+        (
+            "session.active && (editor || open)",
+            "Grouped alternative",
+            20,
+        ),
         (r#"page != "bulkResults""#, "Common", 320),
         (r#"page == "other" || page == "extra""#, "Small group", 20),
     ];

@@ -106,15 +106,13 @@ pub(super) fn direct_name_guard<'a>(
             .collect::<Option<Vec<_>>>()?;
         (ops.pop()? == (Return, 0)).then_some(ops)
     };
-    // Follow only whole root aliases or a projection of one. Never fold
-    // a live expression from the value it happens to have at launch.
     let resolve = |mut ops: Vec<(Opcode, u64)>| {
         for _ in 0..plan.derives.len() {
             let [(LoadDerive, id), suffix @ ..] = &ops[..] else {
                 break;
             };
             let d = &plan.derives[*id as usize];
-            if !split || d.owner.is_some() || !current[1..].ends_with(suffix) {
+            if d.owner.is_some() || !current[1..].ends_with(suffix) {
                 break;
             }
             let mut value = read(d.body)?;
@@ -123,7 +121,6 @@ pub(super) fn direct_name_guard<'a>(
         }
         Some(ops)
     };
-    let body = resolve(read(region.subject)?)?;
     let stack_entry = |depth| {
         #[cfg(test)]
         if plan.facts.publication_work.item_frame_zero && depth != 0 {
@@ -138,59 +135,91 @@ pub(super) fn direct_name_guard<'a>(
         .then_some(())
     };
 
-    // Keep the left requirement of &&. Neither side of || is required,
-    // so its result cannot supply a name to an enclosing conjunction.
-    let mut left = Vec::new();
-    let mut required = (None, None);
-    for (i, part) in body.split(|op| split && op.0 == BindLocal).enumerate() {
-        let part = match (i, part) {
-            (0, first) => first,
-            (_, [(LoadLocal, 0), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
-                left.push(Some(required));
-                right
-            }
-            (_, [(LoadLocal, 0), (Not, _), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
-                left.push(None);
-                right
-            }
-            _ => return None,
+    // Follow each root Boolean at most once, even when several conditions reuse it.
+    let mut pending = vec![region.subject];
+    let mut seen = BTreeSet::new();
+    let mut page = None;
+    while let Some(code) = pending.pop() {
+        let body = read(code)?;
+        let Some(terms) = required_terms(&body, split) else {
+            continue;
         };
-        let mut ends = part.split(|i| i.0 == Jump);
-        let term = ends.next()?;
-        if term
-            .iter()
-            .any(|i| matches!(i.0, JumpIfFalse | JumpIfNone | Map | Filter))
-        {
-            return None;
-        }
-        required = (None, None);
-        if let [entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)] = term {
+        for term in terms {
+            if let [(LoadDerive, id)] = term {
+                let d = &plan.derives[*id as usize];
+                if split && d.owner.is_none() && seen.insert(*id) {
+                    pending.push(d.body);
+                }
+                continue;
+            }
+            let ([entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)]) = term else {
+                continue;
+            };
             let name = plan.strings.get(*n as usize)?;
             #[cfg(test)]
             if split && plan.facts.publication_work.any_route_test {
                 return Some(name);
             }
             if let (true, [(LoadItem, depth), (Field, 1)]) = (split, entry) {
-                required.0 = stack_entry(*depth).map(|()| name);
+                if stack_entry(*depth).is_some() {
+                    return Some(name);
+                }
             } else if entry == current
                 || (split
                     && matches!(entry, [(LoadDerive, _), ..])
                     && resolve(entry.to_vec())? == current)
             {
-                required.1 = Some(name);
+                page = Some(name);
             }
         }
-        for tail in ends {
+    }
+    page
+}
+
+// A false operand rules out an entire conjunction. For a disjunction discard
+// both alternatives, keeping any requirements outside its parentheses.
+fn required_terms(body: &[(Opcode, u64)], split: bool) -> Option<Vec<&[(Opcode, u64)]>> {
+    use std::option::Option::None;
+    use Opcode::*;
+    let mut groups = Vec::new();
+    let mut terms = Vec::new();
+    let mut start = 0;
+    for (i, part) in body.split(|op| split && op.0 == BindLocal).enumerate() {
+        let right = match (i, part) {
+            (0, first) => first,
+            (_, [(LoadLocal, 0), rest @ ..]) => {
+                let or = rest.first()?.0 == Not;
+                let [(JumpIfFalse, _), (DropLocal, _), right @ ..] = &rest[usize::from(or)..]
+                else {
+                    return None;
+                };
+                groups.push((start, or));
+                start = terms.len();
+                right
+            }
+            _ => return None,
+        };
+        let mut parts = right.split(|op| op.0 == Jump);
+        let term = parts.next()?;
+        if term
+            .iter()
+            .any(|i| matches!(i.0, JumpIfFalse | JumpIfNone | Map | Filter))
+        {
+            return None;
+        }
+        terms.push(term);
+        for tail in parts {
             if !matches!(tail, [(LoadLocal, 0), (DropLocal, _)]) {
                 return None;
             }
-            required = match left.pop()? {
-                Some((item, page)) => (required.0.or(item), required.1.or(page)),
-                None => (None, None),
-            };
+            let (base, or) = groups.pop()?;
+            start = base;
+            if or {
+                terms.truncate(base);
+            }
         }
     }
-    left.is_empty().then_some(required.0.or(required.1))?
+    groups.is_empty().then_some(terms)
 }
 
 pub(crate) fn unmatched_name_guard(plan: &Plan, id: u32) -> bool {
