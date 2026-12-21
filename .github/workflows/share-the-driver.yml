@@ -1,0 +1,129 @@
+name: Check the smaller window suite
+on:
+  push:
+    branches: [checks/share-the-window-drivers-056e3a]
+    paths: [.github/workflows/share-the-driver.yml, '.github/share-the-driver/**']
+permissions: {}
+jobs:
+  gate:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 190
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - check: both
+            base: 'cc22e75a6bb288e9c63847a674ae009780ab7643'
+            base_tree: '28381e5946f03486696f2285a80b67dc0539e86b'
+            product: '5a77380b4aa4228a39837e9a32de3f0f40fb0062'
+            product_tree: 'e454ce875a2bb2536c2b11c8cbc33ea2f9e96f7d'
+    env:
+      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
+      PRODUCT: ${{ matrix.product }}
+      PRODUCT_TREE: ${{ matrix.product_tree }}
+      BASE: ${{ matrix.base }}
+      BASE_TREE: ${{ matrix.base_tree }}
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Read the pinned recipe
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/receipts"
+          git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
+          git fetch -q origin "$HARNESS"
+          test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
+          git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
+          git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
+          sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare the Linux build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
+            spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --component clippy --component rustfmt --component llvm-tools \
+            --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
+          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.1.12297006" </dev/null
+      - name: Run the cold and warm gates
+        run: bash "$RUNNER_TEMP/check.sh"
+      - name: Keep each verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.check }}-gate
+          path: ${{ runner.temp }}/receipts
+          if-no-files-found: error
+          retention-days: 5
+
+  hardware:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 200
+    name: AppKit release · ${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        arm: [both]
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      EXACT_FEEDBACK: '0'
+      ARM: ${{ matrix.arm }}
+      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
+    steps:
+      - name: Verify the product tree
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          d="$RUNNER_TEMP/document-checks"
+          mkdir "$RUNNER_TEMP/results" "$d"
+          git archive "$GITHUB_SHA:.github/share-the-driver" | tar -xf - -C "$d"
+          git fetch -q origin 8a22fc587c067ded21e8b65ed3477ce31d7e5d8a
+          test "$(git rev-parse FETCH_HEAD)" = 8a22fc587c067ded21e8b65ed3477ce31d7e5d8a
+          git show "FETCH_HEAD:.github/document-checks/window.py" >"$d/window.py"
+          shasum -a 256 "$d"/{*.py,*.json,*.rs} >"$RUNNER_TEMP/results/recipe"
+          git fetch -q origin "$TOOLS"
+          test "$(git rev-parse FETCH_HEAD)" = "$TOOLS"
+          git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
+          python3 "$d/window.py" "$ARM" prepare
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare Exact's tools
+        id: tools
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+            --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+          bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
+          cargo fetch --locked
+          { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
+      - name: Compare each app and run the real drivers
+        run: python3 -Bu "$RUNNER_TEMP/document-checks/which_app.py"
+      - name: Keep the before and after calls
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: each-app
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          retention-days: 7

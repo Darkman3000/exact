@@ -1,0 +1,16 @@
+{
+  "both-old": {
+    "pin": [
+      "f99ae3327e66a7d4dc5137603a05fa9f8052effa",
+      "0d9449afdabd3135381136825d3884c552a3355f"
+    ],
+    "probe": "4bdcb3f3f4143544f946bd071959f50221cc6187"
+  },
+  "both": {
+    "pin": [
+      "5a77380b4aa4228a39837e9a32de3f0f40fb0062",
+      "e454ce875a2bb2536c2b11c8cbc33ea2f9e96f7d"
+    ],
+    "probe": "63f423c1421f49ff082cfb96d0060ada672f5eca"
+  }
+}
