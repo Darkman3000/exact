@@ -1,207 +1,325 @@
 {
-  "insets": {
-    "model": "iPhone 17",
+  "same-phone": {
     "version": "26.5",
+    "model": "iPhone 17 Pro",
     "visits": [
       {
-        "kit": "reference",
-        "screen": "note",
-        "story": "add",
-        "point": "activation",
-        "choice": null,
-        "trace": true,
-        "args": [
-          "-screen",
-          "note",
-          "-zero-inset",
-          "YES"
-        ],
-        "film": true,
-        "visit": "visit-1-reference-flush-add-activation"
-      },
-      {
-        "kit": "reference",
-        "screen": "note",
-        "story": "add",
-        "point": "activation",
-        "choice": null,
-        "trace": true,
-        "args": [
-          "-screen",
-          "note",
-          "-zero-inset",
-          "YES",
-          "-first-line",
-          "YES"
-        ],
-        "film": true,
-        "visit": "visit-2-reference-caret-add-activation"
-      },
-      {
-        "kit": "exact",
-        "screen": "note",
-        "story": "add",
-        "point": "activation",
-        "choice": null,
+        "kit": "read-bound-original",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
         "trace": false,
+        "choice": null,
+        "category": "large",
         "args": [],
         "film": true,
-        "visit": "visit-3-exact-add-activation"
+        "visit": "visit-1-read-bound-original-pickup-tap-large"
       },
       {
-        "kit": "reference",
-        "screen": "note",
-        "story": "add",
-        "point": "activation",
-        "choice": null,
-        "trace": true,
-        "args": [
-          "-screen",
-          "note"
-        ],
-        "film": true,
-        "visit": "visit-4-reference-regular-add-activation"
-      },
-      {
-        "kit": "diagnostic",
-        "screen": "note",
-        "story": "add",
-        "point": "activation",
-        "choice": null,
-        "trace": true,
-        "args": [],
-        "film": false,
-        "visit": "visit-5-diagnostic-add-activation"
-      },
-      {
-        "kit": "reference",
-        "screen": "note",
-        "story": "add",
-        "point": "center",
-        "choice": null,
-        "trace": true,
-        "args": [
-          "-screen",
-          "note",
-          "-zero-inset",
-          "YES"
-        ],
-        "film": false,
-        "visit": "visit-6-reference-flush-add-center"
-      },
-      {
-        "kit": "exact",
-        "screen": "note",
-        "story": "new",
-        "point": "activation",
-        "choice": null,
+        "kit": "read-bound-toggle",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
         "trace": false,
+        "choice": null,
+        "category": "large",
         "args": [],
         "film": true,
-        "visit": "visit-7-exact-new-activation"
+        "visit": "visit-2-read-bound-toggle-pickup-tap-large"
       },
       {
-        "kit": "reference",
-        "screen": "note",
-        "story": "new",
-        "point": "activation",
+        "kit": "alpha-toggle",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
         "choice": null,
-        "trace": true,
-        "args": [
-          "-screen",
-          "note",
-          "-zero-inset",
-          "YES"
-        ],
+        "category": "large",
+        "args": [],
         "film": true,
-        "visit": "visit-8-reference-flush-new-activation"
+        "visit": "visit-3-alpha-toggle-remind-tap-large"
+      },
+      {
+        "kit": "alpha-original",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
+        "film": true,
+        "visit": "visit-4-alpha-original-remind-tap-large"
+      },
+      {
+        "kit": "alpha-original",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
+        "film": true,
+        "visit": "visit-5-alpha-original-pickup-tap-large"
+      },
+      {
+        "kit": "alpha-toggle",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
+        "film": true,
+        "visit": "visit-6-alpha-toggle-pickup-tap-large"
+      },
+      {
+        "kit": "read-bound-toggle",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-1-read-bound-toggle-pickup-tap-accessibility-extra-extra-extra-large"
+      },
+      {
+        "kit": "read-bound-original",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-2-read-bound-original-pickup-tap-accessibility-extra-extra-extra-large"
+      },
+      {
+        "kit": "alpha-original",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-3-alpha-original-remind-tap-accessibility-extra-extra-extra-large"
+      },
+      {
+        "kit": "alpha-toggle",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-4-alpha-toggle-remind-tap-accessibility-extra-extra-extra-large"
+      },
+      {
+        "kit": "alpha-original",
+        "story": "pickup",
+        "point": "drag",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-5-alpha-original-pickup-drag-accessibility-extra-extra-extra-large"
+      },
+      {
+        "kit": "alpha-toggle",
+        "story": "pickup",
+        "point": "drag",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-6-alpha-toggle-pickup-drag-accessibility-extra-extra-extra-large"
+      },
+      {
+        "kit": "alpha-toggle",
+        "story": "choose",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-7-alpha-toggle-choose-tap-accessibility-extra-extra-extra-large"
+      },
+      {
+        "kit": "alpha-original",
+        "story": "choose",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-extra-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-8-alpha-original-choose-tap-accessibility-extra-extra-extra-large"
       }
     ]
   },
-  "keep-writing": {
-    "model": "iPhone 17",
-    "version": "26.5",
+  "new-phone": {
+    "version": "27.2",
+    "model": "iPhone 17 Pro",
     "visits": [
       {
-        "kit": "exact",
-        "screen": "note",
-        "story": "caret",
-        "point": "center",
-        "choice": "Photo",
+        "kit": "read-bound-original",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
         "trace": false,
-        "args": [],
-        "film": true,
-        "visit": "visit-1-exact-caret-photo-center"
-      },
-      {
-        "kit": "reference",
-        "screen": "note",
-        "story": "caret",
-        "point": "center",
-        "choice": "Photo",
-        "trace": true,
-        "args": [
-          "-screen",
-          "note",
-          "-zero-inset",
-          "YES"
-        ],
-        "film": false,
-        "visit": "visit-2-reference-flush-caret-photo-center"
-      },
-      {
-        "kit": "exact",
-        "screen": "note",
-        "story": "caret",
-        "point": "center",
-        "choice": "Dictation",
-        "trace": false,
-        "args": [],
-        "film": true,
-        "visit": "visit-3-exact-caret-dictation-center"
-      },
-      {
-        "kit": "reference",
-        "screen": "note",
-        "story": "caret",
-        "point": "center",
-        "choice": "Dictation",
-        "trace": true,
-        "args": [
-          "-screen",
-          "note",
-          "-zero-inset",
-          "YES"
-        ],
-        "film": false,
-        "visit": "visit-4-reference-flush-caret-dictation-center"
-      },
-      {
-        "kit": "exact",
-        "screen": "note",
-        "story": "caret",
-        "point": "center",
         "choice": null,
-        "trace": false,
+        "category": "large",
         "args": [],
         "film": true,
-        "visit": "visit-5-exact-caret-center"
+        "visit": "visit-1-read-bound-original-pickup-tap-large"
       },
       {
-        "kit": "reference",
-        "screen": "note",
-        "story": "caret",
-        "point": "center",
+        "kit": "read-bound-toggle",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
         "choice": null,
-        "trace": true,
-        "args": [
-          "-screen",
-          "note",
-          "-zero-inset",
-          "YES"
-        ],
-        "film": false,
-        "visit": "visit-6-reference-flush-caret-center"
+        "category": "large",
+        "args": [],
+        "film": true,
+        "visit": "visit-2-read-bound-toggle-pickup-tap-large"
+      },
+      {
+        "kit": "alpha-toggle",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
+        "film": true,
+        "visit": "visit-3-alpha-toggle-remind-tap-large"
+      },
+      {
+        "kit": "alpha-original",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
+        "film": true,
+        "visit": "visit-4-alpha-original-remind-tap-large"
+      },
+      {
+        "kit": "alpha-original",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
+        "film": true,
+        "visit": "visit-5-alpha-original-pickup-tap-large"
+      },
+      {
+        "kit": "alpha-toggle",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "large",
+        "args": [],
+        "film": true,
+        "visit": "visit-6-alpha-toggle-pickup-tap-large"
+      },
+      {
+        "kit": "read-bound-toggle",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-1-read-bound-toggle-pickup-tap-accessibility-extra-large"
+      },
+      {
+        "kit": "read-bound-original",
+        "story": "pickup",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-2-read-bound-original-pickup-tap-accessibility-extra-large"
+      },
+      {
+        "kit": "alpha-original",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-3-alpha-original-remind-tap-accessibility-extra-large"
+      },
+      {
+        "kit": "alpha-toggle",
+        "story": "remind",
+        "point": "tap",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-4-alpha-toggle-remind-tap-accessibility-extra-large"
+      },
+      {
+        "kit": "alpha-original",
+        "story": "pickup",
+        "point": "drag",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-5-alpha-original-pickup-drag-accessibility-extra-large"
+      },
+      {
+        "kit": "alpha-toggle",
+        "story": "pickup",
+        "point": "drag",
+        "screen": "delivery",
+        "trace": false,
+        "choice": null,
+        "category": "accessibility-extra-large",
+        "args": [],
+        "film": true,
+        "visit": "visit-6-alpha-toggle-pickup-drag-accessibility-extra-large"
       }
     ]
   }

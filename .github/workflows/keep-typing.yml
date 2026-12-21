@@ -1,4 +1,4 @@
-name: Write a list, add a photo and keep typing
+name: One tap on the same switch before and after the fix
 'on':
   push:
     branches:
@@ -39,15 +39,15 @@ jobs:
         if-no-files-found: error
         retention-days: 7
         include-hidden-files: true
-  insets:
+  same-phone:
     if: github.repository == 'expo/exact'
     defaults:
       run:
         shell: bash
     needs: kits
-    name: Tap the same note with and without its text inset
+    name: Pick up an order on iOS 26.5
     runs-on: macos-26
-    timeout-minutes: 100
+    timeout-minutes: 110
     env:
       IOS_VERSION: '26.5'
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -82,7 +82,7 @@ jobs:
         cp kit/project.pbxproj Observe.xcodeproj/
         cp kit/scheme Observe.xcodeproj/xcshareddata/xcschemes/Observe.xcscheme
         cp kit/caret.swift Observe.swift
-        exec python3 -EsBu "kit/writing.py" insets
+        exec python3 -EsBu "kit/writing.py" same-phone
         VISIT
         env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 CI=true \
           PATH="$(dirname "$(command -v node)"):$(dirname "$(command -v python3)"):/usr/bin:/bin:/usr/sbin:/sbin" \
@@ -91,21 +91,21 @@ jobs:
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: insets
+        name: same-phone
         path: ${{ runner.temp }}/check/results
         compression-level: 0
         if-no-files-found: error
         retention-days: 7
         include-hidden-files: true
-  keep-writing:
+  new-phone:
     if: github.repository == 'expo/exact'
     defaults:
       run:
         shell: bash
     needs: kits
-    name: Add to a list at the same spot after each choice and dismiss
+    name: Pick up an order on iOS 27.2
     runs-on: macos-26
-    timeout-minutes: 100
+    timeout-minutes: 110
     env:
       IOS_VERSION: '26.5'
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -140,7 +140,7 @@ jobs:
         cp kit/project.pbxproj Observe.xcodeproj/
         cp kit/scheme Observe.xcodeproj/xcshareddata/xcschemes/Observe.xcscheme
         cp kit/caret.swift Observe.swift
-        exec python3 -EsBu "kit/writing.py" keep-writing
+        exec python3 -EsBu "kit/writing.py" new-phone
         VISIT
         env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 CI=true \
           PATH="$(dirname "$(command -v node)"):$(dirname "$(command -v python3)"):/usr/bin:/bin:/usr/sbin:/sbin" \
@@ -149,7 +149,7 @@ jobs:
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: keep-writing
+        name: new-phone
         path: ${{ runner.temp }}/check/results
         compression-level: 0
         if-no-files-found: error
