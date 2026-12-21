@@ -482,7 +482,10 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             view, &mut out, root, whole, false, navigation, native, &mut batch, sample, previous,
         );
     }
-    let dialogs = open_dialogs(view).into_iter().map(|id| (id, None));
+    let dialogs = view.companion.open_modals.iter().filter_map(|id| {
+        let mut nodes = view.companion.nodes.iter();
+        nodes.find_map(|(&node, m)| (m.id.as_ref() == Some(id)).then_some((node, None)))
+    });
     let menus = view
         .menus
         .into_iter()
@@ -534,21 +537,6 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         }
     }
     out
-}
-
-/// The open dialogs' nodes, in the order they were opened.
-fn open_dialogs(view: &View<'_>) -> Vec<u32> {
-    let named = |id: &String| {
-        let mut nodes = view.companion.nodes.iter();
-        nodes
-            .find(|(_, m)| m.id.as_ref() == Some(id))
-            .map(|(&node, _)| node)
-    };
-    view.companion
-        .open_modals
-        .iter()
-        .filter_map(named)
-        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1064,36 +1052,15 @@ fn face<const HARDWARE: bool>(
         button: kind != Kind::Field,
         white_space,
     };
+    let authored = || view.snapshot.row::<Authored>(id).map(|(row, _)| row);
     match kind {
-        Kind::Switch => {
-            finish::<HARDWARE>(frame, batch, native);
-            draw_face(frame, grid.radii(CONTROL_RADII));
-            let checked = view
-                .snapshot
-                .row::<Authored>(id)
-                .is_some_and(|(row, _)| row.state & state::CHECKED != 0);
-            let mut thumb = bounds.inset([2; 4]);
-            let width = thumb.h.min(thumb.w / 2);
-            if checked {
-                thumb.x += thumb.w - width;
-            }
-            thumb.w = width;
-            let radius = width / 2;
-            let corners = grid.radii([(radius, radius); 4]);
-            frame.fill(grid.rect(thumb), corners, clip, ink);
-            CONTROL_RADII
-        }
         Kind::Progress => {
             finish::<HARDWARE>(frame, batch, native);
             draw_face(frame, SQUARE);
-            let authored = view.snapshot.row::<Authored>(id).map(|(row, _)| *row);
-            if let Some(row) = authored.filter(|row| row.state & state::VALUED != 0) {
-                let inside = grid.rect(bounds.inset([2; 4]));
-                let done = i64::from(inside.w) * i64::from(row.value.min(1_000_000)) / 1_000_000;
-                let bar = Rect {
-                    w: done as i32,
-                    ..inside
-                };
+            if let Some(row) = authored().filter(|row| row.state & state::VALUED != 0) {
+                let mut bar = grid.rect(bounds.inset([2; 4]));
+                let value = i64::from(row.value.min(1_000_000));
+                bar.w = (i64::from(bar.w) * value / 1_000_000) as i32;
                 frame.fill(bar, SQUARE, clip, ink);
             }
             SQUARE
@@ -1152,15 +1119,28 @@ fn face<const HARDWARE: bool>(
         _ => {
             let radii = grid.radii(CONTROL_RADII);
             // For an opaque control the border is the outer fill minus its inset.
-            if !HARDWARE
-                || !batch.as_mut().is_some_and(|quads| {
-                    let (inset, corners) = inner(rect, radii, border);
-                    solid(quads, rect, radii, clip, ink)
-                        && control_inset(quads, inset, corners, clip, ground)
-                })
-            {
+            let queue_face = |quads: &mut Vec<Quad>| {
+                let (inset, corners) = inner(rect, radii, border);
+                solid(quads, rect, radii, clip, ink)
+                    && control_inset(quads, inset, corners, clip, ground)
+            };
+            if !HARDWARE || !batch.as_deref_mut().is_some_and(queue_face) {
                 finish::<HARDWARE>(frame, batch, native);
                 draw_face(frame, radii);
+            }
+            if kind == Kind::Switch {
+                let track = bounds.inset([2; 4]);
+                let width = track.h.min(track.w / 2);
+                let checked = authored().is_some_and(|row| row.state & state::CHECKED != 0);
+                let x = track.x + if checked { track.w - width } else { 0 };
+                let thumb = grid.rect(Rect::new(x, track.y, width, track.h));
+                let corners = grid.radii([(width / 2, width / 2); 4]);
+                let queue_thumb = |quads| solid(quads, thumb, corners, clip, ink);
+                if !HARDWARE || !batch.as_deref_mut().is_some_and(queue_thumb) {
+                    finish::<HARDWARE>(frame, batch, native);
+                    frame.fill(thumb, corners, clip, ink);
+                }
+                return CONTROL_RADII;
             }
             let label = label(view.snapshot, id);
             let clip = clip.within(rect);
