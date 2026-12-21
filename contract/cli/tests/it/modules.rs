@@ -150,6 +150,19 @@ export function probe() {{ return typeof fetch; }}"#
     check("#api/send", 1);
     check("#api/deep", 0);
     check("#api/send.ts", 1);
+    app.write(
+        "package.json",
+        r##"{"imports":{
+            "#client":[false,"../outside.ts","./http.ts"],
+            "#api/*":"./http.ts",
+            "#sound/*.js":"./http.ts",
+            "#lib":["library","./http.ts"]
+        }}"##,
+    );
+    check("#client", 0);
+    check("#lib", 1);
+    check("#api/", 0);
+    check("#sound/.js", 1);
 }
 
 #[test]

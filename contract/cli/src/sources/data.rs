@@ -519,6 +519,17 @@ fn ts_source(
         .find(|p| mounted(p).as_ref().unwrap_or(p).is_file())
 }
 
+/// A local target cannot walk above its package or name a dependency tree.
+#[cfg(feature = "ts-imports")]
+fn invalid_local_target(target: &str) -> bool {
+    target.starts_with("../")
+        || target.starts_with('/')
+        || target.strip_prefix("./").is_some_and(|path| {
+            path.split('/')
+                .any(|p| matches!(p, "." | ".." | "node_modules") || p.contains('\\'))
+        })
+}
+
 /// Use the most specific package import. Staging needs every possible
 /// target for type checking, but only the selected file can use a grant.
 #[cfg(feature = "ts-imports")]
@@ -530,23 +541,22 @@ fn ts_target(text: &str, spec: &str) -> Option<String> {
         imports: BTreeMap<String, &'a RawValue>,
     }
     let imports = serde_json::from_str::<Package>(text).ok()?.imports;
-    let (value, capture) = if let Some(value) = imports.get(spec) {
-        (*value, None)
-    } else {
-        let (_, value, part) = imports
-            .iter()
-            .filter_map(|(pattern, value)| {
-                let (prefix, suffix) = pattern.split_once('*')?;
-                let part = spec.strip_prefix(prefix)?.strip_suffix(suffix)?;
-                (!part.is_empty() && !suffix.contains('*')).then_some((
-                    (prefix.len(), suffix.len()),
-                    *value,
-                    part,
-                ))
-            })
-            .max_by_key(|row| row.0)?;
-        (value, Some(part))
-    };
+    let (value, capture) =
+        if let Some(value) = imports.get(spec) {
+            (*value, None)
+        } else {
+            let (_, value, part) =
+                imports
+                    .iter()
+                    .filter_map(|(pattern, value)| {
+                        let (prefix, suffix) = pattern.split_once('*')?;
+                        let part = spec.strip_prefix(prefix)?.strip_suffix(suffix)?;
+                        ((suffix.is_empty() || !part.is_empty()) && !suffix.contains('*'))
+                            .then_some(((prefix.len(), suffix.len()), *value, part))
+                    })
+                    .max_by_key(|row| row.0)?;
+            (value, Some(part))
+        };
     // Neutral ESM uses the first matching condition in declaration order.
     // RawValue borrows that position even though the map sorts its keys.
     fn active(raw: &str, depth: u8) -> Option<&str> {
@@ -562,7 +572,10 @@ fn ts_target(text: &str, spec: &str) -> Option<String> {
             let choices: Vec<&RawValue> = serde_json::from_str(raw).ok()?;
             return choices
                 .into_iter()
-                .find_map(|choice| active(choice.get(), next));
+                .filter_map(|choice| active(choice.get(), next))
+                .find(|path| {
+                    serde_json::from_str::<String>(path).is_ok_and(|s| !invalid_local_target(&s))
+                });
         }
         Some(raw)
     }
@@ -590,12 +603,7 @@ fn ts_alias(
         .take_while(|p| p.starts_with(app))
         .find_map(|root| read(&root.join("package.json")).map(|text| (root, text)))?;
     let target = ts_target(&text, spec)?;
-    if !target.starts_with("./")
-        || target
-            .split('/')
-            .skip(1)
-            .any(|p| matches!(p, "." | ".." | "node_modules") || p.contains('\\'))
-    {
+    if !target.starts_with("./") || invalid_local_target(&target) {
         return None;
     }
     ts_source(&root.join(target), &[], mounted)
