@@ -1026,15 +1026,7 @@ fn share_instance_props(
                 .map(|p| p.name.clone()),
         )
         .collect();
-    share_view_props(
-        view.to_mut(),
-        &mut derive_subst,
-        &shared,
-        &actions,
-        c,
-        ctx.file,
-        &ctx.component_index,
-    )
+    share_view_props(view.to_mut(), &mut derive_subst, &shared, &actions, c, ctx)
 }
 
 fn computed(mut e: &Expr) -> bool {
@@ -1090,15 +1082,13 @@ fn clock_readers(file: &File) -> BTreeSet<Reader<'_>> {
 /// expression wherever the callee reads it, its handlers included, so its
 /// `let` is evaluated with it. Handlers keep their event-time reads, and an
 /// action reference keeps the shape its callee calls.
-#[allow(clippy::too_many_arguments)]
 fn share_view_props(
     nodes: &mut [Node],
     derives: &mut Subst<'_, Expr>,
     shared: &BTreeSet<String>,
     actions: &BTreeSet<String>,
     c: &Component,
-    file: &File,
-    component_index: &std::collections::HashMap<&str, usize>,
+    ctx: &Ctx<'_>,
 ) -> Result<(), SyntaxError> {
     let names_action =
         |e: &Expr| matches!(e, Expr::Ident(n, _) | Expr::Call(n, _, _) if actions.contains(n));
@@ -1112,6 +1102,11 @@ fn share_view_props(
                 return e;
             }
             derives::share_props(&e, shared, &c.name).unwrap_or_else(|error| {
+                // The checklist can skip this expression. Other bindings may
+                // still reveal a timer's inputs or a row that owns a timer.
+                if ctx.misplaced_tasks.is_some() {
+                    return absent(e.span());
+                }
                 refused.get_or_insert(error);
                 e
             })
@@ -1164,9 +1159,10 @@ fn share_view_props(
                 }
             }
             Node::Use { name, args, .. } => {
-                let callee = component_index
+                let callee = ctx
+                    .component_index
                     .get(name.as_str())
-                    .map(|&idx| &file.components[idx]);
+                    .map(|&idx| &ctx.file.components[idx]);
                 for arg in args {
                     let value = callee.is_some_and(|c| {
                         c.props
@@ -1184,7 +1180,7 @@ fn share_view_props(
             return Err(error);
         }
         for children in node.child_lists_mut() {
-            share_view_props(children, derives, shared, actions, c, file, component_index)?;
+            share_view_props(children, derives, shared, actions, c, ctx)?;
         }
     }
     Ok(())
