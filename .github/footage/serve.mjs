@@ -20,8 +20,5 @@ const server = createServer(async (req, res) => {
 server.listen(18744, '127.0.0.1');
 await once(server, 'listening');
 console.log(js ? 'js' : 'wasm');
-process.stdin.on('end', () => {
-  server.close();
-  server.closeIdleConnections();
-});
+process.stdin.on('end', () => server.close());
 process.stdin.resume();
