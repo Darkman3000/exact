@@ -7,9 +7,9 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 mod access;
+mod composition;
 mod display;
-mod first;
-pub(super) use first::First;
+pub(super) use exact_core_plan::lists::program::Opening as First;
 mod interaction;
 mod keyboard;
 mod paint;
@@ -48,6 +48,10 @@ pub(super) fn run(
         drain_on_close: options.drain_on_close,
         system: Default::default(),
         entry: options.entry,
+        #[cfg(feature = "commands")]
+        commands: false,
+        #[cfg(feature = "commands")]
+        port: None,
         frames,
         input: input.clone(),
         events,
@@ -67,6 +71,7 @@ pub(super) fn run(
         viewport: (0, 0),
         scale: ONE,
         dirty: false,
+        passive_scroll: false,
         ack: None,
         frame: Frame::default(),
         held: None,
@@ -76,6 +81,8 @@ pub(super) fn run(
         pending: None,
         keyboard: None,
         editor: None,
+        suspended: None,
+        window_active: false,
         serial: 0,
         touch: None,
         thumb: None,
@@ -83,6 +90,7 @@ pub(super) fn run(
         offsets: HashMap::new(),
         placed: Vec::new(),
         labels: RefCell::default(),
+        fields: RefCell::default(),
     };
     let task = thread::spawn(move || {
         if defer && ready.recv().is_err() {
@@ -90,7 +98,7 @@ pub(super) fn run(
         }
         launch(font, channels)
     });
-    let result = display::run(connection, &mut host, name);
+    let result = display::run(connection, &mut host, name, options.text_input);
     let _ = host.input.send(Action::End);
     drop(host);
     let worker = task.join().map_err(|_| "application thread panicked")?;
@@ -110,6 +118,7 @@ struct Model {
     viewport: (u32, u32),
     scale: u32,
     dirty: bool,
+    passive_scroll: bool,
     ack: Option<u64>,
     frame: Frame,
     held: Option<Hit>,
@@ -118,6 +127,8 @@ struct Model {
     handoff: Option<Arc<std::sync::OnceLock<Option<Target>>>>,
     keyboard: Option<keyboard::Keyboard>,
     editor: Option<Editor>,
+    suspended: Option<Box<Editor>>,
+    window_active: bool,
     serial: u64,
     touch: Option<(i32, f32, f32)>,
     thumb: Option<(Target, f32)>,
@@ -125,6 +136,7 @@ struct Model {
     offsets: HashMap<Target, f64>,
     placed: Vec<Placed>,
     labels: RefCell<Vec<Option<paint::Slot>>>,
+    fields: RefCell<HashMap<Target, paint::Field>>,
     ground: Option<Background>,
 }
 impl Model {
@@ -139,8 +151,11 @@ impl Model {
             dims
         };
         worker::dimensions(dims.0 as i32, dims.1 as i32)?;
-        if scale != self.scale {
+        self.passive_scroll = false;
+        if refresh_labels(self.scale, scale, self.viewport != dims) {
             self.labels.borrow_mut().clear();
+        }
+        if scale != self.scale {
             self.scale = scale;
             self.dirty |= self.frame.size != (0, 0);
         }
@@ -184,35 +199,80 @@ impl Model {
             go.send(()).map_err(|_| "worker exited before launch")?;
             self.waker.wake_by_ref();
         }
+        let passive = std::mem::take(&mut self.passive_scroll) && self.ack.is_none();
         if let Some(id) = self.ack.take() {
             self.input
                 .send(Action::Presented(id))
                 .map_err(|_| "worker stopped")?;
             self.waker.wake_by_ref();
         }
-        self.publish_access();
+        self.publish_access(passive);
         self.dirty = false;
         Ok(())
     }
-    fn publish_access(&mut self) {
+    fn publish_access(&mut self, passive: bool) {
         if self.first.is_none() {
-            let mut bridge = self
-                .bridge
-                .take()
-                .unwrap_or_else(|| access::Bridge::new(&self.name, self.waker.clone()));
-            bridge.publish(self);
+            let mut bridge = self.bridge.take().unwrap_or_else(|| {
+                access::Bridge::new(&self.name, self.waker.clone(), self.window_active)
+            });
+            bridge.publish(self, passive);
             self.bridge = Some(bridge);
         }
     }
 }
 
-pub(super) fn supports(p: &exact_plan::Plan) -> bool {
-    use exact_schema::NodeType;
+impl Options {
+    pub(super) fn prepare_direct(&mut self, p: &exact_plan::Plan) {
+        self.direct = supports(p);
+        #[cfg(feature = "commands")]
+        {
+            self.direct &= self.commands.is_none() && self.member.is_none();
+        }
+        self.text_input = self.direct
+            && p.nodes
+                .iter()
+                .any(|n| n.node_type == exact_schema::NodeType::TextInput as u8);
+    }
+}
+
+fn supports(p: &exact_plan::Plan) -> bool {
+    use exact_schema::{NodeType, PropId};
     p.router.is_none()
         && p.routes.is_empty()
         && p.timers.is_empty()
         && p.keyframes.is_empty()
         && p.nodes.iter().all(|n| {
+            if n.node_type == NodeType::TextInput as u8 {
+                // Only ordinary single-line editors may share surrounding text.
+                return n.bindings.iter().all(|id| {
+                    let b = p.binding(id);
+                    if b.kind != exact_plan::BindingKind::Prop {
+                        return true;
+                    }
+                    match PropId::from_wire(b.id) {
+                        Some(PropId::Type) => {
+                            exact_core_plan::literal_value(p, &b)
+                                .as_ref()
+                                .and_then(|v| v.as_str())
+                                == Some("text")
+                        }
+                        Some(
+                            PropId::SemanticTag
+                            | PropId::Editable
+                            | PropId::Autocomplete
+                            | PropId::Maxlength
+                            | PropId::InputMode
+                            | PropId::Autofocus
+                            | PropId::Autocorrect
+                            | PropId::Spellcheck
+                            | PropId::Autocapitalize
+                            | PropId::TextReplacement
+                            | PropId::EnterKeyHint,
+                        ) => false,
+                        _ => true,
+                    }
+                });
+            }
             if n.node_type == NodeType::Control as u8 {
                 return n.bindings.iter().any(|id| {
                     let b = p.binding(id);
@@ -226,13 +286,23 @@ pub(super) fn supports(p: &exact_plan::Plan) -> bool {
             }
             matches!(
                 NodeType::from_wire(n.node_type),
-                Some(
-                    NodeType::View
-                        | NodeType::Text
-                        | NodeType::Pressable
-                        | NodeType::TextInput
-                        | NodeType::List
-                )
+                Some(NodeType::View | NodeType::Text | NodeType::Pressable | NodeType::List)
             )
         })
+}
+
+// Cairo scales the logical viewport to a whole-pixel buffer. At a
+// fractional scale, rounding that buffer changes Pango's transform.
+fn refresh_labels(old: u32, scale: u32, resized: bool) -> bool {
+    old != scale || (resized && scale % ONE != 0)
+}
+
+#[test]
+fn seeded_fractional_resize_replaces_the_layout_context() {
+    for scale in [150, 180, 210] {
+        assert!(refresh_labels(scale, scale, true));
+        assert!(!refresh_labels(scale, scale, false));
+    }
+    assert!(refresh_labels(ONE, 2 * ONE, false));
+    assert!(!refresh_labels(2 * ONE, 2 * ONE, true));
 }

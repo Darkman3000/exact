@@ -175,7 +175,11 @@ pub enum Aimed {
     Edit(exact_core_engine::EditorCommand),
 }
 
-#[cfg(any(feature = "commands", feature = "desktop-audio"))]
+#[cfg(any(
+    feature = "commands",
+    feature = "desktop-audio",
+    feature = "range-text"
+))]
 pub(crate) fn editor_node(scene: &TerminalCompanion, id: &str) -> Option<u32> {
     let mut nodes = scene
         .nodes
@@ -264,6 +268,8 @@ pub struct Host<
     #[cfg(feature = "providers")]
     pub(crate) view_commands: Vec<crate::providers::ViewCommand>,
     native_aim: Option<Vec<(u32, Aimed)>>,
+    #[cfg(feature = "range-text")]
+    replacement: Option<(u32, Box<crate::TextReplacement>)>,
     editor: Option<Editing>,
     blur: Option<Editor>,
     closed: bool,

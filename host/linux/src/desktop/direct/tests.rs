@@ -23,9 +23,11 @@ fn seeded_first_frame_refuses_unknown_inputs_and_geometry() {
 
     let active = contract::compile(&LIST.replace("picked = -1", "picked = 1")).unwrap();
     assert_eq!(First::lower(&active).unwrap().table.fill(1), 0x008356ff);
+    let tinted = contract::compile(&LIST.replace("#ffffff", "#12aBcD")).unwrap();
+    assert_eq!(First::lower(&tinted).unwrap().ink, 0x12abcdff);
     for (before, after) in [
         ("estimated-item-height=48", "estimated-item-height=47"),
-        ("color=\"#ffffff\"", "color=\"#123456\""),
+        ("color=\"#ffffff\"", "color=\"#12345680\""),
         ("font-size=16", "font-size=(n == 1 ? 17 : 16)"),
     ] {
         let plan = contract::compile(&LIST.replace(before, after)).unwrap();
@@ -55,4 +57,35 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
         assert_eq!(map.translate(30).text, Some('z'));
         assert_eq!(file.stream_position().unwrap(), offset);
     }
+}
+
+#[test]
+fn seeded_fields_keep_native_editing_requirements_on_gtk() {
+    let field = |tag: &str| {
+        let source = format!(
+            r#"component Entry
+  state draft = ""
+  action edit(s: string)
+    draft = s
+  view
+    {tag} value=draft input=edit aria-label="Draft"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut options = Options::default();
+        options.prepare_direct(&plan);
+        (options.direct, options.text_input)
+    };
+    assert_eq!(field("input"), (true, true));
+    for tag in [
+        r#"input type="password""#,
+        "textarea",
+        "input readonly=true",
+        r#"input autocomplete="off""#,
+    ] {
+        assert_eq!(field(tag), (false, false), "{tag}");
+    }
+    let mut options = Options::default();
+    options.prepare_direct(&contract::compile(LIST).unwrap());
+    assert!(options.direct && !options.text_input);
 }

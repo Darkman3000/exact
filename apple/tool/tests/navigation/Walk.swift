@@ -45,6 +45,33 @@ extension FrameObserver {
       lazy var scroll =
         port
         ?? h.views.values.lazy.compactMap { $0 as? UIScrollView }.first
+      // A drag runs while XCTest holds the checkpoint. A tap runs after its release.
+      let awaitingDrag = walk.count > walkNext && steps[walkNext]["sheet-drag"] != nil
+      let samplingTap =
+        walk.count == walkNext && walkNext > 0
+        && steps[walkNext - 1]["sample-sheet-resize"] != nil
+      if awaitingDrag || samplingTap,
+        let nav = controller.presentedViewController as? UINavigationController,
+        let owner = nav.topViewController, let page = owner.viewIfLoaded,
+        let layer = page.layer.presentation(),
+        let scroll = owner.contentScrollView(for: .top), let port = scroll.layer.presentation()
+      {
+        // The sheet scales in window coordinates. Both edges belong to the moving page.
+        let guide = layer.bounds.inset(by: page.safeAreaInsets)
+        let frame = port.convert(port.bounds, to: layer)
+        let checkpoint = walk.count - 1
+        if awaitingDrag, steps[checkpoint]["in-content"] != nil {
+          let y = abs(port.bounds.minY + scroll.adjustedContentInset.top)
+          let peak = walk[checkpoint]["peakSheetScrollY"] as? CGFloat ?? 0
+          walk[checkpoint]["peakSheetScrollY"] = max(peak, y)
+        }
+        var samples = walk[checkpoint]["sheetFrames"] as? [[[Double]]] ?? []
+        let sample = [rect(guide), rect(frame)]
+        if sample != samples.last {
+          samples.append(sample)
+          walk[checkpoint]["sheetFrames"] = samples
+        }
+      }
       if walk.count > walkNext {
         let permit = document("\(name).\(walkNext).advance")
         guard FileManager.default.fileExists(atPath: permit.path) else { return true }
@@ -56,21 +83,22 @@ extension FrameObserver {
         if let offset = step["scroll"].flatMap(Double.init) {
           scroll?.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
         }
-        if let label = step["check-safe-top"] {
+        if let id = step["check-safe-frame"] {
           let checkpoint = walkNext - 1
-          var positions: [[CGFloat]] = []
+          var positions: [[[Double]]] = []
           func sample() {
-            guard self.walk.count == checkpoint + 1,
-              let top = h.navigation.values.first?.topViewController?.viewIfLoaded,
-              let button = h.views.values.first(where: { $0.accessibilityLabel == label })
+            guard self.walk.count == checkpoint + 1 else { return }
+            afterFrameCommit(sample)
+            let view = h.views.first { h.testIdentifier($0.key) == id }?.value
+            guard let v = view, v.window === window,
+              let top = h.hostViewController(for: v)?.viewIfLoaded
             else { return }
             let guide = top.safeAreaLayoutGuide.layoutFrame
-            let position = [guide.minY, button.convert(button.bounds, to: top).minY]
+            let position = [rect(guide), rect(v.convert(v.bounds, to: top))]
             if positions.last != position {
               positions.append(position)
-              self.walk[checkpoint]["safeTops"] = positions
+              self.walk[checkpoint]["safeFrames"] = positions
             }
-            afterFrameCommit(sample)
           }
           afterFrameCommit(sample)
         }
@@ -233,7 +261,8 @@ extension FrameObserver {
       #endif
       let labels = h.views.compactMap { id, v -> [String: Any]? in
         guard v is UILabel || v is UIButton else { return nil }
-        let text = (v as? UILabel)?.text ?? (v as? UIButton)?.currentTitle ?? ""
+        let btn = v as? UIButton
+        let text = (v as? UILabel)?.text ?? btn?.configuration?.title ?? btn?.currentTitle ?? ""
         let frame = v.convert(v.bounds, to: window).intersection(window.bounds)
         var at: UIView? = v
         var shown = v.window === window && !frame.isNull && !frame.isEmpty
@@ -274,6 +303,7 @@ extension FrameObserver {
             reading["scrollExpands"] = presentation.prefersScrollingExpandsWhenScrolledToEdge
             reading["widthFollows"] = presentation.widthFollowsPreferredContentSizeWhenEdgeAttached
           }
+          reading["sheetGuide"] = rect(page.safeAreaLayoutGuide.layoutFrame)
           reading["sheetBounds"] = rect(page.bounds)
           reading["sheetIdentity"] = String(describing: ObjectIdentifier(stack))
           reading["sheetFrame"] = rect(page.convert(page.bounds, to: window))
@@ -286,6 +316,7 @@ extension FrameObserver {
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
           if let port = stack.topViewController?.contentScrollView(for: .top) {
             reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
+            reading["sheetScrollY"] = port.contentOffset.y + port.adjustedContentInset.top
           }
         }
       }
@@ -339,6 +370,7 @@ extension FrameObserver {
           "frame": rect(top.convert(top.bounds, to: window)),
           "bar": rect(nav.navigationBar.convert(nav.navigationBar.bounds, to: window)),
           "barHidden": nav.isNavigationBarHidden,
+          "guide": rect(top.safeAreaLayoutGuide.layoutFrame),
           "contentFrame": rect(top.convert(top.safeAreaLayoutGuide.layoutFrame, to: window)),
           "navigationFrame": rect(nav.view.convert(nav.view.bounds, to: window)),
           "backing": top.backgroundColor?.resolvedColor(with: top.traitCollection).cgColor.alpha
@@ -350,51 +382,7 @@ extension FrameObserver {
         ]
       }
       reading["scroll"] = scroll.map { rect($0.convert($0.bounds, to: window)) }
-      if let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
-        $0.window === window
-      }) {
-        let owner = h.navigation.first { field.isDescendant(of: $0.value.view) }
-        let shows = walkKeyboard?.shows ?? 0
-        let hides = walkKeyboard?.hides ?? 0
-        reading["field"] = [
-          "focused": field.isFirstResponder, "outlet": owner?.key ?? 0,
-          "ownerBranch": owner?.value.view.superview.map { String(describing: type(of: $0)) } ?? "",
-          "keyboard": shows > hides, "keyboardShows": shows, "keyboardHides": hides,
-        ]
-      }
-      #if FIELD
-        if let edit = editField(h) {
-          reading["edit"] = [
-            "text": edit.text ?? "", "marked": edit.markedTextRange != nil,
-            "selection": selection(edit), "enabled": edit.isEnabled,
-            "focused": edit.isFirstResponder, "secure": edit.isSecureTextEntry,
-          ]
-          if let probe = FieldWriteProbe.attached(to: edit) {
-            reading["fieldWrites"] = probe.writes
-            if walkNext > 0 && steps[walkNext - 1]["probe-field-writes"] != nil {
-              reading["retainedFields"] = h.views.values.filter { $0 is UITextField }.count
-            }
-          }
-          reading["editNode"] = edit.tag
-          if let node = h.snapshot?.node(edit.tag) {
-            reading["editGeneration"] = node.generation
-            reading["editReadonly"] = node.flags & SceneFlag.fieldReadonly != 0
-          }
-          #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-            if walkNext > 0, steps[walkNext - 1]["refocus-before-ack"] != nil {
-              reading["refocusedDraftRetained"] =
-                h.changeDrafts[UInt32(clamping: edit.tag)]?.original == edit.text
-            }
-          #endif
-          if walkNext > 0, steps[walkNext - 1]["reconcile-selection"] != nil {
-            reading["compositionStillHeld"] = h.composingFields[UInt32(clamping: edit.tag)] != nil
-          }
-          reading["mirroredEdit"] = h.views.values.first(where: {
-            $0.accessibilityLabel == "Mirror"
-          })
-          .flatMap { ($0 as? UITextField)?.text }
-        }
-      #endif
+      readWalkFields(h, window, steps, into: &reading)
       #if DEVELOPMENT
         if walkNext > 0, steps[walkNext - 1]["field-turns"] != nil {
           reading["fieldTurns"] = try turns(h)

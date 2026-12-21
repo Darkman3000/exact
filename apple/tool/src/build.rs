@@ -136,11 +136,11 @@ use session_archive::SessionArchive;
 pub(crate) mod sharing;
 mod swift_hooks;
 mod swift_link;
+#[cfg(test)]
+use launch_link_tests::plist;
 pub use paths::{build_scroll_only_automation_seed, catalogue_archive, fold_sdk_source};
 pub use publication::{build_app_with_launch_audit, outcome};
 use publication::{launch_link, worlds};
-#[cfg(test)]
-use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
 pub(crate) use swift_hooks::is_gesture_commit;
 pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
@@ -241,6 +241,11 @@ impl SwiftFiles for Vec<PathBuf> {
     }
 }
 
+fn build_fix(platform: &str) -> [&str; 7] {
+    let tool = "exact-apple-tool";
+    ["cargo", "run", "-p", tool, "--", "build", platform]
+}
+
 fn build_at(
     options: Options,
     (app, source): (&str, &Path),
@@ -295,8 +300,7 @@ fn build_at(
     let compiled = if reference {
         None
     } else {
-        let tool = "exact-apple-tool";
-        let fix = ["cargo", "run", "-p", tool, "--", "build", platform];
+        let fix = build_fix(platform);
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
             BuildAction::ModuleHost(_)
@@ -455,13 +459,20 @@ fn build_at(
         _ => out,
     };
     let simulator_dev = simulator && development && !compile_only && resident.is_none();
-    let output = simulator_dev
+    // A resident already owns its directory. Keep the generated include,
+    // archive and bundle together until the release record is published.
+    let output = resident
+        .is_none()
         .then(|| publication::Output::claim(&out))
         .transpose()?;
     let (mut cache, mut jobs) = (matrix, None);
     let shared_host = resident.is_some() || reference || own.is_shared_host();
-    let (names, bundle, executable, stage) =
-        publication::ProductNames::prepare(&out, &manifest, shared_host, output.as_ref())?;
+    let (names, bundle, executable, stage) = publication::ProductNames::prepare(
+        &out,
+        &manifest,
+        shared_host,
+        output.as_ref().filter(|_| simulator_dev),
+    )?;
     let app_target = (resident.is_none() && !reference).then_some(&manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;

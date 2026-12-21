@@ -1,6 +1,9 @@
 #![cfg(feature = "local-chat")]
 
+#[path = "../chat/service.rs"]
+mod service;
 use exact_windows::{Display, Held, Input, LocalForm, LocalGet, Program};
+use service::Session;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
@@ -22,8 +25,10 @@ fn service(origin: &str) -> LocalForm {
 #[test]
 fn seeded_only_the_declared_origin_and_path_can_connect() {
     let plan = contract::compile(UI).unwrap();
-    let refused =
-        |endpoint| Display::with_calls(plan.clone(), endpoint, (440, 360), 96, || {}).is_err();
+    let refused = |endpoint| {
+        let local = Session::new(&plan, endpoint).unwrap();
+        Display::with_calls(plan.clone(), local, (440, 360), 96, || {}).is_err()
+    };
     assert!(refused(service("http://127.0.0.1:1")));
     for grant in ["net.fetch", "clipboard.write", "fs.write doc:/"] {
         let mut missing = service(ORIGIN);
@@ -72,7 +77,8 @@ fn seeded_key_handler_cannot_spend_a_press() {
         .replace(ORIGIN, &origin)
         .replace("  view:\n    column ", key_handler);
     let plan = contract::compile(&source).unwrap();
-    let mut window = Display::with_calls(plan, service(&origin), (440, 360), 96, || {}).unwrap();
+    let local = Session::new(&plan, service(&origin)).unwrap();
+    let mut window = Display::with_calls(plan, local, (440, 360), 96, || {}).unwrap();
     window.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
     window
         .dispatch(Input::Stroke("F5", Held::default(), false), |f, _| Ok(f))
@@ -135,7 +141,7 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
     let plan = contract::compile(&UI.replace(ORIGIN, &origin)).unwrap();
     assert!(Program::admit(plan.clone(), "/").is_err());
     let (tx, rx) = mpsc::channel();
-    let local = service(&origin);
+    let local = Session::new(&plan, service(&origin)).unwrap();
     let mut display = Display::with_calls(plan, local, (440, 360), 96, move || {
         let _ = tx.send(());
     })
@@ -156,6 +162,12 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
         ),
         (
             format!("302 Found\r\nLocation: {origin}/other\r\nContent-Length: 0\r\n\r\n"),
+            "failed",
+        ),
+        (
+            String::from(
+                "200 OK\r\nContent-Type: application/json\r\nContent-Type: Application/X-NDJSON; charset=utf-8\r\n\r\n{\"models\":[]}\n",
+            ),
             "failed",
         ),
         (
@@ -185,6 +197,22 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
     assert_eq!(display.host.text("name-0").as_deref(), Some("one"));
     assert_eq!(display.host.text("size-0").as_deref(), Some("1.5 GB"));
 
+    // A stream can stay silent. Refuse it while the server still holds the body.
+    for media in [
+        "text/event-stream",
+        "application/ndjson",
+        "application/json-seq",
+    ] {
+        display
+            .dispatch(Input::Stroke("Enter", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        let mut stream = receive(&listener);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {media}\r\n\r\n").unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        display.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        assert!(display.host.find("failed").is_some(), "{media}");
+    }
+
     display
         .dispatch(Input::Stroke("Enter", Held::default(), false), |f, _| Ok(f))
         .unwrap();
@@ -199,7 +227,7 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
     }
 }
 
-fn point(app: &Display<LocalForm>, name: &str) -> (i32, i32) {
+fn point(app: &Display<Session>, name: &str) -> (i32, i32) {
     let node = app.host.find(name).unwrap();
     let rect = app
         .host
@@ -220,7 +248,8 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let plan = contract::compile(&UI.replace(ORIGIN, &origin)).unwrap();
     let (tx, rx) = mpsc::channel();
-    let mut app = Display::with_calls(plan, service(&origin), (640, 480), 96, move || {
+    let local = Session::new(&plan, service(&origin)).unwrap();
+    let mut app = Display::with_calls(plan, local, (640, 480), 96, move || {
         let _ = tx.send(());
     })
     .unwrap();
@@ -231,7 +260,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     app.host.on_text_export(move |name, text| {
         save.send((name.to_owned(), text.to_owned())).unwrap();
     });
-    let press = |app: &mut Display<LocalForm>, name: &str| {
+    let press = |app: &mut Display<Session>, name: &str| {
         let target = app
             .host
             .find(name)
@@ -239,15 +268,24 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         app.host.press(target).unwrap();
         app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
     };
-    let reply = |app: &mut Display<LocalForm>, mut peer: std::net::TcpStream, json: &str| {
+    let wait = |app: &mut Display<Session>, ready: &dyn Fn(&Display<Session>) -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !ready(app) {
+            rx.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        }
+    };
+    let reply = |app: &mut Display<Session>, mut peer: std::net::TcpStream, json: &str| {
         write!(
             peer,
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{json}"
         )
         .unwrap();
         drop(peer);
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        wait(app, &|app| {
+            app.host.find("waiting").is_none() && app.host.find("pending").is_none()
+        });
     };
     app.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
     press(&mut app, "connect");
@@ -296,6 +334,10 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         r#"{"done":true,"message":{"role":"assistant","content":"Ocha"}}"#,
     );
     assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
+    assert!(
+        app.host.find("new-message").is_none(),
+        "keep the next draft"
+    );
     assert!(app.host.find("copy-reply").is_some());
     assert!(app.host.find("save-reply").is_some());
     // A fast reply may arrive between two clicks at the Send position.
@@ -361,6 +403,12 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     press(&mut app, "older");
     assert_eq!(app.host.text("question").as_deref(), Some(question));
     assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
+    press(&mut app, "switch-part");
+    assert!(app.host.find("reply").is_none());
+    assert!(app.host.find("save-reply").is_none());
+    press(&mut app, "latest");
+    assert_eq!(app.host.text("reply").as_deref(), Some("Green tea"));
+    press(&mut app, "older");
     for name in ["copy-reply", "save-reply"] {
         let (x, y) = point(&app, name);
         app.dispatch(Input::Down(x, y), |f, _| Ok(f)).unwrap();
@@ -370,7 +418,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         assert!(copied.try_recv().is_err() && saved.try_recv().is_err());
         press(&mut app, "older");
     }
-    let keep = |app: &mut Display<LocalForm>, expected: &str| {
+    let keep = |app: &mut Display<Session>, expected: &str| {
         for name in ["copy-reply", "save-reply"] {
             let (x, y) = point(app, name);
             for event in [Input::Down(x, y), Input::Up(x, y)] {
@@ -387,6 +435,43 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     keep(&mut app, "Ocha");
     press(&mut app, "latest");
     keep(&mut app, "Green tea");
+    let preview = |app: &mut Display<Session>, expected: &str| {
+        press(app, "export-chat");
+        assert!(app.host.find("older").is_none());
+        assert!(app.host.find("review").is_none());
+        wait(app, &|app| app.host.find(expected).is_some());
+        assert!(saved.try_recv().is_err());
+    };
+    preview(&mut app, "save-chat");
+    assert_eq!(app.host.text("prompt-0").as_deref(), Some(question));
+    assert_eq!(app.host.text("answer-1").as_deref(), Some("Green tea"));
+    let (x, y) = point(&app, "save-chat");
+    app.dispatch(Input::Down(x, y), |f, _| Ok(f)).unwrap();
+    press(&mut app, "cancel-export");
+    app.dispatch(Input::Up(x, y), |f, _| Ok(f)).unwrap();
+    let save_preview = |app: &mut Display<Session>| {
+        preview(app, "save-chat");
+        let (x, y) = point(app, "save-chat");
+        for event in [Input::Down(x, y), Input::Up(x, y)] {
+            app.dispatch(event, |f, _| Ok(f)).unwrap();
+        }
+        let (name, text) = saved.try_recv().unwrap();
+        assert_eq!(name, "Conversation.json");
+        text
+    };
+    let text = save_preview(&mut app);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+        serde_json::json!({
+            "messages": [
+                {"role":"user", "content": question},
+                {"role":"assistant", "content":"Ocha"},
+                {"role":"user", "content":"Say more"},
+                {"role":"assistant", "content":"Green tea"}
+            ]
+        })
+    );
+    press(&mut app, "cancel-export");
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
@@ -404,6 +489,82 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     press(&mut app, "back");
     press(&mut app, "model-1");
     assert!(app.host.find("older").is_none());
+
+    let prompt = "Which leaves should I pick?\n".repeat(100);
+    let edit = draft.replace(0..draft.units(), &prompt).unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    press(&mut app, "review");
+    assert_eq!(app.host.text("outgoing").unwrap(), prompt);
+    press(&mut app, "send");
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["messages"][0]["content"],
+        prompt
+    );
+    let pane = |app: &Display<Session>| app.host.presented().unwrap().scrollers[0];
+    let port = pane(&app).port;
+    app.dispatch(Input::Wheel(port.x + 10, port.y + 10, 96.), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(pane(&app).offset, 96.);
+    let edit = draft.replace(0..draft.units(), "Third").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    let focus = app.host.focus();
+    reply(
+        &mut app,
+        peer,
+        r#"{"done":true,"message":{"role":"assistant","content":"The newest two."}}"#,
+    );
+    assert_eq!(app.host.focus(), focus);
+    assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
+    assert!(
+        pane(&app).content <= pane(&app).port.h as f32 + 1.,
+        "short answer below the fold"
+    );
+    assert_eq!(pane(&app).offset, 0.);
+    press(&mut app, "switch-part");
+    assert_eq!(app.host.text("question").unwrap(), prompt);
+    assert!(app.host.find("copy-reply").is_none());
+    app.dispatch(Input::Stroke("PageDown", Held::default(), false), |f, _| {
+        Ok(f)
+    })
+    .unwrap();
+    assert!(pane(&app).offset > 0.);
+    press(&mut app, "switch-part");
+    assert_eq!(pane(&app).offset, 0.);
+    assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
+    assert_eq!(app.host.field_text(face.field.node), "Third");
+    press(&mut app, "back");
+    press(&mut app, "model-1");
+
+    let envelope = serde_json::json!({"messages": [
+        {"role":"user","content":"Third"},
+        {"role":"assistant","content":""}
+    ]})
+    .to_string()
+    .len();
+    let prefix = format!("茶🦊\"\\{}", "\u{1}".repeat(10900));
+    let fill = 65536 - envelope - (serde_json::to_string(&prefix).unwrap().len() - 2);
+    for extra in [0, 1] {
+        press(&mut app, "review");
+        press(&mut app, "send");
+        let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+        let content = format!("{prefix}{}", "a".repeat(fill + extra));
+        let data =
+            serde_json::json!({"done":true,"message":{"role":"assistant","content":content}});
+        reply(&mut app, peer, &data.to_string());
+        if extra == 0 {
+            let text = save_preview(&mut app);
+            assert_eq!(text.len(), 65536);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&text).unwrap()["messages"][1]["content"],
+                content
+            );
+        } else {
+            preview(&mut app, "export-limit");
+            assert!(app.host.find("save-chat").is_none());
+        }
+        press(&mut app, "cancel-export");
+    }
     press(&mut app, "review");
     assert!(app.host.find("include").is_none());
     press(&mut app, "send");
@@ -423,6 +584,9 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert!(app.host.find("output-limit").is_some());
     assert!(app.host.find("copy-reply").is_none());
     assert!(app.host.find("save-reply").is_none());
+    preview(&mut app, "export-limit");
+    assert!(app.host.find("save-chat").is_none());
+    press(&mut app, "cancel-export");
     press(&mut app, "review");
     assert!(app.host.find("context-limit").is_some());
     assert!(app.host.find("include").is_none());
@@ -431,6 +595,22 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         std::io::ErrorKind::WouldBlock
     );
     press(&mut app, "revise");
+    press(&mut app, "review");
+    press(&mut app, "send");
+    let (mut stream, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    writeln!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{}",
+        r#"{"done":true,"message":{"role":"assistant","content":"one row"}}"#,
+    )
+    .unwrap();
+    drop(stream);
+    wait(&mut app, &|app| app.host.find("waiting").is_none());
+    assert!(app.host.find("uncertain").is_some());
+    assert!(app.host.find("reply").is_none());
+    assert!(app.host.find("copy-reply").is_none());
+    assert!(app.host.find("older").is_none());
+
     for invalid in [
         r#"{"done":false,"message":{"role":"assistant","content":"partial"}}"#,
         r#"{"done":true,"message":{"role":"user","content":"echo"}}"#,
@@ -461,6 +641,10 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert!(app.host.find("copy-reply").is_none());
     assert!(app.host.find("save-reply").is_none());
 
+    preview(&mut app, "export-limit");
+    assert!(app.host.find("save-chat").is_none());
+    press(&mut app, "cancel-export");
+
     // Fill the history, then lose the reply that displaces its oldest pair.
     for i in 1..=9 {
         press(&mut app, "review");
@@ -471,12 +655,44 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
             peer,
             &format!(r#"{{"done":true,"message":{{"role":"assistant","content":"reply {i}"}}}}"#),
         );
+        assert!(
+            app.host.find("new-message").is_some(),
+            "offer a fresh draft"
+        );
+        if i == 2 {
+            press(&mut app, "older");
+            assert!(app.host.find("new-message").is_none());
+            press(&mut app, "latest");
+            press(&mut app, "new-message");
+            let (revision, clear) = app.take_replacement().unwrap();
+            assert_eq!(revision, draft.revision());
+            assert_eq!(clear.range, Some([0, 4096]));
+            assert!(clear.text.is_empty());
+            assert!(!app.host.field_text(face.field.node).is_empty());
+            let edit = draft.replace(0..draft.units(), "").unwrap().unwrap();
+            app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+            assert!(app.host.find("new-message").is_none());
+            assert_eq!(app.host.text("reply").as_deref(), Some("reply 2"));
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            let edit = draft.replace(0..0, "Next").unwrap().unwrap();
+            app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+        }
     }
     press(&mut app, "review");
     press(&mut app, "send");
     let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
     assert!(app.host.find("older").is_none());
     reply(&mut app, peer, "not JSON");
+    assert!(app.host.find("new-message").is_none());
+    preview(&mut app, "save-chat");
+    assert!(app.host.find("omissions").is_some());
+    assert_eq!(app.host.text("answer-0").as_deref(), Some("reply 2"));
+    assert_eq!(app.host.text("answer-7").as_deref(), Some("reply 9"));
+    assert!(app.host.find("answer-8").is_none());
+    press(&mut app, "cancel-export");
     for i in (2..=9).rev() {
         press(&mut app, "older");
         assert_eq!(app.host.text("reply").unwrap(), format!("reply {i}"));

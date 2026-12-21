@@ -12,7 +12,7 @@ import { once } from './support/differential.mjs';
 
 import { intrinsicWidths, tooltipContent, tooltipFixture } from './support/tooltip-content.mjs';
 import { dialogHints, followingHints, pointerHints, pointerPolicies, shortcutHints } from './support/shortcut-hints.mjs';
-import { componentPercent, functionIcons } from './support/component-values.mjs';
+import { componentPercent, functionIcons, symbolTests } from './support/component-values.mjs';
 import { registerPublications } from './support/publications.mjs';
 import { appShortcuts } from './support/app-shortcuts.mjs';
 
@@ -598,6 +598,8 @@ test('keyboard records preserve native defaults except for handled shortcuts', a
 });
 
 test('reused components preserve percentage widths through startup and updates', () => componentPercent(publish, visit));
+symbolTests(publish, visit);
+
 test('a function selects declared SVG artwork on startup and after a press', () => functionIcons(build, visit));
 
 test('numeric styles reject unknown units and keep the last valid width', async () => {

@@ -153,7 +153,7 @@ fn dependency_record(file: &Path) -> Result<PathBuf> {
     Ok(file.with_extension("d"))
 }
 
-fn dependencies(data: &str) -> Result<impl Iterator<Item = PathBuf> + '_> {
+pub(in crate::build) fn dependencies(data: &str) -> Result<impl Iterator<Item = PathBuf> + '_> {
     let (_, sources) = data
         .lines()
         .next()

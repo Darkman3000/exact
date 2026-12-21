@@ -114,13 +114,14 @@ pub(super) fn text_sources(
             "swift/TextBox",
         );
     }
+    let mut cache = Default::default();
+    let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
     let text = exact_schema::NodeType::Text as u8;
     let controls = reloadable
         || plan.nodes.iter().filter(|n| n.node_type == text).any(|n| {
-            let href = selection::has_prop(plan, &n, exact_schema::PropId::Href);
-            let press = selection::handles(plan, &n, exact_plan::EventKind::Press);
-            (href || press)
-                && exact_core_plan::ancestor_nodes(plan, n.parent, n.arm)
+            exact_core_plan::has_press_action(plan, &n)
+                && mounts
+                    .ancestors(&n)
                     .iter()
                     .any(|&id| plan.node(id).node_type == text)
         });
@@ -864,6 +865,7 @@ fn link_and_finalize(
         development,
         reference,
     } = ctx.options;
+    let mut bodies = None;
     if let Some(canvas) = ctx.canvas_product {
         args.push(canvas.archive.display().to_string());
     } else if ctx.resident.is_some() {
@@ -898,6 +900,7 @@ fn link_and_finalize(
             origin_product::link(&mut args, ctx.bundle, origin)?;
             archive
         } else {
+            bodies = ctx.own.bodies.as_deref();
             ctx.own.archive(
                 ctx.out,
                 ctx.options,
@@ -1137,14 +1140,16 @@ fn link_and_finalize(
     let plist = ctx
         .own
         .named(exact_apple_stamp::plist::render_info_plist(&opts));
-    Ok(Some(publication::finalize_bundle(
+    let product = publication::finalize_bundle(
         ctx.out,
         ctx.bundle.to_path_buf(),
         ctx.executable.to_path_buf(),
         ctx.identifier.to_owned(),
         &plist,
         (!simulator).then_some(entitlements),
-    )?))
+    )?;
+    delivery::record_expressions(&product, ctx.delivery_json, bodies)?;
+    Ok(Some(product))
 }
 
 const KEYCHAIN_ENTITLEMENT_FILES: [&str; 2] =

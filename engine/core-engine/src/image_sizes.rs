@@ -608,15 +608,28 @@ where
                 if current_source != size.source {
                     continue;
                 }
-                // A missing system glyph has a name but no intrinsic face.
-                // Only that matching native caption may clear a named size.
-                if dimensions.is_none()
-                    && !current_source.is_empty()
-                    && !(kind == 2 && self.view.sites.button_caption(core, &row))
-                {
-                    return Verdict::AppRefused;
-                }
                 any_live = true;
+                if dimensions.is_none() {
+                    let caption = kind == 2 && self.view.sites.button_caption(core, &row);
+                    if !current_source.is_empty() && !caption {
+                        return Verdict::AppRefused;
+                    }
+                    #[cfg(all(
+                        exact_host_appkit,
+                        any(not(exact_core_product), exact_canvas_images)
+                    ))]
+                    if self.host.native_button_sizing && caption {
+                        // Only layout keeps the zero pair. No entry there means
+                        // the cell has yet to report its first measurement.
+                        if !core
+                            .layout_driver()
+                            .is_some_and(|d| d.button_symbol_missing(slot))
+                        {
+                            updates.push((slot, size.node, size.generation, Some((0., 0.))));
+                        }
+                        continue;
+                    }
+                }
                 let existing = self
                     .host
                     .image_intrinsics
@@ -642,6 +655,8 @@ where
             return Verdict::AppRefused;
         }
         for &(_, node, generation, dimensions) in &updates {
+            #[cfg(all(exact_host_appkit, any(not(exact_core_product), exact_canvas_images)))]
+            let dimensions = dimensions.filter(|&size| size != (0., 0.));
             match dimensions {
                 Some(dim) => {
                     self.host.image_intrinsics.insert(node, (generation, dim));

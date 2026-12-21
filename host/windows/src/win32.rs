@@ -18,6 +18,7 @@ use windows_sys::{
     },
 };
 
+mod keys;
 #[cfg(feature = "shortcut-menu")]
 mod menu;
 #[cfg(feature = "shortcut-menu")]
@@ -57,9 +58,13 @@ mod retained;
 
 #[cfg(feature = "warp")]
 mod alarm;
-#[cfg(feature = "warp")]
+#[cfg(feature = "fields")]
+mod input;
+#[cfg(all(feature = "warp", not(feature = "fields")))]
 use alarm::{channel, Receiver, Sender};
-#[cfg(not(feature = "warp"))]
+#[cfg(feature = "fields")]
+use input::{Receiver, Sender};
+#[cfg(not(any(feature = "warp", feature = "fields")))]
 use mpsc::{sync_channel as channel, Receiver, SyncSender as Sender};
 
 struct App<C: crate::Sources> {
@@ -246,12 +251,23 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     let handle = hwnd as usize;
     let targets = Targets {
         #[cfg(feature = "player")]
-        playback: (C::SYSTEM_PLAYBACK && C::MEDIA_KEYS && app.calls.audio().is_some())
-            .then(Default::default),
+        playback: app
+            .calls
+            .audio()
+            .filter(|_| C::SYSTEM_PLAYBACK && C::MEDIA_KEYS)
+            .map(|files| {
+                std::sync::Arc::new(playback::Status::new(C::SYSTEM_TRACKS, files.len()).into())
+            }),
         caption: app.program.caption.then(Default::default),
         ..Default::default()
     };
+    #[cfg(not(feature = "fields"))]
     let (tx, rx) = channel(256);
+    #[cfg(feature = "fields")]
+    let (tx, rx) = input::channel(256, |event: &Message| {
+        matches!(&event.field, Some(crate::field::Event::Edit(edit))
+            if !edit.composing && edit.inserted.len() <= 4)
+    });
     let port = Box::new(Port {
         #[cfg(feature = "folder-drop")]
         folders: C::OPEN_FOLDER.map(incoming::Folders::new),
@@ -371,6 +387,13 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     }
     let tx = (*sender).tx.clone();
     let targets = (*sender).targets.clone();
+    #[cfg(feature = "player")]
+    if matches!(message, WM_SIZE | WM_CLOSE) || message == WM_ENDSESSION && wparam != 0 {
+        transport::minimize(
+            &*sender,
+            message == WM_SIZE && wparam == SIZE_MINIMIZED as usize,
+        );
+    }
     #[cfg(feature = "copy-text")]
     let foreground =
         || GetForegroundWindow() == hwnd && GetFocus() == hwnd && IsWindowVisible(hwnd) != 0;
@@ -518,6 +541,14 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             let Some(key) = playback::media_key(lparam) else {
                 return DefWindowProcW(hwnd, message, wparam, lparam);
             };
+            if matches!(key, "MediaTrackNext" | "MediaTrackPrevious")
+                && targets
+                    .playback
+                    .as_ref()
+                    .is_some_and(|slot| slot.lock().unwrap().navigation().strong_count() != 0)
+            {
+                return 1;
+            }
             let event = targets.capture(Input::Stroke(key, Held::default(), false));
             if let Err(TrySendError::Full(_)) = tx.try_send(event) {
                 PostQuitMessage(2);
@@ -531,35 +562,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 alt: GetKeyState(VK_MENU as i32) < 0,
                 meta: GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0,
             };
-            let name = match wparam as u16 {
-                VK_LEFT if held.alt => "BrowserBack",
-                VK_UP if held.alt => "ArrowUp",
-                _ if message == WM_SYSKEYDOWN => {
-                    return DefWindowProcW(hwnd, message, wparam, lparam)
-                }
-                VK_F5 => "F5",
-                VK_A if held.control => "a",
-                VK_F if held.control => "f",
-                VK_Z if held.control => "z",
-                VK_Y if held.control => "y",
-                #[cfg(feature = "text-export")]
-                VK_S if held.control => "s",
-                #[cfg(feature = "copy-text")]
-                VK_C if held.control => "c",
-                VK_LEFT => "ArrowLeft",
-                VK_RIGHT => "ArrowRight",
-                VK_UP => "ArrowUp",
-                VK_DOWN => "ArrowDown",
-                VK_TAB => "Tab",
-                VK_RETURN => "Enter",
-                VK_ESCAPE => "Escape",
-                VK_SPACE => " ",
-                VK_HOME => "Home",
-                VK_END => "End",
-                VK_NEXT => "PageDown",
-                VK_PRIOR => "PageUp",
-                VK_BROWSER_BACK => "BrowserBack",
-                _ => return DefWindowProcW(hwnd, message, wparam, lparam),
+            let Some(name) = keys::name(message, wparam as u16, held) else {
+                return DefWindowProcW(hwnd, message, wparam, lparam);
             };
             post(Input::Stroke(name, held, lparam & (1 << 30) != 0));
         }
@@ -743,7 +747,7 @@ fn engine<C: crate::Sources>(
             }
             #[cfg(feature = "fields")]
             if C::SINGLE_INPUT && !minimized {
-                entry::publish(handle, &display)?;
+                entry::publish(handle, &mut display)?;
             }
             #[cfg(feature = "shortcut-menu")]
             if let Some(at) = request {

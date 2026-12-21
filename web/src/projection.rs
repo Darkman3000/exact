@@ -1,7 +1,7 @@
 use crate::{
     css_sheet::Hoist,
     diagnostic::{refusal, STATIC},
-    provenance,
+    grouped, provenance,
 };
 use exact_core_engine::{project_static_snapshot_at, DevStyleSnapshot, SsrInstanceStep, SsrNode};
 use exact_diag::{Diagnostic, Range};
@@ -897,6 +897,8 @@ fn emit_checked(
             .unwrap_or_default()
     };
     let mut attrs = live_key('n') + if pressable { " type=\"button\"" } else { "" };
+    let part = grouped::part(plan, site.0 as usize);
+    let part = part.html(plan, runner, node, site.0 as usize, &mut attrs);
     if tag == "pattern" {
         for id in node
             .style
@@ -1000,13 +1002,16 @@ fn emit_checked(
                 PropId::ImageSource if node.node_type == NodeType::Image && tag == "svg" => {
                     let art =
                         props::symbol(plan, value.as_str().unwrap_or_default()).map_err(needs)?;
-                    attrs.push_str(&art.attributes(plan, site.0 as usize, node.props));
+                    attrs.push_str(&art.attributes(plan, site.0 as usize, runner, node));
                     symbol = Some(art);
                 }
                 PropId::Min if stepped_range => {}
                 PropId::NativeViewModuleName | PropId::NativeViewProps if native_view.is_some() => {
                 }
                 PropId::ListRows if cold_mount => {}
+                PropId::AccessibilityRole
+                    if part.role.is_some()
+                        || part.wrapper.is_some() && value.as_str() == Some("listitem") => {}
                 PropId::AccessibilityRole
                     if implicit_role.is_some() && value.as_str() == implicit_role => {}
                 PropId::Text
@@ -1229,6 +1234,15 @@ fn emit_checked(
     let in_dialog = tag == "dialog";
     let hero_visible = interactive && !in_dialog;
     let form = crate::active::events::form(plan, &plan.node(site));
+    if let Some(role) = part.wrapper {
+        let hidden =
+            crate::control_emission::pick(grouped::excluded(node), r#" aria-hidden="true""#);
+        page.html.push_str(&format!(
+            r#"<div role="{role}" {}{hidden}{}>"#,
+            grouped::WRAP,
+            live_key('g')
+        ));
+    }
     if form {
         if enabled && !crate::control::admission::outside(plan) {
             crate::control::admission::writer();
@@ -1287,10 +1301,19 @@ fn emit_checked(
     if let Some(art) = symbol {
         page.html.push_str(&art.content);
     }
-    if nodes::is_void(tag) {
+    let close = |page: &mut Page| {
+        if !nodes::is_void(tag) {
+            page.html.push_str(&format!("</{tag}>"));
+        }
         if form {
             page.html.push_str("</form>");
         }
+        if part.wrapper.is_some() {
+            page.html.push_str("</div>");
+        }
+    };
+    if nodes::is_void(tag) {
+        close(page);
         return Ok(());
     }
     if let Some(window) = window {
@@ -1299,7 +1322,7 @@ fn emit_checked(
             .ok_or_else(|| unsupported("A baked window needs its list snapshot"))?;
         let total = collection.count;
         if total == 0 {
-            page.html.push_str(&format!("</{tag}>"));
+            close(page);
             return Ok(());
         }
         page.html.push_str(&format!(
@@ -1344,11 +1367,12 @@ fn emit_checked(
             emit(child, index, page, context, collect_links, interactive);
             page.html.push_str("</div>");
         }
-        page.html.push_str(&format!("</div></{tag}>"));
+        page.html.push_str("</div>");
+        close(page);
         return Ok(());
     }
     if cold_mount {
-        page.html.push_str(&format!("</{tag}>"));
+        close(page);
         return Ok(());
     }
     if tag == "textarea" {
@@ -1376,7 +1400,7 @@ fn emit_checked(
     if let Some(len) = saved_preloads {
         page.hero_preloads.truncate(len);
     }
-    page.html.push_str(&format!("</{tag}>"));
+    close(page);
     if let Some(script) = literal_press {
         page.inline_press |= enabled && !script.is_empty();
         page.has_inline_script |= !script.is_empty();

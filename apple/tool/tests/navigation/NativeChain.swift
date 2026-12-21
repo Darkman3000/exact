@@ -31,6 +31,7 @@ struct ProbeSnapshot {
 
 // The fold probe uses page views without presenting a navigation controller.
 struct ProbeSheets {
+  var resizingSheet = false
   func group(of nav: UINavigationController) -> UInt32? { nil }
   let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
   let navigation: [UInt32: UINavigationController] = [:]
@@ -41,7 +42,6 @@ struct ProbeSheets {
 }
 
 extension SessionView {
-  var modals: ProbeSheets { ProbeSheets() }
   func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
     fatalError("unexpected sheet dismissal")
   }
