@@ -104,9 +104,10 @@ impl Libraries {
 // Inspect ZIP and XML with the same Python runtime as the Android builder.
 const STAGE: &str = r#"
 from pathlib import Path
-import hashlib, io, json, os, re, sys, zipfile
+import hashlib, io, json, os, re, struct, sys, zipfile
 import xml.etree.ElementTree as ET
-from contextlib import suppress
+from collections import Counter
+from contextlib import nullcontext, suppress
 
 out, scratch = map(Path, sys.argv[1:3])
 requests = []
@@ -169,6 +170,69 @@ def resources(z, source, data, namespace):
         with target.open('xb') as f:
             f.write(z.read(e))
 
+# Check this_class (JVMS 4.1 and 4.4). A ZIP entry can name a different class.
+def defines(jar, entries, name):
+    internal = name.replace('.', '/')
+    path = internal + '.class'
+    if entries[path] != 1:
+        return False
+    try:
+        data = jar.read(path)
+        def word(at):
+            return struct.unpack_from('>H', data, at)[0]
+        if data[:4] != b'\xca\xfe\xba\xbe':
+            return False
+        # Fixed entry widths include the tag. Long and double take two pool slots.
+        widths = {3:5, 4:5, 5:9, 6:9, 7:3, 8:3, 9:5, 10:5, 11:5, 12:5,
+                  15:4, 16:3, 17:5, 18:5, 19:3, 20:3}
+        pool = {}
+        index, at = 1, 10
+        count = word(8)
+        while index < count:
+            tag = data[at]
+            pool[index] = (tag, at + 1)
+            if tag == 1:
+                at += 3 + word(at + 1)
+            else:
+                at += widths[tag]
+            index += 2 if tag in (5, 6) else 1
+        kind, ref = pool[word(at + 2)]
+        tag, start = pool[word(ref)]
+        return kind == 7 and tag == 1 and data[start+2:start+2+word(start)] == internal.encode()
+    except (KeyError, IndexError, struct.error, zipfile.BadZipFile):
+        return False
+
+def consumer(source, data, classes):
+    data = data.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError as e:
+        line = data.count(b'\n', 0, e.start) + 1
+        return refuse(f'{source}:{line}', 'invalid UTF-8 in ' + repr(data.split(b'\n')[line-1]), 'Encode the rules as UTF-8')
+    text = re.sub(r'#.*', '', text)
+    ident = r'[a-zA-Z_$][\w$]*'
+    keep = rf'-keep\s+class\s+({ident}(?:\.{ident})+)(?:\s*(\{{\s*\*\s*;\s*\}}))?[ \t]*$'
+    rules = set()
+    line, cursor = 1, 0
+    with zipfile.ZipFile(classes) if classes else nullcontext() as jar:
+        entries = Counter(jar.namelist() if jar else [])
+        # The second alternative consumes every unsupported line, including trailing input.
+        for m in re.finditer(keep + r'|[^ \t\n].*', text, re.ASCII | re.MULTILINE):
+            name, members = m.groups()
+            if name and defines(jar, entries, name):
+                rules.add('-keep class ' + name + (' { *; }' if members else ''))
+            else:
+                line += text.count('\n', cursor, m.start())
+                cursor = m.start()
+                problem = 'no unique class definition for' if name else 'unsupported consumer rule'
+                directive = ' '.join(m.group().split()) or repr(m.group())
+                refuse(f'{source}:{line}', f'{problem} {directive}',
+                       "Use -keep class with an exact name from this AAR's classes.jar and optional { *; }")
+    if rules and not refusals:
+        with (out/'consumer.pro').open('a', encoding='ascii') as f:
+            for rule in sorted(rules):
+                print(rule, file=f)
+
 def stage(source, data, product=False, nested=False):
     if source == 'AndroidManifest.xml':
         return manifest(data, source)
@@ -188,26 +252,31 @@ def stage(source, data, product=False, nested=False):
             target = out / (hashlib.sha256(data).hexdigest()+'.jar')
             if not target.exists():
                 target.write_bytes(data)
-            return
+            return target
         if len(names) != len(set(names)) or 'AndroidManifest.xml' not in names:
             refuse(source, 'expected unique Android library entries and manifest', 'Supply a valid AAR with AndroidManifest.xml')
         else:
             namespace = manifest(z.read('AndroidManifest.xml'), source + '!/AndroidManifest.xml')
             resources(z, source, data, namespace)
+        classes = None
         for entry in z.infolist():
             n = entry.filename
             if entry.is_dir() or n.startswith(('META-INF/', 'res/')) or not entry.file_size:
                 continue
-            if n in ('AndroidManifest.xml', 'R.txt', 'public.txt', 'lint.jar', 'annotations.zip'):
+            if n in ('AndroidManifest.xml', 'proguard.txt', 'R.txt', 'public.txt', 'lint.jar', 'annotations.zip'):
                 continue
             member = source + '!/' + n
-            if n == 'classes.jar' or n.startswith('libs/') and n.endswith('.jar'):
+            if n == 'classes.jar':
+                classes = stage(member, z.read(entry), nested=True)
+            elif n.startswith('libs/') and n.endswith('.jar'):
                 stage(member, z.read(entry), nested=True)
             else:
-                kind = 'consumer shrinker rules' if n == 'proguard.txt' else {
+                kind = {
                     'jni': 'native shared objects', 'prefab': 'Prefab files', 'assets': 'embedded assets'
                 }.get(n.split('/')[0], 'this entry')
                 refuse(member, 'unsupported Android library contribution', 'Use a library without ' + kind)
+        if 'proguard.txt' in names:
+            consumer(source + '!/proguard.txt', z.read('proguard.txt'), classes)
 
 def locked(graph):
     root = ET.parse(scratch/'SDK/gradle/verification-metadata.xml')

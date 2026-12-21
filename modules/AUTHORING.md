@@ -422,9 +422,24 @@ resources with `aapt2`. Check resource names for conflicts across packages.
 
 Choose a library with a minimum SDK of 29 or lower and no manifest
 components, `uses-feature` declarations, native shared objects, embedded
-assets, consumer shrinker rules or Prefab files. The builder reports
-unsupported contributions and missing approvals together. Each entry
-names the package, the path inside the archive and how to resolve it.
+assets or Prefab files. The builder reports unsupported contributions
+and missing approvals together. Each entry names the package, the path
+inside the archive and how to resolve it.
+
+If reflection or JNI looks up a class and its members by name, put a
+consumer rule in `proguard.txt` at the root of the AAR that defines it.
+
+```proguard
+-keep class org.example.bridge.Bridge { *; }
+```
+
+Omit `{ *; }` if you only need the class. Use one rule per line in UTF-8.
+Use an exact, fully qualified ASCII name from the same AAR's `classes.jar`
+with `$` for nested classes. The member block can span lines and `#`
+starts a comment. Both R8 and D8 builds reject the entire file on an
+unknown class, wildcard class name, include, global option or other
+unsupported syntax. The diagnostic gives the line and offending input.
+Only R8 receives the generated rules. Unlinking the provider removes them.
 
 To use a Gradle library, keep the Kotlin adapter alongside a standalone
 `android/SDK/` project. Supply a Java library or an Android library with

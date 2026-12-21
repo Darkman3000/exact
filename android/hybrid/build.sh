@@ -1224,6 +1224,38 @@ app_java() {
     java "$@"
 }
 
+compile_dex() {
+    set -- --release --min-api "$api_level" --lib "$android_jar"
+    if [ -f "$r8_jar" ]; then
+        set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-rules.pro"
+        if [ "$has_ibc" = "1" ]; then
+            set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-ibex.pro"
+        fi
+        if [ "$has_hrefs" = "1" ]; then
+            set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-hrefs.pro"
+        fi
+        if [ -f "$nv_stage/src/consumer.pro" ]; then
+            set -- "$@" --pg-conf "$nv_stage/src/consumer.pro"
+        fi
+        if [ -n "$play_input" ]; then
+            set -- "$@" --pg-map-output "$stage/unstripped/mapping.txt"
+        fi
+    fi
+    set -- "$@" --output "$stage/dex" "$stage/app-classes.jar"
+    if [ -f "$stage/app-modules.jar" ]; then
+        set -- "$@" "$stage/app-modules.jar"
+        for lib in "$nv_stage"/src/*.jar; do
+            [ -f "$lib" ] || continue
+            set -- "$@" "$lib"
+        done
+    fi
+    if [ -f "$r8_jar" ]; then
+        app_java -cp "$r8_jar" com.android.tools.r8.R8 "$@" "$kotlin_stdlib"
+    else
+        "$build_tools/d8" "$@" "$kotlin_stdlib"
+    fi
+}
+
 if host_dex load; then
     echo "Reusing verified host DEX."
     rm "$stage/dex-key"
@@ -1269,49 +1301,10 @@ else
         fi
     fi
 
-    has_app_modules_jar=0
     if [ -d "$stage/app-module-classes" ]; then
         (cd "$stage/app-module-classes" && zip -q -r "$stage/app-modules.jar" .)
-        has_app_modules_jar=1
     fi
-    if [ -f "$r8_jar" ]; then
-        set -- --release --min-api "$api_level" --lib "$android_jar" \
-            --pg-conf "$root/android/hybrid/app/proguard-rules.pro"
-        if [ "$has_ibc" = "1" ]; then
-            set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-ibex.pro"
-        fi
-        if [ "$has_hrefs" = "1" ]; then
-            set -- "$@" --pg-conf "$root/android/hybrid/app/proguard-hrefs.pro"
-        fi
-        if [ -n "$play_input" ]; then
-            set -- "$@" --pg-map-output "$stage/unstripped/mapping.txt"
-        fi
-        set -- "$@" --output "$stage/dex" "$stage/app-classes.jar"
-        if [ "$has_app_modules_jar" = "1" ]; then
-            set -- "$@" "$stage/app-modules.jar"
-            for lib in "$nv_stage"/src/*.jar; do
-                [ -f "$lib" ] || continue
-                set -- "$@" "$lib"
-            done
-        fi
-        app_java -cp "$r8_jar" com.android.tools.r8.R8 "$@" "$kotlin_stdlib"
-    else
-        set -- "$stage/app-classes.jar"
-        if [ "$has_app_modules_jar" = "1" ]; then
-            set -- "$@" "$stage/app-modules.jar"
-            for lib in "$nv_stage"/src/*.jar; do
-                [ -f "$lib" ] || continue
-                set -- "$@" "$lib"
-            done
-        fi
-        "$build_tools/d8" \
-            --release \
-            --min-api "$api_level" \
-            --lib "$android_jar" \
-            --output "$stage/dex" \
-            "$@" \
-            "$kotlin_stdlib"
-    fi
+    compile_dex
 fi
 
 echo "[4/6] Packaging APK..."
