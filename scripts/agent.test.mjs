@@ -948,14 +948,14 @@ test('compare: anti-aliasing and transparency are what a viewer sees; rows not s
   const A = grid(picture(100, 100, [[10, 10, 30, 30]], 3), 100, 100), B = grid(picture(100, 100, [[10 + 1 / 3, 10 + 1 / 3, 30, 30]], 3), 100, 100);
   assert.equal(compareGrids(A, B).regions.length, 0);
   // At 2×, opaque red beside transparent black is pink over white, as the flattened picture is.
-  const striped = { width: 40, height: 20, data: new Uint8Array(40 * 20 * 4) };
-  for (let i = 0; i < 40 * 20; i++) if (i % 2 === 0) striped.data.set([255, 0, 0, 255], i * 4);
+  const striped = picture(40, 20, Array.from({ length: 40 }, (_, x) => [x, 0, 1, 20, x % 2 ? [0, 0, 0, 0] : [255, 0, 0]]));
   assert.equal(compareGrids(grid(striped, 20, 10), grid(picture(20, 10, [[0, 0, 20, 10, [255, 128, 128]]]), 20, 10)).match, 1);
+  // At 125% a 28.8 pt field spans 36 pixels. Rounding its middle row from 214.5 to 215 keeps it within 40 of white.
+  const line = grid(picture(150, 36, [[0, 17, 150, 1, [174, 174, 174]]]), 120, 29);
+  assert.equal(compareGrids(line, grid(picture(120, 29, []), 120, 29)).match, 1);
   // A status bar's clock and a home indicator only the reference has: not scored.
-  const C = grid(picture(100, 100, [[10, 2, 20, 6], [30, 95, 40, 3]]), 100, 100), D = grid(picture(100, 100, [[50, 2, 40, 4, [0, 200, 0]]]), 100, 100);
-  const left = compareGrids(C, D, { top: 10, bottom: 8 });
-  assert.equal(left.match, 1);
-  assert.equal(left.regions.length, 0);
+  const { A: C, B: D, result: left } = await compared([[10, 2, 20, 6], [30, 95, 40, 3]], [[50, 2, 40, 4, [0, 200, 0]]], 100, 100, { top: 10, bottom: 8 });
+  assert.deepEqual([left.match, left.regions.length], [1, 0]);
   assert.ok(compareGrids(C, D).regions.length > 0);
 });
 
