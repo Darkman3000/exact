@@ -1,4 +1,4 @@
-name: Sign Loans with the current Apple host
+name: Measure the room each native control needs
 'on':
   push:
     branches:
@@ -24,12 +24,12 @@ jobs:
       MAC: cb39b0c7d810c278dce5138f0128601729ff4c14
       RELEASE: 81a67c5b47d59a2cfa50ff03dab36ca90cf7a615
       BUTTONS: 157a50127c833de39909a64e0ed4a91c96090006
-      PRODUCT: ea9c27cd9065211b549f6c9c33010b979d7185de
-      PRODUCT_TREE: d52fa434e5302595dbff028d36bac0a24df820a5
+      PRODUCT: 44f7905be137ce84e5811b0010a3da20c63e2c97
+      PRODUCT_TREE: f0790ddbfed57d8db83bc1bd0a0019ec722bf86f
       EXACT: ${{ github.workspace }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      CAL: af831e5a90d74f6c8980caba811f3a12813a7910
-      CAL_TREE: 20393a530933c12e99ba0fe2a04b0c87a37c76e3
+      CAL: 4797503fd19560a306a9ea8391d2b48b1ebb95e6
+      CAL_TREE: a871d228b2a8851f9540ff811cad683aeedf8edd
       LOAN: 93d76491f2a428b238c0723f5dcee9274324acf2
     steps:
     - name: Get the sample and build tools
@@ -63,9 +63,17 @@ jobs:
         bash "$RUNNER_TEMP/loan/ts-tools.sh"
         { df -h . && sw_vers && xcodebuild -version && rustc -Vv && bun --version; } >"$RUNNER_TEMP/book/host"
       id: sdk
-    - name: Sign the six examples on main
+    - name: Sign the ten examples and try the five open cases on main
       run: |
         python3 -Bu "$RUNNER_TEMP/loan/both.py" stock
+    - name: "Save main\u2019s signed apps and each build verdict"
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: on-main
+        path: ${{ runner.temp }}/book
+        retention-days: 7
+        if-no-files-found: error
     - name: Sign them with the date fix
       if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
       run: |
@@ -89,90 +97,3 @@ jobs:
         path: ${{ runner.temp }}/book
         retention-days: 7
         if-no-files-found: error
-  gate:
-    if: github.repository == 'expo/exact'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 160
-    name: ${{ matrix.check }}
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-        - check: date
-          product: af831e5a90d74f6c8980caba811f3a12813a7910
-          product_tree: 20393a530933c12e99ba0fe2a04b0c87a37c76e3
-          base: ea9c27cd9065211b549f6c9c33010b979d7185de
-          base_tree: d52fa434e5302595dbff028d36bac0a24df820a5
-          order: main change
-    env:
-      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
-      PRODUCT: ${{ matrix.product }}
-      PRODUCT_TREE: ${{ matrix.product_tree }}
-      BASE: ${{ matrix.base }}
-      BASE_TREE: ${{ matrix.base_tree }}
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      ORDER: ${{ matrix.order }}
-    steps:
-    - name: Read the pinned recipe
-      run: |
-        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-        git fetch -q origin "$GITHUB_SHA"
-        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-        mkdir "$RUNNER_TEMP/receipts"
-        git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
-        git fetch -q origin "$HARNESS"
-        test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
-        git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
-        git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
-        sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
-
-        d="$RUNNER_TEMP/document-checks"
-        mkdir "$d"
-        git fetch -q origin 5863fcd8c5f702309382b020cecf7b8027ea6f3f
-        test "$(git rev-parse FETCH_HEAD)" = 5863fcd8c5f702309382b020cecf7b8027ea6f3f
-        git archive 5863fcd8c5f702309382b020cecf7b8027ea6f3f:.github/document-checks compare-tests.py.patch | tar -xf - -C "$d"
-        git fetch -q origin c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        test "$(git rev-parse FETCH_HEAD)" = c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        git show FETCH_HEAD:.github/document-checks/compare-tests.py >"$d/compare-tests.py"
-        (
-          cd "$d"
-          echo '294724e755c7d425aa1670a3cbfe300a052c4ecc15f8a03abb9457753add759e  compare-tests.py' | sha256sum -c -
-          patch -t -F 0 -p1 <compare-tests.py.patch
-          echo '4ee0992ea79217b731860a8f62c35b3cb8dda590e46c02d5c86e1253e93d9e4b  compare-tests.py' | sha256sum -c -
-        )
-
-        git fetch -q origin 447e032083551809f6b9828bff9576959e5a0d0b
-        test "$(git rev-parse FETCH_HEAD)" = 447e032083551809f6b9828bff9576959e5a0d0b
-        git show FETCH_HEAD:.github/component-checks/browser.patch >"$RUNNER_TEMP/browser.patch"
-        cd "$RUNNER_TEMP"
-        echo '053dbf1b2b851ef9a60e68278caed58742bb58ad0e2379114e21555a498b94cb  check.sh' | sha256sum --check
-        patch --batch --fuzz=0 -p1 <browser.patch
-        echo '56617ff13abc5bf8eccfe21625d42ea2460de9d086bfa73414c980d93c715c81  check.sh' | sha256sum --check
-        sha256sum browser.patch check.sh >receipts/with-browsers.txt
-    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      with:
-        bun-version: 1.4.5
-        no-cache: 'true'
-    - name: Prepare the Linux build tools
-      run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
-          spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
-        rustup toolchain install 1.100.1 --profile minimal --no-self-update \
-          --component clippy --component rustfmt --component llvm-tools \
-          --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
-        JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-          "ndk;27.1.12297006" </dev/null
-    - name: Run the cold and warm gates
-      run: python3 -I -u "$RUNNER_TEMP/document-checks/compare-tests.py"
-    - name: Keep each verdict
-      if: ${{ !cancelled() }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ${{ matrix.check }}-gate
-        path: ${{ runner.temp }}/receipts
-        if-no-files-found: error
-        retention-days: '5'

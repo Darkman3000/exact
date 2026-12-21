@@ -1,7 +1,7 @@
 """Build both versions in the same directories. Keep each signed app before the next build."""
 from pathlib import Path
 from zipfile import ZipFile
-import json, os, sys, time, traceback
+import json, os, subprocess, sys, time, traceback
 from capture import logged, read, sha, write
 from seal import build, clean, pin, source, variants
 
@@ -15,6 +15,9 @@ def books(where):
         yield case, where
     (where / "app.contract").write_bytes((here / "delivery.contract").read_bytes())
     yield "delivery", where
+    for name in ["alpha","bound","read-bound","just","checkbox","auto-checkbox","auto-switch","auto-select","auto-date"]:
+        (where/"app.contract").write_bytes((here/(name+".contract")).read_bytes())
+        yield name, where
 
 def examine(app, result):
     build(app, result)
@@ -62,11 +65,22 @@ def visit(arm):
     for name, path in books(app):
         print(arm, name, time.strftime("%H:%M:%S"), flush=True)
         clean()
-        result = out/name
-        result.mkdir()
+        question = name in ["checkbox","auto-checkbox","auto-switch","auto-select","auto-date"]
+        result = out/"does-it-build"/name if question else out/name
+        result.mkdir(parents=True)
         try:
             assert sha(tool)==tool_hash
-            write(result/"selected.json", examine(path,result))
+            try:
+                measured = examine(path,result)
+            except subprocess.CalledProcessError as stopped:
+                if not question: raise
+                command = json.loads((result/"command.json").read_bytes())
+                assert list(stopped.cmd)==command
+                assert command[0:2]==["target/debug/exact-apple-tool","build"]
+                write(result/"stopped.json",dict(exit=stopped.returncode,
+                    stdout=sha(result/"product.json"),stderr=sha(result/"build.log")))
+            else:
+                write(result/"selected.json",measured)
         except Exception:
             errors[name] = traceback.format_exc()
             print(errors[name], flush=True)
