@@ -816,11 +816,12 @@ impl Loader<'_, '_> {
         };
         // Never cache a recovered importer under its original bytes.
         let target = self.cx.migration_target.as_deref();
-        if *origin == Origin::App && target.is_some_and(|t| t != path) {
-            parsed = parsed.or_else(|partial| {
-                contract_syntax::migrate::recover_importer(src, source_id, partial)
-                    .map(|file| (file, None))
-            });
+        if parsed.is_err() && *origin == Origin::App && target.is_some_and(|t| t != path) {
+            let view = contract_syntax::migrate::checklist_source(src);
+            if view != src {
+                parsed =
+                    contract_syntax::parse_source_partial_raw(&view, source_id).map(|f| (f, None));
+            }
         }
         let (mut file, cached_summary) = match parsed {
             Ok(unit) => unit,

@@ -43,9 +43,11 @@ component Dashboard
   view
     column
       Face()
-      for row in [1, 2] key=row
-        Face()
-        Face()
+      if true and true
+        for row in [1, 2] key=row
+          Face()
+          Face()
+      button "Skip" scale=0 -exact-press-scale=0.5
       if true
         Badge()
 component Badge
@@ -81,6 +83,7 @@ component Clock
     std::fs::write(root.join("stale.contract"), stale).unwrap();
     let mut steps = Vec::new();
     migration::migration_checklist(root, &mut steps).unwrap();
+    assert!(steps.iter().any(|s| s.contains("syntax-migrate-press")));
     assert!(steps.iter().any(|s| s.contains("migrate-scoped-property")));
     let warnings: Vec<_> = steps
         .iter()

@@ -122,7 +122,8 @@ pub(super) fn migration_checklist(
             Err(errors) => checklist.extend(errors.iter().map(|e| format!("{file}:{e}"))),
         }
         // A style refusal can still leave readable syntax for the timer scan.
-        if let Ok(after) = edit.or_else(|_| contract_syntax::migrate::migrate(&source)) {
+        let after = edit.unwrap_or_else(|_| contract_syntax::migrate::checklist_source(&source));
+        if after != source {
             edits.push((path, source, after));
         }
     }

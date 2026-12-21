@@ -1,7 +1,7 @@
 //! Source-preserving edits for retired Contract spellings. The parser identifies
 //! each construct; comments, literals and user-declared functions stay unchanged.
 
-use crate::{File, Partial, Span, SyntaxError};
+use crate::{Span, SyntaxError};
 
 mod press;
 
@@ -21,14 +21,10 @@ impl Edit {
     }
 }
 
-/// Recover the importer's view for the task checklist before unrelated style
-/// repairs. The converted spans belong to this walk only.
-pub fn recover_importer(src: &str, source_id: u32, partial: Partial) -> Result<File, Partial> {
-    if partial.errors.iter().any(|e| is_slate_legacy(e.id)) {
-        crate::parse_source_partial_raw(&crate::fmt_slate::rewrite_legacy(src), source_id)
-    } else {
-        Err(partial)
-    }
+/// Recover legacy blocks and operators for the task checklist only.
+/// A write must still pass all repairs and checks in [`migrate`].
+pub fn checklist_source(src: &str) -> String {
+    crate::fmt_slate::rewrite_legacy(src)
 }
 
 /// Rewrite retired spellings, including Contract Slate v1 declarations/operators and
