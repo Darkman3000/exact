@@ -5,14 +5,9 @@
 //! Purely syntactic, so both type inference (which needs to see a handler's
 //! real call site through a prop) and lowering run on the same expansion.
 //!
-//! LLP 1017 P4a/P4b live here too: an `inject` is filled from the nearest
-//! enclosing component's `provide` section on the way down (the compiler's
-//! context — no runtime lookup, a missing provider a refusal; LLP
-//! 1035.005.000 D9), and a `slot` component's
-//! `children` node is replaced by the nodes indented under its use, inlined
-//! in the *use site's* scope — afresh at each `children` node, under the
-//! region arms around it, so each place a fill renders is its own instance
-//! with its own state (see [`Owner`]).
+//! Resolve each `inject` from the nearest provider (LLP 1017 P4a).
+//! Inline a slot's fill in the caller's scope at each `children` site.
+//! The arms around that site own the fill's state (LLP 1017 P4b).
 
 use crate::ast::{
     Action, Attr, Binding, Component, Expr, File, MutationDecl, Node, Param, ResourceDecl, Stmt,
@@ -96,6 +91,8 @@ pub fn inline(file: &File) -> Result<Vec<Node>, SyntaxError> {
 pub struct Expanded {
     /// The root, with the children's declarations appended.
     pub root: Component,
+    /// Component indices whose timers need state that survives hiding (LLP 1191 S4b).
+    pub conditional_timers: BTreeSet<usize>,
     /// At-read instance expressions available for sharing during lowering.
     pub thunks: Vec<Thunk>,
     /// For each of `root.states`, what owns it.
@@ -537,6 +534,7 @@ fn expand_prepared(
         extra_resources: Vec::new(),
         extra_mutations: Vec::new(),
         extra_tasks: Vec::new(),
+        conditional_timers: BTreeSet::new(),
         owned: Vec::new(),
         requests: BTreeMap::new(),
         route_entry: None,
@@ -602,6 +600,7 @@ fn expand_prepared(
     let errors = ctx.errors;
     let expanded = Expanded {
         root,
+        conditional_timers: ctx.conditional_timers,
         thunks: ctx.thunks,
         owners,
         instances: ctx.instances,
@@ -679,6 +678,7 @@ struct Ctx<'a> {
     extra_mutations: Vec<MutationDecl>,
     /// Component-owned `task`s lifted into the root (`owned::lift_tasks`).
     extra_tasks: Vec<crate::ast::Task>,
+    conditional_timers: BTreeSet<usize>,
     /// The component-owned resources among `extra_resources`.
     owned: Vec<OwnedRow>,
     /// `Expanded::requests`.
@@ -738,9 +738,8 @@ impl Ctx<'_> {
                 .is_none_or(|keep| keep(name, span, popover))
     }
 
-    // A framed child owns its state. An inlined child needs the arms around
-    // `children` on the stack when we lift its state (LLP 1017 P4c).
-    fn lifts_state(&self, children: &[Node]) -> bool {
+    // Lift state and timers at each `children` site, inside its enclosing arms.
+    fn lifts_per_use(&self, children: &[Node]) -> bool {
         if children.is_empty() {
             return false;
         }
@@ -762,7 +761,7 @@ impl Ctx<'_> {
                         };
                         if seen.insert((index, popover)) {
                             let c = &self.file.components[index];
-                            if !c.states.is_empty() {
+                            if !c.states.is_empty() || !c.tasks.is_empty() {
                                 return true;
                             }
                             pending.push((&c.view, popover));
@@ -992,7 +991,7 @@ fn inline_nodes(
                 args,
                 children,
                 span,
-            } if ctx.retained(name, *span, ctx.popover_child) && !ctx.lifts_state(children) => {
+            } if ctx.retained(name, *span, ctx.popover_child) && !ctx.lifts_per_use(children) => {
                 vnext::inline_compiled_use(name, args, children, *span, subst, ctx, &mut out)
             }
             Node::Use { .. } => {

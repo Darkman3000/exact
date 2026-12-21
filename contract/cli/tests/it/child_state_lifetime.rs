@@ -351,6 +351,7 @@ component App
     assert_eq!(text(&r, "c"), "0", "shown again: a new instance");
 }
 
+/// Both copies of a child call their parent even when they hold no state.
 #[test]
 fn each_children_is_its_own_instance_twice_or_once_per_row() {
     let src = format!(
@@ -359,13 +360,26 @@ type P = {{
   n: number,
 }}
 component App
+  state count = 0
+  action inc
+    count = count + 1
   resource items = items() as shape P[]
   view
     column
+      text count.toString() testId="count"
+      Twice()
+        Clock(fire=inc)
       Twice()
         Counter(start=0, id="twice")
       Rows(items=items)
         Counter(start=10, id="row")
+component Clock(fire: action()):
+  action tick:
+    fire()
+  task refresh mount:
+    every(1000, tick)
+  view:
+    text "clock" testId="clock"
 {COUNTER}{SLOTS}"#
     );
     let mut r = boot(&src);
@@ -377,6 +391,10 @@ component App
     assert_eq!(texts(&r, "twice"), ["2", "0"]);
     press(&mut r, "row").unwrap();
     assert_eq!(texts(&r, "row"), ["11", "10"]);
+
+    assert_eq!(texts(&r, "clock"), ["clock", "clock"]);
+    r.advance_timed(1_000.0);
+    assert_eq!(text(&r, "count"), "2");
 }
 
 #[test]
@@ -516,14 +534,15 @@ component Spinner
 #[test]
 fn a_childs_task_runs_once_per_instance() {
     let src = "component App
+  state show = true
+  action flip
+    show = !show
   view
     column
       Clock(id=\"a\", step=1)
-      Clock(id=\"b\", step=10)
-component Clock
-  props
-    id: string
-    step: number
+      if show
+        Clock(id=\"b\", step=10)
+component Clock(id: string, step: number):
   state n = 0
   action tick
     n = n + step
@@ -535,8 +554,13 @@ component Clock
     let mut r = boot(src);
     r.advance_timed(2_000.0);
     assert_eq!((text(&r, "a"), text(&r, "b")), ("2".into(), "20".into()));
-    r.advance_timed(3_000.0);
-    assert_eq!((text(&r, "a"), text(&r, "b")), ("3".into(), "30".into()));
+    r.act("flip", vec![]).unwrap();
+    r.advance_timed(3_500.0);
+    r.act("flip", vec![]).unwrap();
+    r.advance_timed(4_499.0);
+    assert_eq!((text(&r, "a"), text(&r, "b")), ("4".into(), "20".into()));
+    r.advance_timed(4_500.0);
+    assert_eq!(text(&r, "b"), "30");
 }
 
 #[test]
@@ -768,11 +792,15 @@ component Clock(idle: number):
     }
 }
 
+/// The clock uses names the page also defines. Only the child's gate is open.
 #[test]
 fn a_childs_task_reads_the_gate_key_delay_and_live_props_of_its_use() {
     let mut r = boot(
         r#"component App:
   state amount = 3
+  state running = false
+  state turn = 0
+  state period = 500
   action tick:
     amount = 9
   view:
@@ -784,12 +812,16 @@ component Clock(step: number):
     n = n + step
   action restart:
     delay = delay + 100
-  task refresh when n == 0 key=delay:
-    after(delay, tick)
+  derive running = n == 0
+  derive turn = delay / 100
+  derive period = delay
+  task refresh when running key=turn:
+    after(period, tick)
   view:
     text(n.toString(), testId="clock", press=restart, role="button")
 "#,
     );
+    assert_eq!(r.timer_due_ms(), Some(100.0));
     r.advance_timed(50.0);
     press(&mut r, "clock").unwrap();
     r.act("tick", vec![]).unwrap();

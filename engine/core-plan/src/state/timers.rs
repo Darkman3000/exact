@@ -216,10 +216,18 @@ fn apply_update(slot: &mut TimerSlot, u: TimerUpdate) {
     slot.rearmed_live = false;
 }
 
-pub(super) fn due(timers: &[TimerSlot], plan: &Plan, pending: bool) -> Option<(f64, usize)> {
+/// A root task waiting for idle yields to every ordinary task due at the same time,
+/// including those owned by component instances.
+pub(super) fn due(
+    timers: &[TimerSlot],
+    instances: &Instances,
+    plan: &Plan,
+    pending: bool,
+) -> Option<(f64, usize)> {
     timers
         .iter()
         .enumerate()
+        .chain(instances.iter().map(|((i, _), t)| (*i, &t.slot)))
         .filter(|(_, t)| t.armed && t.next_ms.is_finite())
         .filter(|(i, _)| !pending || plan.timers[*i].wait != 2)
         .map(|(i, t)| (t.next_ms, i))
@@ -430,16 +438,6 @@ pub(super) fn reconcile<const DATA: bool>(
         }
     }
     Ok(next)
-}
-
-/// The first due instance timer, as [`due`] orders the root's.
-pub(super) fn instance_due(timers: &Instances, plan: &Plan, pending: bool) -> Option<(f64, usize)> {
-    timers
-        .iter()
-        .filter(|(_, t)| t.slot.armed && t.slot.next_ms.is_finite())
-        .filter(|((i, _), _)| !pending || plan.timers[*i].wait != 2)
-        .map(|((i, _), t)| (t.slot.next_ms, *i))
-        .min_by(|(a, ia), (b, ib)| a.total_cmp(b).then(ia.cmp(ib)))
 }
 
 #[cfg(test)]
