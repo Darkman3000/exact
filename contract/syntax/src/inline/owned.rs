@@ -233,6 +233,13 @@ fn callback(
     name
 }
 
+/// Find components used where a root timer cannot run, even inside refused requests.
+pub fn misplaced_tasks(file: &File) -> BTreeSet<String> {
+    let blocked = std::cell::RefCell::default();
+    expand_with_sites(file, (false, Expansion::TaskScan(&blocked)), None);
+    blocked.into_inner()
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -242,6 +249,12 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
+    if let Expansion::TaskScan(blocked) = ctx.mode {
+        // Every descendant in a row is also blocked. Walk that body once,
+        // except for slots, which can receive different fills at each use.
+        return (shown.is_some() || blocked.borrow_mut().insert(c.name.clone()) || c.slot)
+            .then(Vec::new);
+    }
     let Some(shown) = shown else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;

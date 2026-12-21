@@ -847,7 +847,8 @@ fn prepare_use<'a>(
     } else {
         Owner::Instance
     };
-    if !owned.is_empty() {
+    let task_scan = matches!(ctx.mode, Expansion::TaskScan(_));
+    if !owned.is_empty() && !task_scan {
         let thens = super::owned::lift(
             c,
             n,
@@ -867,7 +868,7 @@ fn prepare_use<'a>(
     let mut child = Subst::new(&child_subst, records)
         .with_value_only(&value_names)
         .with_resources(&lifted_resources);
-    if !c.tasks.is_empty() {
+    if !c.tasks.is_empty() || task_scan {
         let wrappers = super::owned::lift_tasks(c, n, &mut child, *span, routed, ctx)?;
         ctx.extra_actions
             .extend(wrappers.into_iter().map(|a| (a, instance)));
