@@ -206,3 +206,32 @@ fn refused_delivery_restores_the_clock_before_the_next_action() {
         .unwrap();
     assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(53.)));
 }
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn an_invalid_bound_swipe_argument_opens_no_turn() {
+    use exact_core_plan::{ActionError, HistoryStep, StyleColumn};
+    let plan = contract::compile(
+        r#"routes nav:
+  home "/"
+component App:
+  state count = 0
+  action swipe(n: number):
+    count = n
+  view:
+    main navigationKey="root" historyswipe=swipe(0 / 0) testId="root":
+      text count.toString()
+"#,
+    )
+    .unwrap();
+    let mut s = exact_core_link::boot(&plan, 1, Default::default(), StyleColumn::Web).unwrap();
+    let root = s.target("root").unwrap();
+    let step = HistoryStep::Route(s.route().unwrap().1.clone());
+    let before = s.core().outcomes().len();
+    assert_eq!(
+        s.dispatch_history(root, Value::Unit, step, Some(47.)),
+        Err(ActionError::NonFiniteValue { name: "n".into() })
+    );
+    assert_eq!(s.core().outcomes().len(), before);
+    assert_eq!(s.now(), 0.);
+}

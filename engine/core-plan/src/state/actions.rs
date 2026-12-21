@@ -255,6 +255,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if args.len() < s.plan.action(report).params.len as usize {
                 args.push(record);
             }
+            let report = Call::new(&s.plan, report, &args)?;
             let next = match step {
                 HistoryStep::Navigate(ref url) => {
                     Some(s.invocation(root, EventKind::Navigate, Some(url.clone()))?)
@@ -269,7 +270,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let changes = BTreeMap::new();
                     let mut scope = Image::<DATA, SELECT>::new(state, &changes);
                     scope.context = context.clone();
-                    scope.evaluate(plan, Call::new(plan, report, &args)?)?;
+                    scope.evaluate(plan, report)?;
                     if !scope.turn.writes.iter().any(|(slot, _)| *slot == router) {
                         if let Some((action, params, frame)) = &next {
                             let staged = scope
