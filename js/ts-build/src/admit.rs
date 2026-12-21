@@ -334,7 +334,7 @@ fn admit(
             None
         };
         let hint = if f.symbol == "[<dynamic>]" && helper.is_none() {
-            "; use `switch`/`if` or `Map.get(...)` instead of dynamic object key indexing (`obj[key]`), or `.at(i)` for array lookup"
+            "; if `i` is already a number, read or write `a[+i]`. `a.at(i)` truncates fractions and counts negative integers from the end. For named keys, use `switch` or `Map.get(...)`"
         } else {
             ""
         };
