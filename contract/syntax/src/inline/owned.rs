@@ -239,10 +239,10 @@ pub(super) fn lift_tasks(
     child: &mut Subst<'_, Expr>,
     span: crate::Span,
     routed: bool,
+    wrappers: &mut Vec<Action>,
     ctx: &mut Ctx<'_>,
-) -> Option<Vec<Action>> {
-    let shown = placement(ctx, span).filter(|_| !routed);
-    let Some(shown) = shown else {
+) {
+    let Some(shown) = placement(ctx, span).filter(|_| !routed) else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(
@@ -252,9 +252,9 @@ pub(super) fn lift_tasks(
             ),
             span,
         );
-        return None;
+        // A task binds no name in the view. Keep checking nested timer owners.
+        return;
     };
-    let mut wrappers = Vec::new();
     for t in &c.tasks {
         let (delay, action, at) = &t.timer;
         let own = t.gate.as_ref().map(|g| subst_expr(g, child));
@@ -280,7 +280,7 @@ pub(super) fn lift_tasks(
             continue;
         }
         let wrapper = || lifted(&format!("@task:{}", t.name), n);
-        let action = callback(action, *at, child.map(), wrapper, false, &mut wrappers);
+        let action = callback(action, *at, child.map(), wrapper, false, wrappers);
         ctx.extra_tasks.push(crate::ast::Task {
             name: lifted(&t.name, n),
             kind: t.kind,
@@ -292,7 +292,6 @@ pub(super) fn lift_tasks(
             span: t.span,
         });
     }
-    Some(wrappers)
 }
 
 /// The first name in `exprs` that an arm instance owns or a `match` arm

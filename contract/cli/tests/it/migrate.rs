@@ -51,10 +51,13 @@ component Clock:
   view:
     text(ticks.toString())
 "#;
-    let path = app.write("app.contract", source);
-    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+    for (site, count) in [("if true:", 1), ("for item in [1, 2] key=item:", 2)] {
+        let path = app.write("app.contract", &source.replace("if true:", site));
+        let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+        assert_eq!(warnings.len(), count, "{warnings:?}");
+        let report = warnings.join("\n");
+        assert!(report.contains("`task refresh`"), "{report}");
+    }
 }
 
 #[test]
