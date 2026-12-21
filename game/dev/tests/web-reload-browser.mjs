@@ -504,6 +504,17 @@ try {
   assert.ok(refusedSave.kept.carried);
   assert.deepEqual(await retry.evaluate(() => navigation.currentEntry.getState()), { map: 4 });
   assert.deepEqual(await retry.evaluate(() => history.state), { level: 7 });
+  // The document can survive a fulfilled reload as well as a cancellation.
+  await retry.evaluate(() => navigation.addEventListener('navigate', event => {
+    if (event.navigationType !== 'reload' || window.intercepted) return;
+    event.intercept();
+    window.intercepted = true;
+  }));
+  server.broadcast('generation', {
+    gen: 16, digest: 'intercept', pageDigest: 'second', wasmUrl: '/gen/2/fixture.wasm', schemaUrl: '/gen/2/schema.mjs',
+  });
+  await retry.waitForFunction(() => window.intercepted && window.__exactReload.events.some(e => e.gen === 16));
+  assert.equal(await retry.evaluate(() => history.state?.__exactPageReload), undefined);
   await retry.evaluate(() => {
     history.replaceState({ ...history.state, level: 8 }, '');
     navigation.updateCurrentEntry({ state: { map: 5 } });
@@ -881,6 +892,35 @@ try {
     return [start, play, levels()];
   });
   assert.deepEqual(layers, [['0', '0'], ['2', '2'], ['0', '0']]);
+  await hud.mouse.move(755, 422);
+  await hud.evaluate(async () => {
+    const input = document.querySelector('canvas');
+    document.getElementById('game-css').textContent = [
+      'canvas { position:relative; z-index:1; background:black; transition:width 1s linear }',
+      '#player-surface { z-index:0 } #player-surface:hover { z-index:1 }',
+    ].join(' ');
+    input.style.width = '300px';
+    await new Promise(done => requestAnimationFrame(done));
+    input.getAnimations().forEach(animation => animation.finish());
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    input.style.width = '600px';
+    const transition = input.getAnimations().find(a => a.transitionProperty === 'width');
+    transition.pause();
+    transition.currentTime = 500;
+  });
+  const hover = await hud.locator('canvas').first().boundingBox();
+  await hud.mouse.move(hover.x + 30, hover.y + 30);
+  const moving = await hud.evaluate(async () => {
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    return [...document.querySelectorAll('canvas')].map(c => {
+      const width = c.getBoundingClientRect().width;
+      return [getComputedStyle(c).zIndex, width];
+    });
+  });
+  assert.equal(moving[0][0], '1');
+  assert.equal(moving[1][0], '1');
+  assert.equal(moving[0][1], 225);
+  assert.ok(Math.abs(moving[0][1] - moving[1][1]) < 1);
   await hud.evaluate(() => {
     window.__exactReload.close();
     document.getElementById('game-css').remove();

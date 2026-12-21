@@ -203,6 +203,10 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     for (const key of ['visibility', 'zIndex']) {
       if (source[key] !== picture[key]) view.canvas.style[key] = source[key];
     }
+    // The input canvas already animates these dimensions. Follow it without a second transition.
+    for (const animation of view.canvas.getAnimations()) {
+      if (['top', 'left', 'width', 'height'].includes(animation.transitionProperty)) animation.finish();
+    }
     const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
@@ -247,7 +251,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   function watchInput(bridge) {
     const controller = new AbortController();
     window.addEventListener('resize', resized, { signal: controller.signal });
-    for (const event of ['focusin', 'focusout', 'transitionend', 'animationend']) authorCanvas.addEventListener(event, resized, { signal: controller.signal });
+    for (const event of ['pointerenter', 'pointerleave', 'focusin', 'focusout', 'transitionend', 'animationend']) authorCanvas.addEventListener(event, resized, { signal: controller.signal });
     function ratioChanged() {
       const query = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
       query.addEventListener('change', ratioChanged, { once: true, signal: controller.signal });
@@ -432,7 +436,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
           history.replaceState({ ...fields, __exactPageReload: next }, '');
         }
         // Keep later builds queued during navigation. The new document receives the latest.
-        if (window.navigation) await navigation.reload().finished.catch(takeHandoff);
+        if (window.navigation) await navigation.reload().finished.then(takeHandoff, takeHandoff);
         else location.reload();
         if (old) {
           old.client.call('resume', {}, budget).catch(failure);
