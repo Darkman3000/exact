@@ -1,0 +1,108 @@
+name: Check the Dock before opening Shelf
+'on':
+  push:
+    branches:
+    - checks/switch-to-the-shared-window-056e3a
+    paths:
+    - .github/workflows/document-checks.yml
+    - .github/document-checks/**
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  kits:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+    - name: Read the pinned recorder
+      run: |
+        git init -q
+        git remote add origin https://github.com/expo/exact.git
+        for pin in 737f49c0da7f3ac33cf257adfab345395319f653 338a98812372231f45a03ce38ed8d26349bd8483 c904f667b6fa2cb8ae2bedfb12e642dfdefcbfc1 "$GITHUB_SHA"; do
+          git fetch -q --filter=blob:none --no-tags origin "$pin"
+          test "$(git rev-parse FETCH_HEAD)" = "$pin"
+        done
+    - name: Assemble the pinned screen recorder
+      run: |
+        set -euo pipefail
+        umask 077
+        root="$RUNNER_TEMP/sealed"
+        mkdir "$root" "$root/releases" "$root/kit"
+        unpack() {
+          local revision=$1
+          shift
+          git archive "$revision:.github/document-checks" "$@" | tar -xf - -C "$root/kit"
+        }
+        apply_test_change() {
+          git show "$1:.github/document-checks/$2.patch" | git -C "$root/kit" apply -
+        }
+
+        unpack 737f49c0da7f3ac33cf257adfab345395319f653 Camera.swift Menus.swift Observe.swift Open.swift Pixels.swift Switcher.swift Windows.swift open.py scenes.json
+        apply_test_change 338a98812372231f45a03ce38ed8d26349bd8483 only-these-apps
+        unpack 338a98812372231f45a03ce38ed8d26349bd8483 monitor/Screen.swift visit-both.py
+        apply_test_change c904f667b6fa2cb8ae2bedfb12e642dfdefcbfc1 first-use
+        apply_test_change "$GITHUB_SHA" read-the-dock
+        unpack "$GITHUB_SHA" plain.json release-pins.json kit.sha256
+
+        git log -1 --format='%H %T' "$GITHUB_SHA" > "$root/recipe"
+        cd "$root/kit"
+        echo 'e18b2bd8a853130c3307080a20cfd1f78bf423455f894a41b69a45d70fe74adb  kit.sha256' | sha256sum -c --quiet
+        sha256sum -c --quiet kit.sha256
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: same-apps
+        path: ${{ runner.temp }}/sealed
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
+    name: Seal the recorder
+  screens:
+    needs: kits
+    runs-on: macos-26
+    timeout-minutes: 12
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: same-apps
+        path: ${{ runner.temp }}/sealed
+    - name: Verify the recorder
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/sealed/kit"
+        echo 'e18b2bd8a853130c3307080a20cfd1f78bf423455f894a41b69a45d70fe74adb  kit.sha256' | shasum -a 256 -c
+        shasum -a 256 -c kit.sha256
+        python3 -I - <<'PY'
+        from pathlib import Path
+        expected={"kit.sha256"}|{l.split("  ")[1] for l in Path("kit.sha256").read_text().splitlines()}
+        paths=list(Path(".").rglob("*"))
+        assert not any(p.is_symlink() for p in paths)
+        assert {str(p) for p in paths if p.is_file()}==expected
+        PY
+        test "$(cut -d ' ' -f 1 ../recipe)" = "$GITHUB_SHA"
+    - name: Compile both probes
+      run: |
+        umask 077
+        cd "$RUNNER_TEMP/sealed/kit"
+        xcrun swiftc -O -parse-as-library ./*.swift -o observe
+        xcrun swiftc -O -parse-as-library monitor/Screen.swift -o screen
+        mkdir "$RUNNER_TEMP/desktop" "$RUNNER_TEMP/test-apps"
+        cp ../recipe plain.json release-pins.json kit.sha256 "$RUNNER_TEMP/desktop/"
+        { sw_vers && uname -m && xcodebuild -version && shasum -a 256 observe screen; } >"$RUNNER_TEMP/desktop/host"
+    - name: Check the Dock reading against Finder first
+      run: |
+        cd "$RUNNER_TEMP/sealed/kit"
+        ./observe check-dock >"$RUNNER_TEMP/desktop/known-tiles.ndjson" 2>"$RUNNER_TEMP/desktop/read-dock.log"
+    - name: Keep both Dock readings
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: known-tiles
+        path: ${{ runner.temp }}/desktop
+        if-no-files-found: error
+        retention-days: 2
+    name: Look for Finder in the Dock
+    if: github.repository == 'expo/exact'

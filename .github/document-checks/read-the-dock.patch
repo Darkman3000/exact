@@ -1,0 +1,366 @@
+diff --git a/Observe.swift b/Observe.swift
+--- a/Observe.swift
++++ b/Observe.swift
+@@ -55,15 +55,14 @@
+ }
+
+ struct DockEntry: Encodable, Equatable {
+-  let subrole: String?
+-  let running: Bool?
+-  let frame: CGRect?
++  let subrole: String
++  let running: Bool
++  let frame: CGRect
+   let hitAtCenter: Bool?
+ }
+
+ @MainActor
+-private func hitsTile(_ tile: AXUIElement, _ rect: CGRect?) -> Bool? {
+-  guard let rect else { return nil }
++private func hitsTile(_ tile: AXUIElement, _ rect: CGRect) -> Bool? {
+   guard !rect.isEmpty && CGDisplayBounds(CGMainDisplayID()).contains(rect) else { return false }
+   var hit: AXUIElement?
+   let status = AXUIElementCopyElementAtPosition(
+@@ -73,26 +72,50 @@
+ }
+
+ @MainActor
+-func dockState(for app: NSRunningApplication) throws -> ([DockEntry], [CGRect], Int, CGFloat?) {
++func dockState(for app: NSRunningApplication) throws -> ([DockEntry], [CGRect], Int, Int) {
+   let processes = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+   guard processes.count == 1, let dock = processes.first, let url = app.bundleURL
+   else { throw Failure(message: "cannot find the Dock or the app") }
+   let path = url.resolvingSymlinksInPath().path
+   let tree = try accessibleElements(dock.processIdentifier)
+-  let bar = tree.filter { attribute($0, kAXRoleAttribute) as? String == kAXListRole }
+-  let tiles = tree.filter { attribute($0, kAXRoleAttribute) as? String == "AXDockItem" }
+-  let widths = tiles.compactMap { try? bounds($0).width }.filter { $0 > 0 }.sorted()
+-  let entries = tiles.compactMap { n -> DockEntry? in
+-    guard let item = attribute(n, kAXURLAttribute) as? URL,
+-      item.resolvingSymlinksInPath().path == path else { return nil }
+-    let frame = try? bounds(n)
+-    return DockEntry(
+-      subrole: attribute(n, kAXSubroleAttribute) as? String,
+-      running: attribute(n, "AXIsApplicationRunning") as? Bool,
+-      frame: frame, hitAtCenter: hitsTile(n, frame))
++  let bar = try one(tree.filter { attribute($0, kAXRoleAttribute) as? String == kAXListRole }, "Dock list")
++  guard let tiles = attribute(bar, kAXChildrenAttribute) as? [AXUIElement] else {
++    throw Failure(message: "could not read the Dock list")
+   }
+-  let frames = bar.compactMap { try? bounds($0) }
+-  return (entries, frames, tiles.count, widths.isEmpty ? nil : widths[widths.count / 2])
++
++  // To show Shelf left the Dock, we need to account for every tile.
++  let other: Set<String> = [
++    "AXSeparatorDockItem", "AXTrashDockItem", "AXFolderDockItem", "AXDocumentDockItem",
++    "AXMinimizedWindowDockItem", "AXURLDockItem", "AXDockExtraDockItem",
++  ]
++  var entries: [DockEntry] = []
++  var appsRead = 0
++  var sawRunningFinder = false
++  for tile in tiles {
++    let role = attribute(tile, kAXRoleAttribute) as? String
++    if role == "AXSeparator" { continue }
++    guard role == "AXDockItem", let kind = attribute(tile, kAXSubroleAttribute) as? String else {
++      throw Failure(message: "unreadable Dock item")
++    }
++    if other.contains(kind) { continue }
++    guard kind == "AXApplicationDockItem", let url = attribute(tile, kAXURLAttribute) as? URL,
++      url.isFileURL else { throw Failure(message: "could not identify \(kind)") }
++    appsRead += 1
++    let appPath = url.resolvingSymlinksInPath().path
++    let running = attribute(tile, "AXIsApplicationRunning") as? Bool
++    if appPath == "/System/Library/CoreServices/Finder.app" { sawRunningFinder = running == true }
++    if appPath == path {
++      guard let running else { throw Failure(message: "target tile has no known state") }
++      let rect = try bounds(tile)
++      entries.append(DockEntry(
++        subrole: kind, running: running, frame: rect, hitAtCenter: hitsTile(tile, rect)))
++    }
++  }
++  guard sawRunningFinder,
++    let after = attribute(bar, kAXChildrenAttribute) as? [AXUIElement],
++    tiles.elementsEqual(after, by: { CFEqual($0, $1) })
++  else { throw Failure(message: "no complete, stable Dock reading") }
++  return (entries, [try bounds(bar)], tiles.count, appsRead)
+ }
+
+ struct ViewOfApp: Encodable {
+@@ -102,7 +125,7 @@
+   let dock: [DockEntry]
+   let dockListFrames: [CGRect]
+   let dockItemCount: Int
+-  let middleTileWidth: CGFloat?
++  let identifiedAppTiles: Int
+   @MainActor
+   init(_ state: String, _ app: NSRunningApplication) throws {
+     inspecting = state
+@@ -110,33 +133,6 @@
+     controls = try accessibleElements(app.processIdentifier).map(Control.init).filter {
+       $0.role == kAXWindowRole || $0.expectedText || !$0.names.isEmpty
+     }
+-    (dock, dockListFrames, dockItemCount, middleTileWidth) = try dockState(for: app)
++    (dock, dockListFrames, dockItemCount, identifiedAppTiles) = try dockState(for: app)
+   }
+ }
+-
+-@MainActor
+-func openTray(_ app: NSRunningApplication) async throws {
+-  let candidates = try accessibleElements(app.processIdentifier, extrasOnly: true)
+-    .filter {
+-      let c = Control($0)
+-      return [kAXButtonRole, kAXMenuBarItemRole].contains(c.role)
+-        && c.names.contains("Shelf") && c.actions.contains(kAXPressAction)
+-    }
+-  guard candidates.count == 1 else {
+-    try emit(["couldNotLocateOneStatusItem": candidates.count])
+-    return
+-  }
+-  let press = AXUIElementPerformAction(candidates[0], kAXPressAction as CFString)
+-  try emit(["press": press.rawValue])
+-  let end = ProcessInfo.processInfo.systemUptime + 5
+-  while true {
+-    let seen = try ViewOfApp("afterPress", app)
+-    if seen.controls.contains(where: { $0.names.contains("Settings") })
+-      || ProcessInfo.processInfo.systemUptime >= end
+-    {
+-      try emit(seen)
+-      return
+-    }
+-    try await Task.sleep(for: .milliseconds(100))
+-  }
+-}
+diff --git a/Open.swift b/Open.swift
+--- a/Open.swift
++++ b/Open.swift
+@@ -2,10 +2,6 @@
+ // Observe only the process that came back from opening that bundle.
+ import AppKit
+ import ApplicationServices
+-
+-enum Step: String {
+-  case statusOnly, openInRunningApp, openOnLaunch, hello
+-}
+
+ struct Failure: Error {
+   let message: String
+@@ -135,15 +131,16 @@
+       }
+       if visible(s) && s.launched && s.policy == policy && ms - since >= 250 {
+         let v = try ViewOfApp(step, app)
+-        let inDock = v.dock.contains { $0.running == true }
+-        let focused = inDock == (policy == "regular") && verify(v)
++        let dockMatches = policy == "regular"
++          ? v.dock.count == 1 && v.dock[0].running && v.dock[0].hitAtCenter == true
++          : v.dock.isEmpty
+         let now = try state(of: app, file: file)
+         let final = Sample(step: step, pid: app.processIdentifier, ms: ms, state: now)
+         if now != s {
+           try emit(final)
+           previous = now
+           since = ms
+-        } else if focused {
++        } else if dockMatches && verify(v) {
+           try emit(final)
+           try emit(v)
+           try emit(["settled": step])
+@@ -159,19 +156,6 @@
+     throw Failure(message: "\(step) never settled as \(policy)")
+   }
+
+-  func measure(_ step: Step, _ app: NSRunningApplication, _ policy: String, _ file: URL? = nil) async throws {
+-    _ = try await settled(step.rawValue, app, policy, file) { s in
+-      switch step {
+-      case .statusOnly: return s.windows.isEmpty
+-      case .hello: return s.windows.count == 1 && s.active
+-      case .openInRunningApp, .openOnLaunch:
+-        let bounds = s.windows.first?.bounds
+-        let height = bounds?["Height"] ?? 0
+-        return s.windows.count == 1 && bounds?["Width"] == 720 && height >= 580
+-      }
+-    }
+-  }
+-
+   func quit(_ app: NSRunningApplication) async throws {
+     guard app.terminate() else { throw Failure(message: "could not quit") }
+     let end = ms + 10_000
+@@ -206,8 +190,26 @@
+       try emit(NSScreen.screens.map { $0.visibleFrame })
+       return
+     }
+-    guard args.count == 7, ["stock", "common", "settings", "dock", "both"].contains(args[5]),
+-      ["hello", "sequence", "sizes", "files", "main"].contains(args[4]), ["regular", "accessory"].contains(args[3]) else {
++    if args.count == 2 && args[1] == "check-dock" {
++      _ = NSApplication.shared
++      NSApp.setActivationPolicy(.prohibited)
++      try require(AXIsProcessTrusted(), "could not read macOS accessibility")
++      for id in ["com.apple.finder", "com.apple.dock"] {
++        let app = try one(NSRunningApplication.runningApplications(withBundleIdentifier: id), id)
++        let (matches, _, tiles, apps) = try dockState(for: app)
++        try emit([id + "Tiles": matches])
++        try emit(["identifiedAppTiles": apps, "dockItemCount": tiles])
++        if id == "com.apple.finder" {
++          let finder = try one(matches, "Finder tile")
++          try require(finder.running, "Finder is not running")
++        } else {
++          try require(matches.isEmpty, "Dock has a tile")
++        }
++      }
++      return
++    }
++    guard args.count == 7, ["stock", "settings", "dock", "both"].contains(args[5]),
++      ["sizes", "files", "main"].contains(args[4]), ["regular", "accessory"].contains(args[3]) else {
+       throw Failure(message: "expected apps directory, document, policy with a file open")
+     }
+     try require(NSRunningApplication.runningApplications(withBundleIdentifier: "org.example.shelf").isEmpty &&
+@@ -221,81 +223,41 @@
+
+     try emit(["availableDisplays": modes()])
+     let hello = Visit(apps.appendingPathComponent("Hello.app", isDirectory: true))
+-    if args[4] == "hello" {
+-      try await openExample(hello)
+-    } else {
+-      let shelf = Visit(apps.appendingPathComponent("Shelf.app", isDirectory: true))
+-      if args[4] == "sequence" {
+-        try await openInOrder(shelf, hello, file, policy)
+-      } else {
+-        @MainActor func launch<T>(_ use: @MainActor (Windows) async throws -> T) async throws -> T {
+-          let app = try await shelf.open(nil)
+-          let visit = Windows(
+-            shelf: shelf, app: app, file: file, policy: policy,
+-            namedSizes: ["settings", "both"].contains(args[5]))
+-          let result: T
+-          do { result = try await use(visit) } catch {
+-            try await shelf.quit(app)
+-            throw error
+-          }
+-          try await shelf.quit(app)
+-          return result
+-        }
+-
+-        let (pid, original) = try await launch { visit in
+-          let output = URL(fileURLWithPath: args[6], isDirectory: true)
+-          try emit(["shelfBeganNS": shelf.began])
+-          try await visit.statusPopover(main: args[4] == "main")
+-          let first = try await visit.recordFirstChoice(main: args[4] == "main", in: output)
+-          switch args[4] {
+-          case "sizes": try await visit.sizes(hello, first: first, in: output)
+-          case "files": try await visit.fileAndSettings(hello)
+-          default: try await visit.mainWindow(hello, initial: first)
+-          }
+-          return (visit.pid, first)
+-        }
+-        if args[4] == "sizes" {
+-          try await launch { visit in
+-            try require(pid != visit.pid, "expected a new process")
+-            try await visit.noWindows("statusAfterRelaunch")
+-            let again = try await visit.openSettings("settingsAfterRelaunch")
+-            try require(again.rect().size == original.rect().size, "relaunch lost the opening size")
+-          }
+-        }
++    let shelf = Visit(apps.appendingPathComponent("Shelf.app", isDirectory: true))
++    @MainActor func launch<T>(_ use: @MainActor (Windows) async throws -> T) async throws -> T {
++      let app = try await shelf.open(nil)
++      let visit = Windows(
++        shelf: shelf, app: app, file: file, policy: policy,
++        namedSizes: ["settings", "both"].contains(args[5]))
++      let result: T
++      do { result = try await use(visit) } catch {
++        try await shelf.quit(app)
++        throw error
++      }
++      try await shelf.quit(app)
++      return result
++    }
++
++    let (pid, original) = try await launch { visit in
++      let output = URL(fileURLWithPath: args[6], isDirectory: true)
++      try emit(["shelfBeganNS": shelf.began])
++      try await visit.statusPopover(main: args[4] == "main")
++      let first = try await visit.recordFirstChoice(main: args[4] == "main", in: output)
++      switch args[4] {
++      case "sizes": try await visit.sizes(hello, first: first, in: output)
++      case "files": try await visit.fileAndSettings(hello)
++      default: try await visit.mainWindow(hello, initial: first)
++      }
++      return (visit.pid, first)
++    }
++    if args[4] == "sizes" {
++      try await launch { visit in
++        try require(pid != visit.pid, "expected a new process")
++        try await visit.noWindows("statusAfterRelaunch")
++        let again = try await visit.openSettings("settingsAfterRelaunch")
++        try require(again.rect().size == original.rect().size, "relaunch lost the opening size")
+       }
+     }
+     try emit(["finished": true])
+   }
+-
+-  @MainActor
+-  static func openExample(_ hello: Visit) async throws {
+-    try emit(["beforeHello": screens()])
+-    let example = try await hello.open(nil)
+-    defer { if !example.isTerminated { example.terminate() } }
+-    try await hello.measure(.hello, example, "regular")
+-    try await hello.quit(example)
+-  }
+-
+-  @MainActor
+-  static func openInOrder(_ shelf: Visit, _ hello: Visit, _ file: URL, _ policy: String) async throws {
+-    let app = try await shelf.open(nil)
+-    defer { if !app.isTerminated { app.terminate() } }
+-    try await shelf.measure(.statusOnly, app, "accessory")
+-    let warm = try await shelf.open(file, in: app)
+-    try await shelf.measure(.openInRunningApp, warm, policy, file)
+-    try await shelf.quit(warm)
+-
+-    let launched = try await shelf.open(file)
+-    defer { if !launched.isTerminated { launched.terminate() } }
+-    try await shelf.measure(.openOnLaunch, launched, policy, file)
+-    try await shelf.quit(launched)
+-
+-    try await openExample(hello)
+-
+-    let status = try await shelf.open(nil)
+-    defer { if !status.isTerminated { status.terminate() } }
+-    try await shelf.measure(.statusOnly, status, "accessory")
+-    try await openTray(status)
+-    try await shelf.quit(status)
+-  }
+-}
++}
+diff --git a/open.py b/open.py
+--- a/open.py
++++ b/open.py
+@@ -187,10 +187,9 @@
+     actual = [e["settled"] for e in events if "settled" in e]
+     assert actual == expected, (case, actual, expected)
+     assert events[-1] == {"finished": True}
+-    if mode in ("sizes", "files", "main"):
+-        folders = [results, results / "switch"] if mode == "sizes" else [results]
+-        clips = [folder / f for folder in folders for f in ("draw.ndjson", "bands.bin")]
+-        receipt["film"] = {str(f.relative_to(results)): sha(f.read_bytes()) for f in clips}
++    folders = [results, results / "switch"] if mode == "sizes" else [results]
++    clips = [folder / f for folder in folders for f in ("draw.ndjson", "bands.bin")]
++    receipt["film"] = {str(f.relative_to(results)): sha(f.read_bytes()) for f in clips}
+     (results / "finished.json").write_text(json.dumps({"states": sha(log.read_bytes()), **receipt}))
+
+
+diff --git a/scenes.json b/scenes.json
+--- a/scenes.json
++++ b/scenes.json
+@@ -1,14 +1,4 @@
+ {
+-  "hello": [
+-    "hello"
+-  ],
+-  "sequence": [
+-    "statusOnly",
+-    "openInRunningApp",
+-    "openOnLaunch",
+-    "hello",
+-    "statusOnly"
+-  ],
+   "sizes": [
+     "beforeTray",
+     "trayOnly",
