@@ -47,7 +47,7 @@ required-features = ["sheet"]
 bench = false
 
 [features]
-local-chat = ["system-theme", "directwrite", "dep:contract", "local-form", "text-export", "range-text"]
+local-chat = ["script-file", "local-form", "text-export", "range-text"]
 local-form = ["fields", "loopback", "display/loopback-post"]
 loopback = ["display/loopback", "dep:serde_json"]
 system-theme = ["windows/UI_ViewManagement", "windows-sys/Win32_Graphics_Dwm"]

@@ -108,11 +108,11 @@ pub(super) struct Bridge {
     name: String,
 }
 impl Bridge {
-    pub fn new(name: &str, waker: Waker) -> Self {
+    pub fn new(name: &str, waker: Waker, active: bool) -> Self {
         let (send, requests) = mpsc::channel();
         let n = Notify(send, waker);
         let mut adapter = Adapter::new(n.clone(), n.clone(), n);
-        adapter.update_window_focus_state(true);
+        adapter.update_window_focus_state(active);
         Self {
             adapter,
             updates: ScrollUpdates::default(),
@@ -122,6 +122,9 @@ impl Bridge {
             next: ROOT.0 + 1,
             name: name.to_string(),
         }
+    }
+    pub fn window_focus(&mut self, active: bool) {
+        self.adapter.update_window_focus_state(active);
     }
     pub fn changed(&mut self, owner: Target, focus: Option<Hit>, next: Option<Hit>) {
         let retained = focus.and_then(|hit| self.seen.get(&hit).copied());

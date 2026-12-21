@@ -171,8 +171,9 @@ Use `refresh` on the failed resource to retry the same arguments.
 
 ## Ask a local model
 
-Build [Local Chat](../../apps/local-chat/app.contract) to send a single
-question to Ollama on this PC.
+Build [Local Chat](../../apps/local-chat/app.contract) with the same
+[TypeScript tools as Sheet](#calculate-a-table) to ask a local model
+questions and save the conversation.
 
 ```powershell
 cargo build --release -p exact-windows --features local-chat --bin exact-local-chat
@@ -213,6 +214,15 @@ you choose a new file for the same text. Neither action includes
 your question or draft. Both require a complete answer of at most
 20,000 UTF-16 units without a null character.
 
+Choose **Export chat** to review the complete exchanges still in this
+window, oldest first. Check for a warning about missing exchanges.
+Editing the draft cancels the preview. **Save .json** opens a picker
+for a new file. It contains the displayed pairs in plain text and
+excludes your draft. Open it in [Chat](#read-a-conversation-offline)
+to read and search the conversation after you close Local Chat.
+Each message must fit in 16,384 UTF-16 units with no nulls. The
+complete JSON file must fit in 64 KiB.
+
 A slow model can exceed the 15-second request limit. If the app
 cannot confirm a complete reply, the service may have received
 your message. Only review and send again if you want another request.
@@ -238,6 +248,13 @@ To offer `copyText`, add the `copy-text` feature and grant
 `clipboard.write`. For `saveFile` with text, use `text-export` and
 grant `fs.write doc:/`. LocalForm checks both operations against the
 same packaged app.json as the request. Each needs its own press.
+
+For a document computed in TypeScript, see the [combined provider](chat/service.rs).
+Verify the script against the plan. The host routes the declared HTTP
+operations to the local form. The worker handles the other application
+functions. Prepare the document with a conditional resource and offer
+the save button only when the result is ready. Only the new press can
+open the picker.
 
 ## Read a conversation offline
 
@@ -338,18 +355,24 @@ Each function takes one rectangular range. Labels and blanks are
 ignored. Zeroes count and formula errors carry through. An empty
 range gives zero except for `AVERAGE`, which gives `#DIV/0!`.
 
-For a running total, keep the first row fixed and extend the range
-by one row at a time. For example, put `=SUM(D2:D2)` in E2 and
-`=SUM(D2:D3)` in E3. A daily average in F3 can reuse the same
-range with `=AVERAGE(D2:D3)`. Each recalculation starts fresh, so
-an edit to D2 changes both columns.
+For a running total, put `=SUM(D$2:D2)` in E2. Select E2 and press
+Shift+Down twice. Choose **Fill down** or press Ctrl+D in the grid.
+E4 now contains `=SUM(D$2:D4)`. The dollar sign fixes the first row.
+An edit to D2 changes all three totals.
+
+Fill down copies the top row of the selection into the rows below.
+It works in either selection direction and across columns, including
+columns outside the view. Empty cells clear the cells below them.
+In formulas, `A2` and `$A2` advance by one row per step. `A$2` and
+`$A$2` stay fixed. A reference beyond the table gives `#REF!`.
+The command leaves the input alone. Press Ctrl+Z once to undo the fill.
 
 To change several cells, select one starting cell. Replace the input
 with tab-separated rows or type a column using Enter between rows.
 For example, start at B2, enter 50, press Enter and enter 27. Check
 the destination **B2:B3** below the grid. Choose **Apply 2 cells**.
 Undo restores both quantities. A blank cell clears the old value.
-Sheet keeps formula references exactly as entered.
+Pasting keeps formula references exactly as entered.
 Apply stays disabled when the whole destination matches the draft.
 
 You can also select the destination first. Select B3, hold Shift
@@ -388,6 +411,12 @@ column letters to browse without moving the selection. Choose **Show**
 and the cell address to return. For example, from A1 press Shift+Right
 six times to select A1 through G1. The grid shows B through G. Copy
 includes A1 even though it is out of view.
+
+Choose **Wider** to read three columns at a time. Choose **Compact**
+to return to six. Both views bring the active column back into view
+and keep the selected range, draft and edit history. The arrows
+advance by two columns in the wider view and five in the compact
+view, stopping at the edge of the table.
 
 F5 switches between values and formulas. Numbers line up on the
 right. Labels, errors and formula expressions start on the left.
@@ -442,7 +471,7 @@ Call the text form of `saveFile` in a press action.
     saveFile("export", text=body, suggestedName="Draft.md")
 ```
 
-Use one filename ending in `.txt`, `.md` or `.tsv` and up to 64 KiB
+Use one filename ending in `.txt`, `.md`, `.tsv` or `.json` and up to 64 KiB
 of UTF-8 without nulls. Only a foreground press can open the picker.
 Windows creates the new file at the chosen location. The extension
 must match. Cancellation leaves the folder unchanged. A failed write

@@ -3907,6 +3907,7 @@ grow = [
   [79, "Search one page of small local text files through the existing directory grant and return bounded excerpts (LLP 1197 D1)."],
   [92, "Route one setRangeText command to the live Windows field and reject competing requests before launch (LLP 1197 D2)."],
   [43, "Settle up to eight queued edits of one Windows draft while preserving the next input and its displayed frame (LLP 1197 D1, D2)."],
+  [33, "Bind a verified script worker alongside a local form so Contract can preview a complete document before a save press (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4159,6 +4160,7 @@ grow = [
   [50, "Translate pointer hits through a provisional Wayland composition before cancelling it (LLP 1231.000 D3)."],
   [51, "Move and erase by grapheme in a direct Wayland field and check selection boundaries (LLP 1231.000 D3)."],
   [14, "Refresh the cached text transform after a fractional window resize and check reuse at whole scales (LLP 1231.000 D3)."],
+  [75, "Restore a surviving field after the window regains keyboard focus and expose the window focus to assistive clients (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

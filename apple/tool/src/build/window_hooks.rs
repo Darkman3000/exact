@@ -130,8 +130,6 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
         swift_sources! { out;
             hooks.route_grabber => ["      if change.grabber { applyRouteGrabber(view, root, sheet, initial: false) }\n"];
             hooks.selected_stop => [r#"      if change.stop, let id = requestedSheetStop(view, root), id != sheet.selectedDetentIdentifier {
-        view.modals.changingStop = nav.topViewController?.viewIfLoaded.map { ($0, $0.bounds.size) }
-        defer { view.modals.changingStop = nil }
         sheet.animateChanges { sheet.selectedDetentIdentifier = id }
         view.scheduleModalBoundsSync()
       }
@@ -853,18 +851,8 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     }
     out.push_str("@MainActor func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {\n  guard let c = content as? SceneContent else { return }\n");
     out.when(hooks.modal_sheets, "  view.sceneContentDidLayout(c)\n");
-    if owner && hooks.selected_stop {
-        out.push_str(
-            r#"  // UIKit can deliver new insets before resizing the page.
-  let stop = view.modals.changingStop
-  view.scheduleOwnerReport(c, animated: stop?.page === c && stop?.size != c.bounds.size)
-"#,
-        );
-    } else {
-        out.when(owner, "  view.scheduleOwnerReport(c)\n");
-    }
+    out.when(owner, "  view.scheduleOwnerReport(c)\n");
     out.push_str("}\n");
-    out.when(owner && hooks.selected_stop, "@MainActor func animatingSheetResize(_ view: SessionView) -> Bool { view.modals.changingStop != nil }\n");
     out.when(hooks.modal_sheets, "@MainActor func scheduleModalBoundsSyncHook(_ view: SessionView) { view.scheduleModalBoundsSync() }\n");
     let fit: Vec<_> = fitted_routes(&hooks.route_detents).collect();
     if !fit.is_empty() || hooks.live_routes() {

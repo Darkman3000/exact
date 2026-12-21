@@ -78,6 +78,8 @@ pub(super) fn run(
         pending: None,
         keyboard: None,
         editor: None,
+        suspended: None,
+        window_active: false,
         serial: 0,
         touch: None,
         thumb: None,
@@ -122,6 +124,8 @@ struct Model {
     handoff: Option<Arc<std::sync::OnceLock<Option<Target>>>>,
     keyboard: Option<keyboard::Keyboard>,
     editor: Option<Editor>,
+    suspended: Option<Box<Editor>>,
+    window_active: bool,
     serial: u64,
     touch: Option<(i32, f32, f32)>,
     thumb: Option<(Target, f32)>,
@@ -207,10 +211,9 @@ impl Model {
     }
     fn publish_access(&mut self, passive: bool) {
         if self.first.is_none() {
-            let mut bridge = self
-                .bridge
-                .take()
-                .unwrap_or_else(|| access::Bridge::new(&self.name, self.waker.clone()));
+            let mut bridge = self.bridge.take().unwrap_or_else(|| {
+                access::Bridge::new(&self.name, self.waker.clone(), self.window_active)
+            });
             bridge.publish(self, passive);
             self.bridge = Some(bridge);
         }

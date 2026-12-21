@@ -949,6 +949,15 @@ fn seeded_export_expires_and_writes_one_new_file_verbatim() {
     assert!(copies::write_new(&output, "tsv", "replace").is_err());
     assert_eq!(std::fs::read_to_string(output).unwrap(), text);
     assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    let json = dir.path().join("Conversation.JSON");
+    assert!(pending.busy);
+    pending.busy = false;
+    assert!(pending.offer(press, "Conversation.json", "{}", || true));
+    assert_eq!(pending.begin().unwrap().1, "{}");
+    assert!(copies::write_new(&json, "md", "{}").is_err());
+    copies::write_new(&json, "json", "{}").unwrap();
+    assert!(copies::write_new(&json, "json", "[]").is_err());
+    assert_eq!(std::fs::read_to_string(json).unwrap(), "{}");
 }
 
 #[cfg(feature = "copy-text")]
