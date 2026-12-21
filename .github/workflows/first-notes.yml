@@ -20,6 +20,7 @@ jobs:
       ARM_REV: ${{ matrix.commit }}
       ARM_TREE: ${{ matrix.tree }}
       CARGO_INCREMENTAL: '0'
+      EXACT_FEEDBACK: '0'
     steps:
     - name: Read the public test and product at their pinned commits
       run: |
@@ -44,6 +45,8 @@ jobs:
           --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
         bun install --frozen-lockfile
         cargo fetch --locked
+        cargo run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-ios-sim
+        cargo run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --check --target aarch64-apple-ios-sim >"$RUNNER_TEMP/results/bundles" 2>&1
         { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
     - name: Keep the signed apps for a cold launch
       env:
