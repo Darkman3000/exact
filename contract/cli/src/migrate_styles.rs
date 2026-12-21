@@ -1,6 +1,7 @@
 //! Rewrite retired syntax, scoped CSS values and type-checked record copies.
 mod css;
 
+use crate::sources::{load_partial_in, read_entry_source};
 use contract_syntax::lex_raw::{scan_raw, RawKind};
 use contract_syntax::{Attr, Expr, File, Node, Span, SyntaxError, TemplatePart};
 use css::Scope;
@@ -55,18 +56,9 @@ impl crate::CompileSession {
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
-                return Vec::new();
-            };
-            let Ok((file, sources)) = crate::sources::load_partial_in(
-                cx,
-                entry,
-                &source.text,
-                &root,
-                &mut Default::default(),
-            ) else {
-                return Vec::new();
-            };
+            let source = read_entry_source(cx, &root, entry).ok()?;
+            let (file, sources) =
+                load_partial_in(cx, entry, &source.text, &root, &mut Default::default()).ok()?;
             let mut warnings = Vec::new();
             for mut warning in contract_syntax::inline::migration_task_warnings(file) {
                 let id = warning.span.source_id as usize;
@@ -88,8 +80,9 @@ impl crate::CompileSession {
                     warning.span, warning.id, warning.message
                 ));
             }
-            warnings
+            Some(warnings)
         })
+        .unwrap_or_default()
     }
 
     /// Migrate one file in memory, resolving record shapes under this session's import policy.

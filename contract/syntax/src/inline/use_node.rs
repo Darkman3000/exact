@@ -1205,24 +1205,8 @@ fn renders_fill(nodes: &[Node], rendered: &BTreeSet<String>) -> bool {
     while let Some(node) = pending.pop() {
         match node {
             Node::Children { .. } | Node::Slot { .. } => return true,
-            Node::Element { children, .. }
-            | Node::Let { body: children, .. }
-            | Node::WithStyle { body: children, .. }
-            | Node::Section { body: children, .. } => pending.extend(children),
-            Node::When {
-                then, otherwise, ..
-            } => pending.extend(then.iter().chain(otherwise)),
-            Node::Each { body, .. } => pending.extend(body),
-            Node::Match { some, none, .. } => pending.extend(some.1.iter().chain(none)),
-            Node::MatchArms { arms, .. } => {
-                pending.extend(arms.iter().flat_map(|arm| arm.body.iter()))
-            }
-            Node::Use { name, children, .. } => {
-                if !children.is_empty() && rendered.contains(name) {
-                    pending.extend(children);
-                }
-            }
-            Node::Empty(_) | Node::Hole(_) => {}
+            Node::Use { name, .. } if !rendered.contains(name) => {}
+            _ => pending.extend(node.child_lists().flatten()),
         }
     }
     false

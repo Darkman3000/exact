@@ -711,12 +711,8 @@ struct RouteVisit {
     depth: usize,
 }
 
-/// A `slot` component's fill: the nodes indented under its use, with what
-/// they are inlined against there — the use site's substitution, providers,
-/// own fill and instance. It is inlined at each `children` node it reaches,
-/// under the region arms around that node, so a fill shown twice, or once
-/// per row, is a separate instance each time, and a stateful child in it is
-/// owned by the arm around `children`, not the arm around the use.
+/// Each slot renders the supplied nodes in the caller’s scope.
+/// State belongs to the arms enclosing that particular slot (LLP 1017 P4c).
 struct Fill {
     nodes: Vec<Node>,
     named: BTreeMap<String, Vec<Node>>,
@@ -971,6 +967,10 @@ fn inline_nodes(
     subst: &mut Subst<'_, Expr>,
     ctx: &mut Ctx<'_>,
 ) -> Result<Vec<Node>, SyntaxError> {
+    if matches!(ctx.mode, Expansion::Migration) && matches!(ctx.gates.last(), Some(None)) {
+        owned::blocked_tasks(nodes, ctx);
+        return Ok(Vec::new());
+    }
     let mut out = Vec::with_capacity(nodes.len());
     for n in nodes {
         let is_site = !matches!(

@@ -45,7 +45,18 @@ component Result:
   view:
     column:
       text(label)
-      Clock()
+      Pair():
+        @unused:
+          Field()
+        Clock()
+
+component Pair:
+  slot unused
+  slot
+  view:
+    column:
+      children
+      children
 
 component Clock:
   state ticks = 0

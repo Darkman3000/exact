@@ -233,7 +233,7 @@ fn callback(
     name
 }
 
-/// Visit every use, including slot fills, and report each misplaced task at its declaration.
+/// Report each misplaced task once at its declaration (LLP 1209.008 D4).
 pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
     if file.components.iter().skip(1).all(|c| c.tasks.is_empty()) {
         return Vec::new();
@@ -248,6 +248,94 @@ pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
     errors
 }
 
+// Once an arm cannot supply a root gate, none of its descendants can.
+// Scan each reachable component once. A slot fill becomes reachable when
+// the component renders that slot, even through a chain of forwarded fills.
+pub(super) fn blocked_tasks(nodes: &[Node], ctx: &mut Ctx<'_>) {
+    #[derive(Clone, Copy)]
+    enum FillSource<'a> {
+        Local(usize),
+        Caller(Option<&'a Fill>),
+    }
+    let outer = ctx.fill.clone();
+    let mut pending: Vec<_> = nodes
+        .iter()
+        .map(|n| (n, FillSource::Caller(outer.as_deref())))
+        .collect();
+    let mut visited = BTreeSet::from([0]);
+    // Some holds deferred fills. None means the slot has already been reached.
+    let mut slots = HashMap::new();
+    let mut caller_slots = BTreeSet::new();
+    while let Some((node, owner)) = pending.pop() {
+        match node {
+            Node::Use { name, children, .. } => {
+                let Some(&i) = ctx.component_index.get(name.as_str()) else {
+                    continue;
+                };
+                let component = &ctx.file.components[i];
+                if visited.insert(i) {
+                    warn_tasks(component, ctx);
+                    pending.extend(component.view.iter().map(|n| (n, FillSource::Local(i))));
+                }
+                if !component.slot {
+                    continue;
+                }
+                for child in children {
+                    let slot = match child {
+                        Node::Section { name, .. } => Some(name.as_str()),
+                        _ => None,
+                    };
+                    let waiting = slots.entry((i, slot)).or_insert_with(|| Some(Vec::new()));
+                    waiting
+                        .as_mut()
+                        .unwrap_or(&mut pending)
+                        .push((child, owner));
+                }
+            }
+            Node::Children { .. } | Node::Slot { .. } => {
+                let slot = match node {
+                    Node::Slot { name, .. } => name.as_deref(),
+                    _ => None,
+                };
+                match owner {
+                    FillSource::Local(i) => {
+                        if let Some(Some(waiting)) = slots.insert((i, slot), None) {
+                            pending.extend(waiting);
+                        }
+                    }
+                    FillSource::Caller(Some(fill))
+                        if caller_slots.insert((fill.instance, slot)) =>
+                    {
+                        let nodes = slot.map_or(Some(&fill.nodes), |s| fill.named.get(s));
+                        let parent = FillSource::Caller(fill.outer.as_deref());
+                        pending.extend(nodes.into_iter().flatten().map(|n| (n, parent)));
+                    }
+                    _ => {}
+                }
+            }
+            _ => pending.extend(node.child_lists().flatten().map(|n| (n, owner))),
+        }
+    }
+}
+
+fn warn_tasks(c: &Component, ctx: &mut Ctx<'_>) {
+    let root = ctx.file.components[0].declared_name();
+    let child = c.declared_name();
+    for task in &c.tasks {
+        let name = &task.name;
+        ctx.refuse(
+            "syntax-child-request-place",
+            format!(
+                "Move `task {name}`, its action and state from `{child}` to the root `{root}`. \
+                 Gate it on the condition that shows `{child}` (`task {name} when visible:`). \
+                 Combine visibility with any existing condition using `&&` and keep the key. \
+                 Pass values and actions as props. Independent timers need separate state and a root task per instance."
+            ),
+            task.span,
+        );
+    }
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -259,21 +347,7 @@ pub(super) fn lift_tasks(
     let shown = placement(ctx, span).filter(|_| !routed);
     if matches!(ctx.mode, Expansion::Migration) {
         if shown.is_none() {
-            let root = ctx.file.components[0].declared_name();
-            let child = c.declared_name();
-            for task in &c.tasks {
-                let name = &task.name;
-                ctx.refuse(
-                    "syntax-child-request-place",
-                    format!(
-                        "Move `task {name}`, its action and state from `{child}` to the root `{root}`. \
-                         Gate it on the condition that shows `{child}` (`task {name} when visible:`). \
-                         Combine visibility with any existing condition using `&&` and keep the key. \
-                         Pass values and actions as props. Independent timers need separate state and a root task per instance."
-                    ),
-                    task.span,
-                );
-            }
+            warn_tasks(c, ctx);
         }
         // A task binds no name in the view. Its children still need checking.
         return Some(Vec::new());
