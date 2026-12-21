@@ -556,7 +556,7 @@ const u=new URL(e.destination.url);if(u.origin!==location.origin)return;{externa
 const b=wake();if(b.nav)return b.nav(e);if(b.rl)e.intercept({{focusReset:'manual',scroll:'manual',handler:()=>b.rl(e,u,a)}});}});\
 on(nv,'currententrychange',e=>{{if(!aw&&e.navigationType==='traverse')wake().ec?.(e);}});\
 }}else on(self,'popstate',()=>{{if(!aw)wake().ec?.({{navigationType:'traverse'}});}});\
-{settle_hook}"
+{settle_hook}if(r._log?.length)wake();"
     );
     [head.as_str(), boot_body, &tail].concat()
 }

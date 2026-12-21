@@ -1103,6 +1103,13 @@ pub(crate) fn script(
             &row_hooks.remove(),
             row_hooks.after_patch,
         )?;
+        // This path skips adopt(). Bind recorded presses to the original nodes here.
+        if page.cold.actions() {
+            dom.after(
+                "node=coldKids[coldIdx++];",
+                &page.cold.bind_action(plan, shaped),
+            )?;
+        }
     }
     dom = plan.facts.replies.patch(dom)?;
     if let Some(rebind) = row_hooks.rebind.take() {

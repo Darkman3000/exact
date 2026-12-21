@@ -11,6 +11,37 @@ function publication(name, doc, mode, source) {
 }
 afterAll(() => { for (const doc of docs.values()) doc.close(); });
 
+for (const engine of ['chromium','firefox']) for (const rows of [48,320]) {
+  test(`${engine}/shared buttons replay early presses among ${rows} rows`,async()=>{
+    const source=`component App
+  state n = 0
+  action add(step: number)
+    n = n + step
+  view
+    column
+      text n.toString() testId="count"
+      Choice(label="One", pick=add(1))
+      Choice(label="Five", pick=add(5))
+${'      text "Row"\n'.repeat(rows)}component Choice(label: string, pick: action())
+  view
+    button label press=pick
+`;
+    const origin=site(publication('shared',rows,'release',source),'script');
+    const browser=await observedBrowser(engine), page=await browser.newPage();
+    try {
+      await page.goto(origin.url,{waitUntil:'commit'});
+      const buttons=page.locator('button'), count=page.getByTestId('count');
+      await buttons.nth(1).click();
+      expect(await count.textContent()).toBe('0');
+      origin.release();
+      await page.waitForLoadState();
+      expect(await count.textContent()).toBe('5');
+      await buttons.first().click();
+      expect(await count.textContent()).toBe('6');
+    } finally { origin.close(); await browser.close(); }
+  },15000);
+}
+
 const gestures = ['edit-submit-edit','restored-submit','restored-submit-clear','restored-clear','dialog-controls'];
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
   for (const doc of ['request','split']) for (const act of gestures) {
