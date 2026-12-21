@@ -1,4 +1,4 @@
-name: Pick up the same order on a 27.2 phone
+name: Pick up my order on iOS 27.2 with an iPhone 17 Pro
 'on':
   push:
     branches:

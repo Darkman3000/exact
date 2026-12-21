@@ -51,7 +51,11 @@ def phone(version, name="iPhone 17"):
         available = sim("list", "--json", timeout=300)
     inventory = json.loads(available)
     model, = [m for m in inventory["devicetypes"] if m["name"] == name]
-    os, = [v for v in inventory["runtimes"] if v["name"] == "iOS " + version and v["isAvailable"]]
+    os, = [
+        v for v in inventory["runtimes"]
+        if v["name"] == "iOS " + version and v["isAvailable"]
+        and any(m["identifier"] == model["identifier"] for m in v["supportedDeviceTypes"])
+    ]
     log("phone", model=model, runtime=os, created=True)
     id = sim("create", "Test phone", model["identifier"], os["identifier"], timeout=300)
     assert re.fullmatch("[0-9A-Fa-f-]{36}", id)
