@@ -48,7 +48,7 @@ jobs:
         git archive "$GITHUB_SHA:.github/document-checks" plain.json release-pins.json kit.sha256 | tar -xf - -C "$kit"
         git log -1 --format='%H %T' "$GITHUB_SHA" >"$root/recipe"
         cd "$kit"
-        echo 'eb29f05d09fe8631a0cd89e50359df8ba5e39fbf28883bfb9e8a8da5af28133e  kit.sha256' | sha256sum -c --quiet
+        echo '0035198945b821969b1460975df7912922a833f7966a0841c9981f5f9d71b8d7  kit.sha256' | sha256sum -c --quiet
         sha256sum -c --quiet kit.sha256
     - name: Get the signed apps
       env:
@@ -96,7 +96,7 @@ jobs:
       run: |
         set -euo pipefail
         cd "$RUNNER_TEMP/sealed/kit"
-        echo 'eb29f05d09fe8631a0cd89e50359df8ba5e39fbf28883bfb9e8a8da5af28133e  kit.sha256' | shasum -a 256 -c
+        echo '0035198945b821969b1460975df7912922a833f7966a0841c9981f5f9d71b8d7  kit.sha256' | shasum -a 256 -c
         shasum -a 256 -c kit.sha256
         python3 -I - <<'PY'
         from pathlib import Path
@@ -142,4 +142,6 @@ jobs:
       matrix:
         app:
         - stock
+        - dock
+        - settings
         - both

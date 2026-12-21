@@ -254,7 +254,7 @@
 
  extension Windows {
 -  func findShelf(inSwitcherFrom hello: Visit) async throws {
-+  // Leave the Settings heading visible so the reader can see which form is behind Hello.
++  // Cover the left edge where the text starts. The label can span the full form.
 +  private func coverFormat(_ hello: Visit, with other: NSRunningApplication) async throws {
 +    let form = try bounds(window(containing: settings, in: pid))
 +    let labels = try accessibleElements(pid).filter {
@@ -262,8 +262,8 @@
 +      return item.role == kAXStaticTextRole && settings(item)
 +    }
 +    let label = try bounds(one(labels, "File format label"))
-+    let mark = CGPoint(x: label.midX, y: label.midY)
-+    try require(!label.isEmpty && form.contains(mark), "cannot locate the form")
++    let start = CGRect(x: label.minX, y: label.minY, width: 1, height: label.height)
++    try require(!label.isEmpty && label.contains(start) && form.contains(start), "cannot locate the form")
 +
 +    let id = other.processIdentifier
 +    let windows = try accessibleElements(id).filter {
@@ -276,7 +276,7 @@
 +      guard $0.active, $0.windows.count == 1, let rect = try? $0.windows[0].rect() else {
 +        return false
 +      }
-+      return rect.minY > form.minY && rect.contains(mark)
++      return rect.minY > form.minY && rect.contains(start)
 +    }
 +    try emit(["coveredFormat": [form, label, bounds(panel)]])
 +  }
