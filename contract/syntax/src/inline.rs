@@ -2,8 +2,7 @@
 //! the use's argument expressions, and names the child binds are renamed
 //! apart so an argument expression from the parent can never be captured.
 //!
-//! Purely syntactic, so both type inference (which needs to see a handler's
-//! real call site through a prop) and lowering run on the same expansion.
+//! Type inference and lowering see the same expanded handler calls.
 //!
 //! LLP 1017 P4a/P4b live here too: an `inject` is filled from the nearest
 //! enclosing component's `provide` section on the way down (the compiler's
@@ -34,6 +33,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
+pub use owned::migration_task_warnings;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -251,6 +251,7 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
 
 #[derive(Clone, Copy)]
 enum Expansion {
+    TaskPlacement,
     Full,
     Typed,
     Pruned,

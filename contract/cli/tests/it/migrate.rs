@@ -36,10 +36,15 @@ component Field:
         Result()
 
 component Result:
+  task dismiss mount:
+    after(20, close)
+  action close:
+    let done = true
   resource label = load() as shape string
   view:
     column:
       text(label)
+      Clock()
       Clock()
 
 component Clock:
@@ -53,8 +58,9 @@ component Clock:
 "#;
     let path = app.write("app.contract", source);
     let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("`task dismiss`"), "{warnings:?}");
+    assert!(warnings[1].contains("`task refresh`"), "{warnings:?}");
 }
 
 #[test]
