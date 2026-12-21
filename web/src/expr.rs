@@ -17,7 +17,8 @@ mod analysis;
 mod calls;
 #[path = "expr_finite.rs"]
 mod finite_eval;
-pub(crate) use finite_eval::{DeriveFacts, StyleType};
+pub(crate) use finite_eval::StyleFacts;
+use finite_eval::StyleType;
 #[path = "expr_print.rs"]
 mod printer;
 #[path = "expr_script.rs"]
@@ -305,6 +306,8 @@ struct Entry {
     js: String,
     template: Option<Box<finite_eval::Template>>,
     style_type: Option<StyleType>,
+    // This sequence has no elements on the current expression path.
+    empty: bool,
     condition_key: Option<String>,
     condition_taken: Option<bool>,
     subject: Option<std::rc::Rc<printer::Subject>>,
@@ -483,7 +486,8 @@ fn lower_checked(
     traps: &mut bool,
     mut navigation: Option<&mut Navigation<'_>>,
 ) -> Checked<Entry> {
-    let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
+    let (mut stack, mut locals) = (Vec::<Entry>::new(), Vec::<Entry>::new());
+    let mut choices: Vec<(Entry, _, _, _, _)> = vec![];
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
     let mut projected_record = false;
@@ -568,7 +572,13 @@ fn lower_checked(
                             format!("(()=>{{{}}})()", condition.branch(&yes, &no))
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
-                        result.style_type = yes.style_type.or(no.style_type);
+                        result.style_type = yes.join_type(&no);
+                        if scope.string_choices && (yes.empty || no.empty) {
+                            let empty = test.arm(yes.empty);
+                            result.empty = yes.empty && no.empty
+                                || choices.iter().any(|c| c.0.arm(true) == empty)
+                                || joins.iter().any(|j| j.test.arm(false) == empty);
+                        }
                         result.needs_resource_projection =
                             yes.needs_resource_projection || no.needs_resource_projection;
                         if staged {
@@ -603,7 +613,9 @@ fn lower_checked(
                 let body = pop(&mut stack)?;
                 let at = locals.len() - 2;
                 reject_if(!stack.is_empty(), "callback result")?;
-                let style_type = if filter { &locals[at] } else { &body }.style_type;
+                let item = &locals[at];
+                let style_type = if filter { item } else { &body }.style_type;
+                let empty = item.empty || filter && body.value == Some(Value::Bool(false));
                 locals.truncate(at);
                 stack = caller;
                 let result = if !scope.page
@@ -620,7 +632,11 @@ fn lower_checked(
                     statements.push_str(&format!("var {result}={call};"));
                     result
                 };
-                stack.push(entry(result, false).typed(style_type));
+                stack.push(Entry {
+                    style_type,
+                    empty,
+                    ..entry(result, false)
+                });
             } else {
                 break;
             }
@@ -704,12 +720,8 @@ fn lower_checked(
                 }
                 Opcode::Unwrap => {
                     let mut value = pop(&mut stack)?;
-                    if scope.string_choices && value.lazy_derive.is_some() {
-                        if let Some(unfolded) =
-                            finite_eval::unfold_lazy_entry(plan, &value, scope, traps)?
-                        {
-                            value = unfolded;
-                        }
+                    if scope.string_choices {
+                        finite_eval::unfold(plan, &mut value, scope, traps)?;
                     }
                     value.option = false;
                     value.option_tag = None;
@@ -774,8 +786,15 @@ fn lower_checked(
                         format!("{list}.map(")
                     };
                     let at = locals.len();
-                    locals.push(entry(format!("a{at}"), false).typed(source.style_type));
-                    locals.push(entry(format!("a{}", at + 1), true));
+                    locals.push(Entry {
+                        style_type: source.style_type,
+                        empty: source.empty,
+                        ..entry(format!("a{at}"), false)
+                    });
+                    locals.push(Entry {
+                        style_type: Some(StyleType::Number),
+                        ..entry(format!("a{}", at + 1), true)
+                    });
                     callbacks.push((
                         id as usize,
                         std::mem::take(&mut stack),
@@ -943,6 +962,7 @@ fn lower_checked(
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
                     let mut list = entry(format!("[{}]", items.join(",")), false);
                     list.style_type = values.iter().find_map(|v| v.style_type);
+                    list.empty = i.op == Opcode::List && n == 0;
                     if scope.page && n > 0 {
                         list.js = format!("pageValue({})", list.js);
                         materialize(format!("$v{}", i.pc), &mut list, &mut statements);
@@ -1090,18 +1110,10 @@ fn lower_checked(
                     let n = primitive_arity(i.op).expect("a primitive expression");
                     let mut args = stack.split_off(stack.len().checked_sub(n).ok_or("operands")?);
                     let join_choices = scope.string_choices && i.op == Opcode::Concat;
-                    if join_choices {
-                        for arg in &mut args {
-                            if arg.lazy_derive.is_some() {
-                                if let Some(unfolded) =
-                                    finite_eval::unfold_lazy_entry(plan, arg, scope, traps)?
-                                {
-                                    *arg = unfolded;
-                                }
-                            }
-                        }
-                    }
                     let mut value = if join_choices {
+                        for arg in &mut args {
+                            finite_eval::unfold(plan, arg, scope, traps)?;
+                        }
                         finite_eval::concat_choices(&args[0], &args[1], scope)?
                             .unwrap_or_else(|| entry(primitive(i.op, &args, true), true))
                     } else if scope.string_choices && i.op == Opcode::Not {
