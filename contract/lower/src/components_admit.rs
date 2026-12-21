@@ -664,6 +664,15 @@ pub(crate) fn prepare_with_expanded_tier(
             *entry = (*entry).max(count);
         }
     }
+    // Inline timers run before shared ones. A child's call can close another
+    // child's gate, so keep their original order even across definitions.
+    let ordered_tasks = file.components[1..].iter().any(|c| {
+        use_counts.contains_key(c.name.as_str())
+            && c.actions.iter().any(|a| {
+                c.tasks.iter().any(|t| t.timer.1 == a.name)
+                    && contract_syntax::inline::any_command(&a.body, &|_, _| true)
+            })
+    });
     let keep_ids = needs_expanded_ids(file, expanded);
     let classes = !file.styles.iter().any(|s| s.attrs.iter().any(placed));
     let style_map: BTreeMap<&str, &[Attr]> = file
@@ -742,7 +751,8 @@ pub(crate) fn prepare_with_expanded_tier(
         } else if !shareable {
             Err("has-host-or-ambient-decls")
         } else if c.tasks.iter().any(|t| {
-            c.states.is_empty()
+            ordered_tasks
+                || c.states.is_empty()
                 || t.kind == contract_syntax::TaskKind::Change
                 || !t.options.is_empty()
         }) {

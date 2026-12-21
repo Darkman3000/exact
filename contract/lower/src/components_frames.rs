@@ -93,12 +93,6 @@ pub(crate) fn framed_candidate<'a>(
         .iter()
         .all(|params| params.iter().all(Ty::is_complete))
         && c.actions.iter().all(|a| {
-            // Shared timers fire by row. Commands can expose the order of uses.
-            if c.tasks.iter().any(|t| t.timer.1 == a.name)
-                && contract_syntax::inline::any_command(&a.body, &|_, _| true)
-            {
-                return false;
-            }
             a.effects()
                 .iter()
                 .all(|e| c.states.iter().any(|s| s.name == e.target))
