@@ -52,6 +52,37 @@ component App:
 }
 
 #[test]
+fn a_shared_button_keeps_the_router_its_action_writes() {
+    let source = r#"routes nav
+  home "/" render=build
+    book "/book" render=build
+component App
+  action read
+    nav = push(nav, "/book")
+  view
+    column
+      text top(nav).name
+      Card(open=read)
+      Card(open=read)
+component Card
+  props
+    open: action()
+  state n = 0
+  action press
+    n = n + 1
+    open()
+  view
+    button n.toString() press=press
+"#;
+    let (_temp, mut request) = regressions_tests::fixture(source);
+    request.development = false;
+    let site = prepare(&request).unwrap();
+    let home = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(home.contains("function _c0("));
+    assert!(home.contains("function routeMove("));
+}
+
+#[test]
 fn request_routes_preserve_the_full_session_from_entry() {
     let scalar = include_str!("../tests/routes/history-commits-scalar.contract");
     let item = "    item \"/items/:id\"\n";
