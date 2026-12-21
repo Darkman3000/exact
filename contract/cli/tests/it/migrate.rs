@@ -15,7 +15,21 @@ fn migrate(file: &std::path::Path) {
 #[test]
 fn migration_distinguishes_a_conditional_mutation_from_a_misplaced_task() {
     let app = App::new("migrate-child-tasks");
-    let source = r#"component App:
+    app.write(
+        "bell.contract",
+        r#"component Bell:
+  task chime mount:
+    after(100, ring)
+  action ring:
+    focus("entry")
+  view:
+    text("Bell")
+"#,
+    );
+    let source = r#"use Bell from "./bell.contract"
+shape Count
+  total: number
+component App:
   view:
     if true:
       Field()
@@ -37,6 +51,7 @@ component Field:
           text(row)
         Result():
           Clock()
+        Bell()
 
 component Result:
   slot
@@ -61,10 +76,27 @@ component Clock:
     text(ticks.toString())
 "#;
     let path = app.write("app.contract", source);
-    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
-    assert!(warnings[0].contains("`task update`"), "{warnings:?}");
-    assert!(warnings[1].contains("`task refresh`"), "{warnings:?}");
+    let after = contract::migrate_source(source).unwrap();
+    let preview = [
+        "app.contract:31:3",
+        "app.contract:43:3",
+        "bell.contract:2:3",
+    ];
+    let saved = ["app.contract:32:3", "app.contract:44:3"];
+    for (input, expected) in [
+        (app.0.as_path(), &preview[..]),
+        (path.as_path(), &saved[..]),
+    ] {
+        let edit = (path.clone(), source.to_owned(), after.clone());
+        let warnings = contract::CompileSession::new().migration_task_warnings(input, [edit]);
+        let locations: Vec<_> = warnings
+            .iter()
+            .map(|w| w.split(": warning").next().unwrap())
+            .collect();
+        assert_eq!(locations, expected);
+        assert!(warnings[0].contains("`task update`"), "{warnings:?}");
+        assert!(warnings[1].contains("`task refresh`"), "{warnings:?}");
+    }
 }
 
 #[test]

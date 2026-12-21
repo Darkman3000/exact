@@ -244,7 +244,9 @@ pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
     let mode = Expansion::Migration(BTreeSet::new());
     let (_, mut errors) = expand_with_sites(&file, (false, mode), None);
     errors.retain(|e| e.id == "syntax-child-request-place" || e.id == "syntax-child-request-state");
-    errors.sort_unstable_by(|a, b| (a.span, &a.message).cmp(&(b.span, &b.message)));
+    errors.sort_unstable_by(|a, b| {
+        (a.span.source_id, a.span, &a.message).cmp(&(b.span.source_id, b.span, &b.message))
+    });
     errors.dedup();
     errors
 }
