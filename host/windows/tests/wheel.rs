@@ -224,3 +224,34 @@ fn seeded_queued_wheel_stops_at_a_new_physical_transform() {
     window.deliver(event, |f, _| Ok(f)).unwrap();
     assert_eq!(offset(&window), 16.);
 }
+
+#[cfg(feature = "list-seek")]
+#[test]
+fn nearest_preserves_the_reading_position_if_the_row_is_visible_after_resize() {
+    let plan = contract::compile(
+        r#"component App
+  action reveal
+    scrollIntoView("rows", 1, block="nearest")
+  view
+    list id="rows" virtualized=true listStyle="none" estimated-item-height=40 width=100 height="100%"
+      for n in [0, 1, 2, 3, 4] key=n
+        button `Row ${n}` press=reveal width=100 height=40
+"#,
+    )
+    .unwrap();
+    let mut window = Display::boot(plan, (100, 100), 96).unwrap();
+    // Row 1 starts at 40. Reveal it once fully visible and once clipped.
+    for (input, expected) in [
+        (Expose, 0.),
+        (Wheel(5, 5, 48.), 48.),
+        (Size(100, 180), 20.),
+        (Down(5, 30), 20.),
+        (Up(5, 30), 20.),
+        (Size(100, 100), 48.),
+        (Down(5, 5), 48.),
+        (Up(5, 5), 40.),
+    ] {
+        window.dispatch(input, |frame, _| Ok(frame)).unwrap();
+        assert_eq!(offset(&window), expected);
+    }
+}
