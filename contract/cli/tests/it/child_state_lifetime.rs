@@ -530,8 +530,7 @@ component Spinner
     assert!(plan.slots.is_empty(), "the spinner's state is not lowered");
 }
 
-/// A child's task is its instance's own: two uses run two timers, each
-/// writing its own state.
+/// Both clocks read the same local at startup, then tick independently.
 #[test]
 fn a_childs_task_runs_once_per_instance() {
     let src = "component App
@@ -539,12 +538,13 @@ fn a_childs_task_runs_once_per_instance() {
   action flip
     show = !show
   view
+    let start = 2
     column
-      Clock(id=\"a\", step=1)
+      Clock(id=\"a\", step=1, seed=start * 2)
       if show
-        Clock(id=\"b\", step=10)
-component Clock(id: string, step: number):
-  state n = 0
+        Clock(id=\"b\", step=10, seed=start)
+component Clock(id: string, step: number, seed: number):
+  state n = seed
   action tick
     n = n + step
   task refresh mount
@@ -554,14 +554,14 @@ component Clock(id: string, step: number):
 ";
     let mut r = boot(src);
     r.advance_timed(2_000.0);
-    assert_eq!((text(&r, "a"), text(&r, "b")), ("2".into(), "20".into()));
+    assert_eq!((text(&r, "a"), text(&r, "b")), ("6".into(), "22".into()));
     r.act("flip", vec![]).unwrap();
     r.advance_timed(3_500.0);
     r.act("flip", vec![]).unwrap();
     r.advance_timed(4_499.0);
-    assert_eq!((text(&r, "a"), text(&r, "b")), ("4".into(), "20".into()));
+    assert_eq!((text(&r, "a"), text(&r, "b")), ("8".into(), "22".into()));
     r.advance_timed(4_500.0);
-    assert_eq!(text(&r, "b"), "30");
+    assert_eq!(text(&r, "b"), "32");
 }
 
 #[test]

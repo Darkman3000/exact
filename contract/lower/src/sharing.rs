@@ -531,9 +531,6 @@ fn same_reads<'a>(
 ) -> bool {
     use contract_types::Ref;
     if let Expr::Ident(name, _) = e {
-        if bound.contains(&name.as_str()) {
-            return true;
-        }
         let rebase = |r| match r {
             Ref::Item(d) => d.checked_sub(cut).map(Ref::Item),
             Ref::Index(d) => d.checked_sub(cut).map(Ref::Index),
@@ -541,8 +538,10 @@ fn same_reads<'a>(
             Ref::Local(_) => None,
             r => Some(r),
         };
-        return reader.lookup(name).and_then(|(r, _)| rebase(r))
-            == owner.lookup(name).map(|(r, _)| r);
+        return bound.contains(&name.as_str())
+            || owner.lookup(name).is_some_and(|(expected, _)| {
+                reader.lookup(name).and_then(|(r, _)| rebase(r)) == Some(expected)
+            });
     }
     match e {
         Expr::Let {
