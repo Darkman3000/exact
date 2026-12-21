@@ -9,6 +9,7 @@ use alloc::collections::BTreeMap;
 use exact_core::scene_delta::{StringProperty, TextNode};
 pub use exact_core_plan::terminal_surface::Sample as TerminalSurfaceSample;
 use exact_core_plan::vocab::PropId;
+use exact_plan::{EventKind, Value};
 
 /// Input method preferences carried alongside a field's value.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -243,6 +244,9 @@ pub struct TerminalCompanion {
     pub nodes: BTreeMap<u32, TerminalNodeMeta>,
     #[cfg(feature = "desktop-audio")]
     pub audio: BTreeMap<u32, AudioTrack>,
+    /// Effective level per media node, only for elements with volume or muted.
+    #[cfg(feature = "desktop-audio")]
+    pub audio_volume: BTreeMap<u32, f64>,
     pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
 }
@@ -330,6 +334,26 @@ fn negative_tab_index(row: &TextNode) -> bool {
     row.properties.carried().is_some_and(|set| {
         matches!(set.get(PropId::TabIndex as u16),
             Some(exact_core::scene_delta::columns::Value::Int(index)) if *index < 0)
+    })
+}
+
+#[cfg(feature = "desktop-audio")]
+fn audio_volume(row: &TextNode) -> Option<f64> {
+    use exact_core::scene_delta::columns::Value;
+    let set = row.properties.carried()?;
+    if carried_bool(row, PropId::Muted) {
+        return Some(0.);
+    }
+    let level = match set.get(PropId::Volume as u16) {
+        Some(Value::Int(n)) => *n as f64,
+        Some(Value::Float(bits)) => f64::from_bits(*bits),
+        None => return set.get(PropId::Muted as u16).map(|_| 1.),
+        _ => return Some(0.),
+    };
+    Some(if level.is_finite() {
+        level.clamp(0., 1.)
+    } else {
+        0.
     })
 }
 
@@ -514,7 +538,6 @@ where
     /// The presenter must also reject callbacks from a superseded load of the same source.
     #[cfg(feature = "desktop-audio")]
     pub fn audio_event(&mut self, track: &AudioTrack, event: AudioEvent) -> Result<(), String> {
-        use exact_plan::{EventKind, Value};
         let Some(row) = self.shown_row(track.node, track.generation) else {
             return Ok(());
         };
@@ -572,7 +595,9 @@ where
             };
             #[cfg(feature = "desktop-audio")]
             if let Some(old) = previous.audio.get(&node_num) {
-                if self.track(node_num, row).as_ref() != Some(old) {
+                if self.track(node_num, row).as_ref() != Some(old)
+                    || audio_volume(row) != previous.audio_volume.get(&node_num).copied()
+                {
                     return true;
                 }
             }
@@ -639,12 +664,11 @@ where
 
     /// Drain host commands emitted by committed actions (`close`, `openURL`,
     /// `scrollIntoView`, `scrollBy`, `focus`, `blur`, `setScheme`, `showModal`).
-    pub fn drain_terminal_commands(&mut self) -> Vec<(String, Vec<exact_plan::Value>)> {
+    pub fn drain_terminal_commands(&mut self) -> Vec<(String, Vec<Value>)> {
         let mut out = Vec::new();
-        #[cfg(not(exact_core_no_std))]
         if const { SELECT & exact_core_plan::HOST_COMMANDS != 0 } {
             use crate::state::HostCommand::*;
-            use exact_plan::Value;
+
             let text = |s: &str| alloc::vec![Value::str(s)];
             for cmd in core::mem::take(&mut self.window.pending_host_commands) {
                 let (name, args) = match cmd {
@@ -710,42 +734,20 @@ where
         let Some(session) = self.session.as_mut() else {
             return Ok(false);
         };
-        let raw_reader = session.reader();
-        let modal_slot = modal_node.and_then(|n| self.view.numbers.resolve(&raw_reader, n));
-        let mut target_slot = node.and_then(|n| self.view.numbers.resolve(&raw_reader, n));
-        let mut chosen = None;
-        while let Some(slot) = target_slot {
-            if session.handler(slot, exact_plan::EventKind::Key).is_some() {
-                chosen = Some(slot);
-                break;
-            }
-            if modal_slot == Some(slot) {
-                break;
-            }
-            target_slot = raw_reader
-                .get(slot)
-                .and_then(|r| r.layout)
-                .and_then(|l| l.parent);
-        }
-        // Fallback: when a modal is open, never bubble out to the page root; check only
-        // the modal root itself. Otherwise fall back to root slots.
-        if chosen.is_none() {
-            if let Some(ms) = modal_slot {
-                if session.handler(ms, exact_plan::EventKind::Key).is_some() {
-                    chosen = Some(ms);
-                }
-            } else {
-                for &root in &self.view.sites.roots {
-                    if session.handler(root, exact_plan::EventKind::Key).is_some() {
-                        chosen = Some(root);
-                        break;
-                    }
-                }
-            }
-        }
-        let Some(slot) = chosen else {
-            return Ok(false);
+        let reader = session.reader();
+        let resolve = |n| self.view.numbers.resolve(&reader, n);
+        let modal = modal_node.and_then(resolve);
+        let handles = |slot| session.handler(slot, EventKind::Key).is_some();
+        // A modal bounds the search and takes keys when it has no focused child.
+        let target = node
+            .and_then(resolve)
+            .and_then(|id| reader.ancestor(id, |slot| Some(slot) == modal || handles(slot)));
+        let roots = &self.view.sites.roots;
+        let chosen = match target.or(modal) {
+            Some(id) => handles(id).then_some(id),
+            None => roots.iter().copied().find(|&id| handles(id)),
         };
+        let Some(slot) = chosen else { return Ok(false) };
         let cmds_before = session.commands().len();
         let font_before = session.root_font_preference();
         let modals_before = session.open_modals().map(<[String]>::to_vec);
@@ -784,9 +786,9 @@ where
     /// The Linux host sends Cancel before dismissing and Close only after a transition.
     pub fn terminal_dialog_event(&mut self, node: u32, cancel: bool) -> Result<(), String> {
         let kind = if cancel {
-            exact_plan::EventKind::Cancel
+            EventKind::Cancel
         } else {
-            exact_plan::EventKind::Close
+            EventKind::Close
         };
         self.companion_event(node, kind, None)
     }
@@ -817,7 +819,7 @@ where
     }
 
     pub fn terminal_submit(&mut self, node: u32) -> Result<(), String> {
-        self.companion_event(node, exact_plan::EventKind::Submit, None)
+        self.companion_event(node, EventKind::Submit, None)
     }
 
     /// Read command properties on demand for presenters without native side
@@ -898,14 +900,7 @@ where
             &session.style_reader(),
             &session.reader(),
             &self.view.numbers,
-            |slot| {
-                self.view
-                    .sites
-                    .site(session.core(), slot)
-                    .is_some_and(|(_, s)| {
-                        s.node_type == exact_core_plan::vocab::NodeType::List as u8
-                    })
-            },
+            |slot| self.is_list(session, slot),
             |part| out.push(part),
         );
         out
@@ -917,22 +912,21 @@ where
         generation: u32,
         payload: &str,
     ) -> Result<(), String> {
-        let Some(p) = exact_scene::parse_reorder_drop_payload(payload) else {
+        let Some((target, args)) = exact_scene::parse_reorder_drop_payload(payload)
+            .and_then(|p| self.prepare_drop(node, generation, p))
+        else {
             return Ok(());
         };
-        let Some((target, args)) = self.prepare_drop(node, generation, p) else {
-            return Ok(());
-        };
-        self.companion_dispatch_at(target, exact_plan::EventKind::Reorderdrop, None, &args)
+        self.companion_dispatch_at(target, EventKind::Reorderdrop, None, &args)
     }
 
     pub fn terminal_gesture(
         &mut self,
         node: u32,
-        event: exact_plan::EventKind,
-        args: &[exact_plan::Value],
+        event: EventKind,
+        args: &[Value],
     ) -> Result<(), String> {
-        use exact_plan::EventKind::*;
+        use EventKind::*;
         match (event, args) {
             (Swipeleft | Swiperight | Longpress | Dblclick, [])
             | (Transformrelease, [_, _, _, _, _, _])
@@ -949,17 +943,13 @@ where
         let Some((session, slot)) = self.mounted_node(node) else {
             return false;
         };
-        [exact_plan::EventKind::Input, exact_plan::EventKind::Change]
+        [EventKind::Input, EventKind::Change]
             .into_iter()
             .all(|kind| session.handler(slot, kind).is_some())
     }
 
     pub fn terminal_change(&mut self, node: u32, text: &str) -> Result<(), String> {
-        self.companion_event(
-            node,
-            exact_plan::EventKind::Change,
-            Some(exact_plan::Value::str(text)),
-        )
+        self.companion_event(node, EventKind::Change, Some(Value::str(text)))
     }
 
     pub fn terminal_focus(&mut self, node: u32, entered: bool) -> Result<(), String> {
@@ -992,22 +982,18 @@ where
     }
 
     pub fn terminal_context_menu(&mut self, node: u32) -> Result<(), String> {
-        self.companion_event(node, exact_plan::EventKind::Contextmenu, None)
+        self.companion_event(node, EventKind::Contextmenu, None)
     }
 
     pub fn terminal_hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
-        self.companion_event(
-            node,
-            exact_plan::EventKind::Hover,
-            Some(exact_plan::Value::Bool(entered)),
-        )
+        self.companion_event(node, EventKind::Hover, Some(Value::Bool(entered)))
     }
 
     pub(super) fn companion_event(
         &mut self,
         node: u32,
-        event: exact_plan::EventKind,
-        payload: Option<exact_plan::Value>,
+        event: EventKind,
+        payload: Option<Value>,
     ) -> Result<(), String> {
         self.companion_dispatch(node, event, payload, &[])
     }
@@ -1015,9 +1001,9 @@ where
     fn companion_dispatch(
         &mut self,
         node: u32,
-        event: exact_plan::EventKind,
-        payload: Option<exact_plan::Value>,
-        args: &[exact_plan::Value],
+        event: EventKind,
+        payload: Option<Value>,
+        args: &[Value],
     ) -> Result<(), String> {
         let Some((session, slot)) = self.mounted_node(node) else {
             return Ok(());
@@ -1031,9 +1017,9 @@ where
     fn companion_dispatch_at(
         &mut self,
         slot: exact_core::SlotId,
-        event: exact_plan::EventKind,
-        payload: Option<exact_plan::Value>,
-        args: &[exact_plan::Value],
+        event: EventKind,
+        payload: Option<Value>,
+        args: &[Value],
     ) -> Result<(), String> {
         self.sync_geometry_frames();
         let session = self.session.as_mut().expect("mounted target");
@@ -1144,6 +1130,9 @@ where
                         meta.image_source = Some(track.source.clone());
                     }
                     companion.audio.insert(node_num, track);
+                    if let Some(level) = audio_volume(row) {
+                        companion.audio_volume.insert(node_num, level);
+                    }
                 }
             }
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
@@ -1171,10 +1160,10 @@ where
                     }
                     for h in declaration.handlers.iter() {
                         match self.plan.handler(h).event {
-                            exact_plan::EventKind::Press => meta.has_press = true,
-                            exact_plan::EventKind::Hover => meta.has_hover = true,
-                            exact_plan::EventKind::Key => meta.has_key = true,
-                            exact_plan::EventKind::Submit => meta.has_submit = true,
+                            EventKind::Press => meta.has_press = true,
+                            EventKind::Hover => meta.has_hover = true,
+                            EventKind::Key => meta.has_key = true,
+                            EventKind::Submit => meta.has_submit = true,
                             _ => {}
                         }
                     }

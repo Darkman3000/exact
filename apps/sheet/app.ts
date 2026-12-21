@@ -1,5 +1,5 @@
 type Cell = {
-  address: string, source: string, value: string, issue: boolean, numeric: boolean,
+  address: string, source: string, result: string, issue: boolean, numeric: boolean,
   sourceBytes: number, valueBytes: number,
 }
 type Row = { index: number, cells: Cell[] }
@@ -145,6 +145,22 @@ function byteLength(text: string): number {
 
 type Edit = { row: number, column: number, text: string, fill: string, height: number, width: number }
 
+// Pastes supply their own text. Stop at the next fill or clear because a
+// fill can copy earlier results beyond the rectangle that gets replaced.
+function replacedFill(fill: Edit, edits: readonly Edit[], index: number): boolean {
+  for (let i = index + 1; i < edits.length; i++) {
+    const next = edits.at(i)!
+    if (!next.fill || next.fill === "expand") continue
+    // A covering fill in the same direction reads a leading edge that
+    // the earlier fill left untouched.
+    return (next.fill === "clear" || next.fill === fill.fill) &&
+      next.row <= fill.row && next.column <= fill.column &&
+      next.row + next.height >= fill.row + fill.height &&
+      next.column + next.width >= fill.column + fill.width
+  }
+  return false
+}
+
 function shifted(source: string, down: number, right: number): string {
   if ((!down && !right) || !source.trim().startsWith("=")) return source
   return source.replace(/(^|[=+\-*\/:( ])(\$?)([a-zA-Z])(\$?)([1-9][0-9]{0,2})\b/g,
@@ -228,15 +244,16 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
     }
     data.push(row)
   }
-  if (data.length * width > 3072) {
-    return empty(`This table has ${data.length} rows and ${width} columns. Open up to 3,072 cells including blanks.`)
+  if (data.length * width > 6144) {
+    return empty(`This table has ${data.length} rows and ${width} columns. Open up to 6,144 cells including blanks.`)
   }
   // A later fill can start inside an earlier one. Carry its original
   // source and total offset until the last edit touching each cell.
   const fills = new Map<number, { source: string, down: number, right: number }>()
   // Later pastes can widen a table without moving an earlier fill.
   const stride = letters.length
-  for (const edit of edits) {
+  for (let index = 0; index < edits.length; index++) {
+    const edit = edits.at(index)!
     if (edit.fill && edit.fill !== "expand") {
       const across = edit.fill === "right"
       if ((!across && edit.fill !== "down" && edit.fill !== "clear") ||
@@ -252,6 +269,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
         }
         continue
       }
+      if (replacedFill(edit, edits, index)) continue
       const count = across ? edit.height : edit.width
       const length = across ? edit.width : edit.height
       for (let i = 0; i < count; i++) {
@@ -273,7 +291,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
     if (edit.fill === "expand") {
       const rows = Math.max(data.length, edit.row + block.length)
       width = Math.max(width, edit.column + columns)
-      if (rows > 512 || width > letters.length || rows * width > 3072) {
+      if (rows > 512 || width > letters.length || rows * width > 6144) {
         return empty("Undo the paste to keep the table within the size limit.")
       }
       while (data.length < rows) data.push([])
@@ -338,7 +356,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
     for (let c = 0; c < width; c++) {
       const address = letters.charAt(c) + String(r + 1)
       const source = data.at(r)?.at(c) || ""
-      let value = source
+      let result = ""
       let issue = false
       const text = source.trim()
       const computed = text.startsWith("=")
@@ -346,17 +364,17 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
         formulas++
         try {
           const n = read(r, c, 0)
-          value = typeof n === "number" ? String(Number(n.toPrecision(12))) : n
+          result = typeof n === "number" ? String(Number(n.toPrecision(12))) : n
         } catch (e) {
           issue = true
-          value = typeof e === "string" ? e : "#ERROR!"
+          result = typeof e === "string" ? e : "#ERROR!"
         }
       }
       // Prefix sums include one separator per cell. A rectangle needs four
       // lookups and drops the final separator before checking the copy limit.
       const size = byteLength(source)
       sources += size + 1
-      values += (value === source ? size : byteLength(value)) + 1
+      values += (computed ? byteLength(result) : size) + 1
       const above = rows.at(r - 1)?.cells.at(c)
       // A shift adds at most two characters per reference. Only send
       // bounds for formulas that could grow beyond the cell limit.
@@ -367,8 +385,9 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
           limits.push({ row: r, column: c, lastRow, lastColumn })
         }
       }
+      // Literal cells already carry their displayed text in source.
       cells.push({
-        address, source, value, issue,
+        address, source, result, issue,
         numeric: computed ? !issue : decimal.test(text) && Number.isFinite(Number(text)),
         sourceBytes: sources + (above?.sourceBytes || 0),
         valueBytes: values + (above?.valueBytes || 0),
