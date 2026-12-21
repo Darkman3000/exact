@@ -245,7 +245,12 @@ pub(crate) fn script(
         .facts
         .shapes
         .get_or_init(|| crate::shapes::Shapes::select(plan, census));
-    let remove_script = page.cold.actions() || crate::projection::nodes::controlled(plan);
+    let remove_script = page.cold.actions()
+        || crate::projection::nodes::controlled(plan)
+        || !plan.component_uses.is_empty()
+        || crate::routes::joined(plan)
+            && (0..plan.nodes.len())
+                .any(|id| crate::resource::navigation_shell(plan, exact_plan::NodesId(id as u32)));
     if remove_script {
         if census.split_regions {
             page.region_edits
@@ -1208,18 +1213,6 @@ pub(crate) fn script(
     if plan.facts.tx_split {
         page.boot.writer = crate::region_tx::Writer::record(&mut js);
     }
-    let mut tail_remove = None;
-    if !remove_script
-        && crate::routes::joined(plan)
-        && plan
-            .nodes
-            .iter()
-            .enumerate()
-            .any(|(id, _)| crate::resource::navigation_shell(plan, exact_plan::NodesId(id as u32)))
-    {
-        tail_remove = Some(js.len());
-        js.push_str(remove);
-    }
     let mut edit_tables = None;
     if development {
         let esc = |s: &str| crate::sanitize::escape_inline_script(s);
@@ -1336,7 +1329,6 @@ pub(crate) fn script(
     if plan.facts.tx_split {
         page.boot.split = Some(tail_length - "})();</script>".len() - adopt);
     }
-    page.boot.tail_remove = tail_remove.map(|at| tail_length - "})();</script>".len() - at);
     page.viewport_activation = platform;
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     let mut insert_head = |at: usize, code: &str| {
@@ -1396,13 +1388,6 @@ pub(crate) fn script(
     }
     if census.split_regions {
         let end = activation.len() + js.len();
-        if let Some(offset) = tail_remove {
-            page.region_edits.push(Edit::at(
-                end - (tail_length - offset),
-                remove,
-                String::new(),
-            ));
-        }
         let body = &js[adopt..tail_length - "})();</script>".len()];
         page.region_edits
             .push(Edit::at(end - (tail_length - adopt), body, String::new()));

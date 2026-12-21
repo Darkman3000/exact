@@ -706,7 +706,6 @@ function regionEnsureCss(rows){{let a='';for(const[k,v]of rows)if(!regionCss.has
             boot.nav_len = expr.len();
             boot.session_len += expr.len() - crate::tx_opt::TX_COLD_NAV_MARK.len();
         }
-        boot.extend_tail_removal(boot_shim.len() - TX_BOOT_MARK.len());
         let pairs = [
             (TX_BOOT_MARK, boot_shim.as_str()),
             (TX_VAL_MARK, val_repl),

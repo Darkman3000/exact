@@ -80,6 +80,29 @@ const sizes = bytes => [bytes.length, brotliCompressSync(bytes, {params:{
   [constants.BROTLI_PARAM_QUALITY]:11, [constants.BROTLI_PARAM_LGWIN]:22,
 }}).length];
 
+test('adoption gives each shared button its own key before the first press', async () => {
+  const source = `component App
+  view
+    column
+      Counter()
+      Counter()
+component Counter
+  state count = 0
+  action increment
+    count = count + 1
+  view
+    button count.toString() press=increment
+`;
+  for (const mode of modes) {
+    const out = accepted(await publish(mode, source));
+    await open(out);
+    const counts = () => evaluate("[...document.querySelectorAll('button')].map(b => b.textContent)");
+    expect(await counts()).toEqual(['0', '0']);
+    await evaluate("document.querySelectorAll('button')[1].click()");
+    expect(await counts()).toEqual(['0', '1']);
+  }
+});
+
 test('reused routed components bind their own keyed values and indices', async () => {
   const source = `routes nav:
   tab today "/":

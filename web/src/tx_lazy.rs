@@ -37,7 +37,6 @@ pub(crate) struct Boot {
     pub writer: crate::region_tx::Writer,
     pub root: usize,
     pub remove: Option<usize>,
-    pub tail_remove: Option<usize>,
     pub session: usize,
     pub session_len: usize,
     // The initializer is relative to the session. Its URL read is relative to the initializer.
@@ -55,13 +54,6 @@ impl Boot {
             *at += len;
         }
         if let Some(at) = &mut self.split {
-            *at += len;
-        }
-        self.extend_tail_removal(len);
-    }
-
-    pub fn extend_tail_removal(&mut self, len: usize) {
-        if let Some(at) = &mut self.tail_remove {
             *at += len;
         }
     }
@@ -92,10 +84,6 @@ impl Boot {
             let at = raw.len().checked_sub(distance)?;
             raw.get(at..)?.strip_prefix("!startupBoundary(activate)")?;
             body.insert_str(at, "_s||");
-        }
-        if let Some(distance) = self.tail_remove {
-            let at = raw.len().checked_sub(distance)?;
-            remove(&mut body, at, REMOVE)?;
         }
         let start = self.root + self.session;
         let end = start + self.session_len;
