@@ -2,6 +2,22 @@ use std::{fs, process::Command};
 
 #[test]
 fn seeded_widget_failures_keep_input_out_of_diagnostics() {
+    check_widget_failures(false);
+}
+
+#[test]
+fn seeded_widget_failures_keep_input_out_of_uikit_logs() {
+    check_widget_failures(true);
+}
+
+fn details_after<'a>(output: &'a str, prefix: &str) -> Vec<&'a str> {
+    output
+        .lines()
+        .filter_map(|line| line.split_once(prefix).map(|(_, detail)| detail))
+        .collect()
+}
+
+fn check_widget_failures(uikit: bool) {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path();
     let dir = app.join("modules/editor");
@@ -13,8 +29,9 @@ fn seeded_widget_failures_keep_input_out_of_diagnostics() {
     )
     .unwrap();
     let schema = exact_module_schema::local::interface(app, "local/editor").unwrap();
-    let mut source = String::from("import AppKit\n");
-    super::emit(&schema, "LocalEditor", "Editor", &mut source);
+    let framework = if uikit { "UIKit" } else { "AppKit" };
+    let mut source = format!("import {framework}\n");
+    super::emit(&schema, "LocalEditor", "EditorModule", &mut source);
     source.push_str(
         r##"
 typealias SceneNativeEvent = ExactNativeAction
@@ -27,7 +44,11 @@ final class EditorModule: ExactModule {
   }
 }
 struct EditorError: Error, CustomStringConvertible { let description: String }
-struct Line: Decodable { let count: Int }
+enum Style: String, Decodable { case plain }
+struct Line: Decodable {
+  let count: Int
+  let style: Style?
+}
 struct Accounts: Decodable {
   enum AccountID: CodingKey {
     case account(Int)
@@ -49,8 +70,8 @@ struct Document: Decodable {
   let byName: [String: Line]?
 }
 final class Editor: LocalEditor_TextEditor {
-  let field = NSView()
-  override var view: NSView { field }
+  let field = ExactNativeView(frame: .zero)
+  override var view: ExactNativeView { field }
   override func update(_ props: Props) throws {
     guard let text = props.lines.first else { return }
     if text.hasPrefix("{") {
@@ -62,13 +83,23 @@ final class Editor: LocalEditor_TextEditor {
 }
 @main struct Exercise {
   @MainActor static func main() throws {
-    let host = NSView()
+    let host = ExactNativeView(frame: .zero)
     let mount = NativeMount()
     func show(_ json: String) throws {
       try mount.configure(owner: host, parent: host, node: 1, generation: 1,
         payload: "local-s6-editor-text-editor\0" + json) { _, _ in }
       AppModuleHost.owned(by: host).applied(true)
     }
+    func checkPlaceholder() {
+      precondition(mount.instance == nil && host.subviews.count == 1)
+      #if os(macOS)
+        let text = (host.subviews[0] as? NSTextField)?.stringValue
+      #else
+        let text = (host.subviews[0] as? UILabel)?.text
+      #endif
+      precondition(text == "Native view unavailable")
+    }
+    let good = #"{"lines":[]}"#
     let bad = #"{"lines":["PRIVATE_INPUT"]}"#
     let accounts = #"{"lines":["{\"byID\":{\"834917259\":{\"count\":false}}}"]}"#
     let numbers = #"{"lines":["{\"byName\":{\"834917259\":{\"count\":false}}}"]}"#
@@ -77,37 +108,70 @@ final class Editor: LocalEditor_TextEditor {
       mount.teardown()
       for _ in 0..<2 {
         try show(props)
-        precondition(mount.instance == nil && host.subviews.count == 1)
-        precondition((host.subviews[0] as? NSTextField)?.stringValue == "Native view unavailable")
+        checkPlaceholder()
       }
-      try show(#"{"lines":[]}"#)
+      try show(good)
       precondition(host.subviews.count == 1 && host.subviews.first === mount.instance?.view)
     }
-    do {
-      try show(bad)
-      fatalError("AppKit accepted a failed update")
-    } catch let refusal as NativeViewRefusal {
-      print(refusal)
+    mount.teardown()
+    let corrupt = #"{"lines":["{\"byName\":{\"PRIVATE_KEY\":{\"count\":1,\"style\":\"PRIVATE_VALUE\"}}}"]}"#
+    for props in [bad, corrupt] {
+      try show(good)
+      precondition(mount.instance != nil)
+      #if os(macOS)
+        do {
+          try show(props)
+          fatalError("AppKit accepted a failed update")
+        } catch let refusal as NativeViewRefusal {
+          print(refusal)
+          AppModuleHost.owned(by: host).applied(false)
+        }
+        precondition(mount.instance == nil && host.subviews.isEmpty)
+      #else
+        try show(props)
+        checkPlaceholder()
+      #endif
     }
-    precondition(mount.instance == nil && host.subviews.isEmpty)
   }
 }
 "##,
     );
     let probe = app.join("Editor.swift");
     fs::write(&probe, source).unwrap();
+    let bin = app.join("editor");
+    let mut build = crate::strings(&[
+        "swiftc",
+        "-parse-as-library",
+        "modules/apple-runtime/ExactAppModules.swift",
+        "apple/native-views/NativeProviders.swift",
+        "apple/native-views/NativeMount.swift",
+        probe.to_str().unwrap(),
+        "-o",
+        bin.to_str().unwrap(),
+    ]);
+    if uikit {
+        let sdk = crate::run(
+            "xcrun",
+            &crate::strings(&["--sdk", "macosx", "--show-sdk-path"]),
+        )
+        .unwrap();
+        let ios = format!("{sdk}/System/iOSSupport");
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        build.extend(crate::strings(&[
+            "-target",
+            &format!("{arch}-apple-ios17.0-macabi"),
+            "-Fsystem",
+            &format!("{ios}/System/Library/Frameworks"),
+            "-L",
+            &format!("{ios}/usr/lib"),
+        ]));
+    }
     for development in [true, false] {
-        let bin = app.join("editor");
-        let mut build = crate::strings(&[
-            "swiftc",
-            "-parse-as-library",
-            "modules/apple-runtime/ExactAppModules.swift",
-            "apple/native-views/NativeProviders.swift",
-            "apple/native-views/NativeMount.swift",
-            probe.to_str().unwrap(),
-            "-o",
-            bin.to_str().unwrap(),
-        ]);
+        let mut build = build.clone();
         if development {
             build.extend(crate::strings(&["-D", "DEVELOPMENT"]));
         } else {
@@ -118,29 +182,39 @@ final class Editor: LocalEditor_TextEditor {
         let log = String::from_utf8_lossy(&run.stderr);
         let out = String::from_utf8_lossy(&run.stdout);
         assert!(run.status.success(), "{out}\n{log}");
-        // Each case destroys two failed instances and one recovered instance.
-        assert_eq!(out.lines().filter(|s| *s == "destroy").count(), 6 * 3);
-        let cause = if development {
-            "EditorError"
-        } else {
-            "PRIVATE_INPUT"
-        };
-        assert!(
-            out.contains(&format!(
-                "Cannot update local-s6-editor-text-editor: {cause}"
-            )),
-            "{out}"
+        for value in [
+            "PRIVATE_INPUT",
+            "PRIVATE_KEY",
+            "PRIVATE_VALUE",
+            "123456789",
+            "834917259",
+        ] {
+            assert!(!log.contains(value) && !out.contains(value), "{out}\n{log}");
+        }
+        // Each failed update destroys the mounted view. UIKit also retries the factory.
+        let updates = if uikit { 4 } else { 2 };
+        assert_eq!(
+            out.lines().filter(|s| *s == "destroy").count(),
+            6 * 3 + updates
         );
-        let diagnostics: Vec<_> = log
-            .lines()
-            .filter_map(|line| {
-                line.split_once("Exact local-s6-editor-text-editor ")
-                    .map(|(_, cause)| cause)
-            })
-            .collect();
+        let later = if uikit {
+            details_after(
+                &log,
+                "Exact is recreating local-s6-editor-text-editor after setProps failed",
+            )
+        } else {
+            details_after(&out, "Cannot update local-s6-editor-text-editor")
+        };
         if development {
             assert_eq!(
-                diagnostics,
+                later,
+                [
+                    ": EditorError",
+                    ": DecodingError.dataCorrupted at byName[].style"
+                ]
+            );
+            assert_eq!(
+                details_after(&log, "Exact local-s6-editor-text-editor "),
                 [
                     "initial update failed with EditorError",
                     "initial update failed with DecodingError.typeMismatch at byID[].count",
@@ -151,13 +225,12 @@ final class Editor: LocalEditor_TextEditor {
                 ]
             );
         } else {
-            assert!(!log.contains("text-editor"), "{log}");
-        }
-        for value in ["PRIVATE_INPUT", "PRIVATE_KEY", "123456789", "834917259"] {
-            assert!(!log.contains(value), "{log}");
-            if development {
-                assert!(!out.contains(value), "{out}");
-            }
+            assert_eq!(later, ["", ""]);
+            assert_eq!(
+                log.matches("text-editor").count(),
+                if uikit { 2 } else { 0 },
+                "{log}"
+            );
         }
     }
 }

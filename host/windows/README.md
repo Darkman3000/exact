@@ -973,6 +973,13 @@ or Escape to close the preview. Choose **Clear** to deselect the file.
 Changing the selection or filter closes it too. A preview shows the
 file as it was when you opened it. Close and reopen it to read changes.
 
+In an image preview, choose **Expand** or press Ctrl+Enter. Left and
+Right move through pictures on the filtered page. Home and End jump
+to the first and last picture on that page. You can move past an
+unreadable file. Press Escape to return to the list or the matching
+group in Photos. Files reloads that group's thumbnails when you
+return. Press Escape again to hide the preview.
+
 In a text preview, choose **Expand** or press Ctrl+Enter. Page Down,
 Page Up, Home, End and the vertical arrows now scroll the text.
 Press Escape or Ctrl+Enter to bring the selected row back into view
@@ -1020,7 +1027,10 @@ Bind the key to one `image` with explicit dimensions and
 `object-fit="contain"`, as in [Files](../../apps/files/app.contract).
 Each publication replaces any unclaimed snapshot. The painter holds
 the displayed picture until it unmounts. Ask for a fresh snapshot
-when reopening the preview.
+when reopening the preview. When you resize the window, the painter
+uses bilinear filtering for scaled stills, including thumbnails.
+It weights colours by alpha so transparent pixels leave no fringe.
+At the original size it copies pixels directly.
 
 For groups of up to four thumbnails, call `begin_thumbnails` with
 `Answer::key()` before dispatch. On the serial worker, call
@@ -1176,11 +1186,19 @@ window and repeat to pick up changes on disk.
 
 Press Ctrl+F and type part of a name or a phrase on one line. Press
 Enter in the search field to move to the results. Use Up, Down, Home
-and End. Check the file name and line, then choose **Open note**.
-The editor opens at the first matching line or at the start for a
-name match. An open editor keeps its lock. If another window holds
-the lock or the file changed, the search closes without opening a
-replacement. Close the other editor and search again.
+and End. Press Enter again to open the first matching line, or the
+start of the file for a name match.
+
+To read the saved copy first, choose **Preview** or press Ctrl+R
+from the results. Left and Right visit matches in this note. Page Up
+and Page Down scroll the text without changing the chosen match.
+Press Escape to return to the results with that line selected.
+Editing the search starts over at the first result.
+
+**Open note** in either view starts the editor at the chosen line.
+An open editor keeps its lock. If another window holds the lock or
+the file changed, the search closes without opening a replacement.
+Close the other editor and search again.
 
 The optional `note-search` feature packages the
 [search view](../../apps/notes/document/search.contract) with Notes.

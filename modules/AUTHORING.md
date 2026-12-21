@@ -293,7 +293,9 @@ On iOS and macOS, a Swift operation can throw `ModuleCallError.busy` or
 error's `code` in TypeScript or `Failure.code` in Contract for `busy` or
 `invalidArgument`. For example, offer a retry for `busy`. The resource,
 field and detail stay private. Other Swift errors have no TypeScript code
-and use `error` in Contract.
+and use `error` in Contract. An iOS background handler receives the same
+TypeScript codes. When a provider throws, both callers receive the
+message `native provider declined the request`.
 
 In `exact test`, set up a reply before the step that makes `app.ts` call
 a local module operation. For the starter's `read`, add
@@ -308,6 +310,45 @@ when the `app.ts` function catches the rejection, wins a race without it
 or does not await it.
 
 To share state across calls on iOS, see [Keep a client for one iOS session](https://exact.expo.dev/docs/learn/typescript#keep-a-client-for-one-ios-session).
+
+### Keep 64-bit IDs and revisions exact
+
+An `int` in `module.contract` is an `Int64` in Swift and a `number` in
+Contract and TypeScript. The safe range is **−9007199254740991 through
+9007199254740991**, inclusive. On iOS and macOS, an operation rejects
+the whole result if any `int` falls outside that range, even inside a
+record or list. In `app.ts`, the promise rejects before the caller sees
+a rounded value.
+
+If a SQLite row ID or revision counter can use all 64 bits, declare it
+as a `string` in `modules/ledger/module.contract`.
+
+```text
+type Row = { id: string, revision: string }
+module:
+  async latest() -> Row
+```
+
+Convert each integer directly to decimal in the Swift provider.
+
+```swift
+func latest(context: CallContext, args: LocalLedger_LatestArgs) async throws -> Row {
+  let row = try await store.latest()
+  return Row(id: String(row.id), revision: String(row.revision))
+}
+```
+
+Keep both strings in `app.ts`. Converting them to numbers would make
+`"9007199254740992"` and `"9007199254740993"` compare equal.
+
+```ts
+import { latest } from "local/ledger"
+
+export async function rowKey(): Promise<string> {
+  const row = await latest()
+  return row.id + "/" + row.revision
+}
+```
 
 ## Cancel a thumbnail read when its key changes
 
@@ -427,7 +468,7 @@ import against its own `packages` list in `app.json` and its own
 | Host | Provider entry | Libraries and resources |
 |---|---|---|
 | Web | Export operations from one `web/index.mjs`, `index.js` or `index.ts`. Each receives an options object and a context with an abort signal. Export `implementation(context)` for per-session state. | Use statically resolvable imports within the app. The publisher bundles lazy imports into the same content-addressed module. A second output such as an extracted CSS file requires separate packaging. |
-| iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. The generator also puts backticks around Swift keywords used as argument names, record fields or view properties, as in `` public let `default`: String ``. Wire keys and argument validation errors use the declared names without backticks. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. [Pin Swift dependencies](#pin-swift-dependencies) in `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. |
+| iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation, stream or published value named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. The generator also puts backticks around Swift keywords used to name arguments, record types and fields, view properties or view commands, as in `` public let `default`: String ``. Wire keys and argument validation errors use the declared names without backticks. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. [Pin Swift dependencies](#pin-swift-dependencies) in `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. |
 | Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. |
 | Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number` or `string` values, and view events take no payload or one of those types. A result can also be `unit` or a record of such fields. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` and needs a view). A view command must use `once` and take only required `bool`, `number` or `string` arguments, none named `target`. Streams and published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
 
@@ -914,6 +955,14 @@ compile its provider. Exercise the widget in the built app to check mounting,
 event payloads, commands and cleanup. If a hostless walk reaches a call it cannot
 answer, `exact verify` reports `verify.incomplete`. Test that call on its target.
 
+On iOS and macOS, if a Swift widget fails its first update, the app shows
+“Native view unavailable” in its place. In a development build, look for
+`initial update failed` in the log. The message includes the widget tag and
+Swift error type and appears only once until an update succeeds. For example,
+`DecodingError.typeMismatch at lines[]` means an element of `lines` has the
+wrong type. The log replaces array indices and dynamic keys with `[]` and
+omits prop values and error descriptions.
+
 For widgets, follow [the web roster](../apps/shop/modules/item-entry/web/index.mjs),
 [the UIKit provider](../apps/shop/modules/item-entry/ios/ItemEntry.swift),
 [the Kotlin factory](../apps/shop/modules/item-entry/android/ItemEntry.kt),
@@ -998,8 +1047,8 @@ For example, the builder writes `Probe.entitlements.plist` beside
 `Probe.app`. It prints the plist path (`result.entitlements_path` with
 `--json`).
 
-Exact reports
-[`build.entitlements-conflict`](../diag/REFERENCE.md#build.entitlements-conflict)
+Exact reports `build.entitlements-conflict`
+(`exact explain build.entitlements-conflict` prints its full text)
 if it cannot verify an existing plist or if a directory, symlink or other
 non-regular entry blocks the digest path (`work/Probe.entitlements.sha`
 in this example). Rebuild with a fresh `--out` directory. To reuse the
