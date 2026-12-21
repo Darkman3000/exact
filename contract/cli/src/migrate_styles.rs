@@ -199,9 +199,8 @@ fn inline(migrated: &str) -> Result<Option<String>, SyntaxError> {
 
 type Site = (u32, u32);
 
-// Slate conversion can insert whole lines. Match repeated declarations by
-// order only when both versions have the same number. Ignore uses of the
-// name `task` in expressions and look for the start of a member.
+// A preview can remove one declaration without moving the diagnostics on
+// unrelated names. Pair equal runs of each name in declaration order.
 fn original_sites(before: &str, after: &str, at: Span) -> BTreeMap<Site, Site> {
     let new = scan_raw(after);
     let Some(token) = new.iter().find(|t| (t.line, t.col) == (at.line, at.col)) else {
@@ -209,32 +208,40 @@ fn original_sites(before: &str, after: &str, at: Span) -> BTreeMap<Site, Site> {
     };
     let spelling = token.text(after);
     let member = token.kind == RawKind::Ident && matches!(spelling, "task" | "state");
-    let sites = |text: &str, tokens: &[RawToken], word: &str| {
-        let mut sites = Vec::new();
+    let repeat = member || (token.kind == RawKind::Ident && spelling.starts_with("--"));
+    let sites = |text: &str, tokens: &[RawToken]| {
+        let mut sites = BTreeMap::<_, Vec<Site>>::new();
         let mut start = true;
-        for t in tokens.iter().filter(|t| t.kind != RawKind::Whitespace) {
-            if start && t.kind == token.kind && t.text(text) == word {
-                sites.push((t.line, t.col));
+        let mut tokens = tokens
+            .iter()
+            .filter(|t| t.kind != RawKind::Whitespace)
+            .peekable();
+        while let Some(t) = tokens.next() {
+            let word = t.text(text);
+            let key = if member && start && matches!(word, "state" | "task") {
+                tokens
+                    .peek()
+                    .map(|name| format!("{word} {}", name.text(text)))
+            } else if !member && t.kind == token.kind && word == spelling {
+                Some(String::new())
+            } else {
+                None
+            };
+            if let Some(key) = key {
+                sites.entry(key).or_default().push((t.line, t.col));
             }
-            start = !member
-                || matches!(t.kind, RawKind::Newline | RawKind::Slashdash | RawKind::Bom)
-                || matches!(t.text(text), "{" | "}" | ";");
+            start = matches!(t.kind, RawKind::Newline | RawKind::Slashdash | RawKind::Bom)
+                || matches!(word, "{" | "}" | ";");
         }
         sites
     };
-    let old = scan_raw(before);
-    let repeat = member || (token.kind == RawKind::Ident && spelling.starts_with("--"));
-    let labels = if member {
-        &["state", "task"][..]
-    } else {
-        std::slice::from_ref(&spelling)
-    };
+    let mut old = sites(before, &scan_raw(before));
     let mut locations = BTreeMap::new();
-    for label in labels {
-        let original = sites(before, &old, label);
-        let edited = sites(after, &new, label);
-        if original.len() == edited.len() && (repeat || original.len() == 1) {
-            locations.extend(edited.into_iter().zip(original));
+    for (key, edited) in sites(after, &new) {
+        if let Some(original) = old.remove(&key) {
+            if original.len() == edited.len() && (repeat || original.len() == 1) {
+                locations.extend(edited.into_iter().zip(original));
+            }
         }
     }
     locations
