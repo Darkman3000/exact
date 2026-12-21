@@ -75,9 +75,11 @@ impl CoreLeaf {
             // Regular, text-only NSPopUpButton. Small and mini add 40 and 32 pt.
             48 * 64
         } else {
-            // With 53 pt bold text the indicator and title insets can take 56 pt.
-            // Leave one more point for rounding.
-            body.saturating_add(4 * 64).clamp(40 * 64, 57 * 64)
+            // At the largest 53 pt body size, bold titles can need 56 pt
+            // beyond the text. Larger titles also grow the insets, by up
+            // to a third of the extra font size for Arabic and emoji.
+            let extra = font.size.units.saturating_sub(body).max(0) / 3;
+            (body.min(53 * 64) + 4 * 64 + extra).max(40 * 64)
         };
         let m = Measurement {
             width: default[0].max(w.saturating_add(chrome)),

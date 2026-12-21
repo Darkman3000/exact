@@ -924,32 +924,39 @@ fn native_popup_fits_the_title_at_each_host_font_and_respects_fixed_sizes() {
         option "عربي" value="a"
       select font-size=17 align-self="flex-start" aria-label="Caption":
         option "عربي" value="a"
+      select font-size=52 align-self="flex-start" aria-label="Large":
+        option "عربي" value="a"
       select font-size="1rem" width=164 height=40 aria-label="Fixed":
         option "Alpha" value="b"
 "#,
     );
-    // The indicator follows Dynamic Type even if the title has a fixed font.
-    let check = |scene: &Snapshot, body: f32, space| {
+    // The title measures 2em on the grid. Only the indicator follows the host
+    // when the title font is fixed. AppKit keeps its opening font throughout.
+    let check = |scene: &Snapshot, body: f32, widths| {
         let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        let [auto, caption, fixed] = [0, 1, 2].map(|i| scene.item(controls[i]).unwrap().node);
-        let (body, title, space) = if cfg!(exact_host_appkit) {
-            (VIEWPORT.font, VIEWPORT.font, super::MENU_PAD)
+        let [auto, caption, large, fixed] =
+            [0, 1, 2, 3].map(|i| scene.item(controls[i]).unwrap().node);
+        let (height, widths) = if cfg!(exact_host_appkit) {
+            (44., [80.; 3])
         } else {
-            (body, 17., space)
+            (body.max(44.), widths)
         };
-        assert_eq!(
-            (auto.width, auto.height),
-            (2. * body + space, body.max(44.))
-        );
-        assert_eq!(caption.width, 2. * title + space);
+        assert_eq!([auto.width, caption.width, large.width], widths);
+        assert_eq!(auto.height, height);
         assert_eq!((fixed.width, fixed.height), (164., 40.));
     };
-    check(&scene, 16., 40.);
-    for (font, space) in [(53., 57.), (60., 57.), (40., 44.), (16., 40.)] {
+    let initial = [72., 74., 144.];
+    check(&scene, 16., initial);
+    for (font, widths) in [
+        (53., [163., 91., 161.]),
+        (60., [177., 91., 161.]),
+        (40., [124., 78., 152.]),
+        (16., initial),
+    ] {
         let viewport = exact_engine_api::Viewport { font, ..VIEWPORT };
         assert_eq!(engine.resize(viewport), Verdict::Accepted);
         super::present(&mut engine, &mut scene);
-        check(&scene, font, space);
+        check(&scene, font, widths);
     }
 }
 
