@@ -385,16 +385,24 @@ component App:
       await height('exact-preview', 235);
       expect(drivers).toBe(1);
 
-      // The reader stays mounted when a different message replaces the first.
-      await page.route('**/exact-preview.mjs', route => route.fulfill({status:503}), {times:1});
-      await page.goto(editor.url.href);
-      const failed = page.waitForResponse(r => r.status() === 503, {timeout:5000});
-      await page.getByRole('button',{name:'Read'}).click();
-      await failed;
-      await page.getByRole('button',{name:'Next'}).click();
-      await height('exact-preview', 235);
-      expect(drivers).toBe(3);
-      expect(await page.locator('exact-preview iframe').getAttribute('src')).toBe(origin + '/initial');
+      // Change the message on the same frame before or after the first request fails.
+      for (const pending of [true, false]) {
+        const start = drivers;
+        const request = Promise.withResolvers();
+        await page.route('**/exact-preview.mjs', request.resolve, {times:1});
+        await page.goto(editor.url.href);
+        await page.getByRole('button',{name:'Read'}).click();
+        const route = await request.promise;
+        const next = page.getByRole('button',{name:'Next'});
+        if (pending) await next.click();
+        const failed = page.waitForResponse(r => r.status() === 503, {timeout:5000});
+        await route.fulfill({status:503});
+        await failed;
+        if (!pending) await next.click();
+        await height('exact-preview', 235);
+        expect(drivers).toBe(start + 2);
+        expect(await page.locator('exact-preview iframe').getAttribute('src')).toBe(origin + '/initial');
+      }
     } finally { await page.close(); }
   } finally {
     await browser?.close();
