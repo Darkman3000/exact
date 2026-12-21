@@ -37,19 +37,13 @@ pub(super) fn names(c: &Component, n: u32) -> BTreeMap<String, String> {
 /// arms only, and `None` under a row, an optional `match` arm or a tab
 /// panel.
 fn placement(ctx: &Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
-    ctx.gates
-        .iter()
-        .try_fold(None, |shown: Option<Expr>, gate| {
-            let gate = gate.clone()?;
-            Some(Some(match shown {
-                None => gate,
-                Some(outer) => Expr::Binary(BinOp::And, Box::new(outer), Box::new(gate), span),
-            }))
-        })
+    ctx.gates.iter().try_fold(None, |shown, gate| {
+        gate.clone().map(|g| gated(shown, Some(g), span))
+    })
 }
 
-fn gated(shown: &Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
-    match (shown.clone(), own) {
+fn gated(shown: Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
+    match (shown, own) {
         (Some(s), Some(g)) => Some(Expr::Binary(BinOp::And, Box::new(s), Box::new(g), span)),
         (s, g) => s.or(g),
     }
@@ -131,7 +125,7 @@ pub(super) fn lift(
         }
         let (args, pages) = super::subst::subst_request(r, &mut renamed);
         let own = r.gate.as_ref().map(|g| subst_expr(g, &mut renamed));
-        let gate = gated(&shown, own, span);
+        let gate = gated(shown.clone(), own, span);
         let lifted = ResourceDecl {
             name: owned[&r.name].clone(),
             args,
@@ -270,6 +264,75 @@ pub(super) fn capture(mut body: Expr, ctx: &mut Ctx<'_>) -> Expr {
     body
 }
 
+/// Find task declarations that need a root timer, including tasks inside
+/// slot fills. Migration needs only the view, before expanding action calls.
+pub fn misplaced_tasks(file: &File) -> BTreeSet<crate::Span> {
+    let mut tasks = TaskScan::default();
+    let flags = (false, Expansion::Full);
+    expand_prepared(file, flags, None, None, Some(&mut tasks));
+    tasks.sites
+}
+
+type Slots = BTreeSet<Option<String>>;
+
+#[derive(Default)]
+pub(super) struct TaskScan {
+    sites: BTreeSet<crate::Span>,
+    slots: BTreeMap<usize, Slots>,
+}
+
+impl TaskScan {
+    // No descendant can recover a root lifetime. Visit each definition once,
+    // and follow only the fills its view renders. A repeated slot contributes
+    // the same declarations at both sites.
+    pub(super) fn blocked(
+        &mut self,
+        file: &File,
+        index: &HashMap<&str, usize>,
+        nodes: &[Node],
+        depth: u32,
+    ) -> Slots {
+        let mut slots = Slots::new();
+        let mut pending: Vec<_> = nodes.iter().collect();
+        while let Some(node) = pending.pop() {
+            match node {
+                Node::Children { .. } => {
+                    slots.insert(None);
+                }
+                Node::Slot { name, .. } => {
+                    slots.insert(name.clone());
+                }
+                Node::Use { name, children, .. } => {
+                    let Some(&i) = index.get(name.as_str()) else {
+                        continue;
+                    };
+                    let c = &file.components[i];
+                    if !self.slots.contains_key(&i) {
+                        if depth > super::use_node::MAX_USE_DEPTH {
+                            continue;
+                        }
+                        self.slots.insert(i, Slots::new());
+                        self.sites.extend(c.tasks.iter().map(|t| t.span));
+                        let used = self.blocked(file, index, &c.view, depth + 1);
+                        self.slots.insert(i, used);
+                    }
+                    if c.slot {
+                        let used = &self.slots[&i];
+                        pending.extend(children.iter().filter(|n| {
+                            used.contains(&match n {
+                                Node::Section { name, .. } => Some(name.clone()),
+                                _ => None,
+                            })
+                        }));
+                    }
+                }
+                _ => pending.extend(node.child_lists().flatten()),
+            }
+        }
+        slots
+    }
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -279,6 +342,12 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
+    if let Some(tasks) = &mut ctx.misplaced_tasks {
+        if shown.is_none() {
+            tasks.sites.extend(c.tasks.iter().map(|t| t.span));
+        }
+        return Some(Vec::new());
+    }
     let Some(shown) = shown else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;
@@ -295,7 +364,7 @@ pub(super) fn lift_tasks(
     for t in &c.tasks {
         let (delay, action, at) = &t.timer;
         let own = t.gate.as_ref().map(|g| subst_expr(g, child));
-        let gate = gated(&shown, own, t.span).map(|e| capture(e, ctx));
+        let gate = gated(shown.clone(), own, t.span).map(|e| capture(e, ctx));
         let key = t.key.as_ref().map(|k| capture(subst_expr(k, child), ctx));
         let delay = capture(subst_expr(delay, child), ctx);
         let target = child.map().get(action).map(|e| match e {
@@ -506,4 +575,25 @@ pub(super) fn early_states(
         }
     }
     early
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_follows_each_timer_once_through_shared_rows() {
+        let mut src =
+            "component App\n  view\n    for row in [1] key=row\n      Row0()\n".to_owned();
+        for i in 0..14 {
+            let next = i + 1;
+            src.push_str(&format!("component Row{i}\n  task pulse mount\n    every(100, tick)\n  action tick\n    let done = true\n  view\n    column\n      Row{next}()\n      Row{next}()\n"));
+        }
+        src.push_str("component Row14\n  view\n    text \"end\"\n");
+        let file = crate::parse(&src).unwrap();
+        let mut scan = TaskScan::default();
+        expand_prepared(&file, (false, Expansion::Full), None, None, Some(&mut scan));
+        assert_eq!(scan.sites.len(), 14);
+        assert_eq!(scan.slots.len(), 15);
+    }
 }

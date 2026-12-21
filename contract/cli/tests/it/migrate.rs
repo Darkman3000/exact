@@ -13,9 +13,11 @@ fn migrate(file: &std::path::Path) {
 }
 
 #[test]
-fn migration_distinguishes_a_conditional_mutation_from_a_misplaced_task() {
+fn migration_finds_both_row_timers_through_a_repeated_slot() {
     let app = App::new("migrate-child-tasks");
-    let source = r#"component App:
+    let source = r#"shape Count
+  total: number
+component App:
   view:
     if true:
       Field()
@@ -34,13 +36,20 @@ component Field:
       button("Save", press=save)
       for row in [1, 2] key=row:
         Result()
+          Clock()
 
 component Result:
+  slot
   resource label = load() as shape string
+  task announce mount:
+    after(100, speak)
+  action speak:
+    let message = label
   view:
     column:
       text(label)
-      Clock()
+      children
+      children
 
 component Clock:
   state ticks = 0
@@ -52,9 +61,19 @@ component Clock:
     text(ticks.toString())
 "#;
     let path = app.write("app.contract", source);
-    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+    let after = contract::migrate_source(source).unwrap();
+    for (input, offset) in [(app.0.as_path(), 0), (path.as_path(), 1)] {
+        let edit = (path.clone(), source.to_owned(), after.clone());
+        let warnings = contract::CompileSession::new().migration_task_warnings(input, [edit]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for (warning, (line, task)) in warnings.iter().zip([(27, "announce"), (39, "refresh")]) {
+            assert!(
+                warning.starts_with(&format!("app.contract:{}:3:", line + offset))
+                    && warning.contains(&format!("`task {task}`")),
+                "{warning}"
+            );
+        }
+    }
 }
 
 #[test]

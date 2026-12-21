@@ -29,6 +29,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
+pub use owned::misplaced_tasks;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -236,12 +237,8 @@ pub fn expand_for_verification(file: &File) -> Result<Expanded, SyntaxError> {
     first(expand_hygienic(file, (false, Expansion::Full)))
 }
 
-/// Expand, recording every use that cannot be expanded and going on: a use
-/// of an unknown component (or one nested too deeply) is left out, and a
-/// prop, provider, or derive it lacks reads as `?`, so what depends on it is
-/// a consequence the checker does not repeat. The expansion is complete only
-/// when no error is returned; a file without a component returns an empty
-/// expansion and a refusal. Instance ownership is preserved for lowering.
+/// Collect refusals and keep expanding. Missing bindings read as `?` to
+/// avoid cascading errors. Only an error-free expansion is complete.
 pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
     expand_hygienic(file, (true, Expansion::Full))
 }
@@ -336,7 +333,7 @@ pub fn expand_selective_sites(
             ascribe_use_args(&mut c.view, file, &declarations);
         }
     }
-    let (mut expanded, mut errors) = expand_prepared(&called, flags, Some(compiled), sites);
+    let (mut expanded, mut errors) = expand_prepared(&called, flags, Some(compiled), sites, None);
     expanded.body_instances = body_instances;
     ascribe_use_args(&mut expanded.root.view, file, &declarations);
     calls::hygiene(&mut expanded.root.actions, &records);
@@ -421,7 +418,7 @@ fn expand_with_sites(
     // Same-component calls first, each in its own component's scope (LLP
     // 1089 D7): lifting then substitutes caller and callee alike.
     let (called, mut called_errors) = calls::expand_file(file);
-    let (expanded, mut errors) = expand_prepared(&called, flags, compiled, None);
+    let (expanded, mut errors) = expand_prepared(&called, flags, compiled, None, None);
     called_errors.append(&mut errors);
     (expanded, called_errors)
 }
@@ -431,6 +428,7 @@ fn expand_prepared(
     (capture_callers, mode): (bool, Expansion),
     compiled: Option<&BTreeSet<String>>,
     compiled_sites: Option<&KeepSite<'_>>,
+    misplaced_tasks: Option<&mut owned::TaskScan>,
 ) -> (Expanded, Vec<SyntaxError>) {
     let Some(source) = file.components.first() else {
         return (
@@ -536,6 +534,7 @@ fn expand_prepared(
         extra_mutations: Vec::new(),
         extra_tasks: Vec::new(),
         conditional_timers: BTreeSet::new(),
+        misplaced_tasks,
         owned: Vec::new(),
         requests: BTreeMap::new(),
         route_entry: None,
@@ -681,6 +680,7 @@ struct Ctx<'a> {
     /// Component-owned `task`s lifted into the root (`owned::lift_tasks`).
     extra_tasks: Vec<crate::ast::Task>,
     conditional_timers: BTreeSet<usize>,
+    misplaced_tasks: Option<&'a mut owned::TaskScan>,
     /// The component-owned resources among `extra_resources`.
     owned: Vec<OwnedRow>,
     /// `Expanded::requests`.
