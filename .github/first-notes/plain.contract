@@ -1,0 +1,21 @@
+routes nav
+  home "/"
+
+component FirstNotes
+  state notes = 0
+  action add
+    notes = notes + 1
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%" display="flex" flex-direction="column"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 navigationVerticalBar="disabled"
+          header
+            text "Notes" role="heading" aria-level=2
+            button testId="add-home" popovertarget="choices-home"
+              text "Add"
+          scroll flex=1 min-height=0
+            column padding="16px"
+              text (notes == 0 ? "No notes yet" : (notes == 1 ? "1 note" : `${notes} notes`)) testId="count-home"
+            column id="choices-home" popover="auto" aria-label="Add to Notes"
+              button press=add testId="new-home"
+                text "New note"

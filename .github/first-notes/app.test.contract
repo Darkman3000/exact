@@ -1,0 +1,5 @@
+test "start a note from the bar"
+  expect text "count-home" == "No notes yet"
+  tap "add-home"
+  tap "new-home"
+  expect text "count-home" == "1 note"
