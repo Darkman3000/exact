@@ -509,15 +509,16 @@ fn use_contexts<'a>(
     styles: &BTreeMap<&str, &[Attr]>,
     allow_with_style: bool,
     svg_tint_props: &BTreeMap<String, BTreeSet<String>>,
-    untyped_actions: &BTreeMap<&str, BTreeSet<&str>>,
+    untyped_actions: &BTreeMap<&str, (&Component, BTreeSet<&str>)>,
 ) -> BTreeMap<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>> {
     let scoped = |v: &Expr| matches!(v, Expr::Str(r, _) if r == "alertdialog");
     let mut out = BTreeMap::<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>>::new();
     // A press may supply a MouseEvent even with no explicit arguments.
     // Check each binding after expansion resolves injects and captures.
     let actions = std::cell::OnceCell::new();
+    let forwarded = untyped_actions.get(caller.name.as_str());
     let fully_bound = |name: &str, args: &[Attr]| {
-        let Some(props) = untyped_actions.get(name) else {
+        let Some((_, props)) = untyped_actions.get(name) else {
             return true;
         };
         let index = actions.get_or_init(|| {
@@ -528,9 +529,10 @@ fn use_contexts<'a>(
                 .find(|a| a.name == *prop)
                 .and_then(|a| crate::components_frames::split_action_arg(&a.value))
                 .is_some_and(|(target, bound)| {
-                    index
-                        .get(target)
-                        .is_some_and(|&i| caller.actions[i].params.len() == bound.len())
+                    (bound.is_empty() && forwarded.is_some_and(|(_, props)| props.contains(target)))
+                        || index
+                            .get(target)
+                            .is_some_and(|&i| caller.actions[i].params.len() == bound.len())
                 })
         })
     };
@@ -797,7 +799,7 @@ pub(crate) fn prepare_with_expanded_tier(
         match admission {
             Ok((framed, untyped, mut inputs)) => {
                 if !untyped.is_empty() {
-                    untyped_actions.insert(c.name.as_str(), untyped);
+                    untyped_actions.insert(c.name.as_str(), (c, untyped));
                 }
                 keep.insert(c.name.clone());
                 if framed || inputs.hidden_prop {
@@ -913,7 +915,24 @@ pub(crate) fn prepare_with_expanded_tier(
         let mut next_keep = BTreeSet::new();
         let mut defs = BTreeMap::new();
         let mut site_contexts = SiteContexts::new();
+        let forwards = |name: &str, prop: &str| {
+            keep.contains(name)
+                && untyped_actions
+                    .get(name)
+                    .is_some_and(|(_, props)| props.contains(prop))
+        };
         for name in &keep {
+            if untyped_actions
+                .get(name.as_str())
+                .is_some_and(|(c, props)| {
+                    !crate::components_frames::called_without_arguments(c, props, forwards)
+                })
+            {
+                if let Some(cs) = census.as_deref_mut() {
+                    cs.drop_candidate(name, "incomplete-types-or-impure-action");
+                }
+                continue;
+            }
             let all = contexts.get(name.as_str()).map_or(&[][..], Vec::as_slice);
             if allowed_sites.is_none() {
                 if let Some(cs) = census.as_deref_mut() {

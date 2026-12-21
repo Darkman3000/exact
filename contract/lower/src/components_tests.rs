@@ -399,15 +399,25 @@ component Retry(label: string, retry: action)
         .iter()
         .all(|a| a.curried.len == plan.action(a.target).params.len));
 
-    for src in [
-        source.replace(
+    let forwarded = |src: &str| {
+        src.replace(
             "    button press=retry",
             r#"    column
-      Child(label=label, retry=retry)
-component Child(label: string, retry: action)
+      Child(label=label, tap=retry)
+component Child(label: string, tap: action)
   view
-    button press=retry"#,
-        ),
+    button press=tap"#,
+        )
+    };
+    let nested = forwarded(source);
+    let shared = framed(&nested);
+    assert_eq!(shared.component_defs.len(), 2);
+    assert_eq!(shared, framed(&nested.replace(": action", ": action()")));
+    let click = framed(&forwarded(&mixed));
+    assert!(click.takes_mouse_record());
+    assert!(click.component_defs.is_empty());
+
+    for src in [
         unbound(source).replace("press=retry", "press=retry(2)"),
         unbound(&local).replace("retry()", "retry(2)"),
         unbound(source)
