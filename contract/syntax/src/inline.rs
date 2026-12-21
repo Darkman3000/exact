@@ -1,9 +1,7 @@
-//! Component inlining: uses become the used component's view, props become
-//! the use's argument expressions, and names the child binds are renamed
-//! apart so an argument expression from the parent can never be captured.
-//!
-//! Purely syntactic, so both type inference (which needs to see a handler's
-//! real call site through a prop) and lowering run on the same expansion.
+//! Inline each child's view with the caller's arguments in place of props.
+//! Rename child bindings to avoid capturing names in those arguments.
+//! Type inference and lowering share this expansion so both see the call
+//! site of a handler passed through a prop.
 //!
 //! Resolve each `inject` from the nearest provider (LLP 1017 P4a).
 //! Inline a slot's fill in the caller's scope at each `children` site.
@@ -46,8 +44,7 @@ fn err<T>(
     })
 }
 
-/// A name use `n` gives a child's declaration. `#` cannot
-/// appear in an authored identifier, so no author's name can collide with it.
+/// Give each use a distinct name. Authored identifiers cannot contain `#`.
 pub fn lifted(name: &str, n: u32) -> String {
     format!("{name}#{n}")
 }
@@ -71,9 +68,8 @@ pub fn reads_device(r: &ResourceDecl) -> bool {
     device_fact(r) && r.gate.is_none()
 }
 
-/// The root's name for child `component`'s device-fact resource `name`:
-/// one for every instance, as the answer is. `@` cannot appear in an
-/// authored identifier.
+/// All instances share this device fact at the root.
+/// Authored identifiers cannot contain `@`.
 pub fn hoisted(component: &str, name: &str) -> String {
     format!("{name}@{component}")
 }
