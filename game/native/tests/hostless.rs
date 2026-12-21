@@ -301,7 +301,7 @@ fn grouped_inspect_refuses_ambiguous_targets_and_input_past_the_latest_capture()
         "script tick 2 is past the latest shot at 1; fix: move the latest shot to the last script event or remove the later events"
     );
     check(command).unwrap();
-    // The fix names the length that reaches the last event, not the first late one.
+    // The length must reach the final event even when several events are late.
     for (ticks, at) in [(1, 2), (2, 3)] {
         assert_eq!(
             check(held(ticks)).unwrap_err(),
@@ -309,6 +309,12 @@ fn grouped_inspect_refuses_ambiguous_targets_and_input_past_the_latest_capture()
         );
     }
     check(held(3)).unwrap();
+    let mut resumed = held(0);
+    resumed.load = Some(saved("", 1, None).unwrap());
+    assert_eq!(
+        check(resumed).unwrap_err(),
+        "script tick 2 is past the run's end at 1; fix: raise --ticks to 2"
+    );
 }
 
 #[cfg(debug_assertions)]

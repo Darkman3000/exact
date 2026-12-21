@@ -439,7 +439,7 @@ test('grouped inspection discards failed captures, stale files and ambiguous has
   for (const [seed, pattern] of [
     ['missing', /hash/], ['duplicate', /hash/], ['wrong tick', /hash/], ['malformed', /hash/],
     ['final', /hash/], ['damaged', /early.*PNG/], ['png', /wrote no PNG/], ['json', /wrote no report/],
-    ['stale', /disagrees/], ['refused', /past the run's end/],
+    ['stale', /disagrees/], ['refused', /past the run's end at 1\); fix: raise --ticks to 2$/],
   ]) {
     for (const name of ['early.png', 'late.png', 'early.report.json', 'late.report.json', 'report.json']) {
       writeFileSync(join(out, name), name.endsWith('.png') ? png : makeHeldJson());
@@ -447,7 +447,7 @@ test('grouped inspection discards failed captures, stale files and ambiguous has
     await assert.rejects(inspect({ dir, name: 'series', own: false }, args, {
       print: () => assert.fail('published a failed capture'),
       buildBin: async () => '/fake/series',
-      runShot: async (_exe, argv) => {
+      runShot: async (_exe, argv, _cwd, _env, name) => {
         assert(!existsSync(join(out, 'early.png')) && !existsSync(join(out, 'late.report.json')));
         const path = argv[argv.indexOf('--screenshot') + 1];
         const json = argv[argv.indexOf('--report') + 1];
@@ -455,7 +455,7 @@ test('grouped inspection discards failed captures, stale files and ambiguous has
         writeFileSync(json, makeHeldJson({ tick: 45 }));
         if (seed !== 'png') writeFileSync(path + '.1', seed === 'damaged' ? 'partial' : png);
         if (seed !== 'json') writeFileSync(json + '.1', makeHeldJson({ hash: seed === 'stale' ? 'abcdabcdabcdabcd' : hash }));
-        if (seed === 'refused') throw new Refusal("script tick 2 is past the run's end at 1", 'raise --ticks');
+        if (seed === 'refused') throw heldRefusal("script tick 2 is past the run's end at 1; fix: raise --ticks to 2", '', 1, name);
         const tags = { missing: '', duplicate: tag + '\n' + tag, 'wrong tick': 'exact-inspect 2 ' + hash, malformed: 'exact-inspect 1 x' };
         return { hash: seed === 'final' ? null : hash, stdout: tags[seed] ?? tag };
       },
@@ -465,43 +465,41 @@ test('grouped inspection discards failed captures, stale files and ambiguous has
   assert.throws(() => parseInspectArgs(['--grouped', '--shot', 'huge:9007199254740993'], dir), /integer/);
 });
 
-test('a separate shot refused for a later script event names what the shot can change', async () => {
+test('a separate shot refused for a later script event names what the shot can change', () => {
+  const message = (end, ticks, prefix = '') => heldRefusal(
+    `${prefix}script tick 10 is past the run's end at ${end}; fix: raise --ticks to ${ticks}`, '', 1, 'early',
+  ).message;
+  const cause = end => `held inspect shot failed (script tick 10 is past the run's end at ${end})`;
+  assert.equal(message(5, 12), `${cause(5)}; fix: capture shot early at tick 12 or later, or end its script by tick 5`);
+  assert.match(message(5, 12, 'another failure quoting '), /; fix: raise --ticks to 12$/);
+  // Starting at tick 3, a five-tick run ends at 8 and nine ticks reach the final event at 12.
+  assert.equal(message(8, 9), `${cause(8)}; fix: capture shot early at tick 9 or later, or end its script by tick 8`);
+  for (const ticks of ['9007199254740991', '9007199254740992', '18446744073709551615']) {
+    const capture = ticks === '9007199254740991' ? `capture shot early at tick ${ticks} or later, or ` : '';
+    assert.equal(message(5, ticks), `${cause(5)}; fix: ${capture}end its script by tick 5`);
+  }
+});
+
+test('inspect stops at the first refused shot in a tick list and names it', async () => {
   const dir = join(root.dir, 'late-event');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'move.script'), '10 key KeyD down\n12 key KeyD up\n');
-  // The host names the first late event and the length that reaches the last one.
-  const refusal = async (args, { start = 0, last = 12 } = {}) => {
-    const shots = [];
-    const error = await inspect({ dir, name: 'late', own: false }, ['--bin', 'late', ...args], {
-      print: () => assert.fail('published a refused shot'),
-      buildBin: async game => fakeBuild(game, 'late'),
-      runShot: async (_exe, argv) => {
-        const ticks = Number(argv[argv.indexOf('--ticks') + 1]);
-        shots.push(ticks);
-        if (argv.includes('--input')) {
-          throw heldRefusal(`script tick 10 is past the run's end at ${start + ticks}; fix: raise --ticks to ${last}`, '', 1);
-        }
-        writeFileSync(argv[argv.indexOf('--screenshot') + 1], encodePng(makeRichRgba(16, 12), 16, 12));
-        return { hash: '0123456789abcdef' };
-      },
-    }).then(() => assert.fail('captured a shot past its script'), err => err);
-    assert(error instanceof Refusal);
-    return { message: error.message, shots };
-  };
-  const cause = end => `held inspect shot failed (script tick 10 is past the run's end at ${end})`;
-  assert.equal((await refusal(['--shot', 'early:5:move.script'])).message,
-    `${cause(5)}; fix: capture shot early at tick 12 or later, or end its script by tick 5`);
-  const listed = await refusal(['--ticks', '1,5,20', '--input', 'move.script']);
-  assert.deepEqual(listed.shots, [1, 5]);
-  assert.equal(listed.message, `${cause(5)}; fix: capture shot t5 at tick 12 or later, or end its script by tick 5`);
-  // Script ticks count from the world's first tick, and the host converts the length.
-  assert.equal((await refusal(['--shot', 'early:5:move.script'], { start: 3, last: 9 })).message,
-    `${cause(8)}; fix: capture shot early at tick 9 or later, or end its script by tick 8`);
-  // Past the largest exact integer a shot's tick cannot name the length.
-  for (const last of ['9007199254740991', '9007199254740992', '18446744073709551615']) {
-    const capture = last === '9007199254740991' ? `capture shot early at tick ${last} or later, or ` : '';
-    assert.equal((await refusal(['--shot', 'early:5:move.script'], { last })).message, `${cause(5)}; fix: ${capture}end its script by tick 5`);
-  }
+  const shots = [];
+  const args = ['--bin', 'late', '--ticks', '1,5,20', '--input', 'move.script'];
+  await assert.rejects(inspect({ dir, name: 'late', own: false }, args, {
+    print: () => assert.fail('published a refused shot'),
+    buildBin: async game => fakeBuild(game, 'late'),
+    runShot: async (_exe, argv, _cwd, _env, name) => {
+      const ticks = Number(argv[argv.indexOf('--ticks') + 1]);
+      shots.push(ticks);
+      if (argv.includes('--input')) {
+        throw heldRefusal(`script tick 10 is past the run's end at ${ticks}; fix: raise --ticks to 12`, '', 1, name);
+      }
+      writeFileSync(argv[argv.indexOf('--screenshot') + 1], encodePng(makeRichRgba(16, 12), 16, 12));
+      return { hash: '0123456789abcdef' };
+    },
+  }), err => err instanceof Refusal && /; fix: capture shot t5 at tick 12 or later, or end its script by tick 5$/.test(err.message));
+  assert.deepEqual(shots, [1, 5]);
 });
 
 test('the native grouped host returns Drift’s pinned hash on an intermediate screenshot', async () => {
@@ -526,7 +524,7 @@ test('the native grouped host returns Drift’s pinned hash on an intermediate s
   writeFileSync(script, '10 key KeyD down\n12 key KeyD up\n');
   await assert.rejects(inspect(game, ['--example', 'drift', '--size', '96x64', '--out', join(root.dir, 'drift-late'),
     '--shot', `early:5:${script}`], { print: () => {} }),
-  /past the run's end at 5\); fix: capture shot early at tick 12 or later, or end its script by tick 5$/);
+    /past the run's end at 5\); fix: capture shot early at tick 12 or later, or end its script by tick 5$/);
 }, 600_000);
 
 test('inspect --report fuses real held::json output on the same invocation and removes stale reports', async () => {
