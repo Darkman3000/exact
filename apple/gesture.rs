@@ -5,6 +5,10 @@ pub use exact_core_plan::presentation::has_gesture;
 use exact_plan::{BindingKind, EventKind, Plan};
 use exact_schema::{ControlKind, NodeType};
 
+pub(crate) fn needs_gesture_readers(plan: &Plan) -> bool {
+    needs_gesture_bridge(plan) || presentation::hears_pan(plan)
+}
+
 /// A named drag handle needs the bridge even when it has no gesture program of its own.
 pub fn needs_gesture_bridge(plan: &Plan) -> bool {
     use exact_schema::PropId::{self, HeightDragFor, ReorderFor, ReorderGroup, TransformDragFor};

@@ -207,6 +207,12 @@ impl HostTemplate {
             .iter()
             .any(|e| e.package_id == "runtime/ibex3")
     }
+
+    pub(crate) fn has_vector_reader(&self) -> bool {
+        self.svg_vectors
+            || self.engine == "interim"
+            || self.supports_surface("exact/vectors", "svg")
+    }
 }
 
 pub fn parse_style_column(raw: &str) -> Result<StyleColumn, StampError> {

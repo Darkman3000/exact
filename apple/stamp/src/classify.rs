@@ -464,11 +464,7 @@ fn classify_manifest(
             Some(NativeBinary)
                 if key == "start_url" && (!routed || matches!(value.as_str(), Some("" | "/"))) => {}
             Some(NativeBinary) if key == "packages" && unused_local_packages => {}
-            Some(NativeBinary)
-                if key == "apple"
-                    && value.as_object().is_some_and(|fields| {
-                        fields.len() == 1 && fields.contains_key("haptics")
-                    }) => {}
+            Some(NativeBinary) if key == "apple" && Patterns::only_haptics(value) => {}
             Some(NativeBinary) => classify_native_key(manifest, key, value, reasons),
             Some(Scoped | MetadataOnly | StampPlist | StampEntitlements) => {}
         }
@@ -611,6 +607,7 @@ fn module_link(
         || packages.values().any(|id| {
             !id.starts_with("local/") && *id != exact_core_plan::clipboard_identity::PACKAGE_ID
         })
+        || crate::gesture::needs_gesture_readers(plan)
         || exact_core_link::admit_ios(plan, false).is_err()
         || exact_core_link::plan_uses_images(plan)
         || exact_core_plan::native_tables::uses_audio(plan)
@@ -781,9 +778,9 @@ fn classify_plan(
             "This host lacks UIKit system bar preferences. Update the host pack or build from source.",
         );
     }
-    if !template.gesture_bridge && crate::gesture::needs_gesture_bridge(plan) {
+    if !template.gesture_bridge && crate::gesture::needs_gesture_readers(plan) {
         let detail = format!(
-            "host `{}` lacks the native gesture bridge for gesture programs, drag handles and reorder lists",
+            "host `{}` lacks the native readers for gesture programs, layout pans, drag handles and reorder lists",
             template.id
         );
         contract_reason(reasons, "gesture_bridge_unsupported", detail);
@@ -826,7 +823,7 @@ fn classify_plan(
     let linked = |package, symbol| !core || template.supports_surface(package, symbol);
     let link_error = |feature: &str| format!("host `{}` does not yet link {feature}", template.id);
     if crate::vectors::needed(plan) {
-        if !template.svg_vectors && !linked("exact/vectors", "svg") {
+        if !template.has_vector_reader() {
             contract_reason(
                 reasons,
                 "svg_vectors_unsupported",

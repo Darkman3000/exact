@@ -17,6 +17,12 @@ pub struct Patterns {
 }
 
 impl Patterns {
+    pub(crate) fn only_haptics(apple: &Value) -> bool {
+        apple
+            .as_object()
+            .is_some_and(|fields| fields.len() == 1 && fields.contains_key("haptics"))
+    }
+
     pub(crate) fn classify(
         app: &Path,
         manifest: &Value,
