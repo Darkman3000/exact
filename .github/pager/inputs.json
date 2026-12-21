@@ -1,0 +1,74 @@
+{
+  "sources": [
+    {
+      "origin": {
+        "created_at": "2026-12-21T12:20:05Z",
+        "digest": "sha256:05d8d10a1ea30fa8c2e3b0e95f62e4c53b449eb9beea32b808ec0a1c986fc447",
+        "expired": false,
+        "expires_at": "2026-12-28T12:20:03Z",
+        "id": 17437970603,
+        "name": "signed-4943",
+        "size_in_bytes": 7333944,
+        "workflow_run": {
+          "head_branch": "checks/turn-their-page-056e3a",
+          "head_repository_id": 1442385098,
+          "head_sha": "dbcb378d255eaf6b08172b96f7e0b87b4c8d7dc2",
+          "id": 50795106099,
+          "repository_id": 1442385098
+        }
+      },
+      "pairs": {
+        "sample/Sample.zip": "sample.zip",
+        "at-the-edge/Sample.zip": "at-the-edge.zip"
+      },
+      "local": "the-actual-phone-examples/signed-4943.zip"
+    },
+    {
+      "origin": {
+        "created_at": "2026-12-21T12:56:25Z",
+        "digest": "sha256:8841c8eaad4ca7e15e56fc043daa9f4d281836d860558279ba9747fb16288db4",
+        "expired": false,
+        "expires_at": "2026-12-28T12:56:24Z",
+        "id": 17439491834,
+        "name": "ordinary",
+        "size_in_bytes": 37630,
+        "workflow_run": {
+          "head_branch": "checks/how-a-page-settles-056e3a",
+          "head_repository_id": 1442385098,
+          "head_sha": "65ef8bdb060661f554d8a0e63ddbc6318e526b2f",
+          "id": 50805041577,
+          "repository_id": 1442385098
+        }
+      },
+      "pairs": {
+        "Ordinary.zip": "ordinary.zip"
+      },
+      "local": "how-you-drag-a-page/ordinary.zip"
+    }
+  ],
+  "extra": {
+    "https://registry.npmjs.org/agent-device/-/agent-device-0.22.7.tgz": {
+      "size": 1637695,
+      "sha256": "912abb3b9ab6f7ae940eeef4debe3c0193fbb689b12d9cc3a41c95c49afffb12",
+      "dest": "finger.tgz"
+    }
+  },
+  "outputs": {
+    "sample.zip": {
+      "size": 3663028,
+      "sha256": "d6f6b928bee2d5f9c6390d0b293abe3559620a87291623571bf20c733cfd9b70"
+    },
+    "at-the-edge.zip": {
+      "size": 3664988,
+      "sha256": "2f782975bbf5915611d3bd6cdbae6661b5d8965cc9cc062dc570812534c98d19"
+    },
+    "ordinary.zip": {
+      "size": 30748,
+      "sha256": "36bc056fb76b2f29a8d5baa7c8a24925635e5a0af863bea41be5d244c0981d85"
+    },
+    "finger.tgz": {
+      "size": 1637695,
+      "sha256": "912abb3b9ab6f7ae940eeef4debe3c0193fbb689b12d9cc3a41c95c49afffb12"
+    }
+  }
+}

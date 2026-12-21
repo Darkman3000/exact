@@ -1,0 +1,52 @@
+{
+  "sample": {
+    "zip": "d6f6b928bee2d5f9c6390d0b293abe3559620a87291623571bf20c733cfd9b70",
+    "id": "com.example.sample",
+    "app": "Sample.app",
+    "exe": "Sample",
+    "arch": "arm64",
+    "uuid": "42228975-24AC-36F6-9393-79D7075F924E",
+    "sdk": "/Users/runner/work/exact/exact/target/skelios/simulator-sample-core-release/Sample.app/Sample:\nLoad command 11\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform IOSSIMULATOR\n    minos 16.0\n      sdk 27.2\n   ntools 1\n     tool LD\n  version 27106.1",
+    "size": "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 6062080\n\tSection __text: 5575592\n\tSection __stubs: 5832\n\tSection __objc_stubs: 7680\n\tSection __objc_methlist: 3256\n\tSection __const: 318314\n\tSection __swift5_typeref: 2559\n\tSection __cstring: 40542\n\tSection __objc_methtype: 4621\n\tSection __swift5_entry: 8\n\tSection __objc_classname: 1228\n\tSection __objc_methname: 11989\n\tSection __constg_swiftt: 3036\n\tSection __oslogstring: 37\n\tSection __swift5_protos: 12\n\tSection __swift5_proto: 176\n\tSection __swift5_types: 192\n\tSection __gcc_except_tab: 4296\n\tSection __unwind_info: 40608\n\tSection __eh_frame: 33512\n\ttotal 6053490\nSegment __DATA_CONST: 229376\n\tSection __const: 210840\n\tSection __objc_classlist: 216\n\tSection __objc_protolist: 64\n\tSection __objc_imageinfo: 8\n\tSection __got: 5000\n\ttotal 216128\nSegment __DATA: 32768\n\tSection __objc_const: 8760\n\tSection __objc_selrefs: 3024\n\tSection __objc_protorefs: 64\n\tSection __objc_classrefs: 408\n\tSection __objc_data: 4120\n\tSection __data: 7960\n\tSection __thread_vars: 264\n\tSection __thread_data: 176\n\tSection __thread_bss: 96 (zerofill)\n\tSection __common: 48 (zerofill)\n\tSection __bss: 5392 (zerofill)\n\ttotal 30312\nSegment __LINKEDIT: 98304\ntotal 4301389824",
+    "plistName": "Sample",
+    "files": {
+      "hello.plan": "374535fb039f9f2934e617571b9425890c0f98ffe04db6315ed6b03a45cf464a",
+      "Sample": "8463dd40a11af055f19e7ba0ce4742fd3df6006edfa15e435e7034b465171b4d",
+      "app.ibc": "49105d789524e41e318778df4d8f8aa27627bc7d16061cb9ccd67e3f075b947e",
+      "Info.plist": "7bbe178744e7eccc4316594397a79baa786a8c888ef0866520237974fbdf1f4d",
+      "_CodeSignature/CodeResources": "b58651f06fc2cfb73226fa0ada67eca4c06d9478ff9b6aa7e3fb4d972ec445f3"
+    },
+    "request": "849e0fb2da195585cd08deb7dbea42d698db6d00908027da57ed1f850462a26e"
+  },
+  "at-the-edge": {
+    "zip": "2f782975bbf5915611d3bd6cdbae6661b5d8965cc9cc062dc570812534c98d19",
+    "id": "com.example.sample",
+    "app": "Sample.app",
+    "exe": "Sample",
+    "arch": "arm64",
+    "uuid": "1D03267E-7C50-3F78-AC2B-8EFA1FC83701",
+    "sdk": "/Users/runner/work/exact/exact/target/skelios/simulator-at-the-edge-core-release/Sample.app/Sample:\nLoad command 11\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform IOSSIMULATOR\n    minos 16.0\n      sdk 27.2\n   ntools 1\n     tool LD\n  version 27106.1",
+    "size": "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 6078464\n\tSection __text: 5579448\n\tSection __stubs: 5832\n\tSection __objc_stubs: 7680\n\tSection __objc_methlist: 3256\n\tSection __const: 318330\n\tSection __swift5_typeref: 2559\n\tSection __cstring: 40542\n\tSection __objc_methtype: 4621\n\tSection __swift5_entry: 8\n\tSection __objc_classname: 1228\n\tSection __objc_methname: 11989\n\tSection __constg_swiftt: 3036\n\tSection __oslogstring: 37\n\tSection __swift5_protos: 12\n\tSection __swift5_proto: 176\n\tSection __swift5_types: 192\n\tSection __gcc_except_tab: 4296\n\tSection __unwind_info: 40616\n\tSection __eh_frame: 33544\n\ttotal 6057402\nSegment __DATA_CONST: 229376\n\tSection __const: 211056\n\tSection __objc_classlist: 216\n\tSection __objc_protolist: 64\n\tSection __objc_imageinfo: 8\n\tSection __got: 5000\n\ttotal 216344\nSegment __DATA: 32768\n\tSection __objc_const: 8760\n\tSection __objc_selrefs: 3024\n\tSection __objc_protorefs: 64\n\tSection __objc_classrefs: 408\n\tSection __objc_data: 4120\n\tSection __data: 7960\n\tSection __thread_vars: 264\n\tSection __thread_data: 176\n\tSection __thread_bss: 96 (zerofill)\n\tSection __common: 48 (zerofill)\n\tSection __bss: 5392 (zerofill)\n\ttotal 30312\nSegment __LINKEDIT: 98304\ntotal 4301406208",
+    "plistName": "Sample",
+    "files": {
+      "hello.plan": "20719316a4713451b0879aeef4f10b4c9fa25bf619f96f722e23003d0142f0c2",
+      "Sample": "57075bb2afbc48f3c47a929669e1d2fd249ba809b7eecad04e135ff68c7dd028",
+      "app.ibc": "49105d789524e41e318778df4d8f8aa27627bc7d16061cb9ccd67e3f075b947e",
+      "Info.plist": "7bbe178744e7eccc4316594397a79baa786a8c888ef0866520237974fbdf1f4d",
+      "_CodeSignature/CodeResources": "a6591057d2793c08e721a235670d36ce418a9da8b9b834a3b40bc66af8eecc7d"
+    },
+    "request": "73c041d436a768d2b60d48117c81240a664249dea983a8fe3e0797760845b45a"
+  },
+  "ordinary": {
+    "app": "Ordinary.app",
+    "exe": "Ordinary",
+    "files": {
+      "_CodeSignature/CodeResources": "acfaabc71105e4bfc4b464edd1e7aa1b7b7d1103ce1cad46a9464af921332791",
+      "Ordinary": "6f005dc76ce894198cca432f145fe126069d8363bf3d8e5850c5651417f61d76",
+      "Info.plist": "15620ed495314ddd1209e01b335bc370de92bb2f27ffb36f2a312bdded9b4a20"
+    },
+    "zip": "36bc056fb76b2f29a8d5baa7c8a24925635e5a0af863bea41be5d244c0981d85",
+    "id": "org.example.ordinary",
+    "uuid": "B4CCB10A-B330-3150-9B6D-C13AFE6EA982"
+  }
+}
