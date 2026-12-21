@@ -425,7 +425,7 @@ impl Lowerer<'_> {
                 }
             }
         }
-        while found.is_none() && cur.is_some() {
+        'ancestors: while found.is_none() && cur.is_some() {
             let inst = cur.unwrap();
             #[cfg(test)]
             {
@@ -467,10 +467,7 @@ impl Lowerer<'_> {
                         continue;
                     }
                     found = Some((i, owner, own_scope));
-                    break;
-                }
-                if found.is_some() {
-                    break;
+                    break 'ancestors;
                 }
             }
             cur = self.sharing.parents.get(inst as usize).copied().flatten();
@@ -541,8 +538,9 @@ fn same_reads<'a>(
             Ref::Local(_) => None,
             r => Some(r),
         };
-        return reader.lookup(name).and_then(|(r, _)| rebase(r))
-            == owner.lookup(name).map(|(r, _)| r);
+        // A local that cannot reach the owner differs from an absent name.
+        return reader.lookup(name).map(|(r, _)| rebase(r))
+            == owner.lookup(name).map(|(r, _)| Some(r));
     }
     match e {
         Expr::Let {
