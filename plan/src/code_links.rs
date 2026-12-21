@@ -12,3 +12,6 @@ pub const fn header(paged: bool) -> &'static str {
 
 /// This decoder selection also links the optional table into the product's plan type.
 pub const FIELD_DEFAULTS: &str = ".with_field_defaults()";
+
+/// Origin archives select their reader before the product links are available.
+pub const ORIGIN_DEFAULTS: &str = "+defaults";

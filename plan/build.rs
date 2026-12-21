@@ -461,12 +461,13 @@ fn product_tables() -> (bool, bool) {
     println!("cargo:rerun-if-env-changed=EXACT_CORE_LINKS");
     println!("cargo:rerun-if-changed=src/code_links.rs");
     if let Ok(storage) = std::env::var("EXACT_ORIGIN_CODE") {
-        let flat = match storage.as_str() {
+        let code = storage.strip_suffix(code_links::ORIGIN_DEFAULTS);
+        let flat = match code.unwrap_or(&storage) {
             "flat" => true,
             "paged" => false,
             _ => panic!("regenerate the origin archive with flat or paged code"),
         };
-        return (flat, true);
+        return (flat, code.is_some());
     }
     let Some(path) = std::env::var_os("EXACT_CORE_LINKS") else {
         return (false, true);
