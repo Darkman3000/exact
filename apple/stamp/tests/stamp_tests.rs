@@ -1,7 +1,7 @@
 //! W1 seeded refusal, portability, plist, and empirical LLP 1172.010 Q1 corpus tests
 //! for `exact-apple-stamp` (`LLP 1242` D2–D4, D6).
 
-use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
+use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost, PlanClassification};
 use exact_apple_stamp::host_manifest::{
     current_kernel_schema_digest, HostPackManifest, HostTemplate, PlanFormatContract,
     RequiredPrivacyApi, SdkMetadata, HOST_MANIFEST_REL_PATH, HOST_MANIFEST_SCHEMA_VERSION,
@@ -312,8 +312,65 @@ fn plan_grants_include_only_reachable_clipboard_writes() {
     }
 }
 
+fn classify_template(
+    app_dir: &Path,
+    sdk: SdkTarget,
+    manifest: &HostPackManifest,
+) -> PlanClassification {
+    classify(&ClassifyRequest {
+        app_dir,
+        overrides: Default::default(),
+        sdk,
+        host_target: Target::LinuxX64,
+        host_env: HostEnvironment::default(),
+        development_host: Some(DevelopmentHost {
+            manifest,
+            part_pin: None,
+        }),
+    })
+    .unwrap()
+}
+
 #[test]
-fn stock_dice_requires_the_templates_linked_features() {
+fn seeded_module_link_refuses_gestures_even_when_the_template_supports_them() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"org.example.copy","name":"Copy"},"grants":["clipboard.write"]}),
+    );
+    for (view, supported) in [
+        (r#"button "Copy" press=copy"#, true),
+        (
+            r#"view gesture="swipe(both, knee=28, commit=56)" swiperight=copy"#,
+            false,
+        ),
+        ("view pan=move", false),
+    ] {
+        let source = format!(
+            r#"component App:
+  action copy:
+    copyText("Diary")
+  action move(dx: number, dy: number):
+    copyText("Diary")
+  view:
+    {view}
+"#
+        );
+        fs::write(app.path().join("app.contract"), source).unwrap();
+        for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+            let host = HostPackManifest::default_for(sdk);
+            let result = classify_template(app.path(), sdk, &host);
+            assert_eq!(
+                (result.stampable, result.module_link),
+                (false, supported),
+                "{sdk:?} {view}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stock_dice_requires_the_features_linked_in_each_template() {
     let app = TempDir::new().unwrap();
     write_hello_app(
         app.path(),
@@ -346,18 +403,8 @@ fn stock_dice_requires_the_templates_linked_features() {
                     .remove(field)
                     .unwrap();
             }
-            let result = classify(&ClassifyRequest {
-                app_dir: app.path(),
-                overrides: Default::default(),
-                sdk,
-                host_target: Target::LinuxX64,
-                host_env: HostEnvironment::default(),
-                development_host: Some(DevelopmentHost {
-                    manifest: &serde_json::from_value(data).unwrap(),
-                    part_pin: None,
-                }),
-            })
-            .unwrap();
+            let manifest = serde_json::from_value(data).unwrap();
+            let result = classify_template(app.path(), sdk, &manifest);
             let missing =
                 !field.is_empty() && (sdk == SdkTarget::Device || field == "gesture_bridge");
             assert_eq!(
@@ -523,7 +570,7 @@ fn seeded_end_placement_and_wakelock_require_a_per_app_host() {
 }
 
 #[test]
-fn seeded_gesture_feedback_needs_a_per_app_host() {
+fn seeded_legacy_templates_refuse_gestures_but_allow_haptic_cues() {
     let app = TempDir::new().unwrap();
     write_hello_app(
         app.path(),
@@ -602,6 +649,13 @@ fn seeded_gesture_feedback_needs_a_per_app_host() {
       column id="photo" width="100%" height="100%" box-sizing="border-box"
         column transformDragFor="photo" transformgeometry=geometry transformrelease=release
           text "Move"
+"#,
+            r#"component App:
+  state x = 0
+  action shift(dx: number, dy: number):
+    x = x + dx
+  view:
+    view pan=shift
 "#,
             reorder,
         ] {

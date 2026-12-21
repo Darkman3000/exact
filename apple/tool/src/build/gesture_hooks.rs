@@ -34,6 +34,18 @@ bool exact_gesture_reorder_sibling_offsets(void *, double, void *, ExactReorderO
 uint32_t exact_gesture_reorder_available_actions(void *, uint64_t, void *, ExactReorderTargetEmit);\n\
 bool exact_gesture_reorder_step_action(void *, uint64_t, uint32_t, uint64_t, double);\n";
 
+impl super::SwiftHooks {
+    pub(crate) fn select_gestures(&mut self, plan: &exact_plan::Plan, template: bool) {
+        self.gestures = template || super::needs_gesture_bridge(plan);
+        self.gesture_commits = template || plan_uses_gesture_commits(plan);
+        self.layout_pan = if template {
+            LayoutPan::Axis
+        } else {
+            LayoutPan::for_plan(plan)
+        };
+    }
+}
+
 /// Commit handlers need native input even when no other control uses it (LLP 1215.003 D1, LLP 1215.004).
 pub fn plan_uses_gesture_commits(plan: &exact_plan::Plan) -> bool {
     plan.handlers.iter().any(|h| is_gesture_commit(h.event))

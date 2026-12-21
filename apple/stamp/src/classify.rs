@@ -587,6 +587,10 @@ fn scan_dir(
     Ok(())
 }
 
+fn needs_gesture_readers(plan: &Plan) -> bool {
+    crate::gesture::needs_gesture_bridge(plan) || exact_core_plan::presentation::hears_pan(plan)
+}
+
 // A local link can satisfy only the named gaps in the stamp template. In particular
 // the simulator template has a different engine from the module host.
 fn module_link(
@@ -600,6 +604,7 @@ fn module_link(
         || packages.values().any(|id| {
             !id.starts_with("local/") && *id != exact_core_plan::clipboard_identity::PACKAGE_ID
         })
+        || needs_gesture_readers(plan)
         || exact_core_link::admit_ios(plan, false).is_err()
         || exact_core_link::plan_uses_images(plan)
         || exact_core_plan::native_tables::uses_audio(plan)
@@ -770,9 +775,9 @@ fn classify_plan(
             "This host lacks UIKit system bar preferences. Update the host pack or build from source.",
         );
     }
-    if !template.gesture_bridge && crate::gesture::needs_gesture_bridge(plan) {
+    if !template.gesture_bridge && needs_gesture_readers(plan) {
         let detail = format!(
-            "host `{}` lacks the native gesture bridge for gesture programs, drag handles and reorder lists",
+            "host `{}` lacks the native readers for gesture programs, layout pans, drag handles and reorder lists",
             template.id
         );
         contract_reason(reasons, "gesture_bridge_unsupported", detail);
@@ -815,7 +820,7 @@ fn classify_plan(
     let linked = |package, symbol| !core || template.supports_surface(package, symbol);
     let link_error = |feature: &str| format!("host `{}` does not yet link {feature}", template.id);
     if crate::vectors::needed(plan) {
-        if !template.svg_vectors && !linked("exact/vectors", "svg") {
+        if !template.has_vector_reader() {
             contract_reason(
                 reasons,
                 "svg_vectors_unsupported",

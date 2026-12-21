@@ -1,6 +1,27 @@
 use super::SwiftHooks;
 
 #[test]
+fn stamp_templates_link_gesture_readers_even_for_a_text_placeholder() {
+    let plan = contract::compile(include_str!("../../../development/app.contract")).unwrap();
+    for template in [false, true] {
+        let mut hooks = SwiftHooks {
+            transform: true,
+            ..Default::default()
+        };
+        hooks.select_gestures(&plan, template);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        for reader in [
+            "ExactGestureBridge.sync(",
+            "func dispatchGestureCommit(",
+            "return LayoutPan",
+        ] {
+            assert_eq!(links.contains(reader), template, "{reader}");
+        }
+    }
+}
+
+#[test]
 fn new_paint_inherits_a_transform_only_in_products_with_both_layers() {
     for (transform, gestures, motion) in [
         (false, false, false),

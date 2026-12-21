@@ -685,12 +685,11 @@ fn build_at(
         }
         flags.field_input =
             reloadable || flags.field_change || selection::field_handles(&plan, EventKind::Input);
-        let template_gestures =
-            stamp_device || resident.is_some_and(|(_, _, kind)| kind == ResidentKind::Core);
-        let gestures = template_gestures || swift_hooks::needs_gesture_bridge(&plan);
-        own.config.gestures = gestures;
-        let layout_pan = swift_hooks::LayoutPan::for_plan(&plan);
-        let gesture_commits = template_gestures || swift_hooks::plan_uses_gesture_commits(&plan);
+        hooks.select_gestures(
+            &plan,
+            stamp_device || resident.is_some_and(|(_, _, kind)| kind == ResidentKind::Core),
+        );
+        own.config.gestures = hooks.gestures;
         let separator_keys = resident_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "swift/Separator");
         let keys = hooks.field_keys || separator_keys;
@@ -701,7 +700,7 @@ fn build_at(
             || hooks.hrefs
             || keys
             || hooks.hover
-            || gesture_commits
+            || hooks.gesture_commits
             || search
             || hooks.refresh;
         captured_inputs::add_event_sources(
@@ -727,7 +726,7 @@ fn build_at(
             || hooks.viewport
             || flags.field_policy
             || hooks.hover
-            || gestures
+            || hooks.gestures
             || media
             || hooks.select_control
             || input_controls
@@ -882,9 +881,6 @@ fn build_at(
             resident: is_resident,
             development,
             ibex_carrier,
-            gestures,
-            layout_pan,
-            gesture_commits,
             account_view: account,
             tier2_text: own.is_tier2(),
             ..hooks
@@ -1147,7 +1143,7 @@ fn build_at(
                 field_submit,
                 keys,
                 hooks.hover,
-                gesture_commits && !account,
+                hooks.gesture_commits && !account,
             ],
         );
         hooks.fields_acceptance = development && app == "apple-fields";
@@ -1181,7 +1177,7 @@ fn build_at(
             "tool/tests/images/MixedChecks",
         );
         sources.swift(
-            gestures || layout_pan != swift_hooks::LayoutPan::None || flags.back_guards,
+            hooks.gestures || hooks.layout_pan != swift_hooks::LayoutPan::None || flags.back_guards,
             "swift/GestureScroll",
         );
         hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
@@ -1270,7 +1266,7 @@ fn build_at(
         let press_feedback = haptics::link_press(&plan, reloadable, &mut registry, &mut sources);
         haptics.link(
             haptic_commands.then_some(prefix),
-            press_feedback || gestures || !app_worlds.is_empty(),
+            press_feedback || hooks.gestures || !app_worlds.is_empty(),
             &mut header,
             &mut registry,
             &mut sources,
