@@ -197,7 +197,9 @@ impl Previews {
             // Firefox needs the route import map before the first module request.
             page.host_head.push_str(if routed && !page.managed_preview {
                 ">addEventListener('DOMContentLoaded',()=>customElements.define('exact-preview',class extends HTMLElement{
-connectedCallback(){import('/exact-preview.mjs')}
+static observedAttributes=['src']
+connectedCallback(){import('/exact-preview.mjs').catch(console.error)}
+attributeChangedCallback(_,old){if(old!==null&&this.isConnected&&!this.shadowRoot)this.connectedCallback()}
 }))</script>"
             } else {
                 r#" defer src="/exact-preview.mjs"></script>"#

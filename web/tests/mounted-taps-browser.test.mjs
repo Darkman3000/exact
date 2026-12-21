@@ -362,11 +362,14 @@ ${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="co
   mail "/mail" render=client
 component App:
   state url = "${origin}/message"
+  action next:
+    url = "${origin}/initial"
   action visit(path: string):
     nav = push(nav, path)
   view:
     main navigationKey=top(nav).id.toString() navigate=visit:
       button "Read" press=visit("/mail")
+      button "Next" press=next
       if top(nav).name == "mail":
         iframe src="${origin}/message" sandbox="" frame-sizing="content-height"
         iframe src=url sandbox="" display="block" max-height=235 frame-sizing="content-height"
@@ -381,6 +384,17 @@ component App:
       await height('iframe', 480);
       await height('exact-preview', 235);
       expect(drivers).toBe(1);
+
+      // The reader stays mounted when a different message replaces the first.
+      await page.route('**/exact-preview.mjs', route => route.fulfill({status:503}), {times:1});
+      await page.goto(editor.url.href);
+      const failed = page.waitForResponse(r => r.status() === 503, {timeout:5000});
+      await page.getByRole('button',{name:'Read'}).click();
+      await failed;
+      await page.getByRole('button',{name:'Next'}).click();
+      await height('exact-preview', 235);
+      expect(drivers).toBe(3);
+      expect(await page.locator('exact-preview iframe').getAttribute('src')).toBe(origin + '/initial');
     } finally { await page.close(); }
   } finally {
     await browser?.close();
