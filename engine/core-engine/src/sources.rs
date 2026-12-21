@@ -14,6 +14,7 @@ pub trait SourceSession {
     fn take_source_cancels(&mut self) -> Vec<Ticket>;
     fn complete_source(&mut self, cap: &Capability, result: SourceResult, now_ms: u64) -> Verdict;
     fn publish_surface(&mut self, name: &str, json: &str) -> Verdict;
+    /// Read the committed root state or derive before handing a call to the host.
     fn source_slot(&self, name: &str) -> Option<&Value>;
 }
 
@@ -33,7 +34,8 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> SourceSession
         self.set_surface_record(name, Some(json))
     }
     fn source_slot(&self, name: &str) -> Option<&Value> {
-        self.session.as_ref()?.slot_by_name(name)
+        let session = self.session.as_ref()?;
+        session.slot_by_name(name).or_else(|| session.derive_by_name(name))
     }
 }
 
