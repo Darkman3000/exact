@@ -1,0 +1,34 @@
+{
+  "recipe": {
+    "calName": "fn empty_day_is_unselected_until_chosen() {",
+    "buttonName": "fn button_metrics_match_independent_controls_before_mount() {",
+    "head": "use std::{env, fs, path::{Path, PathBuf}, process::Command};\nuse exact_apple_tool::{run, run_swift_in, strings};\n\nfn out() -> PathBuf {\n    PathBuf::from(env::var_os(\"PROBES\").unwrap())\n}\n\n#[test]\nfn build_calendars() {",
+    "mid": "\n        let dir = out().join(if seeded { \"wrong-day\" } else { \"calendar\" });\n        fs::create_dir(&dir).unwrap();\n        let copy = dir.join(\"Calendar.app\");\n        run(\"ditto\", &strings(&[app, copy.to_str().unwrap()])).unwrap();\n        fs::write(dir.join(\"tap.txt\"), expected).unwrap();\n    }\n}\n\n#[test]\nfn build_buttons() {",
+    "end": "\n    fs::copy(&binary, out().join(\"ButtonProbe\")).unwrap();\n}\n",
+    "header": "\n#[test]\nfn build_on_main() {",
+    "repo": "    let apple = Path::new(env!(\"CARGO_MANIFEST_DIR\")).parent().unwrap();",
+    "saved": "    let apple = PathBuf::from(env::var_os(\"REFERENCE\").unwrap()).join(\"apple\");"
+  },
+  "built_test": "e834dfe68e006bbf7e232cc6b27d91ae986657d8b58611b64de3abf24c800938",
+  "files": {
+    "apple/tool/tests/date_picker.rs": "942f2687d0b2085a179635ddf9472ef16e2635d2316ccb9ac520642522d76c66",
+    "apple/tool/tests/button_metrics.rs": "7afec3619c7f6bae02c99addbe27a17a24d1d955627798c68b8c9dfde511af71",
+    "apple/glass/ButtonMetrics.swift": "a18fb6cc2562c34aa5609edd941918b4f6667c41349c913740755f7a6a7272f6",
+    "apple/swift/PickerButton.swift": "48df146589fa1a1278f7ba608573ffd041505409dc85283897f6cff29d56f1fe",
+    "apple/swift/DatePicker.swift": "abd30d6d2baecc143c224af30647fc679842751d17250866b64f689dadb2c0ae",
+    "apple/scene/PickerValue.swift": "d6ec3f9edb29b2249486d70a6880a200d3fdeaea10d383844401ed17ce068bea",
+    "apple/tool/tests/CalendarProbe.swift": "a0db29a65e694dfa1b1c98b495a42b121a393f08207cf5f4bf73a425bedcd7dd",
+    "apple/glass/ButtonConfiguration.swift": "6f7b5b17655ae2db3093aa2888ea983952ce7fe005603d9f7471602128f13efb",
+    "apple/glass/ButtonEnvironment.swift": "482f39c12be804c090cc47b1d88f95bbf117091f0344c61403cd63ece1bde54a",
+    "apple/tool/tests/buttons/Startup.swift": "480e6788c8741a4047928551c5d1a044c6f5488f4d98b486d24cb74903ec43da",
+    "apple/tool/tests/buttons/Probe.swift": "28d4d12f107b740e25675620c9c6ae08ffdd8420cee4edd1b9cc2532222bd4ec"
+  },
+  "reference": {
+    "apple/tool/tests/button_metrics.rs": "1d2c961f75a532a7bef0c36f02e4aeed25e16c376e781e15b5027c3f3ec1efc1",
+    "apple/glass/ButtonMetrics.swift": "e551a7036ca4086abc792d2e4b613a0a435db2469a1c2c27e3886809ab0ae1ba",
+    "apple/glass/ButtonConfiguration.swift": "6f7b5b17655ae2db3093aa2888ea983952ce7fe005603d9f7471602128f13efb",
+    "apple/glass/ButtonEnvironment.swift": "da1617e8fbae8a91c2702296e5315fb36847fb72e821fb3cce6eb7935f7dd58d",
+    "apple/tool/tests/buttons/Startup.swift": "480e6788c8741a4047928551c5d1a044c6f5488f4d98b486d24cb74903ec43da",
+    "apple/tool/tests/buttons/Probe.swift": "28d4d12f107b740e25675620c9c6ae08ffdd8420cee4edd1b9cc2532222bd4ec"
+  }
+}

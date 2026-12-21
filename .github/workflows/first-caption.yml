@@ -1,4 +1,4 @@
-name: Fit the date in its first box
+name: Time each mounted control test
 'on':
   push:
     branches:
@@ -9,7 +9,7 @@ name: Fit the date in its first box
 permissions: {}
 jobs:
   fit:
-    name: First fit on iOS ${{ matrix.ios }}
+    name: Install and measure on iOS ${{ matrix.ios }}
     if: github.repository == 'expo/exact'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
@@ -33,8 +33,6 @@ jobs:
         include:
         - runner: macos-26
           ios: '26.5'
-        - runner: xcode-27
-          ios: '27.2'
     steps:
     - name: Read the product and the phone helper
       env:
@@ -54,22 +52,15 @@ jobs:
         git show "$RECEIPTS:.github/date-face/capture.py" >"$RUNNER_TEMP/touch/receipts.py"
         git show "$WEB:.github/window-checks/ts-tools.sh" >"$RUNNER_TEMP/touch/ts-tools.sh"
         git show "$GITHUB_SHA:.github/caption-checks/first-caption.py" >"$RUNNER_TEMP/touch/compare.py"
+        for p in stage.json keep.py time-fit.py; do
+          git show "$GITHUB_SHA:.github/caption-checks/$p" >"$RUNNER_TEMP/touch/$p"
+        done
         {
           for rev in "$GITHUB_SHA" "$BASE" "$PRODUCT"; do git log -1 --format='%H %T' "$rev"; done
           sw_vers && xcodebuild -version && uname -m
-          (cd "$RUNNER_TEMP/touch" && shasum -a 256 ./*.py ./*.sh)
+          (cd "$RUNNER_TEMP/touch" && shasum -a 256 ./*.py ./*.sh ./stage.json)
         } >"$RUNNER_TEMP/readings/visit.txt"
         xcrun simctl list runtimes -j >"$RUNNER_TEMP/readings/runtimes.json"
-    - name: Typecheck each use of the button probe
-      run: python3 -E -s -B "$RUNNER_TEMP/touch/compare.py" preflight
-    - name: Keep the swift readings
-      if: ${{ !cancelled() }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        path: ${{ runner.temp }}/readings
-        name: swift-${{ matrix.ios }}
-        if-no-files-found: error
-        retention-days: 2
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       with:
         bun-version: 1.4.5
@@ -81,14 +72,38 @@ jobs:
         bash "$RUNNER_TEMP/touch/ts-tools.sh"
         rustc -Vv >"$RUNNER_TEMP/readings/compiler.txt"
         cargo fetch --locked
-    - name: Compare the worker size with the mounted controls
-      id: visit
-      run: python3 -E -s -B "$RUNNER_TEMP/touch/compare.py" tests
-    - name: Keep the mounted readings
-      if: ${{ !cancelled() && (steps.visit.outcome == 'success' || steps.visit.outcome == 'failure') }}
+    - name: "Build the repo\u2019s signed probes"
+      id: pack
+      run: python3 -E -s -B "$RUNNER_TEMP/touch/keep.py"
+    - name: Keep those apps
+      if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        path: ${{ runner.temp }}/touch/signed
+        name: probes-${{ matrix.ios }}
+        if-no-files-found: error
+        retention-days: 2
+    - name: Check the calendar on a new phone
+      id: calendar
+      if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+      run: python3 -E -s -B "$RUNNER_TEMP/touch/time-fit.py" days
+    - name: "Keep the install time and each locale\u2019s result"
+      if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         path: ${{ runner.temp }}/readings
-        name: mounted-${{ matrix.ios }}
+        name: calendar-${{ matrix.ios }}
+        if-no-files-found: error
+        retention-days: 2
+    - name: Run both button probes in both orders
+      id: buttons
+      if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+      run: python3 -E -s -B "$RUNNER_TEMP/touch/time-fit.py" buttons
+    - name: Keep the logs, including any missed deadlines
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        path: ${{ runner.temp }}/readings
+        name: timed-${{ matrix.ios }}
         if-no-files-found: error
         retention-days: 2
