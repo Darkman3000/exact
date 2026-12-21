@@ -3566,6 +3566,7 @@ seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
 grow = [
+  [33, "Compile trusted host classes and the Kotlin runtime to DEX in private storage on Windows (LLP 1209.002 D1)."],
   [84, "Check the staged Android plan and package the current manifest and assets on Windows (LLP 1209.002 D1)."],
   [70, "Stage the browser account provider and write only the fields requested by the app. (LLP 1172.009 E5)"],
   [1, "Verify the launch bridge when a plan reads installed version fields (LLP 1172.014 E8)."],

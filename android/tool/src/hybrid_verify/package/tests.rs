@@ -176,3 +176,80 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
         compile_android_plan_bytes("component App:\n  view:\n    column:\n      text \"After\"\n");
     assert!(check_plan(&clean, &Plan::decode(&other).unwrap()).is_err());
 }
+
+#[test]
+fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stage = tmp.path();
+    fs::create_dir(stage.join("unstripped")).unwrap();
+    for name in ["unsigned.apk", crate::STAGED_HOST] {
+        fs::write(stage.join(name), b"fixture").unwrap();
+    }
+    let app = stage.join("app-classes.jar");
+    let runtime = stage.join("kotlin-stdlib.jar");
+    fs::write(&app, b"classes").unwrap();
+    assert!(crate::check_stage(stage).is_err());
+    fs::write(&runtime, b"runtime").unwrap();
+    fs::remove_file(&app).unwrap();
+    assert!(crate::check_stage(stage).is_err());
+    fs::write(&app, b"classes").unwrap();
+    assert_eq!(crate::check_stage(stage).is_ok(), cfg!(windows));
+    fs::create_dir(stage.join("dex")).unwrap();
+    assert!(crate::check_stage(stage).is_err());
+    fs::write(stage.join("dex/classes.dex"), b"prebuilt").unwrap();
+    crate::check_stage(stage).unwrap();
+    assert!(!crate::use_host_jars(stage).unwrap());
+    fs::remove_file(&app).unwrap();
+    fs::remove_file(&runtime).unwrap();
+    crate::check_stage(stage).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires ANDROID_HOME, JAVA_HOME and Android build tools"]
+fn windows_prepares_dex_from_host_jars_in_private_storage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stage = tmp.path().join("host pack");
+    fs::create_dir_all(stage.join("unstripped")).unwrap();
+    fs::write(stage.join(crate::STAGED_HOST), b"host").unwrap();
+    let sdk = Sdk::for_verification(None).unwrap();
+    for (jar, class) in [
+        ("app-classes.jar", "Activity"),
+        ("kotlin-stdlib.jar", "Runtime"),
+    ] {
+        fs::write(
+            stage.join(format!("{class}.java")),
+            format!("class {class} {{}}"),
+        )
+        .unwrap();
+        run(
+            sdk.command(&sdk.javac)
+                .current_dir(&stage)
+                .args(["--release", "8"])
+                .arg(format!("{class}.java")),
+            "javac",
+        )
+        .unwrap();
+        run(
+            Command::new(sdk.javac.with_file_name("jar.exe"))
+                .current_dir(&stage)
+                .args(["cf", jar])
+                .arg(format!("{class}.class")),
+            "jar",
+        )
+        .unwrap();
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let source = dex_source(&sdk, &stage, scratch.path()).unwrap();
+    stage_payload(&stage, scratch.path(), &source).unwrap();
+    let bytes = fs::read(scratch.path().join("payload/classes.dex")).unwrap();
+    assert!(bytes.starts_with(b"dex\n"));
+    for name in [b"LActivity;".as_slice(), b"LRuntime;"] {
+        assert!(bytes.windows(name.len()).any(|w| w == name));
+    }
+    assert!(!stage.join("dex").exists());
+    fs::write(stage.join("app-classes.jar"), b"not a jar").unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let error = dex_source(&sdk, &stage, other.path()).unwrap_err();
+    assert!(error.contains("compile Android host DEX"), "{error}");
+}

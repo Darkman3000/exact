@@ -58,7 +58,11 @@ fn package(
 }
 
 fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Result<()> {
-    io(stage_payload(stage, dir), "stage hybrid APK inputs")?;
+    let source = dex_source(sdk, stage, dir)?;
+    io(
+        stage_payload(stage, dir, &source),
+        "stage hybrid APK inputs",
+    )?;
     // aapt -u keeps extra entries and can skip replacements based on timestamps.
     let aapt = || sdk.command(&sdk.zip);
     let entries = run(
@@ -89,14 +93,33 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Resul
     align(sdk, dir)
 }
 
-fn stage_payload(stage: &Path, dir: &Path) -> std::io::Result<()> {
+fn dex_source(sdk: &Sdk, stage: &Path, dir: &Path) -> Result<PathBuf> {
+    if !crate::use_host_jars(stage)? {
+        return Ok(stage.join("dex"));
+    }
+    let stage = io(std::path::absolute(stage), "resolve host JAR paths")?;
+    let dex = dir.join("dex");
+    io(fs::create_dir(&dex), "create private DEX output")?;
+    // The plain hybrid manifest targets a minimum API of 29.
+    run(
+        sdk.command(&sdk.d8)
+            .current_dir(dir)
+            .args(["--release", "--min-api", "29", "--lib"])
+            .arg(&sdk.jar)
+            .args(["--output", "dex"])
+            .args(crate::HOST_JARS.map(|name| stage.join(name))),
+        "compile Android host DEX",
+    )?;
+    Ok(dex)
+}
+
+fn stage_payload(stage: &Path, dir: &Path, source: &Path) -> std::io::Result<()> {
     use std::io::Error;
     let payload = dir.join("payload");
     fs::create_dir(&payload)?;
     fs::copy(stage.join(crate::STAGED_HOST), dir.join("host.so"))?;
     let mut dex = Vec::new();
-    let source = stage.join("dex");
-    for file in fs::read_dir(&source)? {
+    for file in fs::read_dir(source)? {
         let name = file?.file_name();
         if let Some(name) = name.to_str().filter(|n| n.ends_with(".dex")) {
             let index =
