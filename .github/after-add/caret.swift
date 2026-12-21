@@ -1,10 +1,8 @@
 import XCTest
-import UIKit
 
 @MainActor final class Observe: XCTestCase {
   var app: XCUIApplication!
   var frame = 0
-  var screen = ""
   var folder: URL!
   var note: XCUIElement {
     let fields = app.textViews
@@ -32,21 +30,17 @@ import UIKit
 
   func record(_ step: String, _ detail: [String: Any] = [:], seen: Bool = false) throws {
     let uptime = ProcessInfo.processInfo.systemUptime
+    let field = note
     var row = detail
     row["step"] = step
     row["uptime"] = uptime
-    if screen == "note" {
-      let field = note
-      row["keyboard"] = board.exists
-      row["kind"] = label("kind")
-      row["draft"] = label("draft")
-      if field.exists {
-        row["field"] = String(describing: field.elementType)
-        row["edit"] = field.value as? String
-        row["bounds"] = String(describing: field.frame)
-      }
-    } else {
-      row["controls"] = try visibleControls()
+    row["keyboard"] = board.exists
+    row["kind"] = label("kind")
+    row["draft"] = label("draft")
+    if field.exists {
+      row["field"] = String(describing: field.elementType)
+      row["edit"] = field.value as? String
+      row["bounds"] = String(describing: field.frame)
     }
     frame += 1
     let path = folder.appendingPathComponent(String(format: "%03d", frame))
@@ -199,88 +193,6 @@ import UIKit
     }
   }
 
-  func visibleControls() throws -> [[String: Any]] {
-    let scene = try app.snapshot()
-    var rows: [[String: Any]] = []
-    func read(_ view: XCUIElementSnapshot, _ clip: CGRect) {
-      let r = view.frame
-      let visible = clip.intersection(r)
-      if !visible.isEmpty && (!view.label.isEmpty || !view.identifier.isEmpty) {
-        var row: [String: Any] = [
-          "id": view.identifier, "type": String(describing: view.elementType),
-          "label": view.label, "enabled": view.isEnabled,
-          "frame": String(describing: r), "visible": String(describing: visible),
-        ]
-        row["value"] = view.value as? String
-        rows.append(row)
-      }
-      let clips = view.elementType == .scrollView || view.elementType == .window
-      for child in view.children { read(child, clips ? visible : clip) }
-    }
-    read(scene, scene.frame)
-    return rows
-  }
-
-  func control(_ name: String) -> XCUIElement {
-    app.descendants(matching: .any).matching(identifier: name).firstMatch
-  }
-
-  func reach(_ name: String) throws -> XCUIElement {
-    let item = control(name)
-    let height = app.frame.height
-    for _ in 0..<8 {
-      let bounds = item.exists ? item.frame : .null
-      let safe = app.frame.inset(by: UIEdgeInsets(top: 62, left: 0, bottom: 30, right: 0))
-      if !bounds.isEmpty && !bounds.isNull && safe.contains(
-        CGPoint(x: bounds.midX, y: bounds.midY)
-      ) && item.isHittable { return item }
-
-      let above = !bounds.isNull && bounds.midY < safe.midY
-      let top = app.coordinate(withNormalizedOffset: .zero)
-      // Scroll in the gutter, clear of the switches.
-      let upper = top.withOffset(CGVector(dx: 10, dy: height * 0.4))
-      let lower = top.withOffset(CGVector(dx: 10, dy: height * 0.75))
-      try record(above ? "Scroll back" : "Scroll down", ["to": name], seen: true)
-      let start = above ? upper : lower
-      start.press(forDuration: 0.1, thenDragTo: above ? lower : upper)
-    }
-    throw Missing(reason: "Can’t reach " + name)
-  }
-
-  func pressControl(_ id: String, drag: Bool = false) throws {
-    let field = try reach(id)
-    let at = field.coordinate(withNormalizedOffset: CGVector(dx: drag ? 0.3 : 0.5, dy: 0.5))
-    let p = at.screenPoint
-    try record(drag ? "Drag" : "Tap", ["x": p.x, "y": p.y, "id": id], seen: true)
-    if drag {
-      at.press(forDuration: 0.2, thenDragTo: at.withOffset(CGVector(dx: 0.65 * field.frame.width, dy: 0)))
-    } else {
-      at.tap()
-    }
-    try record("After " + id, seen: true)
-  }
-
-  func useShelf(_ t: Ticket) throws {
-    try check(control("delivery").waitForExistence(timeout: 30) &&
-      label("delivery") == "Send by mail", "Start with Pick up off")
-    try record("New delivery", ["task": t.story], seen: true)
-    if t.story == "pickup" {
-      try pressControl("pickup", drag: t.point == "drag")
-      try pressControl("pickup")
-    } else if t.story == "remind" {
-      try pressControl("remind", drag: t.point == "drag")
-      try pressControl("remind")
-      try pressControl("reserved")
-      try pressControl("reserve")
-    } else if t.story == "choose" {
-      try pressControl("shelf")
-      try check(until { choice("Beta") != nil }, "The menu should offer Beta")
-      try record("Choose Beta", seen: true)
-      try XCTUnwrap(choice("Beta")).tap()
-      try record("Selection", ["changed": until { label("label") == "Beta" }], seen: true)
-      try pressControl("update")
-    } else { throw Missing(reason: t.story) }
-  }
 
   struct Ticket: Decodable {
     let run: String
@@ -337,12 +249,10 @@ import UIKit
       folder = inbox.appendingPathComponent(t.visit, isDirectory: true)
       try fm.createDirectory(at: folder, withIntermediateDirectories: false)
       frame = 0
-      screen = t.screen
       do {
         app = XCUIApplication(bundleIdentifier: t.bundle)
         try check(app.wait(for: .runningForeground, timeout: 30), "App should be in front")
         switch t.screen {
-        case "delivery": try useShelf(t)
         case "note": try writeANote(t)
         default: throw Missing(reason: "No screen named " + t.screen)
         }

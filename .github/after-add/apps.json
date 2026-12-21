@@ -1,74 +1,50 @@
 {
-  "read-bound-release": {
-    "zip": "90796b8791b3bb2362950c8fefaddc9498bef8c96f7a631168a4620b958544f7",
-    "id": "org.example.loans",
-    "app": "Loans.app",
-    "exe": "Loans",
-    "arch": "arm64",
-    "uuid": "F572050A-3752-323C-BD39-1BD4CC675BC5",
-    "sdk": "/Users/runner/work/exact/exact/target/skelios/simulator-read-bound-core-release/Loans.app/Loans:\nLoad command 11\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform IOSSIMULATOR\n    minos 26.0\n      sdk 27.2\n   ntools 1\n     tool LD\n  version 27106.1",
-    "size": "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 3424256\n\tSection __text: 3198936\n\tSection __stubs: 4656\n\tSection __objc_stubs: 7424\n\tSection __objc_methlist: 2504\n\tSection __const: 106000\n\tSection __swift5_entry: 8\n\tSection __objc_classname: 775\n\tSection __objc_methname: 11381\n\tSection __objc_methtype: 3810\n\tSection __constg_swiftt: 2324\n\tSection __swift5_typeref: 2577\n\tSection __cstring: 19040\n\tSection __oslogstring: 37\n\tSection __swift5_protos: 4\n\tSection __swift5_proto: 168\n\tSection __swift5_types: 152\n\tSection __gcc_except_tab: 3344\n\tSection __unwind_info: 25912\n\tSection __eh_frame: 27340\n\ttotal 3416392\nSegment __DATA_CONST: 114688\n\tSection __const: 94544\n\tSection __objc_classlist: 144\n\tSection __objc_protolist: 112\n\tSection __objc_imageinfo: 8\n\tSection __objc_protorefs: 56\n\tSection __got: 4368\n\ttotal 99232\nSegment __DATA: 32768\n\tSection __objc_const: 6176\n\tSection __objc_selrefs: 2856\n\tSection __objc_data: 3008\n\tSection __data: 7000\n\tSection __thread_vars: 144\n\tSection __thread_data: 32\n\tSection __thread_bss: 64 (zerofill)\n\tSection __common: 48 (zerofill)\n\tSection __bss: 5520 (zerofill)\n\ttotal 24848\nSegment __LINKEDIT: 65536\ntotal 4298604544",
-    "plistName": "Loans",
+  "reference": {
+    "zip": "7fe59013632df56eeda7d1feef90caf321940f46a511b451ca2731d5fc2a1327",
+    "app": "Ordinary.app",
+    "id": "org.example.ordinary",
+    "exe": "Ordinary",
+    "uuid": "F4DC5B2C-A3F2-39A5-A1B2-6BB01AAFE3D2",
     "files": {
-      "Loans": "c8daf8762acb2dfaa3dda825a0b8834f9cf8c3ec2f8e331b080141d3694ae650",
-      "hello.plan": "2d420b2c1ccfae505360a39c27e1788765663374ff7ea9ac80d27d2da265a1f3",
-      "Info.plist": "f1f9d6a072c3ce07c349519fc6bf77b3af2199be7c902133b931521a851586c1",
-      "_CodeSignature/CodeResources": "da3d71e386399e14e6a93f09b222e15243201a60beea80ecf358f46570a0922a"
-    },
-    "request": "bfdb65cf5c2c7d0ecff788ccf5942e7f2305ead0fa1c585e3fc98b46f8a94efd"
+      "_CodeSignature/CodeResources": "acfaabc71105e4bfc4b464edd1e7aa1b7b7d1103ce1cad46a9464af921332791",
+      "Ordinary": "68f6fdee5b6752212b3a9d1fb1457d832236c96f96968d0509546debcc071f86",
+      "Info.plist": "15620ed495314ddd1209e01b335bc370de92bb2f27ffb36f2a312bdded9b4a20"
+    }
   },
-  "read-bound-traced": {
-    "zip": "3027b368ca3ce6c9e69e33315c8375f160ce07ad109cace1b602a7acedb33115",
-    "id": "org.example.loans",
-    "app": "Loans.app",
-    "exe": "Loans",
+  "exact": {
+    "zip": "8cca080783d1b9bf48fd343b7128e89aeb4b710c6e6de44cf06a0e1c61c7a157",
+    "id": "org.example.compose",
+    "app": "Compose.app",
+    "exe": "Compose",
     "arch": "arm64",
-    "uuid": "DE973293-0867-3749-8D40-42F46529AB4C",
-    "sdk": "/Users/runner/work/exact/exact/target/skelios/simulator-read-bound-core-release/Loans.app/Loans:\nLoad command 11\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform IOSSIMULATOR\n    minos 26.0\n      sdk 27.2\n   ntools 1\n     tool LD\n  version 27106.1",
-    "size": "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 3440640\n\tSection __text: 3207020\n\tSection __stubs: 4764\n\tSection __objc_stubs: 8672\n\tSection __objc_methlist: 2576\n\tSection __const: 106064\n\tSection __swift5_entry: 8\n\tSection __objc_classname: 839\n\tSection __objc_methname: 12085\n\tSection __objc_methtype: 3810\n\tSection __constg_swiftt: 2376\n\tSection __swift5_typeref: 2665\n\tSection __cstring: 19088\n\tSection __oslogstring: 37\n\tSection __swift5_protos: 4\n\tSection __swift5_proto: 168\n\tSection __swift5_types: 156\n\tSection __gcc_except_tab: 3344\n\tSection __unwind_info: 26048\n\tSection __eh_frame: 27340\n\ttotal 3427064\nSegment __DATA_CONST: 114688\n\tSection __const: 94744\n\tSection __objc_classlist: 152\n\tSection __objc_protolist: 112\n\tSection __objc_imageinfo: 8\n\tSection __objc_protorefs: 56\n\tSection __got: 4488\n\ttotal 99560\nSegment __DATA: 32768\n\tSection __objc_const: 6416\n\tSection __objc_selrefs: 3176\n\tSection __objc_data: 3224\n\tSection __data: 7136\n\tSection __thread_vars: 144\n\tSection __thread_data: 32\n\tSection __thread_bss: 64 (zerofill)\n\tSection __common: 48 (zerofill)\n\tSection __bss: 5520 (zerofill)\n\ttotal 25760\nSegment __LINKEDIT: 65536\ntotal 4298620928",
-    "plistName": "Loans",
+    "uuid": "E59E6A72-9CFA-371B-AD10-E6B93B3BE885",
+    "sdk": "/Users/runner/work/exact/exact/target/skelios/simulator-note-core-release/Compose.app/Compose:\nLoad command 11\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform IOSSIMULATOR\n    minos 26.0\n      sdk 27.2\n   ntools 1\n     tool LD\n  version 27106.1",
+    "size": "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 3620864\n\tSection __text: 3357492\n\tSection __stubs: 5820\n\tSection __objc_stubs: 11136\n\tSection __objc_methlist: 5396\n\tSection __const: 107840\n\tSection __swift5_entry: 8\n\tSection __objc_classname: 1295\n\tSection __objc_methname: 21859\n\tSection __objc_methtype: 8618\n\tSection __constg_swiftt: 3140\n\tSection __swift5_typeref: 3865\n\tSection __cstring: 19536\n\tSection __oslogstring: 37\n\tSection __swift5_protos: 8\n\tSection __swift5_proto: 176\n\tSection __swift5_types: 196\n\tSection __gcc_except_tab: 3344\n\tSection __unwind_info: 29256\n\tSection __eh_frame: 29060\n\ttotal 3608082\nSegment __DATA_CONST: 114688\n\tSection __const: 100408\n\tSection __objc_classlist: 200\n\tSection __objc_protolist: 240\n\tSection __objc_imageinfo: 8\n\tSection __objc_protorefs: 120\n\tSection __got: 5896\n\ttotal 106872\nSegment __DATA: 49152\n\tSection __objc_const: 10904\n\tSection __objc_selrefs: 5072\n\tSection __objc_data: 4672\n\tSection __data: 9112\n\tSection __thread_vars: 144\n\tSection __thread_data: 32\n\tSection __thread_bss: 64 (zerofill)\n\tSection __common: 56 (zerofill)\n\tSection __bss: 5568 (zerofill)\n\ttotal 35624\nSegment __LINKEDIT: 98304\ntotal 4298850304",
+    "plistName": "Compose",
     "files": {
-      "Loans": "a1530aaf10933b83f600c477b82328ba4e83a6faeb7d9514883e1650fa4b1aca",
-      "hello.plan": "2d420b2c1ccfae505360a39c27e1788765663374ff7ea9ac80d27d2da265a1f3",
-      "Info.plist": "f1f9d6a072c3ce07c349519fc6bf77b3af2199be7c902133b931521a851586c1",
-      "_CodeSignature/CodeResources": "da3d71e386399e14e6a93f09b222e15243201a60beea80ecf358f46570a0922a"
+      "hello.plan": "ae2de93449339ec1f648fb7ac81eb25685ec2f631448f84c7aad1d8c130e5be0",
+      "Compose": "a84ee3bc5e4177ba06f590906a206cdca2f26b1f1971340cf0d479656308f9cd",
+      "Info.plist": "3404d044f08dcf41e0e48aef1b355601646e37b7536ac0e97348b24f0d3a8c2c",
+      "_CodeSignature/CodeResources": "7ce91accd689fdbd890b74d1b6614531cd250c03f897fdd63abad9986b1cf9c0"
     },
-    "request": "5057b71f8ac0f0a6a2211bacc10d6314004073a6ab65b60e6b2ec55d0ece7891"
+    "request": "69e5f64b3e5381624d1b12705f577847475d9ba73b7cf1b139a62464dfee9b67"
   },
-  "alpha-traced": {
-    "zip": "4c30dac367448ce6e88c130dac026a4e0a062cdc3513657f6cff3ebc31887c54",
-    "id": "org.example.loans",
-    "app": "Loans.app",
-    "exe": "Loans",
+  "diagnostic": {
+    "zip": "0fa087c8739f05072b334a3229dcb71d9d14b90db6d559ce10a8c2e6448ececd",
+    "id": "org.example.compose",
+    "app": "Compose.app",
+    "exe": "Compose",
     "arch": "arm64",
-    "uuid": "4F373E6F-671A-37C4-88CD-3EA36E4B64AD",
-    "sdk": "/Users/runner/work/exact/exact/target/skelios/simulator-alpha-core-release/Loans.app/Loans:\nLoad command 11\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform IOSSIMULATOR\n    minos 26.0\n      sdk 27.2\n   ntools 1\n     tool LD\n  version 27106.1",
-    "size": "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 3489792\n\tSection __text: 3254624\n\tSection __stubs: 5568\n\tSection __objc_stubs: 9728\n\tSection __objc_methlist: 2912\n\tSection __const: 106960\n\tSection __swift5_entry: 8\n\tSection __objc_classname: 1031\n\tSection __objc_methname: 12981\n\tSection __objc_methtype: 3922\n\tSection __constg_swiftt: 2880\n\tSection __swift5_typeref: 2917\n\tSection __cstring: 19258\n\tSection __oslogstring: 37\n\tSection __swift5_protos: 12\n\tSection __swift5_proto: 188\n\tSection __swift5_types: 188\n\tSection __gcc_except_tab: 3344\n\tSection __unwind_info: 26688\n\tSection __eh_frame: 27572\n\ttotal 3480818\nSegment __DATA_CONST: 114688\n\tSection __const: 99296\n\tSection __objc_classlist: 200\n\tSection __objc_protolist: 112\n\tSection __objc_imageinfo: 8\n\tSection __objc_protorefs: 56\n\tSection __got: 5296\n\ttotal 104968\nSegment __DATA: 32768\n\tSection __objc_const: 7104\n\tSection __objc_selrefs: 3456\n\tSection __objc_data: 4448\n\tSection __data: 7632\n\tSection __thread_vars: 144\n\tSection __thread_data: 32\n\tSection __thread_bss: 64 (zerofill)\n\tSection __common: 48 (zerofill)\n\tSection __bss: 5680 (zerofill)\n\ttotal 28608\nSegment __LINKEDIT: 81920\ntotal 4298686464",
-    "plistName": "Loans",
+    "uuid": "82B08135-0988-35EC-A6FB-1581598C3483",
+    "sdk": "/Users/runner/work/exact/exact/target/skelios/simulator-note-core-release/Compose.app/Compose:\nLoad command 11\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform IOSSIMULATOR\n    minos 26.0\n      sdk 27.2\n   ntools 1\n     tool LD\n  version 27106.1",
+    "size": "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 3637248\n\tSection __text: 3365436\n\tSection __stubs: 5880\n\tSection __objc_stubs: 12192\n\tSection __objc_methlist: 5468\n\tSection __const: 107904\n\tSection __swift5_entry: 8\n\tSection __objc_classname: 1359\n\tSection __objc_methname: 22355\n\tSection __objc_methtype: 8618\n\tSection __constg_swiftt: 3192\n\tSection __swift5_typeref: 3953\n\tSection __cstring: 19584\n\tSection __oslogstring: 37\n\tSection __swift5_protos: 8\n\tSection __swift5_proto: 176\n\tSection __swift5_types: 200\n\tSection __gcc_except_tab: 3344\n\tSection __unwind_info: 29376\n\tSection __eh_frame: 29060\n\ttotal 3618150\nSegment __DATA_CONST: 114688\n\tSection __const: 100608\n\tSection __objc_classlist: 208\n\tSection __objc_protolist: 240\n\tSection __objc_imageinfo: 8\n\tSection __objc_protorefs: 120\n\tSection __got: 5992\n\ttotal 107176\nSegment __DATA: 49152\n\tSection __objc_const: 11144\n\tSection __objc_selrefs: 5344\n\tSection __objc_data: 4888\n\tSection __data: 9264\n\tSection __thread_vars: 144\n\tSection __thread_data: 32\n\tSection __thread_bss: 64 (zerofill)\n\tSection __common: 56 (zerofill)\n\tSection __bss: 5568 (zerofill)\n\ttotal 36504\nSegment __LINKEDIT: 98304\ntotal 4298866688",
+    "plistName": "Compose",
     "files": {
-      "Loans": "8736389a0a52d0ba955a47ee88a59f588165577741e421063d5f6fb7e08f53a1",
-      "hello.plan": "b7b483eeb8b0da6da40793fe1c8261bb0a9d4ce5d36162975507429e40dbe152",
-      "Info.plist": "f1f9d6a072c3ce07c349519fc6bf77b3af2199be7c902133b931521a851586c1",
-      "_CodeSignature/CodeResources": "e4ae45ecfb6679805975ef662ea597956953de034910012121586a60e5321e8a"
+      "hello.plan": "ae2de93449339ec1f648fb7ac81eb25685ec2f631448f84c7aad1d8c130e5be0",
+      "Compose": "511e307fada5acea850b9357e3196efd4f659f1047241331d93600b4b19fa8cb",
+      "Info.plist": "3404d044f08dcf41e0e48aef1b355601646e37b7536ac0e97348b24f0d3a8c2c",
+      "_CodeSignature/CodeResources": "7ce91accd689fdbd890b74d1b6614531cd250c03f897fdd63abad9986b1cf9c0"
     },
-    "request": "b21e2d31445fb78d4bcd5d25a1104b0e45bc250d8d97c3e99137c6a9b1faedcf"
-  },
-  "alpha-release": {
-    "zip": "01af0314b309a30e44b49d9ee5ef8d31c60d8cd968d7cdd6f2a5e9f1c52cea59",
-    "id": "org.example.loans",
-    "app": "Loans.app",
-    "exe": "Loans",
-    "arch": "arm64",
-    "uuid": "A49007B9-1064-3F4F-BAD0-8CB7B3995CB7",
-    "sdk": "/Users/runner/work/exact/exact/target/skelios/simulator-alpha-core-release/Loans.app/Loans:\nLoad command 11\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform IOSSIMULATOR\n    minos 26.0\n      sdk 27.2\n   ntools 1\n     tool LD\n  version 27106.1",
-    "size": "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 3489792\n\tSection __text: 3246632\n\tSection __stubs: 5460\n\tSection __objc_stubs: 8608\n\tSection __objc_methlist: 2840\n\tSection __const: 106896\n\tSection __swift5_entry: 8\n\tSection __objc_classname: 967\n\tSection __objc_methname: 12341\n\tSection __objc_methtype: 3922\n\tSection __constg_swiftt: 2828\n\tSection __swift5_typeref: 2829\n\tSection __cstring: 19210\n\tSection __oslogstring: 37\n\tSection __swift5_protos: 12\n\tSection __swift5_proto: 188\n\tSection __swift5_types: 184\n\tSection __gcc_except_tab: 3344\n\tSection __unwind_info: 26568\n\tSection __eh_frame: 27572\n\ttotal 3470446\nSegment __DATA_CONST: 114688\n\tSection __const: 99096\n\tSection __objc_classlist: 192\n\tSection __objc_protolist: 112\n\tSection __objc_imageinfo: 8\n\tSection __objc_protorefs: 56\n\tSection __got: 5184\n\ttotal 104648\nSegment __DATA: 32768\n\tSection __objc_const: 6864\n\tSection __objc_selrefs: 3168\n\tSection __objc_data: 4232\n\tSection __data: 7496\n\tSection __thread_vars: 144\n\tSection __thread_data: 32\n\tSection __thread_bss: 64 (zerofill)\n\tSection __common: 48 (zerofill)\n\tSection __bss: 5680 (zerofill)\n\ttotal 27728\nSegment __LINKEDIT: 81920\ntotal 4298686464",
-    "plistName": "Loans",
-    "files": {
-      "Loans": "410cbd5cd8fc8b60a94b6f6e333c593492c5a26410bc47dfe8f4f29ce6521bf7",
-      "hello.plan": "b7b483eeb8b0da6da40793fe1c8261bb0a9d4ce5d36162975507429e40dbe152",
-      "Info.plist": "f1f9d6a072c3ce07c349519fc6bf77b3af2199be7c902133b931521a851586c1",
-      "_CodeSignature/CodeResources": "e4ae45ecfb6679805975ef662ea597956953de034910012121586a60e5321e8a"
-    },
-    "request": "f6bb1eaa8e346d2fe9ef1d1058e2c1642e9567d42fffc241726344d657b9d3b7"
+    "request": "f1976b120f0c84e3d36c3774dddaf59319dbdffcb840b0bfb1101ad56c2ea86e"
   }
 }

@@ -1,4 +1,4 @@
-name: Check the value after toggling a switch
+name: Write a list, add a photo and keep typing
 'on':
   push:
     branches:
@@ -39,15 +39,15 @@ jobs:
         if-no-files-found: error
         retention-days: 7
         include-hidden-files: true
-  the-switch:
+  insets:
     if: github.repository == 'expo/exact'
     defaults:
       run:
         shell: bash
     needs: kits
-    name: Toggle Pick up and Remind me
+    name: Tap the same note with and without its text inset
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 100
     env:
       IOS_VERSION: '26.5'
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -82,7 +82,7 @@ jobs:
         cp kit/project.pbxproj Observe.xcodeproj/
         cp kit/scheme Observe.xcodeproj/xcshareddata/xcschemes/Observe.xcscheme
         cp kit/caret.swift Observe.swift
-        exec python3 -EsBu "kit/writing.py" the-switch
+        exec python3 -EsBu "kit/writing.py" insets
         VISIT
         env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 CI=true \
           PATH="$(dirname "$(command -v node)"):$(dirname "$(command -v python3)"):/usr/bin:/bin:/usr/sbin:/sbin" \
@@ -91,21 +91,21 @@ jobs:
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: the-switch
+        name: insets
         path: ${{ runner.temp }}/check/results
         compression-level: 0
         if-no-files-found: error
         retention-days: 7
         include-hidden-files: true
-  the-labels:
+  keep-writing:
     if: github.repository == 'expo/exact'
     defaults:
       run:
         shell: bash
     needs: kits
-    name: Read and use the controls with the largest text
+    name: Add to a list at the same spot after each choice and dismiss
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 100
     env:
       IOS_VERSION: '26.5'
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -140,7 +140,7 @@ jobs:
         cp kit/project.pbxproj Observe.xcodeproj/
         cp kit/scheme Observe.xcodeproj/xcshareddata/xcschemes/Observe.xcscheme
         cp kit/caret.swift Observe.swift
-        exec python3 -EsBu "kit/writing.py" the-labels
+        exec python3 -EsBu "kit/writing.py" keep-writing
         VISIT
         env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 CI=true \
           PATH="$(dirname "$(command -v node)"):$(dirname "$(command -v python3)"):/usr/bin:/bin:/usr/sbin:/sbin" \
@@ -149,7 +149,7 @@ jobs:
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: the-labels
+        name: keep-writing
         path: ${{ runner.temp }}/check/results
         compression-level: 0
         if-no-files-found: error
