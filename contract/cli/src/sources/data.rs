@@ -1,13 +1,9 @@
 //! The declarations needed by TypeScript imports and package views. Data
 //! imports retain their module rows for admission (LLP 1133 D6 rule 1);
 //! a view's rows are retained only if the expanded root places that view.
-//! The TypeScript walk matches the bake's `usedPackages`
-//! (`js/bake/src/typescript.mjs`).
 
 use super::{Loader, Package};
-#[cfg(feature = "ts-imports")]
-use crate::resolve::lexical;
-use crate::resolve::{resolve_view_in, resolve_within_in, Origin, Resolved};
+use crate::resolve::{lexical, resolve_view_in, resolve_within_in, Origin, Resolved};
 use contract_syntax::Span;
 #[cfg(feature = "ts-imports")]
 use oxc_ast::ast::{
@@ -106,7 +102,7 @@ impl Loader<'_, '_> {
                     self.sources.manifest = Some(manifest);
                     self.sources.manifest_bytes = bytes;
                 }
-                if let Some(module) = ts_file(&self.app_root.join("app")) {
+                if let Some(module) = ts_file(self.app_root, None) {
                     self.load_data_packages(&module)?;
                 }
             }
@@ -418,7 +414,9 @@ fn imported(
             if spec == "exact:http" {
                 *grants = None;
             } else if spec.starts_with('.') {
-                next.extend(ts_file(&lexical(&dir.join(&spec))));
+                next.extend(
+                    ts_file(dir, Some(&spec)).filter(|p| p.extension().is_none_or(|e| e != "json")),
+                );
             } else if !spec.starts_with("exact:") && !spec.starts_with("node:") {
                 let package = names.entry((dir.to_path_buf(), spec)).or_default();
                 package.all |= bindings.all;
@@ -453,35 +451,32 @@ fn imported(
     }
 }
 
-/// The file an import of `base` names, as the bake finds it: as written,
-/// with a TypeScript or JavaScript extension, as a directory's index, or a
-/// `.js` or `.mjs` name for the `.ts` or `.tsx` file it is emitted from.
-fn ts_file(base: &Path) -> Option<PathBuf> {
-    let text = base.to_string_lossy();
-    let mut candidates: Vec<String> = [
-        "",
-        ".ts",
-        ".tsx",
-        ".mts",
-        ".js",
-        ".mjs",
-        "/index.ts",
-        "/index.js",
-    ]
-    .iter()
-    .map(|e| format!("{text}{e}"))
-    .collect();
-    let stem = text
-        .strip_suffix(".mjs")
-        .or_else(|| text.strip_suffix(".js"));
-    candidates.extend(
-        stem.into_iter()
-            .flat_map(|s| [format!("{s}.ts"), format!("{s}.tsx")]),
-    );
-    candidates
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
+/// The app has its own entry order. For a relative import, follow the
+/// native bundler and keep a trailing slash distinct from a sibling file.
+fn ts_file(dir: &Path, import: Option<&str>) -> Option<PathBuf> {
+    let extensions = ["tsx", "ts", "jsx", "js", "json"];
+    let (base, files, indexes): (_, &[&str], &[&str]) = match import {
+        None => (
+            dir.join("app"),
+            &["ts", "tsx", "mts", "js", "mjs"],
+            &["ts", "js"],
+        ),
+        Some(spec) => (lexical(&dir.join(spec)), &extensions, &extensions),
+    };
+    let sources: &[&str] = match base.extension().and_then(|ext| ext.to_str()) {
+        Some("js" | "jsx") => &["ts", "tsx"],
+        Some("mjs") => &["mts"],
+        Some("cjs") => &["cts"],
+        _ => &[],
+    };
+    let index = indexes.iter().map(|ext| base.join(format!("index.{ext}")));
+    let directory = import.is_some_and(|s| matches!(s.rsplit('/').next(), Some("" | "." | "..")));
+    std::iter::once(base.clone())
+        .chain(files.iter().map(|ext| base.with_added_extension(ext)))
+        .chain(sources.iter().map(|ext| base.with_extension(ext)))
+        .filter(|_| !directory)
+        .chain(index)
+        .find(|path| path.is_file())
 }
 
 /// Runtime imports are expression and module nodes. TypeScript import types

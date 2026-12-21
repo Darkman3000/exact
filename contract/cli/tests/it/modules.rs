@@ -64,7 +64,16 @@ component App:
         r#"export const grants = "net.fetch https://api.example.test";
 export function probe() { return typeof fetch; }"#,
     );
-    for (name, warnings) in [("bellStatus", 0), ("ring", 1)] {
+    let warnings = || {
+        let report = contract::check_path(&path);
+        assert!(report.ok, "{:?}", report.diagnostics);
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.error.id == "grant-stateless-fetch")
+            .count()
+    };
+    for (name, expected) in [("bellStatus", 0), ("ring", 1)] {
         let mut interface: serde_json::Value =
             serde_json::from_str(include_str!("../bell/exact.json")).unwrap();
         let row = interface["names"]
@@ -78,37 +87,32 @@ export function probe() { return typeof fetch; }"#,
             "node_modules/@fixture/bell/exact.json",
             &interface.to_string(),
         );
-        let report = contract::check_path(&path);
-        assert!(report.ok, "{:?}", report.diagnostics);
-        assert_eq!(
-            report
-                .diagnostics
-                .iter()
-                .filter(|d| d.error.id == "grant-stateless-fetch")
-                .count(),
-            warnings,
-            "{name}"
-        );
+        assert_eq!(warnings(), expected, "{name}");
     }
-    app.write("http.ts", r#"export { fetch } from "exact:http";"#);
-    for module in ["exact:http", "./http"] {
-        app.write(
-            "app.ts",
-            &format!(
-                r#"export const grants = "net.fetch https://api.example.test";
+    let client = r#"export { fetch } from "exact:http";"#;
+    app.write("api.ts", "export const fetch = 0;");
+    app.write("list.json", "{}");
+    app.write("api/index.ts", client);
+    app.write("list/index.ts", client);
+    for path in ["http.ts", "save.mts", "load.cts"] {
+        app.write(path, client);
+    }
+    for (module, expected) in [
+        ("./api/", 0),
+        ("./api", 1),
+        ("./list", 1),
+        ("exact:http", 0),
+        ("./http", 0),
+        ("./save.mjs", 0),
+        ("./load.cjs", 0),
+    ] {
+        let source = format!(
+            r#"export const grants = "net.fetch https://api.example.test";
 import {{ fetch }} from "{module}";
 export function probe() {{ return typeof fetch; }}"#
-            ),
         );
-        let report = contract::check_path(&path);
-        assert!(report.ok, "{:?}", report.diagnostics);
-        assert!(
-            !report
-                .diagnostics
-                .iter()
-                .any(|d| d.error.id == "grant-stateless-fetch"),
-            "{module}"
-        );
+        app.write("app.ts", &source);
+        assert_eq!(warnings(), expected, "{module}");
     }
 }
 
