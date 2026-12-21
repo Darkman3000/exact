@@ -57,15 +57,8 @@ impl crate::CompileSession {
             let (mut file, sources) =
                 crate::sources::load_partial_in(cx, entry, &source.text, &root, &mut refused)
                     .ok()?;
-            for child in file.components.iter_mut().skip(1) {
-                child.mutations.clear();
-                child.resources.clear();
-            }
+            let misplaced = contract_syntax::inline::misplaced_task_owners(&mut file);
             let (app, children) = file.components.split_first()?;
-            if children.iter().all(|c| c.tasks.is_empty()) {
-                return None;
-            }
-            let misplaced = contract_syntax::inline::misplaced_task_owners(&file);
             let mut warnings = Vec::new();
             for child in children.iter().filter(|c| misplaced.contains(&c.name)) {
                 for task in &child.tasks {

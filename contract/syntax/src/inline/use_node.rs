@@ -299,6 +299,45 @@ fn split_slot_children(children: &[Node]) -> (Vec<Node>, BTreeMap<String, Vec<No
     (default_nodes, named)
 }
 
+/// Follow a forwarded default slot to the fill the caller supplied.
+/// Content without uses or slots cannot introduce a nested timer.
+fn task_fill<'a>(
+    mut nodes: &'a [Node],
+    mut site: crate::Span,
+    mut caller: u32,
+    mut outer: Option<&'a Fill>,
+) -> Option<(u32, crate::Span, usize)> {
+    let mut depth = 0;
+    loop {
+        let mut content = nodes
+            .iter()
+            .filter(|n| !matches!(n, Node::Element { children, .. } if children.is_empty()));
+        match (content.next()?, content.next()) {
+            (Node::Children { .. } | Node::Slot { name: None, .. }, None) => {
+                let fill = outer?;
+                nodes = &fill.nodes;
+                site = nodes.first()?.span();
+                caller = fill.instance;
+                outer = fill.outer.as_deref();
+            }
+            (Node::Element { children, .. }, None) => {
+                nodes = children;
+                depth += 1;
+            }
+            _ => break,
+        }
+    }
+    let mut origin = None;
+    for node in Node::walk(nodes) {
+        match node {
+            Node::Children { .. } | Node::Slot { .. } => return Some((caller, site, depth)),
+            Node::Use { .. } => origin = Some((0, site, depth)),
+            _ => {}
+        }
+    }
+    origin
+}
+
 /// Check a use, lift the callee's declarations into the root, and rename
 /// its view apart: `None` when the use is refused.
 #[inline(never)]
@@ -338,6 +377,16 @@ fn prepare_use<'a>(
     if let Some(at) = ctx.path.iter().position(|c| c == name) {
         refuse_recursion(ctx, name, at, *span);
         return None;
+    }
+    if let Some(scan) = &mut ctx.misplaced {
+        // A row blocks every descendant. Only a different fill or remaining
+        // expansion depth can expose another timer in the same component.
+        if ctx.gates.iter().any(Option::is_none) {
+            let fill = task_fill(children, *span, ctx.instance, ctx.fill.as_deref());
+            if !scan.seen.insert((c.span, ctx.depth, ctx.site_depth, fill)) {
+                return None;
+            }
+        }
     }
     // Renaming walks the child's authored tree while the caller's inline
     // frames remain live. Refuse an over-deep expansion before that walk.

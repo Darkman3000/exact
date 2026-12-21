@@ -233,13 +233,28 @@ fn callback(
     name
 }
 
+type Visit = (crate::Span, u32, usize, Option<(u32, crate::Span, usize)>);
+
+#[derive(Default)]
+pub(super) struct TaskScan {
+    owners: BTreeSet<String>,
+    pub(super) seen: BTreeSet<Visit>,
+}
+
 /// Collect owners whose timers must move to the root, including nested slot fills.
-/// The migration file omits child requests so they cannot stop the walk.
-pub fn misplaced_task_owners(file: &File) -> BTreeSet<String> {
-    let mut misplaced = BTreeSet::new();
+/// Remove child requests from this migration copy so they cannot stop the walk.
+pub fn misplaced_task_owners(file: &mut File) -> BTreeSet<String> {
+    let mut scan = TaskScan::default();
+    if file.components.iter().skip(1).all(|c| c.tasks.is_empty()) {
+        return scan.owners;
+    }
+    for child in file.components.iter_mut().skip(1) {
+        child.mutations.clear();
+        child.resources.clear();
+    }
     let flags = (false, Expansion::Full);
-    expand_prepared(file, flags, None, None, Some(&mut misplaced));
-    misplaced
+    expand_prepared(file, flags, None, None, Some(&mut scan));
+    scan.owners
 }
 
 pub(super) fn lift_tasks(
@@ -251,9 +266,9 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
-    if let Some(owners) = &mut ctx.misplaced {
+    if let Some(scan) = &mut ctx.misplaced {
         if shown.is_none() {
-            owners.insert(c.name.clone());
+            scan.owners.insert(c.name.clone());
         }
         // Skip the callback and keep visiting nested uses.
         return Some(Vec::new());

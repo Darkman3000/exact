@@ -1204,3 +1204,53 @@ component Label(shown: bool)
     .unwrap();
     assert!(!super::expand(&file).unwrap().decided_arms);
 }
+
+#[test]
+fn migration_follows_each_distinct_forwarded_fill_once_in_a_row() {
+    let file = crate::parse(
+        r#"component App:
+  view:
+    for i in [1, 2] key=i:
+      column:
+        Pair():
+          A()
+        Pair():
+          B()
+component Pair:
+  slot
+  view:
+    column:
+      Twice():
+        column:
+          text "First"
+          children
+      Twice():
+        column:
+          text "Second"
+          children
+component Twice:
+  slot
+  view:
+    column:
+      children
+      children
+component A:
+  view:
+    text "A"
+component B:
+  view:
+    text "B"
+"#,
+    )
+    .unwrap();
+    let mut scan = Default::default();
+    let flags = (false, super::Expansion::Full);
+    let (expanded, errors) = super::expand_prepared(&file, flags, None, None, Some(&mut scan));
+    assert!(errors.is_empty(), "{errors:?}");
+    let visited: Vec<_> = expanded
+        .instances
+        .iter()
+        .map(|i| i.component.as_str())
+        .collect();
+    assert_eq!(visited, ["App", "Pair", "Twice", "A", "Pair", "Twice", "B"]);
+}
