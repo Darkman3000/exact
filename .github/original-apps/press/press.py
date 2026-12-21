@@ -1,10 +1,9 @@
 """Try the reporter’s Delete and its plain tap control on intact signed releases."""
-import json, os, plistlib, stat, sys, time, zipfile
+import json, os, plistlib, stat, sys, zipfile
 from io import BytesIO
 from pathlib import Path
 import check
-from check import CTL, HERE, RESULTS, device_name, gestures, iphone, prepare_gestures, run, write
-from paired import WINDOW, build, host_window, viewer
+from check import CTL, HERE, RESULTS, clock, gestures, iphone, prepare_gestures, run, write
 from watch import fold_cover, hinge_tool, sha, verify_installed
 
 root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -49,23 +48,18 @@ def stage(artifact):
 def setup():
     apps = stage(root/"releases-row.zip")
     for entry in apps.values(): run("codesign", "--verify", "--strict", entry["path"])
-    build()
     prepare_gestures()
     hinge = hinge_tool()
     write(RESULTS/"ready.json", dict(
         arm=arm, tree=pins["trees"][arm], apps=apps, hinge=str(hinge),
-        tools={str(p): sha(p.read_bytes()) for p in (WINDOW, hinge)}))
-
-
-def clock():
-    return [time.monotonic(), time.time(), time.monotonic()]
+        tools={str(hinge): sha(hinge.read_bytes())}))
 
 
 def go(row):
     ready = json.loads((RESULTS/"ready.json").read_bytes())
     assert ready["arm"] == arm and ready["tree"] == pins["trees"][arm]
     hinge = Path(ready["hinge"])
-    assert ready["tools"] == {str(p): sha(p.read_bytes()) for p in (WINDOW, hinge)}
+    assert ready["tools"] == {str(hinge): sha(hinge.read_bytes())}
     case = {"Delete": "empty", "Tap": "tap"}[row]
     app = Path(ready["apps"][case]["path"])
     ident = ready["apps"][case]["bundle"]
@@ -76,7 +70,6 @@ def go(row):
     frames.mkdir()
     check.RESULTS = out
     with iphone(row, "27.1", "iPhone-Duo") as device:
-        bundle = viewer(device, out)
         flags = fold_cover(device, out, hinge)
         run(*CTL, "install", device, app)
         try:
@@ -84,17 +77,14 @@ def go(row):
             assert before == expected
             write(frames/"visit.json", dict(files=before, started=clock(), flags=flags))
             try:
-                with host_window(device_name(), frames, bundle):
-                    gestures(device, flags, folder=frames, only=[row], film=False,
-                             drive=lambda *a, **kw: run(*a, **kw, timeout=480))
+                gestures(device, flags, folder=frames, only=[row],
+                         drive=lambda *a, **kw: run(*a, **kw, timeout=480))
             finally:
                 after = verify_installed(device, app, ident)
                 write(frames/"finished.json", dict(files=after, ended=clock()))
                 assert after == before
         finally:
             run(*CTL, "uninstall", device, ident)
-    recording = json.loads((frames/"capture.json").read_bytes())
-    assert recording.get("ready") and recording["bytes_match"] and not recording["skipped"], recording
 
 
 if __name__ == "__main__":

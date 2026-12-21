@@ -1,4 +1,4 @@
-name: Delete a row in the reported app
+name: Watch Delete on the phone’s own display
 on:
   push:
     branches: [checks/test-the-reported-apps-056e3a]
@@ -63,13 +63,13 @@ jobs:
           out="$RUNNER_TEMP/results"
           mkdir "$temp" "$out"
           mkdir "$kit"
-          git archive fede3291b48f15b6a781d8044517f54424e6746c:.github/window-checks appkit.py phone/Window.m phone/class_table.py phone/paired.py phone/watch.py | tar -xf - -C "$kit"
+          git archive fede3291b48f15b6a781d8044517f54424e6746c:.github/window-checks appkit.py phone/class_table.py phone/watch.py | tar -xf - -C "$kit"
           git archive 8a78a316a201ec8575b0f05fc06c5ed0d4916921:.github/page-lift Observe.swift build.py check.py | tar -xf - -C "$kit/phone"
           git archive "$GITHUB_SHA:.github/original-apps/press" | tar -xf - -C "$temp"
           git -C "$kit" apply "$temp/from-the-last-visit.patch"
           cp "$temp/"{press.py,releases.json} "$kit/phone/"
           cp "$temp/kit.sha256" "$kit/"
-          (cd "$kit" && echo '979d8ef18b68a0fcb3c994c46d5e65e23151bbe669f21b6d61734a4e472d11c4  kit.sha256' | shasum -a256 -c && shasum -a256 -c kit.sha256)
+          (cd "$kit" && echo '5bda5e2c6d366f8aaf0b8941c1fed7bbcfe84617481b27f5f05d3637f527c74d  kit.sha256' | shasum -a256 -c && shasum -a256 -c kit.sha256)
           cp "$kit/kit.sha256" "$kit/phone/releases.json" "$out/"
           git log -1 --format='%H %T' "$GITHUB_SHA" >"$out/recipe"
           { sw_vers; uname -m; xcodebuild -version; df -h .; } >"$out/machine"
@@ -110,7 +110,7 @@ jobs:
           retention-days: 7
       - name: Tap and restore the row with no menu
         id: tap
-        if: ${{ !cancelled() && matrix.arm == 'optional' && steps.prep.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
         run: python3 -B "$RUNNER_TEMP/checks/phone/press.py" visit Tap
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.tap.outcome != 'skipped' }}
