@@ -777,6 +777,16 @@ or Escape to close the preview. Choose **Clear** to deselect the file.
 Changing the selection or filter closes it too. A preview shows the
 file as it was when you opened it. Close and reopen it to read changes.
 
+In a text preview, choose **Expand** or press Ctrl+Enter. Page Down,
+Page Up, Home, End and the vertical arrows now scroll the text.
+Press Escape or Ctrl+Enter to bring the selected row back into view
+and keep the preview open. Press Escape again to close it. **Hide**
+closes either view in one step.
+
+When building a reading view, leave padding inside a focusable
+scroll area. Windows draws the focus outline inside its edges.
+Files reserves six pixels on each side of the expanded text.
+
 Choose **Photos** to see up to four pictures from the filtered page.
 Start at a selected picture or the first match. Left and Right move
 one picture at a time across groups on this page. Press Enter to

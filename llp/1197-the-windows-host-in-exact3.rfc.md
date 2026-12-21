@@ -109,8 +109,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   **Preview**, **Photos** or explicit text searches. Use the same document grant and directory
   handle. For text, limit the filesystem result to 12 KiB of UTF-8 before
   decoding. Strip one leading byte order mark. Reject control characters
-  except tabs and line endings. Render plain text. Close the preview
-  when the filter or selection changes. Retire previous keys on a
+  except tabs and line endings. Render plain text. Expand a successful
+  text preview in place. Give its scroll view keyboard focus and
+  suspend row navigation. Escape restores the list and reveals the
+  selection by key. Keep the text until the preview closes. [Check a
+  file that changes during reading](../host/windows/tests/files/folder.rs).
+  Close the preview when the filter or selection changes. Retire previous keys on a
   successful directory read. **Search folder** submits a term of up
   to 128 UTF-16 units. Match immediate names by lowercase substring
   before sorting and paging. Return the applied term, count and page
