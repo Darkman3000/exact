@@ -69,6 +69,7 @@ impl Sources for Playlist {
     const MEDIA_TIME: bool = true;
     const MEDIA_SEEK: bool = true;
     const SYSTEM_PLAYBACK: bool = true;
+    const SYSTEM_TRACKS: bool = true;
 
     fn audio(&self) -> Option<&AudioFiles> {
         Some(&self.files)

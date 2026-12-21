@@ -3908,6 +3908,8 @@ grow = [
   [92, "Route one setRangeText command to the live Windows field and reject competing requests before launch (LLP 1197 D2)."],
   [43, "Settle up to eight queued edits of one Windows draft while preserving the next input and its displayed frame (LLP 1197 D1, D2)."],
   [33, "Bind a verified script worker alongside a local form so Contract can preview a complete document before a save press (LLP 1197 D1)."],
+  [2, "Test the Win32 virtual key mapping at the boundary and forward Control with every letter while preserving AltGr (LLP 1197 D1)."],
+  [115, "Route system track changes to a minimized queue and reject queued skips after restore, stop, failure or close (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4161,6 +4163,7 @@ grow = [
   [51, "Move and erase by grapheme in a direct Wayland field and check selection boundaries (LLP 1231.000 D3)."],
   [14, "Refresh the cached text transform after a fractional window resize and check reuse at whole scales (LLP 1231.000 D3)."],
   [75, "Restore a surviving field after the window regains keyboard focus and expose the window focus to assistive clients (LLP 1231.000 D3)."],
+  [24, "Choose the direct Wayland presenter per window in builds with command support and verify that command windows stay on GTK (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

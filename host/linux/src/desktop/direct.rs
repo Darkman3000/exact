@@ -49,6 +49,10 @@ pub(super) fn run(
         drain_on_close: options.drain_on_close,
         system: Default::default(),
         entry: options.entry,
+        #[cfg(feature = "commands")]
+        commands: false,
+        #[cfg(feature = "commands")]
+        port: None,
         frames,
         input: input.clone(),
         events,
@@ -223,6 +227,10 @@ impl Model {
 impl Options {
     pub(super) fn prepare_direct(&mut self, p: &exact_plan::Plan) {
         self.direct = supports(p);
+        #[cfg(feature = "commands")]
+        {
+            self.direct &= self.commands.is_none() && self.member.is_none();
+        }
         self.text_input = self.direct
             && p.nodes
                 .iter()

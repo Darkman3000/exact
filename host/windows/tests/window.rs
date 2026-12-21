@@ -1405,3 +1405,43 @@ mod entry {
         assert!(display.host.find("Tea").is_some());
     }
 }
+
+#[cfg(windows)]
+#[path = "../src/win32/keys.rs"]
+mod keys;
+
+#[cfg(windows)]
+#[test]
+fn seeded_control_shortcuts_forward_every_letter_on_the_display() {
+    use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    assert_eq!(keys::name(WM_KEYDOWN, VK_D, ctrl), Some("d"));
+    for key in VK_A..=VK_Z {
+        let letter = char::from(key as u8).to_ascii_lowercase().to_string();
+        assert_eq!(keys::name(WM_KEYDOWN, key, ctrl), Some(letter.as_str()));
+        let with_shift = Held {
+            shift: true,
+            ..ctrl
+        };
+        assert_eq!(
+            keys::name(WM_KEYDOWN, key, with_shift),
+            Some(letter.as_str())
+        );
+        assert_eq!(keys::name(WM_KEYDOWN, key, Held::default()), None);
+        let alt_gr = Held { alt: true, ..ctrl };
+        assert_eq!(keys::name(WM_KEYDOWN, key, alt_gr), None);
+        assert_eq!(keys::name(WM_SYSKEYDOWN, key, alt_gr), None);
+    }
+    let alt = Held {
+        alt: true,
+        ..Held::default()
+    };
+    assert_eq!(keys::name(WM_SYSKEYDOWN, VK_LEFT, alt), Some("ArrowLeft"));
+    assert_eq!(
+        keys::name(WM_KEYDOWN, VK_BROWSER_BACK, ctrl),
+        Some("BrowserBack")
+    );
+}

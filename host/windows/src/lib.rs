@@ -208,6 +208,10 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Requires MEDIA_KEYS. Other apps can observe playback status.
     #[cfg(feature = "player")]
     const SYSTEM_PLAYBACK: bool = false;
+    /// Also allow system track changes while minimized. The audio map
+    /// must contain the queue and the view must handle both shortcuts.
+    #[cfg(feature = "player")]
+    const SYSTEM_TRACKS: bool = false;
     #[cfg(feature = "player")]
     fn audio(&self) -> Option<&AudioFiles> {
         None
@@ -616,6 +620,8 @@ pub struct Targets {
 
 pub struct Message {
     input: Input,
+    #[cfg(all(windows, feature = "player"))]
+    navigation: Option<std::sync::Weak<()>>,
     #[cfg(feature = "fields")]
     field: Option<field::Event>,
     #[cfg(all(windows, feature = "copy-text"))]
@@ -632,6 +638,8 @@ impl Targets {
     pub fn capture(&self, input: Input) -> Message {
         Message {
             input,
+            #[cfg(all(windows, feature = "player"))]
+            navigation: None,
             #[cfg(feature = "fields")]
             field: None,
             #[cfg(all(windows, feature = "copy-text"))]
@@ -665,6 +673,10 @@ impl Viewport {
     fn accept(&self, message: &Message) -> Option<Input> {
         if !Arc::ptr_eq(&message.window.version, &self.targets.version) {
             return None;
+        }
+        #[cfg(all(windows, feature = "player"))]
+        if let Some(ticket) = &message.navigation {
+            ticket.upgrade()?;
         }
         let current = self.targets.version.load(Ordering::Acquire);
         Some(match message.input {

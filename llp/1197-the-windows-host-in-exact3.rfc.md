@@ -185,6 +185,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   `KeyboardEvent`, preserve Shift, Control, Alt, Meta and repeat.
   Send `ArrowLeft` with Alt for Alt+Left. Only the dedicated Back
   key sends `BrowserBack` (LLP 1231 D10).
+  On the display, map Control with A through Z to a lowercase
+  [key name](../host/windows/src/win32/keys.rs). Preserve Shift.
+  Leave Control with Alt to Windows for layouts that use AltGr.
+  The native editor retains its own input handling.
   Leave other unrecognized
   system keys to the default window procedure. Accept the zero-argument
   `preventDefault()` command handled by the shared display. A keydown
@@ -414,11 +418,20 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     The worker posts its latest result
     without polling. The window thread updates the session outside
     the mailbox lock and retires it on stop, failure or close.
-    [Route](../host/windows/src/win32/transport.rs) only explicit Play
+    [Route](../host/windows/src/win32/transport.rs) explicit Play
     and Pause through the window's bounded key queue. A repeated
-    request for the current state leaves it unchanged. The panel
-    cannot skip tracks or toggle playback. Its failure leaves local
-    playback and focused controls available.
+    request for the current state leaves it unchanged. Leave toggle
+    to the window. Panel failure leaves local playback and focused
+    controls available.
+  - For a wrapping queue with one audio map entry per track and both
+    track shortcuts, `Sources::SYSTEM_TRACKS` adds Next and Previous
+    to system playback. Require a minimized window and at least two
+    entries. While the panel owns these commands, consume their
+    window messages so a single press cannot skip twice. Capture
+    the current route when registering the callback. [Retire it](../host/windows/tests/player/turn.rs)
+    on restore, stop, failure or close, even across coalesced updates.
+    Drop a skip if the route has expired at dispatch or the queue is
+    full. Keep selection, wrapping and paused state in Contract.
 - **Video.** Select `NativeTables::DESKTOP_VIDEO` for a presenter
   that also paints frames. Keep `DESKTOP_AUDIO` closed to video.
   Require `Sources::VIDEO`, the window's file map and the same
