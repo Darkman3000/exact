@@ -193,7 +193,7 @@ try {
     return {
       canvasCount: canvases.length,
       authorUntagged: !canvases[0].dataset.exactReloadGen,
-      gen1Visible: gen1Canvas?.style.visibility === 'visible',
+      gen1Visible: getComputedStyle(gen1Canvas).visibility === 'visible',
       statusText: document.querySelector('[data-exact-reload-status]')?.textContent ?? '',
     };
   });
@@ -266,7 +266,7 @@ try {
       canvasCount: wrapper.querySelectorAll('canvas').length,
       hasGen1: Boolean(wrapper.querySelector('canvas[data-exact-reload-gen="1"]')),
       gen2Visible:
-        wrapper.querySelector('canvas[data-exact-reload-gen="2"]')?.style.visibility === 'visible',
+        getComputedStyle(wrapper.querySelector('canvas[data-exact-reload-gen="2"]')).visibility === 'visible',
     };
   });
   assert.equal(dom2.canvasCount, 2);
@@ -758,7 +758,7 @@ try {
     style.textContent = `
       canvas { margin-left:40px; max-width:640px; position:relative; z-index:1; transform-origin:0 0 }
       @media(max-width:700px) { canvas { transform:scale(.5) } }
-      .zoom canvas { transform:scale(.5); opacity:0; filter:blur(2px); clip-path:inset(1px) }`;
+      .zoom canvas { transform:scale(.5); opacity:0; visibility:hidden; filter:blur(2px); clip-path:inset(1px) }`;
     document.head.append(style);
     const canvas = document.querySelector('canvas');
     canvas.style.cssText = 'width:100%;max-width:640px;height:360px;margin:auto';
@@ -785,12 +785,25 @@ try {
     await hud.evaluate(on => document.body.classList.toggle('zoom', on), zoom);
     await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     const [input, picture] = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c => {
-      const { opacity, filter, clipPath } = getComputedStyle(c);
-      return [c.getBoundingClientRect().width, opacity, filter, clipPath];
+      const { opacity, filter, clipPath, visibility } = getComputedStyle(c);
+      return [c.getBoundingClientRect().width, opacity, filter, clipPath, visibility];
     }));
-    assert.deepEqual(input, zoom ? [160, '0', 'blur(2px)', 'inset(1px)'] : [320, '1', 'none', 'none']);
+    assert.deepEqual(input, zoom ? [160, '0', 'blur(2px)', 'inset(1px)', 'hidden'] : [320, '1', 'none', 'none', 'visible']);
     assert.deepEqual(picture, input);
   }
+  await hud.evaluate(() => {
+    const sheet = document.getElementById('game-css').sheet;
+    sheet.insertRule('canvas { image-rendering:pixelated; border-radius:24px }');
+    sheet.insertRule('body:hover canvas { opacity:.35 }');
+  });
+  const hoverBox = await hud.locator('canvas').first().boundingBox();
+  await hud.mouse.move(hoverBox.x + 50, hoverBox.y + 40);
+  const effects = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c => {
+    const { opacity, imageRendering, borderRadius } = getComputedStyle(c);
+    return [opacity, imageRendering, borderRadius];
+  }));
+  assert.deepEqual(effects[0], ['0.35', 'pixelated', '24px']);
+  assert.deepEqual(effects[1], effects[0]);
   for (const scale of [0, 1]) {
     await hud.evaluate(k => { document.querySelector('canvas').style.transform = 'scale(' + k + ')'; }, scale);
     await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));

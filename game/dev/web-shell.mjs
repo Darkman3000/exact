@@ -192,7 +192,11 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     view.canvas.style.width = authorCanvas.offsetWidth + 'px';
     view.canvas.style.height = authorCanvas.offsetHeight + 'px';
     const style = getComputedStyle(authorCanvas);
-    for (const key of ['opacity', 'filter', 'clipPath', 'visibility', 'zIndex', 'transform', 'transformOrigin', 'scale', 'rotate', 'translate']) view.canvas.style[key] = style[key];
+    for (const key of ['zIndex', 'transform', 'transformOrigin', 'scale', 'rotate', 'translate']) view.canvas.style[key] = style[key];
+    // Leave shared canvas rules live, including hover and animation between layout changes.
+    for (const key of ['opacity', 'filter', 'clipPath', 'visibility', 'imageRendering', 'borderRadius']) {
+      view.canvas.style[key] = authorCanvas.style[key];
+    }
     const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
@@ -284,7 +288,6 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       }
     });
     if (warmed.shapes) read();
-    canvas.style.visibility = 'visible';
     if (old) {
       old.canvas.remove();
       old.client.call('end').catch(() => {}).finally(() => old.client.terminate());
@@ -305,10 +308,11 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     const { gen, wasmUrl, schemaUrl } = genInfo;
     const canvas = document.createElement('canvas');
     canvas.dataset.exactReloadGen = String(gen);
-    canvas.style.all = 'initial';
-    canvas.style.position = 'absolute';
-    canvas.style.pointerEvents = 'none';
-    canvas.style.visibility = 'hidden';
+    Object.assign(canvas.style, {
+      position: 'absolute', pointerEvents: 'none', visibility: 'hidden',
+      margin: '0', padding: '0', borderWidth: '0',
+      minWidth: '0', minHeight: '0', maxWidth: 'none', maxHeight: 'none',
+    });
     wrapper.appendChild(canvas);
     const offscreen = canvas.transferControlToOffscreen();
     const client = createWorkerClient('/dev/web-worker.mjs');
