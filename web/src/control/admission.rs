@@ -1,5 +1,6 @@
 //! Admission to ordered early input: a document whose every control and gesture target is
 //! plain (LLP 1172.011.000 §9). The verdict is a function of the authored plan alone.
+use crate::control_emission::{choose, optional};
 use crate::{active, plan::Plan, projection::props};
 use exact_core_eval::{lower as lower_eval, run as eval_run, Scope, Step, Trap};
 use exact_kernel_style::{NodeType, PropId};
@@ -51,18 +52,10 @@ pub(crate) fn notes<'a>(
     let mut text = String::new();
     for ((class, clause, awaited), files) in rows {
         let (row, fix) = awaited.split_once(": ").unwrap_or((awaited, ""));
-        let fix = if clause == WRITER_ABSENT {
-            REBUILD
-        } else {
-            fix
-        };
+        let fix = choose(clause == WRITER_ABSENT, REBUILD, fix);
         let more = files.len().saturating_sub(3);
         let named = files[..files.len() - more].join(", ");
-        let rest = if more == 0 {
-            String::new()
-        } else {
-            format!(" and {more} more")
-        };
+        let rest = optional(more != 0, || format!(" and {more} more"));
         text.push_str(&format!(
             "\nnote: {row} in {named}{rest} ({class}: {clause}): published without ordered early input; {fix}"
         ));
@@ -215,23 +208,14 @@ fn control(plan: &Plan, site: usize, node: &NodesRow) -> Option<Option<Kind>> {
     if node.node_type == NodeType::TextInput as u8 {
         return Some(Some(Kind::Text));
     }
-    if node.node_type != NodeType::Control as u8 {
-        return None;
-    }
-    match literal_type(plan, site) {
+    (node.node_type == NodeType::Control as u8).then_some(())?;
+    match props::direct(plan, site, PropId::Type) {
         Some("button") => None,
         Some("checkbox" | "switch" | "range" | "select" | "date" | "time") => {
             Some(Some(Kind::Choice))
         }
         _ => Some(None),
     }
-}
-
-/// The literal `type` of a native control, read from the plan without lowering: lowering
-/// asks for the verdict.
-fn literal_type<'a>(plan: &'a Plan, site: usize) -> Option<&'a str> {
-    let binding = props::binding(plan, site, PropId::Type)?;
-    crate::plan::literal_string(plan, binding.expr)
 }
 
 fn model(plan: &Plan, site: usize) -> Vec<exact_plan::BindingsRow> {
@@ -243,33 +227,15 @@ fn model(plan: &Plan, site: usize) -> Vec<exact_plan::BindingsRow> {
 }
 
 fn bound_slot(plan: &Plan, site: usize, binding: &exact_plan::BindingsRow) -> Option<u32> {
-    if let Some((Opcode::LoadSlot, slot)) = crate::bindings::stops::direct_read(plan, binding.expr)
-    {
-        return Some(slot);
-    }
-    // A numeric range binds its HTML value through the scalar string conversion.
-    if literal_type(plan, site) != Some("range") {
-        return None;
-    }
-    let code = active::walk(plan, vec![binding.expr]);
-    match code.as_slice() {
-        [load, cast, ret]
-            if load.op == Opcode::LoadSlot
-                && cast.op == Opcode::Call
-                && cast.args[0] == exact_plan::Stdlib::ToString as u64
-                && ret.op == Opcode::Return =>
-        {
-            Some(load.args[0] as u32)
-        }
-        _ => None,
-    }
+    // Only a numeric range binds its HTML value through the scalar string conversion.
+    let (slot, converted) = crate::bindings::stops::slot_text(plan, binding.expr)?;
+    (!converted || props::direct(plan, site, PropId::Type) == Some("range")).then_some(slot)
 }
 
 /// The reader is exactly "store the argument in this slot": one parameter, no authored
 /// argument, one write, and a body of the load, the store and the return.
 fn stores_argument(plan: &Plan, handler: &HandlersRow, slot: u32) -> bool {
     let action = plan.action(handler.action);
-    let code = active::walk(plan, vec![action.body]);
     handler.args.len == 0
         && action.params.len == 1
         && action
@@ -277,12 +243,12 @@ fn stores_argument(plan: &Plan, handler: &HandlersRow, slot: u32) -> bool {
             .iter()
             .map(|w| plan.write(w).slot.0)
             .eq([slot])
-        && matches!(code.as_slice(), [load, store, ret]
-            if load.op == Opcode::LoadParam
+        && crate::plan::pair(plan, action.body).is_some_and(|[load, store]| {
+            load.op == Opcode::LoadParam
                 && load.args[0] == 0
                 && store.op == Opcode::StoreSlot
                 && store.args[0] == u64::from(slot)
-                && ret.op == Opcode::Return)
+        })
 }
 
 /// The elements and regions a node sits in, at every depth.
@@ -328,8 +294,7 @@ fn codes(plan: &Plan, node: &NodesRow) -> Vec<(exact_plan::BindingsRow, Code)> {
 /// branches (e.g. a closed modal) are excluded from `owners` and `judged`.
 struct ColdS0<'a> {
     plan: &'a Plan<'a>,
-    slots: Vec<Value>,
-    known_slots: Vec<bool>,
+    slots: Vec<Option<Value>>,
     derives: RefCell<Vec<Option<Value>>>,
 }
 
@@ -337,12 +302,11 @@ struct S0Scope<'a>(&'a ColdS0<'a>);
 
 impl Scope for S0Scope<'_> {
     fn slot(&mut self, slot: SlotsId, pc: usize) -> Result<Value, Trap> {
-        let idx = slot.0 as usize;
-        if self.0.known_slots.get(idx).copied().unwrap_or(false) {
-            Ok(self.0.slots[idx].clone())
-        } else {
-            Err(Trap::Malformed { pc })
-        }
+        self.0
+            .slots
+            .get(slot.0 as usize)
+            .and_then(Clone::clone)
+            .ok_or(Trap::Malformed { pc })
     }
     fn derive(&mut self, index: u32, pc: usize) -> Result<Value, Trap> {
         if let Some(val) = self.0.derives.borrow()[index as usize].clone() {
@@ -367,13 +331,10 @@ impl Scope for S0Scope<'_> {
 
 impl<'a> ColdS0<'a> {
     fn new(plan: &'a Plan<'a>) -> Option<Self> {
-        if plan.facts.route_arms.is_none() || !plan.resources.is_empty() {
-            return None;
-        }
+        (plan.facts.route_arms.is_some() && plan.resources.is_empty()).then_some(())?;
         let mut s0 = Self {
             plan,
-            slots: vec![Value::Unit; plan.slots.len()],
-            known_slots: vec![false; plan.slots.len()],
+            slots: vec![None; plan.slots.len()],
             derives: RefCell::new(vec![None; plan.derives.len()]),
         };
         for (i, s) in plan.slots.iter().enumerate() {
@@ -388,10 +349,7 @@ impl<'a> ColdS0<'a> {
                 continue;
             }
             if let Ok(steps) = lower_eval(plan.code(s.init)) {
-                if let Ok(val) = eval_run(&steps, plan, &mut S0Scope(&s0)) {
-                    s0.slots[i] = val;
-                    s0.known_slots[i] = true;
-                }
+                s0.slots[i] = eval_run(&steps, plan, &mut S0Scope(&s0)).ok();
             }
         }
         Some(s0)
@@ -402,19 +360,17 @@ impl<'a> ColdS0<'a> {
             .iter()
             .all(|ins| match ins.op {
                 Opcode::LoadSlot => self
-                    .known_slots
+                    .slots
                     .get(ins.args[0] as usize)
-                    .copied()
-                    .unwrap_or(false),
+                    .is_some_and(Option::is_some),
                 Opcode::LoadParam | Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
                     false
                 }
-                Opcode::LoadDerive => {
-                    let Some(d) = self.plan.derives.get(ins.args[0] as usize) else {
-                        return false;
-                    };
-                    d.owner.is_none() && !d.unsettled
-                }
+                Opcode::LoadDerive => self
+                    .plan
+                    .derives
+                    .get(ins.args[0] as usize)
+                    .is_some_and(|d| d.owner.is_none() && !d.unsettled),
                 Opcode::Call => !Stdlib::from_wire(ins.args[0] as u8).is_some_and(|f| {
                     active::reads_host_or_url(f)
                         || matches!(f, Stdlib::Top | Stdlib::Stack | Stdlib::Depth)
@@ -424,9 +380,7 @@ impl<'a> ColdS0<'a> {
     }
 
     fn eval(&self, code: Code) -> Option<Value> {
-        if !self.pure_s0(code) {
-            return None;
-        }
+        self.pure_s0(code).then_some(())?;
         let steps = lower_eval(self.plan.code(code)).ok()?;
         eval_run(&steps, self.plan, &mut S0Scope(self)).ok()
     }
@@ -505,11 +459,7 @@ fn classify(plan: &Plan) -> Admission {
         }
         if reader {
             facts
-                .entry(if kind == Some(Kind::Text) {
-                    "text"
-                } else {
-                    "choice"
-                })
+                .entry(choose(kind == Some(Kind::Text), "text", "choice"))
                 .or_insert(reader_at);
         }
         let slot = match (kind, bound.as_slice()) {
@@ -808,13 +758,10 @@ const AWAITED: &str = "early-control-interference: bind each control's value or 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_emission::pick;
 
     fn class(routes: bool, state: &str, view: &str) -> &'static str {
-        let routes = if routes {
-            "routes nav\n  home \"/\"\n"
-        } else {
-            ""
-        };
+        let routes = pick(routes, "routes nav\n  home \"/\"\n");
         let source = format!("{routes}component App\n{state}  view\n    column\n{view}");
         let raw = contract::compile(&source).expect(&source);
         for_plan(&Plan::new(&raw)).decision.class

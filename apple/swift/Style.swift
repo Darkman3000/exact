@@ -21,7 +21,13 @@ final class SceneScroll: SceneScrollBase {
   override var bounds: CGRect {
     didSet {
       if hasClipMask || bounds.size != oldValue.size { host?.clip(UInt32(tag), self) }
-      if bounds.origin != oldValue.origin, let host { notifyScrollRebalanceImages(host) }
+      let origin = bounds.origin
+      if origin != oldValue.origin, let host {
+        #if VIEWPORT && SCROLL
+          host.readerScrolled(self, from: oldValue.origin, to: origin)
+        #endif
+        notifyScrollRebalanceImages(host)
+      }
     }
   }
   override func layoutSubviews() {

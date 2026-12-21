@@ -10,7 +10,19 @@ struct Revision {
   var removals: [ExactSceneRemoval] = []
 }
 enum ScenePresentation: UInt32 { case sheet = 1 }
-struct ProbeSnapshot {
+enum SceneFlag { static let scrolls: UInt32 = 1 << 3 }
+extension ExactSceneNode {
+  var frame: CGRect {
+    CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(height))
+  }
+}
+func reorderCredit(_ host: SessionView, _ id: UInt32) -> UIEdgeInsets { .zero }
+
+final class ProbeSnapshot {
+  func inert(_ id: UInt32) -> Bool { false }
+  var target = CGPoint.zero
+  var parents: [UInt32: Int64] = [14: 11]
+  func parent(_ id: UInt32) -> Int64 { parents[id] ?? -1 }
   var entries: [ExactSceneEntry] { [] }
   var header = ExactSceneHeader()
   var generation: UInt32 = 2
@@ -25,12 +37,21 @@ struct ProbeSnapshot {
   func node(_ id: UInt32) -> ExactSceneNode? {
     var node = ExactSceneNode()
     node.generation = generation
+    if id == 14 {
+      node.x = Float(target.x)
+      node.y = Float(target.y)
+      node.width = 8
+      node.height = 8
+    } else {
+      node.flags = SceneFlag.scrolls
+    }
     return node
   }
 }
 
 // The fold probe uses page views without presenting a navigation controller.
 struct ProbeSheets {
+  var resizingSheet = false
   func group(of nav: UINavigationController) -> UInt32? { nil }
   let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
   let navigation: [UInt32: UINavigationController] = [:]
@@ -41,7 +62,6 @@ struct ProbeSheets {
 }
 
 extension SessionView {
-  var modals: ProbeSheets { ProbeSheets() }
   func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
     fatalError("unexpected sheet dismissal")
   }
@@ -89,6 +109,69 @@ extension FoldHostProbeMain {
           inherited: inset(24), safe: inset(safe), extra: inset(12))
         check(split.remainder == bounds.inset(by: inset(80)), "wrong sidebar edge or width")
       }
+    }
+  }
+
+  @available(iOS 18.0, *)
+  private static func verifySidebarReadings(_ host: SessionView) {
+    final class Page: UIView {
+      var reads = 0
+      var left: CGFloat?
+      override var safeAreaInsets: UIEdgeInsets {
+        reads += 1
+        var safe = super.safeAreaInsets
+        if let left { safe.left = left }
+        return safe
+      }
+    }
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+    let tabs = UITabBarController()
+    tabs.traitOverrides.userInterfaceIdiom = .pad
+    tabs.traitOverrides.horizontalSizeClass = .regular
+    tabs.mode = .tabSidebar
+    let child = UIViewController()
+    let page = Page(frame: window.bounds)
+    child.view = page
+    child.title = "Gallery"
+    tabs.viewControllers = [child]
+    window.rootViewController = tabs
+    window.isHidden = false
+    defer { window.isHidden = true }
+    // UIKit can reset the sidebar when it first lays out the compact window.
+    tabs.view.layoutIfNeeded()
+    tabs.sidebar.isHidden = false
+    tabs.view.layoutIfNeeded()
+    page.layoutIfNeeded()
+    var sample = probe_owner()
+    var regions = probe_regions()
+    page.left = 76
+    page.reads = 0
+    _ = reportController(
+      host, child, host.session!, ExactContentOwnerId(node: 7, generation: 2),
+      &sample, 0, 0, nil, &regions)
+    let measured = probe_band(0)
+    check(page.reads == 1, "sidebar and page read the same safe area twice")
+    check(
+      measured.insets.left == 76 && measured.bar_side == 2 && measured.bar_width == 76,
+      "sidebar disagreed with the live page")
+    let captured = ExactSafeAreaInsets(top: 0, right: 0, bottom: 0, left: 98)
+    page.reads = 0
+    _ = reportController(
+      host, child, host.session!, ExactContentOwnerId(node: 7, generation: 2),
+      &sample, 0, 0, nil, &regions, captured)
+    let reported = probe_band(0)
+    check(
+      page.reads == 0 && reported.insets.left == 98 && reported.bar_width == 98,
+      "sidebar resampled the captured page")
+    if #available(iOS 26.0, *) {
+      let guide = probe_band(5)
+      let parent = probe_band(1)
+      let rect = tabs.contentLayoutGuide.layoutFrame
+      check(
+        guide.available == 1 && guide.relation == 5 && guide.kinds == 0
+          && guide.frame.width == parent.frame.width && guide.frame.height == parent.frame.height
+          && guide.insets.top == Float(max(0, rect.minY - tabs.view.bounds.minY)),
+        "wrong tab guide")
     }
   }
 
@@ -169,6 +252,7 @@ extension FoldHostProbeMain {
         && probe_band(2).relation == 4, "missing session or window")
 
     verifySheetReadings()
+    if #available(iOS 18.0, *) { verifySidebarReadings(host) }
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let child = UIViewController()
     let navigation = UINavigationController(rootViewController: child)
@@ -206,7 +290,7 @@ extension FoldHostProbeMain {
           && probe_band(1).bar_side == 0, "clear allocation or parent was misreported")
       var empty = ExactNativeBand()
       let unloaded = UIViewController()
-      readAdjacentBar(unloaded, &empty)
+      readAdjacentBar(unloaded, &empty, guide: nil) { _ in nil }
       check(!unloaded.isViewLoaded && empty.bar_side == 0, "loaded an offscreen page")
     }
     check(probe_band(0).sidebar_available == 0, "invented a sidebar outside tabs")
@@ -357,6 +441,32 @@ extension FoldHostProbeMain {
       "viewport insets replaced the root")
     report()
     check(probe_band(0).insets.top == first.insets.top, "stale session safe area")
+
+    // An embedded session can be the root controller's own view.
+    host.removeFromSuperview()
+    root.view = host
+    window.layoutIfNeeded()
+    check(host.window === window, "session root did not mount")
+    let shared = documentBands(host, insets: captured, matching: nil)!
+    check(shared.count == 4 && shared[2].relation == 3, "lost the named root")
+    let edge = shared[2].insets
+    check(
+      edge.top == 7 && edge.right == 11 && edge.bottom == 13 && edge.left == 17,
+      "session root resampled the viewport")
+    check(
+      documentBands(host, insets: captured, matching: shared) == nil,
+      "shared root repeated an unchanged sample")
+    var sample = probe_owner()
+    sample.safe_area = captured
+    _ = reportController(
+      host, root, host.session!, ExactContentOwnerId(node: 7, generation: 2),
+      &sample, 0, 0, nil, nil, captured)
+    for i in 0...2 {
+      let band = probe_band(i)
+      check(
+        band.insets.left == 17 && band.insets.right == 11 && band.insets.bottom == 13
+          && band.insets.top == 7, "owner, session and root used different samples")
+    }
   }
 }
 
@@ -454,11 +564,17 @@ extension FoldHostProbeMain {
   private static func windowPadding() {
     func update(
       _ mode: UIScrollView.ContentInsetAdjustmentBehavior,
-      motion: ResizingStrip.Motion = .idle, left: Float = 172, top: Float = 278
+      motion: ResizingStrip.Motion = .idle, left: Float = 172, top: Float = 278,
+      delta: (Float, Float)? = nil
     ) -> CGPoint {
       let host = SessionView(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
       host.snapshot?.header.revision = 9
       let list = ResizingStrip(frame: host.bounds)
+      let window = UIWindow(frame: host.bounds)
+      window.addSubview(host)
+      defer { host.removeFromSuperview() }
+      list.host = host
+      list.tag = 11
       list.contentSize = CGSize(width: 900, height: 1600)
       host.addSubview(list)
       host.views[11] = list
@@ -482,7 +598,11 @@ extension FoldHostProbeMain {
       host.scheduleViewportUpdate()
       list.contentOffset = CGPoint(x: 124, y: 224)
       list.motion = .idle
-      requests.publish(host, left: left, top: top)
+      if let (x, y) = delta {
+        list.scrollBy(x, y)
+      } else {
+        requests.publish(host, left: left, top: top)
+      }
       host.terms.overlap.top = 82
       host.terms.overlap.left = 80
       host.padding.top = 0
@@ -506,6 +626,12 @@ extension FoldHostProbeMain {
     check(
       update(.always, left: 0) == CGPoint(x: -80, y: 220), "window padding lost the first column")
     check(update(.always, top: 0) == CGPoint(x: 120, y: -82), "window padding lost the first row")
+    check(
+      update(.always, delta: (16, 0)) == CGPoint(x: 140, y: 220),
+      "horizontal scrollBy lost the pending window position")
+    check(
+      update(.always, delta: (0, -16)) == CGPoint(x: 120, y: 208),
+      "vertical scrollBy lost the pending window position")
   }
 
   static func unchangedPlacement() {

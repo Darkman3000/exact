@@ -1089,12 +1089,35 @@ extension SessionView {{
     );
     let defaults = fs::read_to_string(&header).unwrap();
     let changed = tmp.path().join("HeaderSearch.swift");
-    for (from, failure) in [
-        ("item.flags & 8 == 0", "search replaced the keyboard"),
-        ("item.flags & 16 == 0", "search replaced autocorrection"),
+    for (from, to, failure) in [
+        (
+            "item.flags & 8 == 0",
+            "true",
+            "search replaced the keyboard",
+        ),
+        (
+            "item.flags & 16 == 0",
+            "true",
+            "search replaced autocorrection",
+        ),
+        (
+            "preserveDisabledSearch(view, disabled)",
+            "",
+            "sidebar enabled a disabled search field",
+        ),
+        (
+            "    disabledObservation = nil",
+            "",
+            "retired editor still enforced its disabled state",
+        ),
+        (
+            "exact_snapshot_native_chrome_control_exposed(scene.raw, node.node)",
+            "true",
+            "search exposure ignored coverage",
+        ),
     ] {
         assert_eq!(defaults.matches(from).count(), 1);
-        fs::write(&changed, defaults.replace(from, "true")).unwrap();
+        fs::write(&changed, defaults.replace(from, to)).unwrap();
         let mutant = tmp.path().join("forced_defaults");
         compile_swift(&[&seed, &changed, &margins, &probe], &[], &mutant);
         let result = run_on_sim(&sim, &mutant);
@@ -1104,6 +1127,7 @@ extension SessionView {{
             "{error}"
         );
     }
+    let attached = "nav.navigationBar.window != nil";
     for (from, to, failure) in [
         (
             "self.mounted(host, self.root) === self.view",
@@ -1128,12 +1152,12 @@ extension SessionView {{
         (
             "watchOwnerEdge(view) { [weak self] in self?.report() }",
             "if !(self is ResultPane) { watchOwnerEdge(view) { [weak self] in self?.report() } }",
-            "missed or repeated pane bar edge",
+            "missing results observer",
         ),
         (
             "watchOwnerEdge(view) { [weak self] in self?.report() }",
             "if self is ResultPane { watchOwnerEdge(view) { [weak self] in self?.report() } }",
-            "missed or repeated pane bar edge",
+            "missing arrangement observer",
         ),
         (
             "_ = applyControllerMinimum(host, root, pane)",
@@ -1190,13 +1214,9 @@ extension SessionView {{
             "nav.setNavigationBarHidden(false, animated: false)",
             "dismissal changed the covered page",
         ),
+        (attached, "true", "detached bar held publication"),
         (
-            "nav.navigationBar.window != nil && ",
-            "",
-            "detached bar held publication",
-        ),
-        (
-            "nav.navigationBar.window != nil",
+            attached,
             "nav.navigationBar.window == nil",
             "visible bar released publication",
         ),

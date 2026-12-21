@@ -67,6 +67,40 @@ pub(super) fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
     Some(*id)
 }
 
+pub(super) fn local_absolute(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    i: usize,
+) -> bool {
+    let item = &computed[i].style;
+    // CSS Align 3 §4.4.1.2 can shift an overflowing box back toward the
+    // containing block. The solver represents center and unsafe center alike.
+    let style = &styles[i];
+    let known_alignment = [&style.abspos_align_self, &style.abspos_justify_self]
+        .into_iter()
+        .flatten()
+        .all(|s| {
+            matches!(s.as_str(), "auto" | "normal")
+                || s.starts_with("safe ")
+                || s.starts_with("unsafe ")
+        });
+    item.position == Position::Absolute
+        && item.inset.into_iter().all(LengthValue::is_nonneg_finite_px)
+        && (item.margin == [LengthValue::Auto; 4] || known_alignment)
+        && doc.elements[i].parent.is_some_and(|p| {
+            let parent = &computed[p].style;
+            parent.position == Position::Relative
+                && matches!(parent.display, Display::Block | Display::InlineBlock)
+                && parent
+                    .size
+                    .into_iter()
+                    .all(LengthValue::is_nonneg_finite_px)
+                && !parent.writing.mode.is_vertical()
+                && item.writing == parent.writing
+        })
+}
+
 fn text_only(children: &[Child]) -> bool {
     children.iter().all(|c| matches!(c, Child::Text(_)))
         && children
@@ -389,6 +423,9 @@ fn independent_text(
     if let Some(grids) = grid_labels::scroll_widths(doc, computed, body) {
         return Some(grids);
     }
+    if let Some(labels) = grid_labels::following_text(doc, styles, computed, body) {
+        return Some(labels);
+    }
     if let [ScriptAction::SetViewportSize {
         target: ElementRef::Id(target),
         deduction: Some((probe, _)),
@@ -561,8 +598,8 @@ fn probe_text(
     Some(labels)
 }
 
-// Floats can share the outer formatting context only in a single group
-// after the text, with no later sibling whose layout they could change.
+// A float in the last group has no later sibling to displace. With several
+// groups, each float must end before the next group starts (CSS 2 §9.5).
 fn leading_float_group(
     doc: &Document<'_>,
     styles: &[Resolved],
@@ -575,20 +612,113 @@ fn leading_float_group(
         Child::Element(id) if !styles[id].hidden => Some(id),
         _ => None,
     });
-    plain(body)
-        && plain(label)
-        && !computed.iter().any(|c| {
+    if !plain(body)
+        || !plain(label)
+        || computed.iter().any(|c| {
             matches!(
                 c.style.position,
                 Position::Absolute | Position::Fixed | Position::Sticky
             )
         })
-        && children.find(|&i| !plain(i) || !doc.elements[i].children.is_empty()) == Some(label)
-        && children.next().is_some_and(|i| {
-            local_floats(doc, computed, i) || replaced_flow::height_sized_float(doc, computed, i)
-        })
-        && children.next().is_none()
+        || children.find(|&i| !plain(i) || !doc.elements[i].children.is_empty()) != Some(label)
+    {
+        return false;
+    }
+    let Some(first) = children.next() else {
+        return false;
+    };
+    let mut rest = children.peekable();
+    if rest.peek().is_none()
+        && (local_floats(doc, computed, first)
+            || replaced_flow::height_sized_float(doc, computed, first))
         && crate::compare::only_subtree_geometry(doc, |i, _| i > label, |_| false)
+    {
+        return true;
+    }
+    let group = |i: usize| i >= first && doc.elements[i].parent == Some(body) && !styles[i].hidden;
+    plain(0)
+        && !doc.quirks
+        && doc.actions.is_empty()
+        && doc.stable_when_logging()
+        && std::iter::once(first)
+            .chain(rest)
+            .all(|i| fixed_float_group(doc, computed, i))
+        && crate::compare::only_subtree_geometry(
+            doc,
+            |i, _| doc.elements[i].parent.is_some_and(group),
+            group,
+        )
+        && doc.cascades().enumerate().skip(first).all(|(i, cascade)| {
+            if super::metadata(&doc.elements[i].name) {
+                return true;
+            }
+            let item = !group(i) && styles[i].float == FloatSide::None;
+            cascade.is_ok_and(|c| {
+                c.physical(styles[i].writing)
+                    .keys()
+                    .all(|k| match k.as_str() {
+                        "width" | "height" | "display" | "position" | "float" => true,
+                        "background" | "background-color" | "color" | "outline" => true,
+                        "margin-top" | "clear" => item,
+                        _ => item && k.starts_with("border-"),
+                    })
+            })
+        })
+}
+
+fn fixed_float_group(doc: &Document<'_>, computed: &[parity::Computed], group: usize) -> bool {
+    use crate::compare::integer_px;
+    use LengthValue::Px;
+
+    let wrapper = &computed[group].style;
+    let [Px(width), Px(height)] = wrapper.size else {
+        return false;
+    };
+    let node = &doc.elements[group];
+    let mut boxes = node
+        .children
+        .iter()
+        .filter(|child| !matches!(child, Child::Text(text) if css_whitespace(text)))
+        .peekable();
+    let empty = |child: &Child| {
+        let Child::Element(i) = *child else {
+            return None;
+        };
+        let node = &doc.elements[i];
+        let s = &computed[i].style;
+        (node.name == "div"
+            && s.position == Position::Static
+            && s.writing == Writing::default()
+            && node
+                .children
+                .iter()
+                .all(|c| matches!(c, Child::Text(t) if css_whitespace(t))))
+        .then_some(s)
+    };
+    let Some(float) = boxes.next().and_then(empty) else {
+        return false;
+    };
+    node.name == "div"
+        && wrapper.display == Display::Block
+        && wrapper.writing == Writing::default()
+        && wrapper.position == Position::Relative
+        && wrapper.float == FloatSide::None
+        && wrapper.size.into_iter().all(integer_px)
+        && float.float != FloatSide::None
+        && float.display == Display::Block
+        && float.size.into_iter().all(integer_px)
+        && matches!(float.size, [Px(w), Px(h)] if w > 0. && w <= width && h > 0. && h <= height)
+        && boxes.peek().is_some()
+        && boxes.all(|child| {
+            empty(child).is_some_and(|s| {
+                s.float == FloatSide::None
+                    && matches!(s.display, Display::Block | Display::FlowRoot)
+                    && integer_px(s.size[0])
+                    && s.size[1].is_stretch()
+                    && integer_px(s.margin[0])
+                    && s.margin[0].is_nonneg_finite_px()
+            })
+        })
 }
 
 fn independent_positions(
@@ -602,6 +732,22 @@ fn independent_positions(
             && styles[i].display != Display::Inline
             && exact_layout_block::isolates_floats(&computed[i].style)
     };
+    // A body-level grid moves with its absolute descendants. The harness
+    // log may move it too, provided the log cannot supply a checked box.
+    let stable_log = grid_labels::static_checks(doc)
+        && !doc.rules.iter().any(|rule| rule.reads_later_siblings())
+        && doc.elements.iter().enumerate().all(|(i, node)| {
+            node.attrs.get("id").is_none_or(|id| id != "log")
+                || (node.attrs.len() == 1 && empty_log(doc, styles, body, i))
+        });
+    let moves_with_grid = |i| {
+        let parent = super::grid_area_parent(doc, i, Position::Absolute, |p| &computed[p].style);
+        parent.is_some_and(|p| {
+            doc.elements[p].parent == Some(body)
+                && styles[p].display == Display::Grid
+                && computed[p].style.position == Position::Relative
+        })
+    };
     computed
         .iter()
         .enumerate()
@@ -610,7 +756,9 @@ fn independent_positions(
                 item.style.float == FloatSide::None || doc.ancestors(i).any(isolates_floats)
             }
             Position::Absolute => {
-                doc.elements[i].parent == Some(body) && grid_labels::fixed_empty_grid(doc, i, item)
+                (doc.elements[i].parent == Some(body)
+                    && grid_labels::fixed_empty_grid(doc, i, item))
+                    || (stable_log && moves_with_grid(i))
             }
             Position::Sticky | Position::Fixed => false,
         })

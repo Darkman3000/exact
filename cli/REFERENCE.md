@@ -829,7 +829,7 @@ exact feedback: Capture, audit, stage, and submit Authoring Diaries v2 feedback.
 
 Usage: exact feedback [action] [--kind <string>] [--area <string>] [--capability <string>] [--status <string>] [--code <string>] [--seam <string>] [--for <string>] [--cost-min <integer>] [--expected <string>] [--observed <string>] [--workaround <string>] [--detail <string>] [--summary <string>] [--receipt <string>] [--reason <string>] [--label <string>] [--staged <string>] [--repro-url <string>] [--repro-input <string>] [--agent <string>] [--endpoint <string>] [--id <string>] [--surface] [--include-surface] [--yes]
 
-Record feedback locally and preview it before sending (LLP 1172.025 A10).
+Record feedback locally and preview it before sending.
 Actions: status, begin, note, need, checkpoint, ack, audit, preview, stage,
 send, delete, ask, local, always, never, allow-source-disclosure,
 disallow-source-disclosure, cohort, reset-id, clear.
@@ -1447,10 +1447,9 @@ exact fmt: Format a Contract source file without changing literal spelling.
 Usage: exact fmt [path] [--canonical] [--check] [--stdout]
 
 Formats a Contract source file (default `app.contract`) using the compiler's
-source-preserving formatter (LLP 1209.009 D3, LLP 1223.003 D2). Pass `--canonical`
-to normalize into canonical Contract Slate v1 syntax, `--check` to exit nonzero
-with `fmt.unformatted` if formatting would change the file, or `--stdout` to
-return formatted text.
+source-preserving formatter. Pass `--canonical` to normalize into canonical
+Contract Slate v1 syntax, `--check` to exit nonzero with `fmt.unformatted` if
+formatting would change the file, or `--stdout` to return formatted text.
 
 Hosts: none; it takes no host.
 Target: <path>, optional. Contract file to format (default app.contract).
@@ -4831,7 +4830,7 @@ Flags:
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns.
 Progress: events. Cancellation: per-file.
-Refusals: build.release-requires-catalogue-link, build.android-refused, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, check.warning, and the parser's.
+Refusals: build.release-requires-catalogue-link, build.android-refused, build.entitlements-conflict, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, check.warning, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -5302,21 +5301,22 @@ Its result, when it passes:
 ```text
 exact push: Check, stage or publish local updates.
 
-Usage: exact push [--set <path>] [--fleet-sha256 <string>] [--profile <string>] [--bootstrap <path>] [--recovery <path>] [--candidate <path>] [--expect <string>] [--out <string>] [--check] [--publish] [--stage]
+Usage: exact push [--set <path>] [--ios-build <string>] [--fleet-sha256 <string>] [--profile <string>] [--bootstrap <path>] [--recovery <path>] [--candidate <path>] [--expect <string>] [--out <string>] [--check] [--publish] [--stage]
 
-Check before signing. Verify plan decoding separately for mobile pairs and release sets.
+Check before signing. Mobile decoding stays pending.
 
 Hosts: none; it takes no host.
 Target: none.
 Arguments:
-  --set <path>  optional. Release set JSON for --check or --publish.
-  --fleet-sha256 <string>  optional. Require this inventory digest and no exclusions.
-  --profile <string>  optional. Policy-only distribution profile.
+  --set <path>  optional. Release set JSON.
+  --ios-build <string>  optional. Check expressions for RECORD_SHA256:EXECUTABLE.
+  --fleet-sha256 <string>  optional. Pin this digest and require all routes.
+  --profile <string>  optional. Policy check only.
   --bootstrap <path>  optional. Binary delivery.json.
-  --recovery <path>  optional. Prior state, ExactModules.json or signed update.json.
-  --candidate <path>  optional. Next evolution, module receipt, manifest or signed update.json.
+  --recovery <path>  optional. Prior state, modules or signed update.json.
+  --candidate <path>  optional. Next state, modules, manifest or signed update.json.
   --expect <string>  optional. Comparison digest from --check.
-  --out <string>  optional. Staging directory or local origin.
+  --out <string>  optional. Stage or local origin.
 Flags:
   --check    Compare a pair or signed set.
   --publish  Switch to a checked set.
@@ -5392,6 +5392,20 @@ Its result, when it passes:
     "fleet_sha256": {
       "type": "string"
     },
+    "ios_expressions": {
+      "properties": {
+        "status": {
+          "enum": [
+            "checked",
+            "not checked"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
     "manifest_bytes": {
       "type": "integer"
     },
@@ -5448,7 +5462,7 @@ exact symbolicate: Resolve a release fault record offline against a sidecar symb
 Usage: exact symbolicate <fault> --symbols <path>
 
 Symbolicates a release FaultRecord JSON file offline against a digest-matched
-SymbolArchive JSON file (LLP 1209.004 D1, recorded Beta waiver).
+SymbolArchive JSON file.
 
 Hosts: none; it takes no host.
 Target: <fault>, required. Path to the release FaultRecord JSON file.

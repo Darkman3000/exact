@@ -55,7 +55,7 @@ where
         };
         #[cfg(all(target_os = "linux", feature = "desktop"))]
         let media = media_for(&plan);
-        let mut engine = CoreEngine::product(plan, session, inputs, links)?;
+        let mut engine = CoreEngine::product(plan, session, inputs, links.in_outlet::<DATA>())?;
         configure(&mut engine);
         engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
         Ok(Self::mounted(
@@ -94,6 +94,8 @@ where
             #[cfg(feature = "desktop-audio")]
             seek: None,
             mailbox: Arc::default(),
+            #[cfg(feature = "paired-arrows")]
+            defer_replies: false,
             asked: HashMap::new(),
             calls_asked: 0,
             size,
@@ -112,6 +114,8 @@ where
             presented: None,
             focus: None,
             scroll: HashMap::new(),
+            #[cfg(feature = "follow-end")]
+            follow: Default::default(),
             typed: HashMap::new(),
             prevented: false,
             posted: false,
@@ -119,6 +123,8 @@ where
             #[cfg(feature = "providers")]
             view_commands: Vec::new(),
             native_aim: None,
+            #[cfg(feature = "range-text")]
+            replacement: None,
             editor: None,
             blur: None,
             closed: false,
@@ -135,6 +141,8 @@ where
             ring: true,
             slop: TOUCH_SLOP,
             pressed: None,
+            #[cfg(feature = "slider")]
+            slider: None,
             contact: None,
         }
     }

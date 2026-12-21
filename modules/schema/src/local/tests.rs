@@ -88,6 +88,57 @@ fn type_only_import_shares_the_contract_without_pulling_in_a_provider() {
         .unwrap_err()
         .contains("web"));
 }
+
+#[test]
+fn swift_escapes_operation_keywords_without_renaming_exports() {
+    let source = "module:
+  async import(label: string) -> string
+  present precedencegroup() -> unit
+  async importFile() -> string
+";
+    let (module, _) = parse::read(source, "local/meter").unwrap();
+    let schema = &module.schema;
+    let swift = codegen::generate_swift6(schema, "core", "ExactModules").unwrap();
+    assert_eq!(schema.operations[0].name, "import");
+    assert!(swift
+        .content
+        .contains("func `import`(context: CallContext, args: LocalMeter_ImportArgs)"));
+    assert!(swift.content.contains("func `precedencegroup`("));
+    assert!(swift.content.contains("func importFile("));
+}
+
+#[test]
+fn swift_escapes_keyword_fields_but_reports_the_declared_names() {
+    let source = "type Reading = { class: string, Protocol: string }
+module:
+  async read(default: string) -> string
+  async measure(await: number, self: number, switch: number, _self: number) -> Reading
+";
+    let (mut module, _) = parse::read(source, "local/meter").unwrap();
+    module.schema.operations[1].args[2].optional = true;
+    let swift = codegen::generate_swift6(&module.schema, "core", "ExactModules").unwrap();
+    for expected in [
+        "public let `default`: String",
+        "public init(`default`: String)",
+        "self.`default` = `default`",
+        "public let `class`: String",
+        "self.`class` = `class`",
+        "public let `Protocol`: String",
+        "`self` _self_: Double",
+        "self.`self` = _self_",
+        "!`await`.isFinite",
+        "!self.`self`.isFinite",
+        "if let v = `switch`",
+        "invalidArgument(field: \"switch\"",
+    ] {
+        assert!(
+            swift.content.contains(expected),
+            "missing {expected} in {}",
+            swift.content
+        );
+    }
+}
+
 #[test]
 fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
     let app = App::new();

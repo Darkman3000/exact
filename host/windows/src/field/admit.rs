@@ -271,14 +271,43 @@ pub fn check_writers(
     slots: &BTreeSet<SlotsId>,
 ) -> Result<(), String> {
     for id in actions {
+        #[cfg(feature = "range-text")]
+        let (mut replaces, mut focuses) = (false, false);
         for op in exact_plan::bytecode::instructions(plan.code(plan.action(id).body)) {
             let op = op.map_err(|_| "invalid field action")?;
+            #[cfg(feature = "range-text")]
+            if op.op == Opcode::Command {
+                let name = plan.str(exact_plan::StrId(op.args[0] as u32));
+                let repeated = replaces && name == "setRangeText";
+                focuses |= name == "focus";
+                replaces |= name == "setRangeText";
+                if repeated || focuses && replaces {
+                    return Err("use one setRangeText per action and omit focus. The edit focuses the field".into());
+                }
+            }
             if op.op == Opcode::StoreSlot && slots.contains(&SlotsId(op.args[0] as u32)) {
                 return Err("submit and other actions cannot change a live field".into());
             }
         }
     }
     Ok(())
+}
+
+fn scroll_only(plan: &Plan, action: exact_plan::ActionsId) -> bool {
+    use Opcode::{LoadDerive, LoadSlot, Number, Str};
+    let mut ops = exact_plan::bytecode::instructions(plan.code(plan.action(action).body));
+    while let Some(Ok(op)) = ops.next() {
+        match op.op {
+            Str | Number | Opcode::None | LoadSlot | LoadDerive => continue,
+            Opcode::Command => {
+                return plan.str(exact_plan::StrId(op.args[0] as u32)) == "scrollIntoView"
+                    && matches!(ops.next(), Some(Ok(i)) if i.op == Opcode::Return)
+                    && ops.next().is_none()
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 pub(crate) fn single(plan: &Plan) -> Result<(), String> {
@@ -316,10 +345,15 @@ pub(crate) fn single(plan: &Plan) -> Result<(), String> {
         .filter(|h| h.action == handler.action)
         .count()
         != 1
-        || !plan.timers.is_empty()
+        || plan.timers.iter().any(|t| t.action == handler.action)
         || !plan.sequences.is_empty()
     {
         return Err("only the input can call its input action".into());
+    }
+    for task in &plan.timers {
+        if !task.change || !scroll_only(plan, task.action) {
+            return Err("a display with an input supports only change tasks with one scrollIntoView command".into());
+        }
     }
     let others = (0..plan.actions.len() as u32)
         .map(exact_plan::ActionsId)

@@ -5,7 +5,7 @@ mod audio;
 #[path = "video.rs"]
 mod video;
 
-use crate::{AudioEvent, AudioFiles, AudioTrack};
+use crate::{AudioEvent, AudioTrack, MediaFiles};
 pub(crate) use audio::Status;
 pub(super) use audio::{button, media_key};
 use audio::{Sample, State};
@@ -27,19 +27,22 @@ use windows::{
 
 pub(super) struct Playback {
     state: Arc<Mutex<State>>,
-    signal: mpsc::SyncSender<()>,
+    signal: Arc<mpsc::SyncSender<()>>,
 }
 
 impl Playback {
     pub(super) fn start<'scope>(
         scope: &'scope thread::Scope<'scope, '_>,
-        files: AudioFiles,
+        files: MediaFiles,
         timed: bool,
         seekable: bool,
         wake: impl Fn() + Send + Sync + 'static,
         publish: impl Fn(Option<bool>) + Send + 'scope,
     ) -> Self {
         let (signal, incoming) = mpsc::sync_channel(1);
+        let signal = Arc::new(signal);
+        // The open callback must not keep the worker alive after the window closes.
+        let opened = Arc::downgrade(&signal);
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
         let wake = Arc::new(wake);
@@ -91,14 +94,12 @@ impl Playback {
                 let latest =
                     |state: &State| state.load == load && state.track.as_ref() == Some(&track);
                 let result = match &mut current {
-                    Some(active) => active.update(&shared, track.paused),
+                    Some(active) => active.update(&shared),
                     None if track.paused => Ok(()),
                     None => runtime.clone().and_then(|_| {
-                        let file = files.get(&track.source).ok_or_else(Error::empty)?;
-                        if video != (file.mime == "video/mp4") {
-                            return Err(Error::empty());
-                        }
-                        let active = Player::open(load, file, finish.clone(), |player| {
+                        let source = files
+                            .source(&track.source, video, || shared.lock().unwrap().reader(load))?;
+                        let mut active = Player::open(load, source, finish.clone(), |player| {
                             if timed {
                                 listen(player, load, &shared, &wake, seekable)?;
                             }
@@ -107,16 +108,15 @@ impl Playback {
                                     player,
                                     load,
                                     shared.clone(),
+                                    opened.clone(),
                                     wake.clone(),
                                     finish.clone(),
                                 )?;
                             }
                             Ok(())
                         })?;
-                        if latest(&shared.lock().unwrap()) {
-                            active.player.Play()?;
-                            current = Some(active);
-                        }
+                        active.update(&shared)?;
+                        current = Some(active);
                         Ok(())
                     }),
                 };
@@ -152,6 +152,7 @@ impl Playback {
     pub(super) fn update(
         &self,
         next: Option<&AudioTrack>,
+        volume: Option<f64>,
         video: bool,
         minimized: bool,
         idle: bool,
@@ -159,7 +160,7 @@ impl Playback {
         let mut state = self.state.lock().unwrap();
         state.video = video;
         state.minimized = minimized;
-        if state.update(next) || state.ready() {
+        if state.update_playback(next, volume) || state.ready() {
             let _ = self.signal.try_send(());
         }
         state.take_event(idle)
@@ -232,20 +233,66 @@ fn listen(
     Ok(())
 }
 
+impl MediaFiles {
+    fn source(
+        &self,
+        id: &str,
+        video: bool,
+        reader: impl FnOnce() -> std::sync::Weak<()>,
+    ) -> Result<MediaSource> {
+        let (mime, bytes) = match self {
+            Self::Snapshots(files) => {
+                let file = files.get(id).ok_or_else(Error::empty)?;
+                (
+                    file.mime,
+                    unsafe { SHCreateMemStream(Some(&file.bytes)) }.ok_or_else(Error::empty)?,
+                )
+            }
+            Self::Selected(files) => {
+                let file = files.get(id).ok_or_else(Error::empty)?;
+                (file.mime, file.stream(reader()))
+            }
+        };
+        if video != (mime == "video/mp4") {
+            return Err(Error::empty());
+        }
+        let stream: IRandomAccessStream =
+            unsafe { CreateRandomAccessStreamOverStream(&bytes, BSOS_DEFAULT)? };
+        MediaSource::CreateFromStream(&stream, &HSTRING::from(mime))
+    }
+}
+
 struct Player {
     load: u64,
     player: MediaPlayer,
     source: MediaSource,
     paused: bool,
+    volume: Option<f64>,
+    released: bool,
 }
 
 impl Player {
-    fn update(&mut self, shared: &Mutex<State>, paused: bool) -> Result<()> {
+    fn update(&mut self, shared: &Mutex<State>) -> Result<()> {
+        let desired = || shared.lock().unwrap().playback(self.load);
+        let Some(settings @ (paused, volume, validated)) = desired() else {
+            return Ok(());
+        };
+        if self.volume != volume {
+            self.player.SetVolume(volume.unwrap_or(1.))?;
+            self.volume = volume;
+        }
+        // Recheck after native calls. A changed level or load has its own wake.
+        if validated && !self.released && desired() == Some(settings) {
+            self.player.SetIsMuted(false)?;
+            self.released = true;
+        }
         if self.paused != paused {
             if paused {
                 self.player.Pause()?;
-            } else {
+            } else if desired() == Some(settings) {
                 self.player.Play()?;
+            } else {
+                return Ok(());
             }
             self.paused = paused;
         }
@@ -262,19 +309,17 @@ impl Player {
 
     fn open(
         load: u64,
-        file: &crate::AudioFile,
+        source: MediaSource,
         finish: Arc<dyn Fn(AudioEvent) + Send + Sync>,
         configure: impl FnOnce(&MediaPlayer) -> Result<()>,
     ) -> Result<Self> {
-        let bytes = unsafe { SHCreateMemStream(Some(&file.bytes)) }.ok_or_else(Error::empty)?;
-        let stream: IRandomAccessStream =
-            unsafe { CreateRandomAccessStreamOverStream(&bytes, BSOS_DEFAULT)? };
-        let source = MediaSource::CreateFromStream(&stream, &HSTRING::from(file.mime))?;
         let active = Self {
             load,
             player: MediaPlayer::new()?,
             source,
-            paused: false,
+            paused: true,
+            volume: None,
+            released: false,
         };
         let player = &active.player;
         player.SetAutoPlay(false)?;

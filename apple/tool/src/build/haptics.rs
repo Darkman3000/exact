@@ -32,19 +32,14 @@ impl Patterns {
         plan: &exact_plan::Plan,
     ) -> Result<Self, String> {
         let patterns = Self::read(app, manifest)?;
-        if !patterns.cues.is_empty()
+        reject_if!(!patterns.cues.is_empty()
             && !exact_core_plan::haptic_commands_required(plan)
             && !crate::selection::press_haptics(plan)
             && !super::swift_hooks::needs_gesture_bridge(plan)
             && super::publication::worlds(manifest)
                 .map_err(|e| e.to_string())?
-                .is_empty()
-        {
-            return Err(
-                "apple.haptics needs a haptic action, press cue, gesture or game world to play its cues"
-                    .into(),
-            );
-        }
+                .is_empty() =>
+            "apple.haptics needs a haptic action, press cue, gesture or game world to play its cues".into());
         Ok(patterns)
     }
 
@@ -57,12 +52,9 @@ impl Patterns {
             .as_object()
             .ok_or("apple.haptics must map cues to AHAP paths")?
         {
-            if !exact_plan::HAPTIC_KINDS.contains(&kind.as_str()) {
-                return Err(format!(
-                    "apple.haptics.{kind}: choose a cue from {}",
-                    exact_plan::HAPTIC_KINDS.join(", ")
-                ));
-            }
+            reject_if!(!exact_plan::HAPTIC_KINDS.contains(&kind.as_str()) =>
+                "apple.haptics.{kind}: choose a cue from {}",
+                exact_plan::HAPTIC_KINDS.join(", "));
             let file = path
                 .as_str()
                 .filter(|p| p.ends_with(".ahap"))
@@ -72,12 +64,8 @@ impl Patterns {
             } else {
                 kind
             };
-            if patterns.cues.insert(cue.into(), file.into()).is_some() {
-                return Err(
-                    "apple.haptics: impact and impact-medium name the same cue; bind it once"
-                        .into(),
-                );
-            }
+            reject_if!(patterns.cues.insert(cue.into(), file.into()).is_some() =>
+                "apple.haptics: impact and impact-medium name the same cue; bind it once");
             let bytes = resource(app, file).map_err(|e| format!("apple.haptics.{kind}: {e}"))?;
             let validated = super::ahap::validate(&bytes)
                 .map_err(|e| format!("apple.haptics.{kind} ({file}): {e}"))?;
@@ -107,14 +95,12 @@ impl Patterns {
 
 // Both paths are bundle-relative. A symlink at any depth could import undeclared files.
 fn resource(app: &Path, name: &str) -> Result<Vec<u8>, String> {
-    if !name.starts_with("haptics/")
+    reject_if!(!name.starts_with("haptics/")
         || name.ends_with('/')
         || name.ends_with("/.")
         || name.contains(['\\', ':'])
-        || name.chars().any(char::is_control)
-    {
-        return Err(format!("use a relative path under haptics/ for {name:?}"));
-    }
+        || name.chars().any(char::is_control) =>
+        format!("use a relative path under haptics/ for {name:?}"));
     fs_confined::join_confined(app, Path::new(name))
         .and_then(|file| fs_confined::read_no_follow(&file))
         .map_err(|e| format!("check {name:?} under haptics/: {e}"))

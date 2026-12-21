@@ -15,7 +15,7 @@ use std::sync::{
 };
 use std::{collections::HashMap, time::Duration};
 
-#[cfg(all(windows, any(feature = "files", feature = "player", feature = "chat")))]
+#[cfg(all(windows, feature = "file-picker"))]
 #[path = "win32/choose.rs"]
 mod choose;
 #[cfg(all(windows, feature = "clipboard-write"))]
@@ -26,12 +26,18 @@ pub mod field;
 mod picture;
 #[cfg(feature = "picture-preview")]
 pub use picture::PicturePreview;
+#[cfg(feature = "player")]
+mod playlist;
+#[cfg(feature = "player")]
+pub use playlist::PlaylistNames;
 #[cfg(windows)]
 mod win32;
-#[cfg(all(windows, any(feature = "files", feature = "player", feature = "chat")))]
-pub use choose::choose;
+#[cfg(all(windows, feature = "file-picker"))]
+pub use choose::{choose, choose_file};
 #[cfg(all(windows, feature = "quads"))]
 pub use win32::run_animated;
+#[cfg(all(windows, feature = "file-picker"))]
+pub use win32::run_desktop;
 #[cfg(windows)]
 pub use win32::{run, run_program, run_with_calls, with_window};
 
@@ -121,9 +127,50 @@ const LINKS: Links = Links {
     ..exact_core_link::dynamic(StyleColumn::Neutral)
 };
 
+#[cfg(any(
+    feature = "range-text",
+    feature = "text-export",
+    feature = "before-unload"
+))]
+const fn display_tables() -> exact_core_plan::native_tables::NativeTables {
+    let tables = exact_core_plan::native_tables::NativeTables::DYNAMIC;
+    #[cfg(feature = "before-unload")]
+    let tables = tables.with_before_unload();
+    #[cfg(feature = "range-text")]
+    let tables = tables.with_range_text();
+    tables
+}
+
+#[cfg(feature = "player")]
+const fn media_tables<C: Sources>(video: bool) -> exact_core_plan::native_tables::NativeTables {
+    use exact_core_plan::native_tables::NativeTables;
+    let tables = if video {
+        NativeTables::DESKTOP_VIDEO
+    } else {
+        NativeTables::DESKTOP_AUDIO
+    };
+    #[cfg(feature = "before-unload")]
+    let tables = tables.with_before_unload();
+    let tables = tables
+        .with_media_time(C::MEDIA_TIME)
+        .with_media_seek(C::MEDIA_SEEK)
+        .with_media_volume(C::MEDIA_VOLUME);
+    if C::TEXT_EXPORT {
+        tables.with_text_export()
+    } else {
+        tables
+    }
+}
+
 /// Read the selected regular file once, including a bound on concurrent growth.
 #[cfg(any(feature = "script-file", feature = "player"))]
 pub fn snapshot(path: &std::path::Path, limit: u64, too_large: &str) -> Result<Vec<u8>, String> {
+    bounded_snapshot(path, limit)?.ok_or_else(|| too_large.to_owned())
+}
+
+/// Return None only when the regular file exceeds the snapshot budget.
+#[cfg(any(feature = "script-file", feature = "player"))]
+pub fn bounded_snapshot(path: &std::path::Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
     let mut options = std::fs::File::options();
     options.read(true);
@@ -139,16 +186,16 @@ pub fn snapshot(path: &std::path::Path, limit: u64, too_large: &str) -> Result<V
         return Err("Choose a regular file.".into());
     }
     if metadata.len() > limit {
-        return Err(too_large.into());
+        return Ok(None);
     }
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > limit {
-        return Err(too_large.into());
+        return Ok(None);
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 #[cfg(feature = "player")]
@@ -161,12 +208,38 @@ pub struct AudioFile {
 #[cfg(feature = "player")]
 pub type AudioFiles = Arc<HashMap<String, AudioFile>>;
 
+#[cfg(all(windows, feature = "player"))]
+#[path = "win32/stream.rs"]
+mod stream;
+#[cfg(all(windows, feature = "player"))]
+pub use stream::LocalTrack;
+
+/// A window grants either immutable snapshots or selected local handles.
+#[cfg(feature = "player")]
+#[derive(Clone)]
+pub enum MediaFiles {
+    Snapshots(AudioFiles),
+    #[cfg(windows)]
+    Selected(Arc<HashMap<String, LocalTrack>>),
+}
+
 /// The packaged application supplies both the provider and its allowed sources.
 pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
+    /// One permanent root owns plain arrows, including consecutive steps
+    /// through the same data. No step may replace the navigation scope.
+    #[cfg(feature = "paired-arrows")]
+    const ROOT_ARROWS: bool = false;
+    /// A permanent root moves one grid cursor synchronously. Use the
+    /// focus target's id to pair Home or End with an arrow in this grid.
+    #[cfg(feature = "paired-arrows")]
+    const ROOT_GRID: Option<&'static str> = None;
     /// Open a confirmed folder in a new window. Runs on a worker thread.
     #[cfg(feature = "folder-drop")]
     const OPEN_FOLDER: Option<fn(&std::path::Path) -> Result<(), String>> = None;
     const NAMES: &'static [&'static str];
+    /// Root state for consent and root derive for successful completion.
+    #[cfg(feature = "post-attention")]
+    const POST_ATTENTION: Option<(&'static str, &'static str)> = None;
     /// The packaged GET endpoint and its app.json, independent of the loaded plan.
     #[cfg(feature = "loopback")]
     fn local_get(&self) -> Option<&LocalGet> {
@@ -196,12 +269,29 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Accept fastSeek(id, seconds) on a loaded, timed media element.
     #[cfg(feature = "player")]
     const MEDIA_SEEK: bool = false;
+    /// Apply volume and muted to this window's current audio or video.
+    #[cfg(feature = "player")]
+    const MEDIA_VOLUME: bool = false;
     /// Publish play and pause for this window in the system media panel.
     /// Requires MEDIA_KEYS. Other apps can observe playback status.
     #[cfg(feature = "player")]
     const SYSTEM_PLAYBACK: bool = false;
+    /// Also allow system track changes while minimized. The audio map
+    /// must contain the queue and the view must handle both shortcuts.
+    #[cfg(feature = "player")]
+    const SYSTEM_TRACKS: bool = false;
     #[cfg(feature = "player")]
     fn audio(&self) -> Option<&AudioFiles> {
+        None
+    }
+    /// Supply the media for the lifetime of this window.
+    #[cfg(feature = "player")]
+    fn media(&self) -> Option<MediaFiles> {
+        self.audio().cloned().map(MediaFiles::Snapshots)
+    }
+    /// Permit a text export with the m3u8 extension only for these selected names.
+    #[cfg(feature = "player")]
+    fn playlist_names(&self) -> Option<&PlaylistNames> {
         None
     }
     /// The packaged application's app.json, supplied by the embedding.
@@ -312,6 +402,12 @@ impl LocalGet {
         }
         let manifest: serde_json::Value =
             serde_json::from_str(&self.manifest).map_err(|e| format!("app.json: {e}"))?;
+        if manifest.get("event_streams").is_some() {
+            return Err("event_streams requires the web publisher".into());
+        }
+        if manifest.get("ndjson_posts").is_some() && !cfg!(feature = "local-stream") {
+            return Err("enable local-stream for ndjson_posts".into());
+        }
         let grant = format!("net.fetch {origin}");
         if !manifest["grants"]
             .as_array()
@@ -327,6 +423,10 @@ impl LocalGet {
 /// no application functions, network, picture loader or native editor.
 pub struct Program {
     app: Arc<ExactApp>,
+    #[cfg(all(windows, feature = "before-unload"))]
+    guarded: bool,
+    #[cfg(feature = "local-stream")]
+    stream: Option<display::PostStream>,
     #[cfg(windows)]
     caption: bool,
     links: Links,
@@ -359,11 +459,31 @@ impl Program {
     }
 
     fn checked<C: Sources>(plan: Plan, url: &str, _calls: &C) -> Result<Self, String> {
+        #[cfg(feature = "paired-arrows")]
+        if C::ROOT_ARROWS || C::ROOT_GRID.is_some() {
+            let key = exact_plan::EventKind::Key;
+            let mut listeners = exact_core_plan::native_tables::listeners(&plan, key);
+            if !listeners.next().is_some_and(|(_, node)| {
+                node.parent.is_none()
+                    && node.arm.is_none()
+                    && node.node_type == NodeType::View as u8
+            }) || listeners.next().is_some()
+                || plan.handlers.iter().filter(|h| h.event == key).count() != 1
+            {
+                return Err(
+                    "Root arrows need one keydown listener on a permanent root view".into(),
+                );
+            }
+        }
         #[cfg(feature = "picture-preview")]
         let pictures = !C::NAMES.is_empty() && _calls.preview().is_some();
         #[cfg(not(feature = "picture-preview"))]
         let pictures = false;
         let offline = plan.fetches.is_empty();
+        #[cfg(feature = "post-attention")]
+        if C::POST_ATTENTION.is_some() && (offline || _calls.local_post().is_none()) {
+            return Err("post attention requires a packaged POST".into());
+        }
         if !offline {
             #[cfg(not(feature = "loopback"))]
             return Err("Windows preview has no HTTP carrier".into());
@@ -393,37 +513,50 @@ impl Program {
         #[cfg(not(feature = "copy-text"))]
         let writer = false;
         let links = links.with_clipboard_writer(writer);
-        #[cfg(feature = "player")]
-        let mut audio = _calls.audio().is_some();
-        #[cfg(feature = "player")]
-        let mut video = C::VIDEO && audio && !pictures;
-        #[cfg(feature = "player")]
-        let links = if audio {
-            use exact_core_plan::native_tables::NativeTables;
+        #[cfg(feature = "before-unload")]
+        let guarded = {
+            let event = exact_plan::EventKind::Beforeunload;
+            let mut listeners = exact_core_plan::native_tables::listeners(&plan, event);
+            if let Some((_, node)) = listeners.next() {
+                if node.parent.is_some()
+                    || node.arm.is_some()
+                    || node.node_type != NodeType::View as u8
+                    || listeners.next().is_some()
+                    || plan.handlers.iter().filter(|h| h.event == event).count() != 1
+                {
+                    return Err(
+                        "Windows needs one beforeunload listener on a permanent root view".into(),
+                    );
+                }
+                true
+            } else {
+                false
+            }
+        };
+        #[cfg(all(not(feature = "before-unload"), feature = "range-text"))]
+        let guarded = false;
+        #[cfg(feature = "range-text")]
+        let range = C::SINGLE_INPUT
+            && exact_core_plan::any_command(&plan, |name, _| name == "setRangeText");
+        #[cfg(all(not(feature = "range-text"), feature = "before-unload"))]
+        let range = false;
+        #[cfg(any(feature = "range-text", feature = "before-unload"))]
+        let links = if guarded || range {
             Links {
-                native: Some(if video {
-                    &const {
-                        NativeTables::DESKTOP_VIDEO
-                            .with_media_time(C::MEDIA_TIME)
-                            .with_media_seek(C::MEDIA_SEEK)
-                    }
-                } else {
-                    &const {
-                        NativeTables::DESKTOP_AUDIO
-                            .with_media_time(C::MEDIA_TIME)
-                            .with_media_seek(C::MEDIA_SEEK)
-                    }
-                }),
+                native: Some(&const { display_tables() }),
                 ..links
             }
         } else {
             links
         };
+        #[cfg(feature = "player")]
+        let mut audio = _calls.media().is_some();
+        #[cfg(feature = "player")]
+        let mut video = C::VIDEO && audio && !pictures;
         #[cfg(feature = "text-export")]
         let links = if C::TEXT_EXPORT
             && exact_core_plan::any_command(&plan, |name, n| name == "saveFile" && n == 4)
         {
-            use exact_core_plan::native_tables::NativeTables;
             let manifest: serde_json::Value = serde_json::from_str(output_manifest.unwrap_or("{}"))
                 .map_err(|e| format!("app.json: {e}"))?;
             if !manifest["grants"]
@@ -434,20 +567,21 @@ impl Program {
                     "saveFile with text requires the fs.write doc:/ grant in app.json".into(),
                 );
             }
-            let tables = &const { NativeTables::DYNAMIC.with_text_export() };
-            #[cfg(feature = "player")]
-            let tables = if audio {
-                &const {
-                    NativeTables::DESKTOP_AUDIO
-                        .with_media_time(C::MEDIA_TIME)
-                        .with_media_seek(C::MEDIA_SEEK)
-                        .with_text_export()
-                }
-            } else {
-                tables
-            };
             Links {
-                native: Some(tables),
+                native: Some(&const { display_tables().with_text_export() }),
+                ..links
+            }
+        } else {
+            links
+        };
+        #[cfg(feature = "player")]
+        let links = if audio {
+            Links {
+                native: Some(if video {
+                    &const { media_tables::<C>(true) }
+                } else {
+                    &const { media_tables::<C>(false) }
+                }),
                 ..links
             }
         } else {
@@ -466,7 +600,17 @@ impl Program {
         for node in plan.nodes.iter() {
             use NodeType::*;
             match NodeType::from_wire(node.node_type) {
-                Some(View | Text | ScrollView | List | Pressable | Control) => (),
+                #[cfg(feature = "follow-end")]
+                Some(ScrollView) => {
+                    exact_core_plan::lists::plain_follow_end(&plan, &node)?;
+                }
+                #[cfg(not(feature = "follow-end"))]
+                Some(ScrollView) => (),
+                #[cfg(not(feature = "slider"))]
+                Some(Control) if exact_core_plan::range_input(&plan, &node) => {
+                    return Err("Enable the slider feature for input type=range on Windows".into());
+                }
+                Some(View | Text | List | Pressable | Control) => (),
                 Some(Image) if pictures => (),
                 Some(Head) => {
                     if caption
@@ -518,7 +662,11 @@ impl Program {
         let mut command = None;
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
             ("focus", 1) | ("preventDefault", 0) | ("scrollIntoView", 4) => false,
+            #[cfg(feature = "before-unload")]
+            ("close", 0) => false,
             ("scrollIntoView", 7) if cfg!(feature = "list-seek") => false,
+            #[cfg(feature = "range-text")]
+            ("setRangeText", 2 | 4 | 5) if C::SINGLE_INPUT => false,
             ("copyText", 1) if writer => false,
             #[cfg(feature = "player")]
             ("fastSeek", 2) if C::MEDIA_SEEK && C::MEDIA_TIME => false,
@@ -541,8 +689,18 @@ impl Program {
             return Err("Windows preview does not support link targets".into());
         }
         exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
+        let app = ExactApp::new(plan);
+        #[cfg(feature = "local-stream")]
+        let stream = match _calls.local_get() {
+            Some(local) => display::PostStream::from_manifest(app.plan(), &local.manifest)?,
+            None => None,
+        };
         Ok(Self {
-            app: ExactApp::new(plan),
+            app,
+            #[cfg(all(windows, feature = "before-unload"))]
+            guarded,
+            #[cfg(feature = "local-stream")]
+            stream,
             #[cfg(windows)]
             caption,
             links,
@@ -561,6 +719,8 @@ pub enum Input {
     /// A physical extent and DPI for a window with a persistent viewport.
     Resize((u32, u32), u32),
     Down(i32, i32),
+    #[cfg(feature = "slider")]
+    Drag(i32),
     Up(i32, i32),
     /// Secondary press at a client point, or on the focused control.
     Context(Option<(i32, i32)>),
@@ -579,6 +739,8 @@ pub enum Input {
 /// A window gives messages the identity of the targets visible at receipt.
 #[derive(Clone, Default)]
 pub struct Targets {
+    #[cfg(all(windows, feature = "post-attention"))]
+    attention: Option<Arc<std::sync::Mutex<win32::attention::Attention>>>,
     #[cfg(all(windows, feature = "player"))]
     playback: Option<Arc<std::sync::Mutex<win32::playback::Status>>>,
     #[cfg(all(windows, feature = "system-theme"))]
@@ -596,6 +758,12 @@ pub struct Targets {
 
 pub struct Message {
     input: Input,
+    #[cfg(all(windows, feature = "slider"))]
+    drag: Option<win32::Drag>,
+    #[cfg(all(windows, feature = "post-attention"))]
+    minimized_at: u64,
+    #[cfg(all(windows, feature = "player"))]
+    navigation: Option<std::sync::Weak<()>>,
     #[cfg(feature = "fields")]
     field: Option<field::Event>,
     #[cfg(all(windows, feature = "copy-text"))]
@@ -612,6 +780,18 @@ impl Targets {
     pub fn capture(&self, input: Input) -> Message {
         Message {
             input,
+            #[cfg(all(windows, feature = "slider"))]
+            drag: None,
+            #[cfg(all(windows, feature = "post-attention"))]
+            minimized_at: if matches!(input, Input::Size(0, 0)) {
+                self.attention
+                    .as_ref()
+                    .map_or(0, |s| s.lock().unwrap().epoch())
+            } else {
+                0
+            },
+            #[cfg(all(windows, feature = "player"))]
+            navigation: None,
             #[cfg(feature = "fields")]
             field: None,
             #[cfg(all(windows, feature = "copy-text"))]
@@ -646,8 +826,14 @@ impl Viewport {
         if !Arc::ptr_eq(&message.window.version, &self.targets.version) {
             return None;
         }
+        #[cfg(all(windows, feature = "player"))]
+        if let Some(ticket) = &message.navigation {
+            ticket.upgrade()?;
+        }
         let current = self.targets.version.load(Ordering::Acquire);
         Some(match message.input {
+            #[cfg(feature = "slider")]
+            Input::Drag(_) if message.version != current => Input::Cancel,
             Input::Wheel(..) if message.version >= self.wheel_since => message.input,
             Input::Down(..)
             | Input::Up(..)
@@ -789,6 +975,26 @@ impl<C: Sources> Display<C> {
             #[cfg(feature = "loopback")]
             if !program.app.plan().fetches.is_empty() {
                 host.loopback_with(program.app.plan())?;
+                #[cfg(feature = "post-attention")]
+                if let Some((gate, success)) = C::POST_ATTENTION {
+                    host.post_attention(gate, success)?;
+                }
+                #[cfg(feature = "local-stream")]
+                if let Some(stream) = &program.stream {
+                    host.stream_with(stream.clone(), |_thread| {
+                        // Socket shutdown can leave a synchronous receive waiting for the peer.
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::io::AsRawHandle;
+                            // SAFETY: the dedicated reader owns this thread until its handle drops.
+                            unsafe {
+                                windows_sys::Win32::System::IO::CancelSynchronousIo(
+                                    _thread.as_raw_handle(),
+                                );
+                            }
+                        }
+                    })?;
+                }
             }
             host.wake_with(Box::new(move || {
                 if let Some(wake) = notify.upgrade() {
@@ -797,6 +1003,12 @@ impl<C: Sources> Display<C> {
             }));
             // An answer can arrive between boot and installing the mailbox wake.
             host.settle()?;
+            host
+        };
+        #[cfg(feature = "follow-end")]
+        let host = {
+            let mut host = host;
+            host.scroll_scale(dpi as f32 / 96.);
             host
         };
         Ok(Self {
@@ -1001,6 +1213,10 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
         }
     }
     let expose = matches!(input, Input::Expose);
+    #[cfg(feature = "slider")]
+    if matches!(input, Input::Size(..) | Input::Resize(..)) {
+        host.pointer_leave();
+    }
     match input {
         Input::Size(w, h) | Input::Resize((w, h), _) if w == 0 || h == 0 => (),
         Input::Size(w, h) | Input::Resize((w, h), _) => {
@@ -1013,6 +1229,8 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
             if view.is_none() && size != pixels {
                 return Err("scaled input needs a window viewport".into());
             }
+            #[cfg(feature = "follow-end")]
+            host.scroll_scale(pixels.1 as f32 / size.1 as f32);
             if size != host.size() {
                 host.resize(size)?;
             }
@@ -1024,6 +1242,8 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
             let (x, y) = position(host, view.as_deref(), px, py);
             host.pointer_down(x, y)?;
         }
+        #[cfg(feature = "slider")]
+        Input::Drag(px) => host.drag_slider(position(host, view.as_deref(), px, 0).0),
         Input::Up(px, py) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.pointer_up(x, y)?;
@@ -1078,8 +1298,14 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
                 return Ok(false);
             }
         }
+        #[cfg(feature = "before-unload")]
+        Input::Close if !host.request_close()? => (),
         Input::Close => return Ok(false),
         Input::Expose | Input::Tick => (),
+    }
+    #[cfg(feature = "before-unload")]
+    if host.take_close() {
+        return Ok(false);
     }
     let mut due = animation
         .as_ref()

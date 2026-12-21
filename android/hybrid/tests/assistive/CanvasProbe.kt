@@ -22,6 +22,8 @@ import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.widget.EditText
 import exact.android.images.ImageStore
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -111,16 +113,13 @@ class CanvasProbe : Instrumentation() {
 
     override fun onStart() {
         val run = runCatching {
-            var fields: Result<Unit>? = null
-            runOnMainSync {
-                fields = runCatching {
-                    checkBoxClips(targetContext)
-                    checkDefaultSheetDrag(targetContext)
-                    checkFieldScrolling(targetContext)
-                    checkFieldScrolling(targetContext, sheet = true)
-                }
+            onMain {
+                checkBoxClips(targetContext)
+                checkDefaultSheetDrag(targetContext)
+                checkFieldScrolling(targetContext)
+                checkFieldScrolling(targetContext, sheet = true)
             }
-            checkNotNull(fields).getOrThrow()
+            checkRippleFrames()
             uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply {
                 flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_TOUCH_EXPLORATION_MODE
             }
@@ -165,6 +164,82 @@ class CanvasProbe : Instrumentation() {
         finish(if (run.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
     }
 
+    private fun onMain(block: () -> Unit) {
+        var result: Result<Unit>? = null
+        runOnMainSync { result = runCatching(block) }
+        checkNotNull(result).getOrThrow()
+    }
+
+    // A press in a stationary list should animate without recording the list each frame.
+    private fun checkRippleFrames() {
+        val activity = startActivitySync(
+            Intent(targetContext, Activity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        val ready = CountDownLatch(1)
+        val frames = CountDownLatch(4)
+        var recordings = 0
+        var presses = 0
+        lateinit var view: ExactCanvasView
+        try {
+            onMain {
+                val scene = SceneState()
+                scene.roots = intArrayOf(1)
+                scene.nodes[1] = SceneNode(1).apply {
+                    flags = FLAG_SCROLLS
+                    width = 200f
+                    height = 200f
+                    contentHeight = 400f
+                    children = intArrayOf(2)
+                }
+                scene.nodes[2] = SceneNode(2).apply {
+                    parentId = 1
+                    flags = FLAG_PRESSABLE
+                    width = 96f
+                    height = 48f
+                    bgColor = Color.WHITE
+                }
+                view = ExactCanvasView(
+                    activity, scene, TextMeasurer(activity.resources.displayMetrics.density),
+                    ImageStore(activity, activity.assets, HttpTransport({ error("no requests") }, false), { it }, {}),
+                    ExactVectorRenderer(activity.assets), ExactThemeState(),
+                    onPress = { _, _, _ -> presses++ }, onScrollReport = { _, _ -> },
+                    onGestureCommit = { _, _, _, _, _ -> }, onLocalScroll = {},
+                )
+                view.background = object : ColorDrawable(Color.WHITE) {
+                    override fun draw(canvas: Canvas) {
+                        recordings++
+                        super.draw(canvas)
+                    }
+                }
+                activity.setContentView(view)
+                view.viewTreeObserver.registerFrameCommitCallback { ready.countDown() }
+            }
+            check(ready.await(5, TimeUnit.SECONDS)) { "Missing initial hardware frame" }
+            onMain {
+                check(recordings > 0)
+                recordings = 0
+                view.viewTreeObserver.addOnDrawListener { frames.countDown() }
+                val now = SystemClock.uptimeMillis()
+                for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(now, now, action, 12f, 12f, 0)
+                    try {
+                        check(view.dispatchTouchEvent(event))
+                    } finally {
+                        event.recycle()
+                    }
+                }
+            }
+            check(frames.await(5, TimeUnit.SECONDS)) { "Missing ripple frames" }
+            onMain {
+                check(presses == 1 && recordings <= 1) {
+                    "Press count $presses, scene recordings during the ripple $recordings"
+                }
+            }
+        } finally {
+            onMain { activity.finish() }
+        }
+    }
+
     private fun quantity() = uiAutomation.rootInActiveWindow
         ?.findAccessibilityNodeInfosByText("Quantity")?.singleOrNull { it.className == "android.widget.EditText" }
 
@@ -193,7 +268,7 @@ private fun checkBoxClips(context: Context) {
     val density = context.resources.displayMetrics.density
     fun px(dp: Int) = (dp * density).roundToInt()
     val scene = SceneState()
-    scene.roots = intArrayOf(1, 3, 5)
+    scene.roots = intArrayOf(1, 3, 5, 10, 12, 14)
     fun box(boxId: Int, left: Float) = SceneNode(boxId).apply {
         x = left
         width = 64f
@@ -217,16 +292,43 @@ private fun checkBoxClips(context: Context) {
     box(1, 0f)
     box(3, 64f).clipEnabled = false
     box(5, 128f).apply {
-        radiusTL = 128f
+        radiusTL = Float.MAX_VALUE
         radiusTR = 0f
         radiusBR = 0f
-        radiusBL = 128f
+        radiusBL = Float.MAX_VALUE
         borderLeft = 16f
         borderTop = 8f
         clipX = borderLeft
         clipY = borderTop
         clipW = width - clipX
         clipH = height - clipY
+    }
+    box(10, 192f).apply {
+        radiusBR = 0f
+        radiusBL = 0f
+        borderTop = 8f
+        borderRight = 8f
+        borderBottom = 8f
+        borderLeft = 8f
+        borderColorTop = Color.RED
+        borderColorRight = Color.RED
+        borderColorBottom = Color.RED
+        borderColorLeft = Color.RED
+        clipX = 8f
+        clipY = 8f
+        clipW = 48f
+        clipH = 48f
+    }
+    box(12, 256f).apply {
+        borderLeft = 16f
+        borderColorLeft = Color.RED
+        clipX = 16f
+        clipW = 48f
+    }
+    box(14, 320f).apply {
+        borderRight = 48f
+        borderColorRight = Color.RED
+        clipW = width - borderRight
     }
     val view = ExactCanvasView(
         context, scene, TextMeasurer(density),
@@ -235,7 +337,7 @@ private fun checkBoxClips(context: Context) {
         onPress = { _, _, _ -> }, onScrollReport = { _, _ -> },
         onGestureCommit = { _, _, _, _, _ -> }, onLocalScroll = {},
     )
-    val pixels = Bitmap.createBitmap(px(192), px(64), Bitmap.Config.ARGB_8888)
+    val pixels = Bitmap.createBitmap(px(384), px(64), Bitmap.Config.ARGB_8888)
     view.layout(0, 0, pixels.width, pixels.height)
     view.draw(Canvas(pixels))
     fun expect(x: Int, y: Int, color: Int) {
@@ -253,6 +355,22 @@ private fun checkBoxClips(context: Context) {
     expect(128 + 22, 16, Color.BLUE)
     expect(128 + 2, 32, Color.TRANSPARENT)
     expect(128 + 62, 10, Color.BLUE)
+    // The border curves with the two top corners and stays square at the bottom.
+    for (x in listOf(2, 62)) {
+        expect(192 + x, 2, Color.TRANSPARENT)
+        expect(192 + x, 62, Color.RED)
+    }
+    for (x in listOf(12, 52)) expect(192 + x, 12, Color.RED)
+    expect(192 + 18, 18, Color.BLUE)
+    // A left border alone ends on an inner arc with radii (16, 32).
+    expect(256 + 2, 2, Color.TRANSPARENT)
+    expect(256 + 18, 8, Color.RED)
+    expect(256 + 22, 16, Color.BLUE)
+    expect(256 + 60, 32, Color.BLUE)
+    // The left corners do not fit in the remaining 16 dp. Neither the child nor the border may leak.
+    expect(320 + 8, 4, Color.TRANSPARENT)
+    expect(320 + 8, 32, Color.BLUE)
+    expect(320 + 48, 32, Color.RED)
 
     // The row fits the port but the item overflows it by more than the culling margin.
     scene.roots = intArrayOf(7)

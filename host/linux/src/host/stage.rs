@@ -3,8 +3,10 @@ use super::*;
 
 pub(super) enum Aim {
     Element(Aimed, String),
+    #[cfg(feature = "range-text")]
+    Replace(String, Box<crate::TextReplacement>),
     #[cfg(feature = "list-seek")]
-    Row(Vec<Value>),
+    Row(Vec<Value>, Option<(u32, u32)>),
 }
 
 impl<
@@ -18,6 +20,33 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    pub(super) fn take_mail(&self) -> Vec<Mail> {
+        #[cfg(feature = "paired-arrows")]
+        if self.defer_replies {
+            return Vec::new();
+        }
+        self.mailbox.take()
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn set_fold_geometry(&mut self, folded: bool, x: u32, width: u32) -> Result<(), String> {
+        self.engine.set_fold_geometry(folded, x, width);
+        self.settle()
+    }
+
+    pub fn request_close(&mut self) -> Result<bool, String> {
+        self.prevented = false;
+        if self.engine.dispatch_before_unload()? {
+            self.settle()?;
+        }
+        Ok(self.closed || !self.prevented)
+    }
+
+    pub fn take_close(&mut self) -> bool {
+        std::mem::take(&mut self.closed)
+    }
+
     /// Refill a locally drawn list before resolving the press. Only the
     /// final state is frozen. The list program excludes scroll handlers.
     #[cfg(feature = "desktop")]
@@ -58,6 +87,7 @@ where
     pub fn set_dark(&mut self, dark: bool) {
         if self.dark != dark {
             self.dark = dark;
+            self.restore_panes();
             self.refresh_navigation();
             self.stale = true;
         }
@@ -73,6 +103,30 @@ where
             return None;
         }
         Some((colors.role(Field)?, colors.role(FieldText)?))
+    }
+
+    pub(super) fn restore_panes(&mut self) {
+        if self.engine.inactive_panes().is_some() {
+            self.snapshot.restore_panes();
+        }
+    }
+
+    pub(super) fn inactive_pane(&self, node: u32) -> bool {
+        let owns = |root| root == node || self.inside(node, root);
+        self.engine.inactive_panes().is_some() && self.snapshot.inactive_panes().any(owns)
+    }
+
+    pub(super) fn project_panes(&mut self) {
+        if let Some(panes) = self.engine.inactive_panes() {
+            self.snapshot.restore_panes();
+            let dialogs = crate::paint::open_dialogs(&self.companion);
+            let menus = self.menus.stack.iter().map(|m| m.root.node);
+            self.snapshot.cover_panes(panes, dialogs.chain(menus));
+            self.navigation
+                .hidden
+                .extend(self.snapshot.inactive_panes());
+            self.focus = self.focus.filter(|&id| !self.inactive_pane(id));
+        }
     }
 
     pub(super) fn refresh_navigation(&mut self) {
@@ -93,6 +147,7 @@ where
             });
         }
         self.navigation = navigation;
+        self.project_panes();
         self.navigation.back = self.engine.back_top_visit().is_some();
         if self.editor.as_ref().is_some_and(|e| {
             let field = e.field;
@@ -107,6 +162,14 @@ where
     }
 
     pub(super) fn command(&mut self, name: &str, arguments: &[Value]) {
+        #[cfg(feature = "range-text")]
+        if self.native_aim.is_none() && name == "setRangeText" {
+            use exact_core_engine::EditorCommand;
+            if let Some((id, EditorCommand::Replace(edit))) = EditorCommand::read(name, arguments) {
+                self.aimed.push(Aim::Replace(id, edit));
+            }
+            return;
+        }
         #[cfg(feature = "commands")]
         if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
             self.aimed.push(Aim::Element(Aimed::Edit(edit), id));
@@ -146,7 +209,7 @@ where
                 .push(Aim::Element(Aimed::Focus, target.to_string())),
             #[cfg(feature = "list-seek")]
             ("scrollIntoView", Some(_)) if arguments.len() == 7 && self.native_aim.is_none() => {
-                self.aimed.push(Aim::Row(arguments.to_vec()));
+                self.aimed.push(Aim::Row(arguments.to_vec(), None));
             }
             ("scrollIntoView", Some(target)) => {
                 self.aimed
@@ -163,13 +226,28 @@ where
         self.seek = Some(Box::new(seek));
     }
 
+    /// A single native input consumes the last replacement for the presented scene.
+    #[cfg(feature = "range-text")]
+    pub fn take_replacement(&mut self) -> Option<(u32, Box<crate::TextReplacement>)> {
+        self.replacement.take()
+    }
+
     pub(super) fn apply_aims(&mut self) {
         for aim in std::mem::take(&mut self.aimed) {
             let (name, target) = match aim {
                 Aim::Element(name, target) => (name, target),
+                #[cfg(feature = "range-text")]
+                Aim::Replace(id, edit) => {
+                    self.replacement = editor_node(&self.companion, &id)
+                        .filter(|&node| {
+                            self.enabled(node) && self.editable(node) && !self.inert(node)
+                        })
+                        .map(|node| (node, edit));
+                    continue;
+                }
                 #[cfg(feature = "list-seek")]
-                Aim::Row(args) => {
-                    self.seek_row(&args);
+                Aim::Row(args, measured) => {
+                    self.seek_row(args, measured);
                     continue;
                 }
             };
@@ -185,10 +263,7 @@ where
                 continue;
             }
             match name {
-                Aimed::Focus => {
-                    self.focus = Some(node);
-                    self.stale = true;
-                }
+                Aimed::Focus => self.set_focus(Some(node)),
                 Aimed::Reveal => self.reveal(node),
                 #[cfg(feature = "commands")]
                 Aimed::Edit(_) => (),
@@ -197,8 +272,8 @@ where
     }
 
     #[cfg(feature = "list-seek")]
-    fn seek_row(&mut self, args: &[Value]) {
-        let [list, key, block, _, _, outer, offset] = args else {
+    fn seek_row(&mut self, args: Vec<Value>, measured: Option<(u32, u32)>) {
+        let [list, key, block, _, _, outer, offset] = args.as_slice() else {
             return;
         };
         let Some(list) = list.as_str() else { return };
@@ -209,6 +284,13 @@ where
         let Some((clip, most)) = self.port(node) else {
             return;
         };
+        let Some(item) = self.snapshot.item(node) else {
+            return;
+        };
+        let generation = item.node.generation;
+        if measured.is_some_and(|target| target != (node, generation)) {
+            return;
+        }
         let end = top + height - f64::from(clip.height);
         let wanted = match block.as_str() {
             Some("end") => end,
@@ -217,7 +299,13 @@ where
             _ => top + offset.as_number().unwrap_or(0.),
         };
         if wanted.is_finite() {
+            let before = self.offset(node);
             self.scroll_to(node, wanted as f32, most);
+            // A distant row and the end of its list can both be estimates.
+            // Apply the same alignment once after measuring that window.
+            if measured.is_none() && before != self.offset(node) {
+                self.aimed.push(Aim::Row(args, Some((node, generation))));
+            }
         }
     }
 
@@ -315,6 +403,65 @@ where
     /// focus is shown where a key put it; where a pointer put it, only a field shows it.
     pub fn stage(&self) -> Painted {
         self.stage_with(|_, _, _| false)
+    }
+
+    pub(super) fn deliver_fetch(&mut self, capability: Capability, reply: Reply) {
+        #[cfg(feature = "loopback")]
+        if let Some(local) = &mut self.loopback {
+            local.finished(&capability);
+        }
+        self.http.finished(&capability);
+        #[cfg(feature = "post-attention")]
+        let success = matches!(
+            reply,
+            Reply::Response {
+                status: 200..=299,
+                ..
+            }
+        );
+        let _result = self.engine.deliver(&capability, reply);
+        #[cfg(feature = "post-attention")]
+        if let Some(a) = self.loopback.as_mut().and_then(|l| l.attention.as_mut()) {
+            if a.ticket == Some(capability.ticket()) {
+                a.ticket = None;
+                a.ready = success
+                    && _result == Verdict::Accepted
+                    && self.engine.derive_by_name(a.success) == Some(&Value::Bool(true));
+            }
+        }
+    }
+
+    /// Check per-request consent at submission and the app's success
+    /// condition when that same POST delivers its terminal response.
+    #[cfg(feature = "post-attention")]
+    pub fn post_attention(
+        &mut self,
+        gate: &'static str,
+        success: &'static str,
+    ) -> Result<(), String> {
+        let local = self
+            .loopback
+            .as_mut()
+            .ok_or("post attention requires loopback")?;
+        let off = Some(&Value::Bool(false));
+        if self.engine.slot_by_name(gate) != off || self.engine.derive_by_name(success) != off {
+            return Err("post attention needs a boolean state and derive that start false".into());
+        }
+        local.attention = Some(crate::reads::PostAttention {
+            gate,
+            success,
+            ticket: None,
+            ready: false,
+        });
+        Ok(())
+    }
+
+    #[cfg(feature = "post-attention")]
+    pub fn take_post_attention(&mut self) -> bool {
+        self.loopback
+            .as_mut()
+            .and_then(|l| l.attention.as_mut())
+            .is_some_and(|a| std::mem::take(&mut a.ready))
     }
 
     pub fn root_string(&self, name: &str) -> Option<&str> {
@@ -438,6 +585,8 @@ where
         self.editor = None;
         self.blur = None;
         self.scroll.clear();
+        #[cfg(feature = "follow-end")]
+        self.follow.clear();
         self.typed.clear();
         self.menus.dismiss(0);
         self.focus = None;
@@ -464,6 +613,8 @@ where
             focus,
             caret,
             typed: &self.typed,
+            #[cfg(feature = "slider")]
+            slider: self.slider_position(),
             pictures: &self.given,
             size: self.size,
         }
@@ -478,6 +629,10 @@ where
 
     /// Present and give the caller the pixels of the frame this one replaced.
     pub fn present_recycling(&mut self, painted: Painted) -> Result<Vec<u32>, String> {
+        #[cfg(feature = "follow-end")]
+        if self.unshown.is_some() {
+            self.observe_followers(&painted);
+        }
         let previous = self.presented.replace(painted);
         let held = std::mem::take(&mut self.awaiting_display);
         self.stale &= held;

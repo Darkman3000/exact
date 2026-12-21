@@ -463,3 +463,139 @@ fn wheel_pan_and_keys_chain_to_ancestors_not_overlapping_siblings() {
         assert_eq!(offsets(&host), expected, "{key}");
     }
 }
+
+fn split() -> Host {
+    support::boot(include_str!("split.contract"), (667, 200))
+}
+
+#[test]
+fn split_rtl_places_the_sidebar_on_the_right() {
+    let source = r##"routes nav:
+  home "/" split Folders width=240 empty=Empty:
+    item "/item" Empty
+component App:
+  view:
+    main direction="rtl" width="100%" height="100%":
+      outlet
+component Folders:
+  view:
+    box position="absolute" inset=0 background-color="#aa2200"
+component Empty:
+  view:
+    box position="absolute" inset=0 background-color="#003399"
+"##;
+    let host = support::boot(source, (667, 200));
+    let frame = &host.presented().unwrap().frame;
+    assert_eq!(frame.pixel(427, 50), Some(0xffaa2200));
+    assert_eq!(frame.pixel(426, 50), Some(0xff003399));
+}
+
+#[test]
+fn split_paints_both_sides_of_the_divider() {
+    let host = split();
+    let frame = &host.presented().unwrap().frame;
+    assert_eq!(
+        [319, 320, 666].map(|x| frame.pixel(x, 150).unwrap()),
+        [0xffaa2200, 0xff003399, 0xff003399]
+    );
+}
+
+#[test]
+fn split_clicks_reach_the_placeholder_and_the_selected_detail() {
+    let mut host = split();
+    click(&mut host, (400., 20.));
+    assert_eq!(text(&host, "total"), "Total 1");
+    click(&mut host, (80., 20.));
+    assert_eq!(host.url(), "/item");
+    click(&mut host, (400., 20.));
+    assert_eq!(host.url(), "/");
+}
+
+#[test]
+fn split_wheel_only_scrolls_the_pane_under_the_pointer() {
+    let mut host = split();
+    for (x, offset) in [(400., 30.), (80., 30.)] {
+        host.wheel(x, 80., 30.).unwrap();
+        host.frame().unwrap();
+        assert_eq!(port(&host, "port").offset, offset);
+    }
+    assert_eq!(shown(&host, "add"), Rect::snap(320., -30., 347., 44.));
+}
+
+#[test]
+fn split_focus_follows_the_displayed_columns() {
+    use exact_linux::{Direction, Key};
+    let mut host = split();
+    for (direction, name) in [
+        (Direction::Right, "list"),
+        (Direction::Right, "add"),
+        (Direction::Left, "list"),
+    ] {
+        support::key(&mut host, Key::Arrow(direction));
+        assert_eq!(focused(&host), name);
+    }
+}
+
+#[test]
+fn split_button_names_and_bounds_follow_reading_order() {
+    let host = split();
+    let scene = host.snapshot();
+    let buttons: Vec<_> = scene
+        .reading_order()
+        .into_iter()
+        .filter(|&id| scene.role(id) == Some(exact_scene::Role::Button))
+        .map(|id| (scene.name(id).unwrap(), scene.window_frame(id).unwrap()))
+        .collect();
+    assert_eq!(
+        buttons,
+        [
+            ("List".into(), (0., 0., 320., 44.)),
+            ("Add".into(), (320., 0., 347., 44.))
+        ]
+    );
+}
+
+#[test]
+fn split_collapsed_placeholder_skips_tab_and_enter() {
+    let mut host = split();
+    host.resize((599, 200)).unwrap();
+    host.frame().unwrap();
+    for key in ["Tab", "Tab", "Enter"] {
+        host.stroke(key, Default::default(), false).unwrap();
+        host.frame().unwrap();
+    }
+    assert_eq!(host.url(), "/item");
+    assert_eq!(shown(&host, "close"), Rect::snap(0., 0., 599., 44.));
+}
+
+#[test]
+fn split_placeholder_loses_focus_and_keeps_its_state_while_collapsed() {
+    let mut host = split();
+    let add = host.find("add").unwrap();
+    let scroll = host.find("port").unwrap();
+    click_on(&mut host, "add");
+    assert_eq!(host.focus(), Some(add));
+
+    host.resize((599, 200)).unwrap();
+    host.frame().unwrap();
+    let scene = host.snapshot();
+    assert!(scene.inert(add));
+    assert!(!scene.reading_order().contains(&scroll));
+    assert_eq!(host.focus(), None);
+    let shown = host.presented().unwrap();
+    assert!(shown.controls.iter().all(|c| c.node != add));
+    assert!(shown.scrollers.is_empty());
+    host.set_focus(Some(add));
+    assert_eq!(host.focus(), None);
+    host.wheel(400., 80., 30.).unwrap();
+    host.press(add).unwrap();
+    host.frame().unwrap();
+
+    host.resize((667, 200)).unwrap();
+    host.frame().unwrap();
+    assert_eq!(text(&host, "total"), "Total 1");
+    assert_eq!(port(&host, "port").offset, 0.);
+    assert!(host.snapshot().reading_order().contains(&add));
+    click_on(&mut host, "add");
+    assert_eq!(text(&host, "total"), "Total 2");
+}

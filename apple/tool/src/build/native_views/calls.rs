@@ -74,7 +74,7 @@ fn codable_record(name: &str, fields: &[FieldDecl], out: &mut String) {
 ",
     );
     for field in fields {
-        let key = &field.name;
+        let key = codegen::swift_member(&field.name);
         writeln!(out, "    try fields.encode(self.{key}, forKey: .{key})").unwrap();
     }
     out.push_str("  }\n}\n");
@@ -95,9 +95,9 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     {
         return;
     }
-    let args = |name: &str| format!("{module}_{}Args", codegen::pascal_slug(name));
     for op in &schema.operations {
-        writeln!(out, "extension {}: Decodable {{}}", args(&op.name)).unwrap();
+        let arg = codegen::args_name(schema, op);
+        writeln!(out, "extension {arg}: Decodable {{}}").unwrap();
     }
     writeln!(out,r#"
 @MainActor public func {module}Invoke(_ instance: ExactModule, _ name: String, _ context: CallContext, _ bytes: Data, _ publish: @MainActor (Data) -> Bool = {{ _ in false }}) async throws -> Data {{
@@ -105,7 +105,8 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
   switch name {{"#).unwrap();
     for op in &schema.operations {
         let name = &op.name;
-        let arg = args(name);
+        let method = codegen::swift_member(name);
+        let arg = codegen::args_name(schema, op);
         let result = codegen::swift_type(&op.result, false);
         let input = input(schema, &op.args);
         let activation = if op.requires_user_activation {
@@ -119,7 +120,7 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
             r#"  case {name:?}:
 {activation}    let args = try JSONDecoder().decode({arg}.self, from: {input})
     try args.validate()
-    let call: (CallContext, {arg}) async throws -> {result} = provider.{name}(context:args:)"#
+    let call: (CallContext, {arg}) async throws -> {result} = provider.{method}(context:args:)"#
         )
         .unwrap();
         if op.result == TypeRef::Unit {

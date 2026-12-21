@@ -136,11 +136,11 @@ use session_archive::SessionArchive;
 pub(crate) mod sharing;
 mod swift_hooks;
 mod swift_link;
+#[cfg(test)]
+use launch_link_tests::plist;
 pub use paths::{build_scroll_only_automation_seed, catalogue_archive, fold_sdk_source};
 pub use publication::{build_app_with_launch_audit, outcome};
 use publication::{launch_link, worlds};
-#[cfg(test)]
-use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
 pub(crate) use swift_hooks::is_gesture_commit;
 pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
@@ -241,6 +241,11 @@ impl SwiftFiles for Vec<PathBuf> {
     }
 }
 
+fn build_fix(platform: &str) -> [&str; 7] {
+    let tool = "exact-apple-tool";
+    ["cargo", "run", "-p", tool, "--", "build", platform]
+}
+
 fn build_at(
     options: Options,
     (app, source): (&str, &Path),
@@ -295,8 +300,7 @@ fn build_at(
     let compiled = if reference {
         None
     } else {
-        let tool = "exact-apple-tool";
-        let fix = ["cargo", "run", "-p", tool, "--", "build", platform];
+        let fix = build_fix(platform);
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
             BuildAction::ModuleHost(_)
@@ -310,9 +314,8 @@ fn build_at(
             origin::compile_for_build(source, target, qualify_origin, |errors| {
                 Failure::compilation_refusals(errors, &fix)
             })?;
-        if qualify_origin && selected.is_none() {
-            return Err("origin qualification requires a collection envelope".into());
-        }
+        reject_if!(qualify_origin && selected.is_none() =>
+            "origin qualification requires a collection envelope".into());
 
         haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
@@ -343,9 +346,8 @@ fn build_at(
             publication::check_extensions(&manifest.json)?;
         }
         let has_world = !app_worlds.is_empty();
-        if has_world && resident.is_some() {
-            return Err("resident iOS sessions cannot mount declared worlds; build a standalone iOS app instead".into());
-        }
+        reject_if!(has_world && resident.is_some() =>
+            "resident iOS sessions cannot mount declared worlds; build a standalone iOS app instead".into());
         own.set_worlds(has_world);
         // Before the kind refusals: this one names each canvas and its surface.
         if selected_canvas.is_none() && !has_world {
@@ -455,13 +457,20 @@ fn build_at(
         _ => out,
     };
     let simulator_dev = simulator && development && !compile_only && resident.is_none();
-    let output = simulator_dev
+    // A resident already owns its directory. Keep the generated include,
+    // archive and bundle together until the release record is published.
+    let output = resident
+        .is_none()
         .then(|| publication::Output::claim(&out))
         .transpose()?;
     let (mut cache, mut jobs) = (matrix, None);
     let shared_host = resident.is_some() || reference || own.is_shared_host();
-    let (names, bundle, executable, stage) =
-        publication::ProductNames::prepare(&out, &manifest, shared_host, output.as_ref())?;
+    let (names, bundle, executable, stage) = publication::ProductNames::prepare(
+        &out,
+        &manifest,
+        shared_host,
+        output.as_ref().filter(|_| simulator_dev),
+    )?;
     let app_target = (resident.is_none() && !reference).then_some(&manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
@@ -669,7 +678,7 @@ fn build_at(
             reloadable || flags.field_change || selection::field_handles(&plan, EventKind::Input);
         let gestures = swift_hooks::needs_gesture_bridge(&plan);
         own.config.gestures = gestures;
-        let layout_pan = exact_core_plan::presentation::hears_pan(&plan);
+        let layout_pan = swift_hooks::LayoutPan::for_plan(&plan);
         let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
         let separator_keys = resident_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "swift/Separator");
@@ -907,6 +916,14 @@ fn build_at(
             && !worker_engine
             && enabled(selection::dialog_sheet);
         sources.swift(dialog_sheet, "swift/DialogOwner");
+        own.config.sheet_return =
+            dialog_sheet && enabled(|p| selection::has_node(p, exact_schema::NodeType::List));
+        if own.config.sheet_return {
+            header += "void *exact_clock_shown_list_anchor(void *, const ExactSceneTarget *);\n\
+                       void exact_clock_shown_release_anchor(void *);\n\
+                       bool exact_clock_shown_resolve_anchor(void *, const void *, ExactSceneTarget *, double *);\n";
+            registry += include_str!("../../swift/SheetReturn.swift");
+        }
         if dialog_sheet || (owner.reports_owners() && navigation) {
             sources.push(root().join("apple/swift/ControllerSample.swift"));
             sources.swift(owner.samples_bands(), "swift/NativeChain");
@@ -950,6 +967,7 @@ fn build_at(
                     companion,
                     accessible: hooks.accessibility,
                     navigation,
+                    live_routes: hooks.live_routes(),
                     dialog_sheet,
                     core_in_app: navigation && own.is_core(),
                     styled: text_styles,
@@ -1152,7 +1170,7 @@ fn build_at(
             "tool/tests/images/MixedChecks",
         );
         sources.swift(
-            gestures || layout_pan || flags.back_guards,
+            gestures || layout_pan != swift_hooks::LayoutPan::None || flags.back_guards,
             "swift/GestureScroll",
         );
         hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
@@ -1417,7 +1435,7 @@ fn build_at(
     )?;
     if let (Some(stage), Some(_)) = (stage, &result) {
         let record = stage.path().join("product.json");
-        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], |_| Ok(()))?;
+        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], None, |_| Ok(()))?;
     }
     Ok(result)
 }

@@ -1,7 +1,7 @@
 use super::{
-    atomic, css_whitespace, inline, parity, BoxStyle, Build, Child, ClearSide, Display, Document,
-    FloatSide, FontStyle, LengthValue, LineHeight, Position, Resolved, VerticalAlign, WhiteSpace,
-    Writing,
+    atomic, css_whitespace, flow::only_child, inline, parity, BoxStyle, Build, Child, ClearSide,
+    Display, Document, FloatSide, FontStyle, LengthValue, LineHeight, Overflow, Position, Resolved,
+    VerticalAlign, WhiteSpace, Writing, DEFAULT_SERIF,
 };
 use crate::mutations::{ElementRef, ScriptAction};
 
@@ -74,6 +74,17 @@ pub(super) fn group_sizes_only(
 }
 
 impl Build<'_, '_, '_> {
+    pub(super) fn has_in_flow_block(&self, index: usize) -> bool {
+        self.before_boxes[index].is_some()
+            || self.doc.elements[index].children.iter().any(|child| {
+                let Child::Element(id) = child else {
+                    return false;
+                };
+                let s = &self.styles[*id];
+                !s.hidden && !s.positioned && s.float == FloatSide::None && !inline(s.display)
+            })
+    }
+
     pub(super) fn subtree_needs_text_metrics(&self, index: usize) -> bool {
         if self.styles[index].hidden
             || self.independent_text.contains(&index)
@@ -306,6 +317,64 @@ impl Build<'_, '_, '_> {
             })
     }
 
+    fn serif_line(&self, i: usize) -> bool {
+        let text = &self.computed[i].text;
+        self.styles[i].writing == Writing::default()
+            && text.font.font.at_size(text.font.size) == DEFAULT_SERIF
+            && text.white_space == WhiteSpace::Normal
+            && text.line_height.is_none()
+            && self.before_boxes[i].is_none()
+    }
+
+    // A nested inline-block adds a line and its strut (CSS 2 §10.8.1).
+    // An empty block scroller can export a baseline even without a line.
+    fn baseline_atom(&self, i: usize) -> bool {
+        let baseline = |id: usize| {
+            let s = &self.styles[id];
+            let margins = self.computed[id].style.margin;
+            !s.positioned
+                && s.float == FloatSide::None
+                && s.writing == Writing::default()
+                && s.vertical_align == VerticalAlign::Baseline
+                && self.before_boxes[id].is_none()
+                && margins.into_iter().all(LengthValue::is_nonneg_finite_px)
+        };
+        let empty =
+            |id: usize| self.leaves[id].is_none() && self.doc.elements[id].children.is_empty();
+        if !baseline(i) {
+            return false;
+        }
+        match self.styles[i].display {
+            Display::Inline => self.styles[i].replaced.is_some(),
+            Display::InlineBlock if empty(i) => true,
+            Display::InlineBlock => {
+                self.serif_line(i)
+                    && self.computed[i].style.overflow == [Overflow::Visible; 2]
+                    && only_child(self.doc, i).is_some_and(|child| {
+                        baseline(child)
+                            && empty(child)
+                            && match self.styles[child].display {
+                                Display::InlineBlock => true,
+                                Display::Block => !self.computed[child].style.is_scroll_container(),
+                                _ => false,
+                            }
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn serif_spaces(&self, index: usize, children: &[Child]) -> bool {
+        !self.doc.quirks
+            && self.doc.actions.is_empty()
+            && self.styles[index].display == Display::Block
+            && self.serif_line(index)
+            && children.iter().all(|child| match child {
+                Child::Text(t) => css_whitespace(t),
+                Child::Element(id) => self.baseline_atom(*id),
+            })
+    }
+
     pub(super) fn atomic_gaps(&self, index: usize, children: &[Child]) -> bool {
         if self.checks_sticky_offset || self.styles[index].font.ready(self.doc) {
             return false;
@@ -358,21 +427,54 @@ impl Build<'_, '_, '_> {
     // the containing block. A space may move them to another line, so the
     // checker must observe only geometry local to each box.
     fn independent_inline_spacing(&self, body: usize, children: &[Child]) -> bool {
-        independent_flow(self.doc, self.styles, body)
-            && self.before_boxes.iter().all(Option::is_none)
-            && children.iter().all(|child| match child {
-                Child::Text(t) => css_whitespace(t),
-                Child::Element(id) => match self.styles[*id].display {
-                    Display::InlineGrid | Display::InlineFlex | Display::InlineBlock => true,
-                    Display::Inline => self.leaves[*id].is_some(),
-                    Display::Block => {
-                        self.styles[*id].writing == Writing::default()
-                            && self.computed[*id].style.position == Position::Static
-                            && self.doc.elements[*id].children.is_empty()
-                    }
-                    _ => false,
-                },
+        if self.before_boxes.iter().any(Option::is_some) {
+            return false;
+        }
+        let in_flow = independent_flow(self.doc, self.styles, body);
+        if !in_flow && !self.absolute_rows(body) {
+            return false;
+        }
+        children.iter().all(|child| match child {
+            Child::Text(t) => css_whitespace(t),
+            Child::Element(id) if !in_flow && self.plain_break(*id) => true,
+            Child::Element(id) => match self.styles[*id].display {
+                Display::InlineGrid | Display::InlineFlex => in_flow,
+                Display::InlineBlock => true,
+                Display::Inline => in_flow && self.leaves[*id].is_some(),
+                Display::Block => {
+                    self.styles[*id].writing == Writing::default()
+                        && self.computed[*id].style.position == Position::Static
+                        && self.doc.elements[*id].children.is_empty()
+                }
+                _ => false,
+            },
+        })
+    }
+
+    // A rule or a break can move an entire row. An absolute child's
+    // offsets are measured from its own inline-block's padding edge.
+    fn absolute_rows(&self, body: usize) -> bool {
+        let container = |i: usize| {
+            self.doc.elements[i].parent == Some(body)
+                && self.styles[i].display == Display::InlineBlock
+        };
+        let item = |i: usize| self.doc.elements[i].parent.is_some_and(container);
+        !self.doc.quirks
+            && plain_block(&self.styles[0])
+            && plain_block(&self.styles[body])
+            && self.doc.actions.is_empty()
+            && self.doc.stable_when_logging()
+            && self.styles.iter().enumerate().all(|(i, s)| {
+                if s.float != FloatSide::None {
+                    return false;
+                }
+                if item(i) {
+                    super::flow::local_absolute(self.doc, self.styles, self.computed, i)
+                } else {
+                    !s.positioned
+                }
             })
+            && crate::compare::only_local_geometry(self.doc, item, container)
     }
 
     pub(super) fn plain_text_block(&self, id: usize) -> bool {
