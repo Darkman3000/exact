@@ -1187,7 +1187,7 @@ internal class CanvasAccessibility(
         RIGHT(AccessibilityAction.ACTION_SCROLL_RIGHT, true, SCROLL_AXIS_X);
 
         fun available(node: SceneNode): Boolean =
-            ExactCanvasView.accessibilityScrollAxis(node, forward, axis) != SCROLL_AXIS_NONE
+            computeCanvasAccessibilityScrollAxis(node, forward, axis) != SCROLL_AXIS_NONE
     }
 
     internal companion object {

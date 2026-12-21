@@ -863,7 +863,7 @@ impl Lowerer<'_> {
             }
         }
         // @ref LLP 1116.006 D2 — no box where no split shows it (the web shell shows it).
-        if routes::split_placeholder(expanded).is_some() {
+        if routes::split_placeholder(expanded).is_some() || crate::menus::menu_only(expanded) {
             let none = self.fixed(true, "none");
             bindings.push(style_row(StyleId::Display, none, IMPLIED));
             if let Some(origins) = &mut origins {

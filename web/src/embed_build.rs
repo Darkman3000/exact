@@ -240,6 +240,12 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
         mode => embed_adapter(mode, "/"),
     };
 
+    if let Some(install) =
+        crate::control::pointer_press(plan, page.destructive_ink.any(), "r,routeEmbedAc.signal")
+    {
+        adapter.push(';');
+        adapter.push_str(&install);
+    }
     if page.press_haptic {
         adapter.push(';');
         adapter.push_str(&crate::press_haptic::install("r,routeEmbedAc.signal"));

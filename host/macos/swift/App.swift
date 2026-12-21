@@ -15,43 +15,10 @@ public func exactMacBundledPlan(_ count: UnsafeMutablePointer<Int>) -> UnsafeRaw
   return bundledPlan?.bytes
 }
 
-let macLaunchAppearance: NSAppearance? = {
-  let args = ProcessInfo.processInfo.arguments
-  guard let i = args.firstIndex(of: "--exact-appearance"), i + 1 < args.count else { return nil }
-  switch args[i + 1].lowercased() {
-  case "dark": return NSAppearance(named: .darkAqua)
-  case "light": return NSAppearance(named: .aqua)
-  default: return nil
-  }
-}()
-
-extension ExactWindow {
-  static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
-  private static let options =
-    Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
-  static let openingRect = NSRect(
-    x: 0, y: 0, width: options["width"] as? Double ?? 900,
-    height: options["height"] as? Double ?? 640)
-  private static let minimumContentSize = NSSize(
-    width: options["minWidth"] as? Double ?? 320, height: options["minHeight"] as? Double ?? 240)
-
-  convenience init(title: String, contentRect: NSRect, style: StyleMask, named: Bool) {
-    self.init(contentRect: contentRect, styleMask: style, backing: .buffered, defer: Self.headless)
-    self.title = title
-    backgroundColor = .windowBackgroundColor
-    if named { contentMinSize = Self.minimumContentSize }
-    if let macLaunchAppearance { appearance = macLaunchAppearance }
-    // Automatic restoration can stall scrolling on the window server.
-    // ARC owns the window and the session builds its key-view loop on demand.
-    (isRestorable, isReleasedWhenClosed, autorecalculatesKeyViewLoop) = (false, false, false)
-    center()
-  }
-}
-
 @main
 final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   private var window: ExactWindow?
-  private var sessionView: SessionView?
+  private(set) var sessionView: SessionView?
   private(set) var started = false
   private var launchParts = MacLaunchParts()
   var retiringSessions: [ObjectIdentifier: SessionView] = [:]
@@ -141,6 +108,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     installMacWorkspace(win, view)
 
     view.bootIfNeeded()
+    attachMacServices(win, view)
     if !macosHasMultiWindow { planData = Data() }
     if ExactWindow.headless || macAccessory || keptWindow.active {
       // Ordering even a background window can clamp its size to the screen.
@@ -165,7 +133,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     let review = reviewMacQuit()
     guard review == .terminateNow else { return review }
     for sheet in window?.sheets ?? [] { window?.endSheet(sheet) }
-    return .terminateNow
+    return reviewMacServicesQuit(sessionView)
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -201,10 +169,9 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       item.submenu = menu
       mainMenu.addItem(item)
     }
-    add(
-      NSMenu(),
-      [("Quit \(ProcessInfo.processInfo.processName)", #selector(NSApplication.terminate(_:)), "q")]
-    )
+    let appMenu = NSMenu()
+    let name = addMacApplicationItems(appMenu)
+    add(appMenu, [("Quit \(name)", #selector(NSApplication.terminate(_:)), "q")])
     let editMenu = NSMenu(title: "Edit")
     for (t, a, k) in [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z")] {
       editMenu.addItem(withTitle: t, action: a, keyEquivalent: k)
@@ -212,8 +179,9 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     editMenu.addItem(.separator())
     for (t, a, k) in [
       ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
-      ("Paste", #selector(NSText.paste(_:)), "v"),
     ] { editMenu.addItem(withTitle: t, action: a, keyEquivalent: k) }
+    let paste = editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    bindMacServicePaste(paste, self)
     addMacPlainPaste(to: editMenu)
     add(editMenu, [("Select All", #selector(NSText.selectAll(_:)), "a")])
     let windowMenu = NSMenu(title: "Window")

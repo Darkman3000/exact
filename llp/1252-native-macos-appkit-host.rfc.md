@@ -154,6 +154,26 @@ An acknowledged event can enqueue another delivery. Keep both turns covered
 by the same five second limit. The module fixture checks the label sent by
 a factory and refuses events from removed views without adding a delay.
 
+For repeatable captures, pass `-ExactWindowWidth` and `-ExactWindowHeight` as
+integer content sizes in points, optionally with `-ExactWindowPosition topLeft`.
+Only the launch argument domain overrides the bundled opening dimensions.
+
+An embedder linking its own dynamic session archive selects `embedded_client`
+and supplies `appLinks` to allocate the registry consumed by session creation.
+It receives the last launch URL in `openMacServiceURL` and push registration
+results in `macServicePushToken`, with nil on registration failure. Its
+`pasteMacService` handles native pasteboard transfers and responder fallback.
+The runner calls `attachMacServices` after primary-window boot, before ordering
+the window. A service with native file transfers can install a `MacDropDestination`
+in the view’s drag-drop slot. Its asynchronous provider implements
+`startMacCalls`, retains its client in the session’s `callsStorage`, drains
+pending replies in `pumpEmbeddedCalls` and stops in `closeMacServices` before
+the runner releases that slot. `reconcileMacServices` runs inside
+the layer transaction after acknowledgement, or after a successful take with
+no visual revision. Either may run before attachment. `reviewMacServicesQuit` may defer
+termination after the document review to finish outstanding writes. Launch parts
+own service startup and cleanup. Standalone builds inline empty service hooks.
+
 Launch parts belong to the application delegate. Start them once on the main actor
 after installing the SIGTERM handler and before building menus or reading the plan.
 This lets helpers run while the host prepares the window. If a part throws or the host

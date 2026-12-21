@@ -606,10 +606,10 @@ component App:
   }
 }, 30000);
 
-async function publishedPage(app, site, browser, {env = process.env, flags = [], init} = {}) {
+async function publishedPage(app, site, browser, {env = process.env, flags = [], init, hasTouch = false} = {}) {
   const build = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site, ...flags], {env});
   expect(build.exitCode, build.stdout.toString() + build.stderr.toString()).toBe(0);
-  const page = await browser.newPage();
+  const page = await browser.newPage({hasTouch});
   page.setDefaultTimeout(5000);
   await page.route('https://app.test/**', route => {
     const path = new URL(route.request().url()).pathname;
@@ -1231,6 +1231,9 @@ test('pure app methods return synchronously for ordinary reads, pages and mutati
     writeFileSync(join(app, 'app.contract'), `type Page = { token: string? }
 component App:
   state sync = false
+  state pinned = true
+  action toggle:
+    pinned = !pinned
   resource greeting = read(sync) as shape string
   resource feed = batch(sync, cursor)
     pages cursor: string
@@ -1248,11 +1251,12 @@ component App:
       text (match failure(feed) { case some(why) => why.message, case none => feed.length.toString() })
       text (match failure(saved) { case some(why) => why.message, case none => "" })
       text (match saved { case some(value) => "saved " + value, case none => "" })
-      button "Store" press=storeValue
+      button "Store" press=storeValue width="100px" height="44px"
       button "Retry" press=retry
+      button "Pin" press=toggle aria-pressed=pinned
 `);
     browser = await suiteBrowser();
-    const page = await publishedPage(app, join(app, 'site'), browser);
+    const page = await publishedPage(app, join(app, 'site'), browser, {hasTouch:true});
     const show = text => page.getByText(text, {exact:true}).waitFor();
     const store = () => page.getByRole('button', {name:'Store'}).click();
     const refused = name => show(name + ': A pure source must return a synchronous value');
@@ -1263,8 +1267,18 @@ component App:
     await page.getByRole('button', {name:'Retry'}).click();
     await show('ok');
     await show('1');
-    await store();
+    const button = page.getByRole('button', {name:'Store'});
+    const {x, y, width, height} = await button.boundingBox();
+    await button.evaluate(node => node.addEventListener('click', () => window.stored = true));
+    await page.touchscreen.tap(x + width + 5, y + height / 2);
+    expect(await page.evaluate(() => !!window.stored)).toBe(false);
+    await button.tap();
     await show('saved ok');
+    const pin = page.getByRole('button', {name:'Pin'});
+    await pin.dblclick();
+    expect(await pin.getAttribute('aria-pressed')).toBe('false');
+    await pin.press('Space');
+    expect(await pin.getAttribute('aria-pressed')).toBe('true');
   } finally {
     await browser?.close();
     rmSync(app, {recursive:true, force:true});
@@ -1427,3 +1441,37 @@ test('a pull at the scroll origin refreshes once and waits for the app to finish
     rmSync(app, {recursive: true, force: true});
   }
 }, 30000);
+
+test('a fresh press belongs to the next row and the embed abort removes the guard', async () => {
+  const browser = await suiteBrowser();
+  try {
+    const page = await browser.newPage();
+    await page.setContent(['a', 'b', 'c'].map(key =>
+      `<div data-k="row${key}"><button data-k="n1r0:${key}">Remove ${key}</button></div>`).join(''));
+    const install = readFileSync('web/src/control/pointer-press.js', 'utf8');
+    await page.evaluate(`
+      window.embed = new AbortController();
+      (${install})(document.body, embed.signal);
+      document.body.onpointerdown = e => e.target.setPointerCapture(e.pointerId);
+      document.body.onclick = e => e.target.closest('button')?.parentElement.remove();
+    `);
+    const buttons = page.locator('button');
+    const {x, y, width, height} = await buttons.first().boundingBox();
+    for (let i = 0; i < 2; i++) await page.mouse.click(x + width / 2, y + height / 2);
+    expect(await buttons.allTextContents()).toEqual(['Remove c']);
+
+    // With capture, Chromium delivers the up and click to the original
+    // button even when an overlay now covers it.
+    for (const destroyed of [false, true]) {
+      if (destroyed) await page.evaluate(() => window.embed.abort());
+      await buttons.first().hover();
+      await page.mouse.down();
+      const cover = await page.addStyleTag({ content: 'body::after { content:""; position:fixed; inset:0 }' });
+      await page.mouse.up();
+      expect(await buttons.count()).toBe(destroyed ? 0 : 1);
+      await cover.evaluate(style => style.remove());
+    }
+  } finally {
+    await browser.close();
+  }
+});

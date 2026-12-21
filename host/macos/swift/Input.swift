@@ -235,8 +235,9 @@ extension SessionView {
   }
 
   // Hidden commands have no layout. AppKit sizes native toolbar items separately.
-  func hasCommandLayout(_ node: ExactSceneNode, in snapshot: Snapshot) -> Bool {
+  func hasCommandPresentation(_ node: ExactSceneNode, in snapshot: Snapshot) -> Bool {
     node.width > 0 || node.height > 0 || isAppToolbarChromeNode(snapshot, node.node)
+      || isAppMenuOnlyNode(snapshot, node.node)
   }
 
   func performAccessiblePress(
@@ -253,7 +254,7 @@ extension SessionView {
       guard let node = snapshot.node(id), snapshot.acceptsTarget(id, generation: node.generation),
         node.flags & (SceneFlag.pressable | SceneFlag.disabled) == SceneFlag.pressable
       else { return nil }
-      if hasCommandLayout(node, in: snapshot) { return node }
+      if hasCommandPresentation(node, in: snapshot) { return node }
       guard MacInlineRuns.enabled, macosHasHrefs, let link = views[id] as? SceneLinkTextView
       else { return nil }
       if let mouse { return contentHit(at: mouse.locationInWindow) === link ? node : nil }

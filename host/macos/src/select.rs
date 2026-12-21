@@ -145,6 +145,7 @@ selection_flags! {
         timer_delays: true,
     }
     swift {
+        embedded_client: false,
         worker_engine: false,
         typography: true => "macosHasTypography",
         custom_fonts: true,

@@ -159,3 +159,20 @@ fn origin_does_not_link_the_core_text_scale_entry() {
     selected.captured = None;
     assert!(!emit_links(&selected).0.contains("text_scale"));
 }
+
+#[test]
+fn embedded_client_supplies_dynamic_registry_without_replacing_the_runner() {
+    let mut selected = exact_macos::select::SelectedPlan::default();
+    let (_, plain) = emit_links(&selected);
+    assert!(plain.contains("func appLinks(") && plain.contains("func startMacCalls("));
+    selected.embedded_client = true;
+    selected.launch.push("sample".into());
+    let (_, embedded) = emit_links(&selected);
+    assert!(embedded.contains("SampleLaunch.self"));
+    assert!(embedded.contains("appLinks(openAtCreation)"));
+    assert!(!embedded.contains("func appLinks(") && !embedded.contains("func startMacCalls("));
+    let sources = exact_macos::build::host_sources(&selected, Path::new("out"), false);
+    for name in ["App.swift", "Window.swift", "SessionView.swift"] {
+        assert_eq!(sources.iter().filter(|p| p.ends_with(name)).count(), 1);
+    }
+}

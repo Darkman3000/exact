@@ -45,6 +45,7 @@ pub const HOST_SOURCES: &[&str] = &[
     "Borders.swift",
     "Controls.swift",
     "Input.swift",
+    "Window.swift",
     "WindowHit.swift",
 ];
 

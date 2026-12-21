@@ -376,9 +376,9 @@ extension SessionView { @inline(__always) func localLinkDrop(_ sender: NSDraggin
 
     hooks! { swift, selected.field;
         @MainActor "validateAppDrag(_ host: SessionView, _ sender: NSDraggingInfo) -> NSDragOperation" =>
-            "(host.dragDropHostStorage as? MacDragDropHost)?.validateDrag(sender, in: host) ?? []", "[]";
+            "(host.dragDropHostStorage as? MacDropDestination)?.validateDrag(sender, in: host) ?? []", "[]";
         @MainActor "performAppDrop(_ host: SessionView, _ sender: NSDraggingInfo) -> Bool" =>
-            "(host.dragDropHostStorage as? MacDragDropHost)?.performDrop(sender, in: host) ?? false", "false";
+            "(host.dragDropHostStorage as? MacDropDestination)?.performDrop(sender, in: host) ?? false", "false";
     }
 }
 
@@ -694,6 +694,8 @@ func followAppHref(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> B
 }
 
 fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
+    swift_sources!(swift; selected.menus => [include_str!("../swift/ApplicationMenu.swift")]
+        else "@inline(__always) func addMacApplicationItems(_ menu: NSMenu) -> String { ProcessInfo.processInfo.processName }\n");
     swift_sources!(swift; selected.status_items => [
         include_str!("../swift/StatusItems.swift"),
         if selected.archive_plan.images {
@@ -735,6 +737,18 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
   delegate.mainMenuControllerStorage = controller
   controller.activate(menuHost)
 }
+func isAppMenuOnlyNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
+  let command: ExactSceneMenuCommand? = snapshot.row(id, .menucommand)
+  guard command != nil else { return false }
+  let placement = decodeLenPrefixed3(snapshot.sideText(id, .menucommand)).0
+  guard placement.drop(while: { $0.isWhitespace }).hasPrefix("only ") else { return false }
+  var parent = snapshot.parent(id)
+  while let ancestor = UInt32(exactly: parent) {
+    if snapshot.displayNone(ancestor) { return false }
+    parent = snapshot.parent(ancestor)
+  }
+  return true
+}
 @MainActor func syncAppEditorKeys(_ window: ExactWindow) {
   guard let host = window.sessionView, host.isWindowKey else { return }
   (host.menuHostStorage as? MacMenuHost)?.syncEditorKeys()
@@ -764,7 +778,7 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     let shortcut: ExactSceneShortcut? = snapshot.row(id, .shortcut)
     guard menu != nil || shortcut != nil, let node = snapshot.node(id) else { return nil }
     let enabled = (node.flags & SceneFlag.disabled) == 0 && !snapshot.inert(id)
-      && ((menu?.flags ?? 0) & 1) == 0 && host.hasCommandLayout(node, in: snapshot)
+      && ((menu?.flags ?? 0) & 1) == 0 && host.hasCommandPresentation(node, in: snapshot)
     let spec = menu.map { _ in decodeLenPrefixed3(snapshot.sideText(id, .menucommand)) }
     let keys = shortcut.map { _ in snapshot.sideText(id, .shortcut) } ?? spec?.1 ?? ""
     let chords = keys.split(whereSeparator: \.isWhitespace).compactMap { MacKeyChord.parse(String($0)) }
@@ -790,6 +804,7 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
         optional(selected.status_items, "  syncMacStatusItems(menuHost, host, snapshot, updated || whole || reordered || refresh, changed, removed)\n"),
         "}\n"
     ] else r#"@inline(__always) func activateAppWindowMenus(_ host: SessionView) {}
+@inline(__always) func isAppMenuOnlyNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @inline(__always) func syncAppEditorKeys(_ window: ExactWindow) {}
 @inline(__always) func syncAppMenuCommands(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool, changed: Set<UInt32>, removed: [UInt32], reordered: Bool) {}
 "#);

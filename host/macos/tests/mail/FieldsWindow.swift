@@ -201,7 +201,11 @@ extension ExactMacAppDelegate {
         "focused field switched to \(String(describing: editor.font)), expected \(subjectFace)")
     }
     precondition(editor.alignment == .right, "subject editor lost its alignment")
+    guard let clip = editor.superview as? NSClipView else { fatalError("missing editor clip") }
+    clip.contentInsets = NSEdgeInsets(top: 0, left: 3, bottom: 0, right: 3)
+    field.needsLayout = true
     checkEditor(field, editor, inset: 0)
+    precondition(NSEdgeInsetsEqual(clip.contentInsets, .init()))
     checkCaret(editor, 0xed18_18ff)
     guard field.focusRingType == .none, field.cell?.focusRingType == NSFocusRingType.none,
       secure.focusRingType == .default

@@ -54,6 +54,7 @@
   func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: [UInt32]) {
     guard !states.isEmpty || snapshot.hasTable(.keyframeanim) else { return }
     lazy var reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    lazy var sample = CACurrentMediaTime()
     for id in updates {
       guard snapshot.row(id, .keyframeanim) as ExactSceneKeyframeAnim? != nil,
         let view = host.views[id], let layer = view.layer, let node = snapshot.node(id)
@@ -79,7 +80,7 @@
       }
       // Newly mounted layers can still be waiting for AppKit to attach
       // their ancestors. Start them on the window's existing clock.
-      let now = (host.layer ?? layer).convertTime(CACurrentMediaTime(), from: nil)
+      let now = (host.layer ?? layer).convertTime(sample, from: nil)
       let clocks = decoded.enter.enumerated().map { i, spec -> Clock in
         var elapsed = 0.0
         if let old, old.enter.indices.contains(i), Self.sameSpecIgnoringPaused(old.enter[i], spec) {

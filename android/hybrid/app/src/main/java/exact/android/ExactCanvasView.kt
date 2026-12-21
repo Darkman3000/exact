@@ -1492,13 +1492,6 @@ class ExactCanvasView(
         fun isRippleTargetLive(scene: SceneState, nodeId: Int, generation: Int, rootOverride: Int = 0): Boolean =
             isCanvasTargetLive(scene, nodeId, generation, rootOverride)
 
-        fun pickScrollAxisLock(
-            scene: SceneState, scrollChain: IntArray, fallbackScrollId: Int, totalDxPx: Float, totalDyPx: Float,
-        ): ScrollAxisLock = pickCanvasScrollAxisLock(scene, scrollChain, fallbackScrollId, totalDxPx, totalDyPx)
-
-        fun accessibilityScrollAxis(node: SceneNode, forward: Boolean, axis: Int): Int =
-            computeCanvasAccessibilityScrollAxis(node, forward, axis)
-
         fun computeAccessibilityScrollStep(node: SceneNode, forward: Boolean, axis: Int = SCROLL_AXIS_NONE): ScrollStepResult? =
             computeCanvasAccessibilityScrollStep(node, forward, axis)
     }

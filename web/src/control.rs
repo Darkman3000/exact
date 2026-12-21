@@ -44,7 +44,7 @@ pub(crate) fn textarea_markup(html: &mut String, value: Option<&str>) {
     }
 }
 
-pub(crate) fn retain_focus(plan: &Plan) -> bool {
+fn retain_focus(plan: &Plan) -> bool {
     plan.nodes.iter().enumerate().any(|(site, node)| {
         let Some(binding) = props::binding(plan, site, PropId::RetainFocus) else {
             return false;
@@ -201,6 +201,54 @@ impl ColdControls {
 pub(crate) fn drain_button(button: &str, action: &str) -> String {
     admission::writer();
     format!("const log=r._log||[];r._log=r.onclick=null;for(const [t,e] of log)if(t==={button}&&e instanceof Event&&e.isTrusted){action}(e);")
+}
+
+pub(crate) fn pointer_press(plan: &Plan, destructive: bool, args: &str) -> Option<String> {
+    use crate::projection::nodes;
+    let links = plan
+        .view_nodes()
+        .any(|(site, node)| nodes::inline_link(plan, site, &node));
+    let buttons = (destructive || !plan.mutations.is_empty())
+        && plan.view_nodes().any(|(_, node)| {
+            plan.events(&node).any(|e| e == Press)
+                && nodes::plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "button")
+        });
+    (links || buttons).then(|| {
+        let extra = if links {
+            concat!(",", include_str!("inline-link.js"))
+        } else {
+            ""
+        };
+        format!(
+            "({})({args}{extra});",
+            include_str!("control/pointer-press.js")
+        )
+    })
+}
+
+pub(crate) fn publish(plan: &Plan, page: &mut crate::projection::Page, embedded: bool) {
+    let before = page.html.len();
+    let active = !page.activation.is_empty() || page.inline_press;
+    cold_doors(
+        &mut page.html,
+        page.cold,
+        &page.cold_unread,
+        active,
+        retain_focus(plan),
+    );
+    if active && !embedded {
+        if let Some(install) = pointer_press(
+            plan,
+            page.destructive_ink.any(),
+            "document.currentScript.parentElement,undefined",
+        ) {
+            page.html.insert_str(
+                0,
+                &format!("<script>{install}document.currentScript.remove();</script>"),
+            );
+        }
+    }
+    page.has_inline_script |= page.html.len() > before;
 }
 
 pub(crate) fn cold_doors(

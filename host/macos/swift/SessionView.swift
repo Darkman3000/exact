@@ -91,6 +91,7 @@ final class SessionView: SessionViewBase {
   private var viewport = AppViewport()
   private enum ViewportLayout { case ready, applying, pending }
   private var viewportLayout = ViewportLayout.ready
+  var applyingScene: Bool { viewportLayout != .ready }
   private let planData: Data
   private let startURL: String
 
@@ -133,7 +134,7 @@ final class SessionView: SessionViewBase {
     closeMacWakelock(self)
     retirePointerAndSheets()
     retireMacStatusItems(self)
-    callsStorage = nil
+    retireMacCalls(self)
     let app = NSApp.delegate as? ExactMacAppDelegate
     let id = ObjectIdentifier(self)
     app?.retiringSessions[id] = self
@@ -161,6 +162,7 @@ final class SessionView: SessionViewBase {
     fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
     cancelAppClock(self)
+    closeMacServices(self)
     callsStorage = nil
     closeAppTransport(self)
     stopMacControlServer(self)
@@ -417,8 +419,12 @@ final class SessionView: SessionViewBase {
       let err = sessionError()
       completeModuleCommands(self, err.isEmpty)
       if err.isEmpty {
+        if macosHasTestIdentifiers {
+          collectTestIdentifiers(session, &identifierCursor, &testIdSlots, &testIds)
+        }
         if macCoreOffMain && !retired { flushAppScrollReports(self) }
         refreshNavigationInsets(self)
+        reconcileMacServices(self, session)
       } else {
         presentRefusal(err)
       }
@@ -460,6 +466,7 @@ final class SessionView: SessionViewBase {
           scrollGeometry.schedule(self)
           drainAppHostCommands(self, session, ack)
           refreshAppSelection(self)
+          reconcileMacServices(self, session)
         }
       }
       drainClipboardWrites(self)

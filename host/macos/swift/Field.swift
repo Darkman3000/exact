@@ -143,6 +143,8 @@ extension NSTextField {
       let clip = currentEditor()?.superview as? NSClipView, clip.superview === self
     else { return }
     let rect = cell.contentRect(bounds)
+    // The cell already includes authored padding in rect.
+    if !NSEdgeInsetsEqual(clip.contentInsets, .init()) { clip.contentInsets = .init() }
     if clip.frame != rect { clip.frame = rect }
   }
 }

@@ -306,6 +306,41 @@ pub(crate) fn turns(plan: &crate::plan::Plan) -> bool {
         || (crate::routes::enabled(plan) && crate::routes::stateful(plan))
 }
 
+pub(super) fn publish_input_scripts(plan: &crate::plan::Plan, page: &mut super::Page) {
+    fn script(page: &mut super::Page, source: &str) {
+        page.html.push_str("<script>");
+        page.html.push_str(source);
+        page.html.push_str("</script>");
+        page.has_inline_script = true;
+    }
+
+    if plan
+        .facts
+        .part_rules
+        .borrow()
+        .iter()
+        .any(|rule| rule.starts_with("input[data-exact-slider-fill="))
+    {
+        script(page, include_str!("slider.js"));
+    }
+    if plan.view_nodes().any(|(site, _)| {
+        super::props::literal(plan, site, PropId::AccessibilityRole).as_deref() == Some("tooltip")
+            && super::props::literal(plan, site, PropId::Popover).as_deref() == Some("manual")
+    }) {
+        plan.facts.tooltips.publish(plan, page);
+    }
+}
+
+// Live regions can emit their runs after the opening document is complete.
+pub(crate) fn inline_link(plan: &crate::plan::Plan, site: usize, node: &NodesRow) -> bool {
+    node.node_type == NodeType::Text as u8
+        && plan.events(node).any(|event| event == EventKind::Press)
+        && crate::plan::first_prop(plan, node, PropId::Href).is_none()
+        && super::props::literal(plan, site, PropId::AccessibilityRole).as_deref() == Some("link")
+        && crate::mode::parent(plan, node)
+            .is_some_and(|id| plan.node(id).node_type == NodeType::Text as u8)
+}
+
 pub(crate) fn input_attributes(
     plan: &crate::plan::Plan,
     id: exact_plan::NodesId,
@@ -318,6 +353,22 @@ pub(crate) fn input_attributes(
         emit("data-exact-preview", "");
     }
     crate::height_drag::attributes(plan, id, |name, target| emit(name, &target.to_string()));
+    // A press-only text run has no native anchor. Keep authored keys in charge.
+    if tag == "span" {
+        let node = plan.node(id);
+        if inline_link(plan, id.0 as usize, &node) {
+            let authored = plan.events(&node).any(|event| {
+                matches!(
+                    event,
+                    EventKind::Key | EventKind::Keyup | EventKind::Keycapture
+                )
+            });
+            emit(
+                "data-exact-inline-link",
+                if authored { "" } else { "enter" },
+            );
+        }
+    }
     if let Some(name) = crate::press_haptic::marker(plan, id, tag) {
         emit(name, "");
     }

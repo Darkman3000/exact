@@ -134,7 +134,7 @@ func macMenuPlacement(_ raw: String) -> (title: String?, startsSection: Bool, do
   let separator = parts.contains("separator")
   let dock = parts.contains("dock")
   if let custom { return (custom, separator, dock) }
-  let id = parts.first { $0 != "dock" && $0 != "separator" } ?? ""
+  let id = parts.first { $0 != "only" && $0 != "dock" && $0 != "separator" } ?? ""
   switch id {
   case "status": return (nil, false, false)
   case "app", "about": return ("", separator, dock)
@@ -648,7 +648,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     else { return false }
     if item.action == #selector(handleProjectedMenuItem(_:)) {
       guard let main = NSApp.mainMenu, item.menu?.supermenu === main,
-        host.hasCommandLayout(node, in: snapshot)
+        host.hasCommandPresentation(node, in: snapshot)
       else { return false }
     }
     return (node.flags & SceneFlag.disabled) == 0 && !snapshot.inert(id)

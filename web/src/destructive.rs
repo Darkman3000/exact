@@ -29,6 +29,10 @@ impl Ink {
         self.system |= !own;
     }
 
+    pub(crate) fn any(&self) -> bool {
+        self.system || self.own
+    }
+
     pub(crate) fn append_css(&self, css: &mut String, scheme: Option<&str>) {
         if !self.system {
             return;

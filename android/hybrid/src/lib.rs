@@ -14,6 +14,11 @@ use exact_loader::Loader;
 use exact_scene::{FieldHints, Gesture, NativeEvent};
 use exact_scene::{Snapshot, Target};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[cfg(exact_rust_sources)]
+use {
+    exact_core_engine::{Capability, DataPath},
+    exact_engine_api::{Call, CallFailure, Calls, Ticket},
+};
 
 mod core_engine;
 #[cfg(any(not(exact_core_product), exact_clock))]
@@ -150,6 +155,8 @@ pub struct Session {
     shown_identity: exact_engine_api::ShownIdentity,
     loader: Loader<<ActiveEngine as Engine>::Capability>,
     transport: QueueTransport,
+    #[cfg(exact_rust_sources)]
+    issued_sources: BTreeMap<Ticket, Capability>,
     #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
     clipboard: clipboard::Writes,
     #[cfg(exact_android_open_url)]
@@ -258,17 +265,53 @@ macro_rules! register_rust_sources {
     };
 }
 
+#[cfg(exact_rust_sources)]
 impl Session {
-    /// Run a linked Rust provider on the owner thread before taking a delta.
-    /// Return true after delivering replies to run their effects before the next drain.
-    #[cfg(exact_rust_sources)]
-    pub fn drive_sources(&mut self, mut pump: impl FnMut(&mut ActiveEngine) -> bool) {
+    /// Take released calls for the provider's worker in issue order.
+    pub fn take_source_calls(&mut self, now_ms: u64) -> Vec<Call<Capability>> {
         self.drain_engine();
-        while pump(&mut self.engine) {
-            self.drain_engine();
+        self.pump_loader(now_ms);
+        let mut calls = self.engine.take_calls();
+        calls.retain(|call| self.engine.check_reply_admitted(&call.capability).is_ok());
+        for call in &calls {
+            self.issued_sources
+                .insert(call.capability.ticket(), call.capability.clone());
         }
+        calls
     }
 
+    /// Take each revoked worker ticket once. The HTTP loader owns the engine's
+    /// mixed cancellation queue, so check only capabilities issued to this provider.
+    pub fn take_source_cancels(&mut self) -> Vec<Ticket> {
+        self.drain_engine();
+        self.issued_sources
+            .extract_if(.., |_, cap| self.engine.check_reply_admitted(cap).is_err())
+            .map(|(ticket, _)| ticket)
+            .collect()
+    }
+
+    /// Deliver a worker result on the owner and release dependent HTTP work.
+    pub fn complete_source(
+        &mut self,
+        cap: &Capability,
+        result: Result<Vec<u8>, CallFailure>,
+        now_ms: u64,
+    ) -> Verdict {
+        self.drain_engine();
+        if let Err(verdict) = self.engine.check_reply_admitted(cap) {
+            return verdict;
+        }
+        let verdict = self.engine.deliver(cap, Reply::Called(result));
+        if self.engine.check_reply_admitted(cap).is_err() {
+            self.issued_sources.remove(&cap.ticket());
+        }
+        self.drain_engine();
+        self.pump_loader(now_ms);
+        verdict
+    }
+}
+
+impl Session {
     #[inline]
     fn engine(&self) -> &ActiveEngine {
         &self.engine
@@ -446,6 +489,8 @@ impl Session {
             shown_identity,
             loader: Loader::new(BODY_CEILING),
             transport: QueueTransport::new(),
+            #[cfg(exact_rust_sources)]
+            issued_sources: BTreeMap::new(),
             #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
             clipboard: Default::default(),
             #[cfg(exact_android_open_url)]

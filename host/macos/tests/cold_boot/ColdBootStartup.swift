@@ -60,6 +60,10 @@ final class ExactWindow: NSWindow {
 @MainActor func addMacPlainPaste(to menu: NSMenu) {}
 @MainActor func closeMacUpdates(_ app: ExactMacAppDelegate) {}
 @MainActor func reviewMacQuit() -> NSApplication.TerminateReply { .terminateNow }
+@MainActor func attachMacServices(_ window: ExactWindow, _ view: SessionView) {}
+@MainActor func reviewMacServicesQuit(_ view: SessionView?) -> NSApplication.TerminateReply { .terminateNow }
+@MainActor func addMacApplicationItems(_ menu: NSMenu) -> String { ProcessInfo.processInfo.processName }
+@MainActor func bindMacServicePaste(_ item: NSMenuItem, _ app: ExactMacAppDelegate) {}
 @MainActor func clearMacReopen(_ window: ExactWindow) {}
 @MainActor func registerAppWindow(
   _ app: ExactMacAppDelegate, _ win: ExactWindow, sessionId: UInt64 = 1
@@ -120,6 +124,9 @@ final class SessionView: NSView {
     sessionId: UInt64, isPrimary: Bool, rooted: Bool
   ) {
     super.init(frame: frame)
+    if CommandLine.arguments.contains("-ExactWindowWidth") {
+      precondition(frame.size == NSSize(width: 733, height: 519))
+    }
   }
 
   required init?(coder: NSCoder) { fatalError() }

@@ -41,6 +41,8 @@ extension ExactMacAppDelegate {
       }
     }
     checkWindowMenu(active: false)
+    precondition(NSApp.servicesMenu?.supermenu === app)
+    precondition(app.items.contains { $0.action == #selector(NSApplication.hide(_:)) })
     let builtIns = [app, edit, windows].map { $0.items }
     func contains(_ menu: NSMenu, _ title: String) -> Bool {
       menu.items.contains { $0.title == title }
@@ -122,6 +124,15 @@ extension ExactMacAppDelegate {
         "File", "Edit", "View", "Message", "Move To…", "Window", "Help",
       ])
     precondition(contains(menus[1], "Export") && contains(menus[7], "Commands"))
+    let native = menus[7].items.first { $0.title == "Menu action" }!
+    let hidden = menus[7].items.first { $0.title == "Hidden menu action" }!
+    precondition(native.isEnabled && !hidden.isEnabled)
+    let owner = host.snapshot!.node(UInt32(native.tag))!
+    precondition(owner.width == 0 && owner.height == 0)
+    choose(native)
+    checkTitles(true)
+    choose(native)
+    checkTitles(false)
     let message = menus[4]
     precondition(
       message.items.map { $0.isSeparatorItem ? "-" : $0.title } == [

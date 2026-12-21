@@ -466,7 +466,8 @@ extension MotionHost: AppleKeyframeTracks {
   func attachSingleKeyframeSpec(
     _ spec: MotionAnimSpec, index idx: Int, initialLocalTime: Double, nodeId: UInt32,
     runToken: UInt64, layers: [CALayer], bgLayer: CALayer, basis: KeyframeBasis,
-    restingBg: CGColor?, isDark: Bool, isExit: Bool, exitDelayDelegate: CAAnimationDelegate? = nil
+    restingBg: CGColor?, isDark: Bool, isExit: Bool, mediaNow: CFTimeInterval,
+    exitDelayDelegate: CAAnimationDelegate? = nil
   ) -> AttachSpecOutcome {
     if spec.stops.isEmpty { return .none }
     if spec.paused { return .paused }
@@ -520,7 +521,7 @@ extension MotionHost: AppleKeyframeTracks {
       anim.keyTimes = [0, 1]
       anim.values = [target.zPosition, target.zPosition]
       anim.duration = 0.0001
-      anim.beginTime = target.convertTime(CACurrentMediaTime(), from: nil) + effectiveDelay
+      anim.beginTime = target.convertTime(mediaNow, from: nil) + effectiveDelay
       anim.isRemovedOnCompletion = true
       if !isExit {
         anim.delegate = MotionCompletionDelegate(
@@ -542,7 +543,6 @@ extension MotionHost: AppleKeyframeTracks {
     guard mask != 0 else { return .none }
     let rev = spec.direction == 1 || spec.direction == 3
     var addedKeys: [String] = []
-    let mediaNow = effectiveDelay != 0 ? CACurrentMediaTime() : 0
     let now0 =
       (effectiveDelay != 0 && !layers.isEmpty) ? layers[0].convertTime(mediaNow, from: nil) : nil
     let now1 =
@@ -553,7 +553,8 @@ extension MotionHost: AppleKeyframeTracks {
     ) {
       let key = "exact.keyframe.\(idx).\(path)"
       for (li, target) in targets.enumerated() {
-        let now = cachedNows ? (li == 0 ? now0 : (li == 1 ? now1 : nil)) : nil
+        let cached = cachedNows ? (li == 0 ? now0 : (li == 1 ? now1 : nil)) : nil
+        let now = cached ?? (effectiveDelay != 0 ? target.convertTime(mediaNow, from: nil) : nil)
         let (anim, commit) = makeAppleKeyframe(
           spec, path, times, values, timings, target, effectiveDelay, isExit, now: now)
         if commit && li == 0 {

@@ -50,7 +50,7 @@ pub(crate) struct Page {
     pub control_needs: crate::control::Needs,
     pub(crate) cold_control: Option<bool>,
     pub(crate) cold: crate::control::ColdControls,
-    cold_unread: Vec<u32>,
+    pub(crate) cold_unread: Vec<u32>,
     selected_options: std::collections::BTreeSet<u32>,
     pub(crate) inline_press: bool,
     pub(crate) rebind_controls: bool,
@@ -467,37 +467,11 @@ pub(crate) fn project_plan<'p>(
             .script(plan, page.cold, context.census)
             .map_err(unsupported)?;
     }
-    let before = page.html.len();
-    crate::control::cold_doors(
-        &mut page.html,
-        page.cold,
-        &page.cold_unread,
-        !page.activation.is_empty() || page.inline_press,
-        crate::control::retain_focus(plan),
-    );
-    // The cold doors write only scripts.
-    page.has_inline_script |= page.html.len() > before;
+    crate::control::publish(plan, &mut page, context.census.embed.is_some());
     if !page.shape_data.is_empty() {
         page.html.push_str(&page.shape_data);
     }
-    if plan
-        .facts
-        .part_rules
-        .borrow()
-        .iter()
-        .any(|rule| rule.starts_with("input[data-exact-slider-fill="))
-    {
-        page.html.push_str("<script>");
-        page.html.push_str(include_str!("slider.js"));
-        page.html.push_str("</script>");
-        page.has_inline_script = true;
-    }
-    if plan.view_nodes().any(|(site, _)| {
-        props::literal(plan, site, PropId::AccessibilityRole).as_deref() == Some("tooltip")
-            && props::literal(plan, site, PropId::Popover).as_deref() == Some("manual")
-    }) {
-        plan.facts.tooltips.publish(plan, &mut page);
-    }
+    nodes::publish_input_scripts(plan, &mut page);
     page.press_haptic = plan.facts.emitted_press_haptic.get();
     if page.press_haptic && context.census.embed.is_none() {
         crate::press_haptic::publish(&mut page);

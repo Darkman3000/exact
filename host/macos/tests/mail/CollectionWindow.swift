@@ -207,6 +207,8 @@ extension ExactMacAppDelegate {
       checkOverride()
       // Both rotations started together. Reveal the first one 125 ms into its cycle.
       if let second = spinner.animation(forKey: overrideTurn) {
+        let rise = toast.animation(forKey: "exact.keyframe.0.transform.translation.y")
+        precondition(rise?.beginTime == second.beginTime, "Sibling animations started apart")
         root.timeOffset = second.beginTime + 0.125
       }
       precondition(host.performAccessiblePress(fade.key))

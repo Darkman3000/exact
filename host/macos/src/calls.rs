@@ -156,6 +156,11 @@ pub(crate) fn emit(
 "#);
     }
     if !calls {
+        if selected.embedded_client {
+            swift_sources!(swift; selected.archive_plan.app_modules => ["@MainActor func pumpMacCalls(_ host: SessionView) { host.pumpAppModules(); pumpEmbeddedCalls(host) }\n"]
+                else "@MainActor func pumpMacCalls(_ host: SessionView) { pumpEmbeddedCalls(host) }\n");
+            return;
+        }
         swift.push_str("@inline(__always) func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool { true }\n");
         swift_sources!(swift; selected.archive_plan.app_modules => ["@MainActor func pumpMacCalls(_ host: SessionView) { host.pumpAppModules() }\n"]
             else "@inline(__always) func pumpMacCalls(_ host: SessionView) {}\n");

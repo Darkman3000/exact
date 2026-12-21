@@ -3,8 +3,8 @@
 //! with evaluating each replacement first and binding its value.
 
 use super::subst::substituted;
-use crate::ast::{BinOp, Expr};
 use crate::Span;
+use crate::ast::{BinOp, Expr};
 use std::collections::BTreeMap;
 
 const NAMES: [&str; 4] = ["a", "b", "o", "p"];
@@ -33,7 +33,9 @@ component Counted
 fn sharing_past_the_placement_budget_is_refused_not_dropped() {
     let source = |reads: usize| {
         let list = vec!["values.length"; reads].join(", ");
-        format!("component App\n  state n = 3\n  view\n    Counted(values=range(n))\ncomponent Counted\n  props\n    values: number[]\n  view\n    text `${{[{list}].length}}`\n")
+        format!(
+            "component App\n  state n = 3\n  view\n    Counted(values=range(n))\ncomponent Counted\n  props\n    values: number[]\n  view\n    text `${{[{list}].length}}`\n"
+        )
     };
     assert_eq!(range_calls(&source(1_000)), 1, "shared under the budget");
     let over = crate::parse(&source(3_000)).unwrap();
@@ -546,7 +548,7 @@ fn a_shared_derive_is_evaluated_exactly_where_its_readers_evaluated_it() {
 /// statements before it and after its block keep the outer name.
 #[test]
 fn a_statement_let_is_renamed_apart_from_a_replacement_for_the_rest_of_its_block() {
-    use super::subst::{subst_stmts, Subst};
+    use super::subst::{Subst, subst_stmts};
     use crate::ast::Stmt;
     let s = Span::default();
     let id = |n: &str| Expr::Ident(n.into(), s);
@@ -784,7 +786,9 @@ fn gate_arms(k: usize, used: usize, force_all: bool) -> usize {
         false => format!("        V{i}:\n          text(\"v{i}\")\n"),
     };
     let cases: String = (0..k).map(case).collect();
-    let src = format!("enum Mode =\n{variants}component App:\n  state m: Mode = Mode.V0\n  view:\n    column:\n      match m:\n{cases}component Card(id: string):\n  view:\n    text(id)\n");
+    let src = format!(
+        "enum Mode =\n{variants}component App:\n  state m: Mode = Mode.V0\n  view:\n    column:\n      match m:\n{cases}component Card(id: string):\n  view:\n    text(id)\n"
+    );
     let file = crate::parse(&src).unwrap();
     super::vnext::ARM_GATE_ARMS.with(|c| c.set(0));
     super::vnext::FORCE_ALL_ARM_GATES.with(|f| f.set(force_all));
@@ -1203,4 +1207,37 @@ component Label(shown: bool)
     )
     .unwrap();
     assert!(!super::expand(&file).unwrap().decided_arms);
+}
+
+#[test]
+fn two_tabs_can_share_one_inspector_pane() {
+    let source = r#"
+routes nav:
+  tab photos "/":
+    photoInfo "/photo" inspector
+  tab maps "/maps":
+    mapInfo "/map" inspector
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for visit in stack(nav) key=visit.id:
+        column navigationKey=`${visit.id}`
+"#;
+    let rows = crate::parse(source).unwrap().routes.unwrap().rows;
+    for (i, row) in rows.iter().take(4).enumerate() {
+        assert_eq!(
+            row.presentation.as_deref(),
+            (i % 2 == 1).then_some("inspector")
+        );
+    }
+    let root = "routes nav:\n  info \"/info\" inspector\n";
+    assert_eq!(
+        crate::parse(root).unwrap_err().id,
+        "syntax-route-presentation"
+    );
+    let duplicate = source.replace("inspector", "inspector modal");
+    assert_eq!(
+        crate::parse(&duplicate).unwrap_err().id,
+        "syntax-route-presentation"
+    );
 }

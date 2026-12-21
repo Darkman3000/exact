@@ -2,7 +2,13 @@ use super::{build_window_fixture, run_window, workspace_root, WindowMode};
 use std::{fs, process::Command};
 
 const APPEARANCES: [&[&str]; 3] = [
-    &["--exact-background"],
+    &[
+        "--exact-background",
+        "-ExactWindowWidth",
+        "733",
+        "-ExactWindowHeight",
+        "519",
+    ],
     &["--exact-background", "--exact-appearance", "dark"],
     &["--exact-background", "--exact-appearance", "light"],
 ];
@@ -52,6 +58,7 @@ fn appkit_cold_boot_launch_order_and_initial_appearance() {
             "5",
         ])
         .arg(host.join("App.swift"))
+        .arg(host.join("Window.swift"))
         .arg(host.join("ActualSize.swift"))
         .arg(host.join("Viewport.swift"))
         .arg(host.join("WindowInsets.swift"))

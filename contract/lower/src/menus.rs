@@ -14,7 +14,7 @@ pub(crate) fn check_menu_placement(tag: &str, attr: &Attr) -> Result<(), LowerEr
     let invalid = || {
         err(
             "lower-menu-placement",
-            "`-exact-menu` on a button takes one standard id or `menu(Title)`, optionally with `dock` and `separator`. Use `none` for no menu, `dock` for the Dock alone or `status` alone",
+            "`-exact-menu` on a button takes one standard id or `menu(Title)`, optionally with `dock` and `separator`. Prefix a destination with `only ` for menu-only commands. Use `none` for no menu, `dock` for the Dock alone or `status` alone",
             attr.span,
         )
     };
@@ -27,6 +27,10 @@ pub(crate) fn check_menu_placement(tag: &str, attr: &Attr) -> Result<(), LowerEr
     }
     if rest == "status" {
         return Ok(());
+    }
+    let only = rest.strip_prefix("only ");
+    if let Some(tail) = only {
+        rest = tail.trim_start();
     }
     let mut destination = None;
     let mut dock = false;
@@ -57,10 +61,17 @@ pub(crate) fn check_menu_placement(tag: &str, attr: &Attr) -> Result<(), LowerEr
             _ => return invalid(),
         }
     }
-    if separator && matches!(destination, None | Some("none")) {
+    if (separator || only.is_some()) && matches!(destination, None | Some("none")) {
         return invalid();
     }
     Ok(())
+}
+
+pub(crate) fn menu_only(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| {
+        a.name == "-exact-menu"
+            && matches!(&a.value, Expr::Str(value, _) if value.trim_start().starts_with("only "))
+    })
 }
 
 fn menu_destination(id: &str) -> bool {

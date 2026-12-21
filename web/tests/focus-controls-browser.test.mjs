@@ -9,7 +9,7 @@ import {brotliCompressSync, constants as compression} from 'node:zlib';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady, webPublisher} from './support/browser.mjs';
 import {
-  byTestId, dialogCopySource, duplicateDialog, frameOfDialogs, openDialogs, outsideDialog, registerDialogRegressions,
+  byTestId, dialogCopySource, dialogRefusalCases, frameOfDialogs, openDialogs, registerDialogRegressions,
 } from './support/dialog-regressions.mjs';
 
 const modes = ['release', 'development'];
@@ -1222,30 +1222,15 @@ async function pressDialogOpener(p) {
   await key(p, 'Enter', 'Enter', 13);
 }
 
-async function checkOwnDialog(p, prefix) {
+async function checkOwnDialog(p, prefix, method) {
   const dialog = (await frameOfDialogs(p)).find(([name]) => name === prefix + '-dialog');
   expect(dialog, 'both native close buttons name their own dialog').toEqual([
     prefix + '-dialog', expect.any(String), false, null, expect.any(String), expect.any(String),
   ]);
   expect(dialog.slice(4)).toEqual([dialog[1], dialog[1]]);
-  await press(p, byTestId(prefix + '-open'));
+  await press(p, byTestId(prefix + '-open'), method);
   expect(await openDialogs(p), 'the press opens only its own dialog').toEqual([dialog[1]]);
 }
-
-const refusalCases = [
-  ['another component copy', '"right-confirmation"', 'dialog', 'left', outsideDialog('right-confirmation')],
-  ['another row', '"left-confirmation"', 'row', 'left', outsideDialog('left-confirmation')],
-  ['another arm', '"left-confirmation"', 'arm', 'left', outsideDialog('left-confirmation')],
-  ['two dialog declarations', '"left-confirmation"', 'duplicate', 'left', duplicateDialog('left-confirmation')],
-  ['state argument', 'target', 'dialog', 'left',
-    'browser Command showModal needs a constant target id. Pass a literal id or a component prop that expands to one.'],
-  ['row argument', 'item', 'rowArgument', 'left',
-    'browser Command showModal needs a constant target id. Pass a literal id or a component prop that expands to one.'],
-  ['call argument', 'target.trim()', 'dialog', 'left',
-    'browser Command showModal needs a constant target id. Pass a literal id or a component prop that expands to one.'],
-  ['non-dialog target', '"left-confirmation"', 'column', 'left',
-    'browser Command showModal target "left-confirmation" must name a dialog. Give that id to a dialog.'],
-];
 
 function dialogRefusalSource(argument, layout, left) {
   const dialog = 'dialog id=`${prefix}-confirmation` aria-label="Confirmation"';
@@ -1299,9 +1284,16 @@ for (const mode of modes) {
       await key(p, 'Escape', 'Escape', 27);
       await fixtureReady(p, 'Escape closes the dialog', 'document.querySelectorAll("dialog[open]").length===0');
       await checkOwnDialog(p, workspace);
+      const point = await pointerAt(p, byTestId(workspace + '-clear'));
       await press(p, byTestId(workspace + '-cancel'));
       expect(await openDialogs(p), 'the cancel command closes its dialog').toEqual([]);
-      await checkOwnDialog(p, workspace);
+      // Place the opener beneath the confirmation, then tap the same point twice.
+      const opener = byTestId(workspace + '-open');
+      const from = await pointerAt(p, opener);
+      await p.evaluate(`document.querySelector('${opener}').style.transform='translate(${point.x - from.x}px,${point.y - from.y}px)'`);
+      await checkOwnDialog(p, workspace, 'touch');
+      await pointer(p, point, 'touch');
+      expect(await openDialogs(p), 'a repeat must not confirm the newly exposed action').toHaveLength(1);
       await press(p, byTestId(workspace + '-clear'));
       expect(await openDialogs(p), 'the destructive command closes its dialog').toEqual([]);
       expect(await p.evaluate(`document.querySelector('${byTestId(workspace + '-draft')}').textContent`)).toBe('cleared');
@@ -1365,7 +1357,7 @@ for (const mode of modes) {
     });
   });
 
-  for (const [kind, argument, layout, left, message] of refusalCases) {
+  for (const [kind, argument, layout, left, message] of dialogRefusalCases) {
     test(`${mode} a dialog command refuses ${kind} at the call`, async () => {
       const source = dialogRefusalSource(argument, layout, left);
       const {status, result, outputExists, file} = await publish(mode, source, publisher, {inspect:true});

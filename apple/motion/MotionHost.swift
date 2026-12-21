@@ -140,8 +140,9 @@ final class MotionHost: NSObject {
   func syncTouched(_ touched: Set<UInt32>, on session: SessionView) {
     self.session = session
     restoreExitOrder()
+    let now = CACurrentMediaTime()
     for id in touched {
-      syncKeyframes(id, on: session)
+      syncKeyframes(id, on: session, at: now)
       syncPress(id, on: session)
     }
   }
@@ -196,8 +197,9 @@ final class MotionHost: NSObject {
 
   func refreshAppearance(on session: SessionView) {
     self.session = session
+    let now = CACurrentMediaTime()
     for id in Array(animStates.keys) {
-      syncKeyframes(id, on: session)
+      syncKeyframes(id, on: session, at: now)
     }
     for (id, state) in pressStates where state.isPressed {
       applyPressVisual(id, row: state.row, pressed: true, animated: false, on: session)
@@ -351,6 +353,7 @@ final class MotionHost: NSObject {
       }
     }
     var initialExitPose = MotionPose()
+    let now = CACurrentMediaTime()
     for (idx, spec) in state.exitSpecs.enumerated()
     where !spec.paused && !(spec.infinite && spec.durationMs > 0) {
       let delegate = makeExitDelayDelegate(
@@ -358,7 +361,7 @@ final class MotionHost: NSObject {
         restingBg: savedBg, isDark: isDark)
       let outcome = attachSingleKeyframeSpec(
         spec, index: idx, initialLocalTime: 0, nodeId: id, runToken: 0, layers: [ghost],
-        bgLayer: ghost, basis: basis, restingBg: savedBg, isDark: isDark, isExit: true,
+        bgLayer: ghost, basis: basis, restingBg: savedBg, isDark: isDark, isExit: true, mediaNow: now,
         exitDelayDelegate: delegate)
       let progress: Double
       switch outcome {
@@ -893,7 +896,7 @@ final class MotionHost: NSObject {
     }
   }
 
-  private func syncKeyframes(_ id: UInt32, on session: SessionView) {
+  private func syncKeyframes(_ id: UInt32, on session: SessionView, at now: CFTimeInterval) {
     guard let snapshot = session.snapshot,
       snapshot.row(id, .keyframeanim) as ExactSceneKeyframeAnim? != nil
     else {
@@ -973,7 +976,7 @@ final class MotionHost: NSObject {
       let outcome = attachSingleKeyframeSpec(
         spec, index: idx, initialLocalTime: time, nodeId: id, runToken: state.runToken,
         layers: layers, bgLayer: backgroundLayer, basis: basis, restingBg: background,
-        isDark: isDark, isExit: false)
+        isDark: isDark, isExit: false, mediaNow: now)
       let holdsPose: Bool
       switch outcome {
       case .running(let added):
@@ -1055,7 +1058,6 @@ final class MotionHost: NSObject {
           // Preserve elapsed time and completed fills across pause, resize and appearance changes.
           if let primaryBg = paintLayer ?? view?.layer {
             let layers = targetLayers()
-            let now = CACurrentMediaTime()
             let oldSpecs = existing.enterSpecs
             let reattachRunning = !sizeUnchanged || !schemeUnchanged
             existing.enterSpecs = enterSpecs
@@ -1136,7 +1138,7 @@ final class MotionHost: NSObject {
 
     var state = AnimState(
       generation: gen, parentId: parentId, runToken: nextRunToken,
-      attachedAt: CACurrentMediaTime(), lastWire: wire, enterSpecs: enterSpecs,
+      attachedAt: now, lastWire: wire, enterSpecs: enterSpecs,
       exitSpecs: exitSpecs, hasPercentTranslate: hasPct, hasBackgroundTrack: hasBgTrack,
       lastSize: size, lastViewLayerId: viewLayerId, lastPaintLayerId: paintLayerId,
       lastRestingEffect: restEffect, lastRestingBg: restBgPair, lastRestingTransform: resting,

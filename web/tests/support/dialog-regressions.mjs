@@ -17,6 +17,19 @@ export const outsideDialog = (id, command = 'showModal') =>
   "Put the button in the dialog's component, row and conditional arm. You can pass the action down to the wrapper as a prop. " +
   'To resolve references app-wide after the turn commits, set "web_mounted_references": true in app.json.';
 
+const constantTarget = 'browser Command showModal needs a constant target id. Pass a literal id or a component prop that expands to one.';
+export const dialogRefusalCases = [
+  ['another component copy', '"right-confirmation"', 'dialog', 'left', outsideDialog('right-confirmation')],
+  ['another row', '"left-confirmation"', 'row', 'left', outsideDialog('left-confirmation')],
+  ['another arm', '"left-confirmation"', 'arm', 'left', outsideDialog('left-confirmation')],
+  ['two dialog declarations', '"left-confirmation"', 'duplicate', 'left', duplicateDialog('left-confirmation')],
+  ['state argument', 'target', 'dialog', 'left', constantTarget],
+  ['row argument', 'item', 'rowArgument', 'left', constantTarget],
+  ['call argument', 'target.trim()', 'dialog', 'left', constantTarget],
+  ['non-dialog target', '"left-confirmation"', 'column', 'left',
+    'browser Command showModal target "left-confirmation" must name a dialog. Give that id to a dialog.'],
+];
+
 export function registerDialogRegressions({modes, page, publish, publisher, press, pointerAt, replaceOnce}) {
   test('data selectors read mounted ids and dates use the declared offset', async () => {
     const source = String.raw`component App

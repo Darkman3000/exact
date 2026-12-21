@@ -240,7 +240,7 @@ impl Parser<'_> {
         // Optional route-scoped typed query params: `?edit: bool = false & sort: string = "relevance"`
         let mut query_params = Vec::new();
         self.parse_route_query_params(&mut query_params)?;
-        // Optional presentation / split modifiers (`split`, `modal`, `fullscreen`,
+        // Optional presentation / split modifiers (`split`, `modal`, `inspector`, `fullscreen`,
         // `modal-on-compact`, or `modalOnCompact`). Reject duplicate `split` or duplicate
         // presentation modifiers in syntax while letting `split modal` reach type-checking
         // (`route-split-modal`, `LLP 1212.000` D2, `LLP 1212.002` D1).
@@ -262,7 +262,11 @@ impl Parser<'_> {
                 (TokenKind::Ident(w), k2)
                     if matches!(
                         w.as_str(),
-                        "modal" | "fullscreen" | "modal-on-compact" | "modalOnCompact"
+                        "inspector"
+                            | "modal"
+                            | "fullscreen"
+                            | "modal-on-compact"
+                            | "modalOnCompact"
                     ) && k2 != &TokenKind::Punct("=") =>
                 {
                     let word = if w == "modalOnCompact" {
@@ -270,6 +274,13 @@ impl Parser<'_> {
                     } else {
                         w.clone()
                     };
+                    if word == "inspector" && parent.is_none() {
+                        return Err(syntax_err(
+                            "syntax-route-presentation",
+                            format!("nest inspector `{name}` under its owning route"),
+                            self.peek().span,
+                        ));
+                    }
                     if let Some(prev) = &presentation {
                         return Err(syntax_err(
                             "syntax-route-presentation",
