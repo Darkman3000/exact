@@ -434,6 +434,27 @@ where
         )
     }
 
+    /// Whether a `date` or `time` control at `node` can read `text` under its syntax and bounds,
+    /// as its dispatch decides. Any other node, or one not mounted, reads any text.
+    #[cfg(any(not(exact_core_product), exact_date_input))]
+    pub fn reads_text(&self, node: u32, text: &str) -> bool {
+        let Some(session) = self.session.as_ref() else {
+            return true;
+        };
+        let reader = session.reader();
+        let Some(id) = self.view.numbers.resolve(&reader, node) else {
+            return true;
+        };
+        match self.view.sites.site(session.core(), id) {
+            Some((kind @ (Kind::Date | Kind::Time), _)) => valid_date_or_time(
+                kind,
+                text,
+                reader.get(id).map(|row| row.properties).as_ref(),
+            ),
+            _ => true,
+        }
+    }
+
     /// Deliver `Event::Text` to a `date` or `time` control, matching UIKit's `input` then
     /// `change` order while enforcing canonical syntax, `min`/`max` bounds, and `readonly`.
     #[cfg(any(not(exact_core_product), exact_date_input))]
