@@ -1,5 +1,5 @@
 /*login{*//*}else{*/let pickerHost;
-/*}login*/function fileChange(handler, read = e => ({target: e.target, files: e.target.files})) {
+/*}login*/function fileChange(handler, read = e => ({target: e.target, files: structuredClone(e.target.files)})) {
   return async function (event) {
     event.stopPropagation();
     const data = read(event), node = data.target, key = node._k ?? node.dataset.k;
