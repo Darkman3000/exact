@@ -622,22 +622,70 @@ component Field(title: string, prefix: string):
       text title id=`${prefix}-label`
       input aria-labelledby=`${prefix}-label`"#,
     );
-    for valid in [source, &live] {
+    let label = "Label(title=title, targetID=labelID)";
+    let nested = format!(
+        r#"{}
+component Label(title: string, targetID: string):
+  view:
+    h2 title id=targetID
+"#,
+        source.replace("text title id=labelID", label)
+    );
+    for valid in [source, &live, &nested] {
         let (_temp, mut request) = fixture(valid);
         for development in [false, true] {
             request.development = development;
             let site = prepare(&request).unwrap();
             let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
-            for name in ["a-label", "b-label"] {
+            for (name, title) in [("a-label", "Front"), ("b-label", "Back")] {
                 for attr in ["id", "aria-labelledby"] {
                     assert_eq!(html.matches(&format!(r#" {attr}="{name}""#)).count(), 1);
+                }
+                if valid == nested {
+                    let target = html.split_once(&format!(r#" id="{name}""#)).unwrap().1;
+                    let mut tags = target.split('>').skip(1);
+                    assert_eq!(tags.next().unwrap(), format!("{title}</h2"));
+                    let input = tags.next().unwrap();
+                    assert!(input.starts_with("<input "));
+                    assert!(input.contains(&format!(r#" aria-labelledby="{name}""#)));
                 }
             }
         }
     }
     let with_extra =
         |extra: &str| source.replacen("      Entry", &format!("      {extra}\n      Entry"), 1);
+    let alert = with_extra(
+        r#"dialog role="alertdialog":
+        text "Alert title"
+        text "Alert message"
+        button "OK""#,
+    );
     for (invalid, reason) in [
+        (
+            alert.replace(r#""a-label""#, r#""_exact_alert_2""#),
+            "matches target sites []",
+        ),
+        (
+            with_extra("for keyID in [1] key=keyID:\n        text \"Row\" id=\"row\"")
+                .replace(r#""a-label""#, r#""row@2""#),
+            "matches target sites []",
+        ),
+        (
+            source.replace(r#""a-label""#, r#""ex1-b-label""#),
+            "matches target sites []",
+        ),
+        (
+            with_extra(r#"text "Other" id="ex1-a-label""#),
+            "matches target sites []",
+        ),
+        (
+            nested.replace("h2 title", "text title"),
+            "matches target sites []",
+        ),
+        (
+            nested.replace(label, &format!("{label}\n      {label}")),
+            "target repeats",
+        ),
         (source.replace("b-label", "a-label"), "target repeats"),
         (
             source.replacen(

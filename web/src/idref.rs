@@ -214,7 +214,13 @@ fn call_texts(plan: &Plan, site: usize, code: Code) -> Option<CallIds> {
         let IdText::Constant(text) = crate::expr::id_text(plan, code, &scope)? else {
             return None;
         };
-        if text.is_empty() || text.bytes().any(|c| c.is_ascii_whitespace()) {
+        // Alert parts, grouped headers, the document root and scoped row IDs
+        // can enter the DOM without a matching declaration in this table.
+        if text.is_empty()
+            || text.starts_with("_exact_")
+            || text == "exact-root"
+            || text.bytes().any(|c| c == b'@' || c.is_ascii_whitespace())
+        {
             return None;
         }
         *names.entry(text).or_default() += 1;
@@ -250,6 +256,18 @@ fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
                     });
                     declarations.open.push((site, edges));
                 }
+            }
+        }
+        // A light DOM mount prefixes IDs with exN- but skips IDs that already
+        // carry that prefix. Either side of a collision can be a call argument.
+        if !declarations.calls.is_empty() {
+            let calls = declarations.calls.values().flat_map(CallIds::keys);
+            let prefixes = declarations.open.iter().map(|(_, text)| match text {
+                IdText::Constant(s) | IdText::Edges { prefix: s, .. } => s,
+            });
+            let mut names = calls.chain(declarations.constants.keys()).chain(prefixes);
+            if names.any(|s| matches!(s.as_bytes(), [b'e', b'x', b'0'..=b'9', ..])) {
+                declarations.calls.clear();
             }
         }
         declarations
