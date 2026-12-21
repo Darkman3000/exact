@@ -127,12 +127,20 @@ pub(crate) fn tab_panel_active_expr(
 /// module, the document's own first. It fetches them all at once. A press on a link navigates
 /// natively; any other press is held for the activation with the values its fields held when
 /// it was pressed, and a failed fetch refuses the presses held until then.
-fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
+fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool, markup: &[u8]) -> String {
     let imports: String = routes
         .iter()
         .map(|(_, path)| format!(",import({})", resource::quote(path)))
         .collect();
     let names: Vec<_> = routes.iter().map(|(route, _)| *route).collect();
+    // Only fields in the opening markup can receive edits before activation.
+    let values = if markup.split(|&b| b == b'<').any(|tag| {
+        tag.starts_with(b"input") || tag.starts_with(b"select") || tag.starts_with(b"textarea")
+    }) {
+        "Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),n=>[n,n.value,n.checked])"
+    } else {
+        "[]"
+    };
     format!(
         concat!(
             "<script>{{const s=document.currentScript,r=s.parentNode,d=e=>{{",
@@ -140,12 +148,12 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
             "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values(){event}]);}}",
             "Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
             ".catch(e=>{{d.held=[];console.error(e)}})}};",
-            "d.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
-            "n=>[n,n.value,n.checked]);",
+            "d.values=()=>{values};",
             "d.held=[];r.addEventListener('click',d,true);d()}}",
             "</script>"
         ),
         event = if mouse { ",e" } else { "" },
+        values = values,
         runtime = resource::quote(runtime),
         names = serde_json::to_string(&names).unwrap(),
         imports = imports,
@@ -385,7 +393,7 @@ pub(crate) fn split(
                 }
             }
         }
-        let boot = boot(&runtime, &routes, mouse);
+        let boot = boot(&runtime, &routes, mouse, &html[..range.start]);
         map.attach(import_map, &file, range.start);
         html.splice(range, map.markup.bytes().chain(boot.bytes()));
         entries.insert(

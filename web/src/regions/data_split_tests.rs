@@ -361,6 +361,13 @@ fn routed_data_apps_share_authenticated_modules() {
         let (result, temp) = publish(app, ColdEntries::Automatic, Default::default());
         let reading = data_split_failures(&result, &site(&temp))
             .unwrap_or_else(|failures| panic!("{app}: {}", failures.join("\n")));
+        if app == NOTES {
+            for (file, fields) in [("404.html", false), ("routes/1.html", true)] {
+                let html = std::fs::read_to_string(site(&temp).join(file)).unwrap();
+                let boot = inline_scripts(&html).last().unwrap().1;
+                assert_eq!(boot.contains("querySelectorAll"), fields, "{file}");
+            }
+        }
         assert!(
             reading.documents >= documents && reading.modules >= 2,
             "{app}: {reading:?}"
