@@ -3706,6 +3706,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [4, "Reject stale search results before creating an editing lock and verify again under the lease (LLP 1197 D2)."],
   [36, "Apply the Windows app colour scheme to forms and reject stale frames during a switch (LLP 1197 D5)."],
   [219, "Read selected Markdown notes on demand and verify the file before opening it at a search result (LLP 1197 D6)."],
   [305, "Browse headings in a virtual native list and return to the original Markdown field (LLP 1197 D2)."],

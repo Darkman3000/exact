@@ -6051,9 +6051,11 @@ the query or selection changes. Retire a pending press when the
 view, note, occurrence or search term changes.
 
 On **Open note**, resolve the key in this selection.
-Take the normal editing lease. Reopen the chosen path and require
-the same file identity and contents, including the signature. Never
-create a missing note from a search. Place the caret at the start of
+Reopen the chosen path and require the same file identity and
+contents, including the signature. Check before creating a lock
+file and again under the editing lease. An already stale result
+must leave the replacement folder untouched. Never create a
+missing note from a search. Place the caret at the start of
 the matching line. [Check a changed result during a press and the
 last match in a full batch](../host/windows/form/tests/desktop/collection.rs)
 and [refuse a replacement with identical text](../host/windows/form/tests/document.rs).
