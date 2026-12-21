@@ -33,14 +33,23 @@ component Field:
       input(id="entry")
       button("Save", press=save)
       for row in [1, 2] key=row:
-        Result()
+        Result():
+          text(row)
+        Result():
+          Clock()
 
 component Result:
+  slot
   resource label = load() as shape string
+  task update mount:
+    after(10, selectResult)
+  action selectResult:
+    focus("entry")
   view:
     column:
       text(label)
-      Clock()
+      children
+      children
 
 component Clock:
   state ticks = 0
@@ -53,8 +62,9 @@ component Clock:
 "#;
     let path = app.write("app.contract", source);
     let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("`task update`"), "{warnings:?}");
+    assert!(warnings[1].contains("`task refresh`"), "{warnings:?}");
 }
 
 #[test]

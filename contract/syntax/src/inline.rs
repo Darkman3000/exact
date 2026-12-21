@@ -29,6 +29,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
+pub use owned::migration_task_warnings;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -45,8 +46,7 @@ fn err<T>(
     })
 }
 
-/// A name use `n` gives a child's declaration. `#` cannot
-/// appear in an authored identifier, so no author's name can collide with it.
+/// Use `n` gets a distinct name because authored identifiers cannot contain `#`.
 pub fn lifted(name: &str, n: u32) -> String {
     format!("{name}#{n}")
 }
@@ -246,11 +246,12 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
     expand_hygienic(file, (true, Expansion::Full))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Expansion {
     Full,
     Typed,
     Pruned,
+    Migration(BTreeSet<(crate::Span, u32, u32, usize)>),
 }
 
 fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<SyntaxError>) {
@@ -321,7 +322,7 @@ pub fn expand_selective_sites(
     };
     let flags = (capture_callers, mode);
     let (body_instances, body_errors) =
-        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags);
+        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags.clone());
     let records = record_constructors(&called);
     let declarations: BTreeMap<_, _> = file
         .components

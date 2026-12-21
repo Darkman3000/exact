@@ -330,14 +330,25 @@ fn prepare_use<'a>(
         return None;
     };
     let c = &ctx.file.components[index];
-    // A use of a component already being inlined above it never ends; with
-    // two such uses, expansion doubled for 32 levels before the depth bound.
+    // Reject recursion before repeated uses double at every level.
     if let Some(at) = ctx.path.iter().position(|c| c == name) {
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
-    // Renaming walks the child's authored tree while the caller's inline
-    // frames remain live. Refuse an over-deep expansion before that walk.
+    // Below a blocked arm every timer needs moving. Different fills and
+    // props can expose different descendants if prop sharing fails.
+    if let Expansion::Migration(seen) = &mut ctx.mode {
+        let (site, caller) = if !children.is_empty() || !c.props.is_empty() || !c.injects.is_empty()
+        {
+            (*span, ctx.instance)
+        } else {
+            (c.span, 0)
+        };
+        if ctx.gates.contains(&None) && !seen.insert((site, caller, ctx.depth, ctx.site_depth)) {
+            return None;
+        }
+    }
+    // Check depth before renaming with the caller's frames still live.
     let Some(rename) = needs_rename(
         &c.view,
         ctx.file,
