@@ -847,7 +847,7 @@ fn prepare_use<'a>(
     } else {
         Owner::Instance
     };
-    if !owned.is_empty() {
+    if !owned.is_empty() && ctx.misplaced_tasks.is_none() {
         let thens = super::owned::lift(
             c,
             n,
