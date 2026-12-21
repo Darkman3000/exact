@@ -214,31 +214,31 @@ def locked(graph):
     if root.findtext('{*}configuration/{*}verify-metadata') != 'true' or root.find('{*}configuration/{*}trusted-artifacts/{*}trust') is not None:
         raise ValueError('enable verification of all Android SDK dependency metadata')
     hashes = {}
-    manifests = set()
     for c in root.findall('{*}components/{*}component'):
         key = (c.get('group') + ':' + c.get('name'), c.get('version'))
         for artifact in c.findall('{*}artifact'):
-            name = artifact.get('name')
-            digest = artifact.find('{*}sha256')
-            if digest is None:
-                continue
-            hashes[key, name] = digest.get('value')
-            if name.endswith(('.module','.pom')):
-                manifests.add(key)
+            if (digest := artifact.find('{*}sha256')) is not None:
+                hashes[key, artifact.get('name')] = digest.get('value')
+    manifests = {key for key, name in hashes if name.endswith(('.module', '.pom'))}
+    staged = set()
     for dep in graph['dependencies']:
         path = Path(dep['file'])
         data = path.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         key = (dep['module'], dep['version'])
-        if key not in manifests or hashes.get((key, path.name)) != digest:
+        artifact = (key, path.name)
+        if key not in manifests or hashes.get(artifact) != digest:
             raise ValueError('expected locked SHA-256 for metadata and binary of ' + dep['via'])
+        if artifact in staged:
+            continue
+        staged.add(artifact)
         pins.append(dict(dep, digest=digest))
         if dep['module'] == 'org.jetbrains.kotlin:kotlin-stdlib':
             runtime = os.environ.get('KOTLIN_STDLIB')
             if not runtime or Path(runtime).read_bytes() != data:
                 raise ValueError(dep['via'] + ' conflicts with the app Kotlin runtime. Use compileOnly.')
         else:
-            stage(path.name, data)
+            stage(dep['module'] + ' -> ' + path.name, data)
     product = Path(graph['product'])
     stage(product.name, product.read_bytes(), True)
 

@@ -5,6 +5,49 @@ use crate::native_views::{
 };
 
 #[test]
+fn seeded_locked_archives_report_each_module_once_even_with_the_same_filename() {
+    let dir = tempfile::tempdir().unwrap();
+    run(
+        dir.path(),
+        "python3",
+        &[
+            "-I",
+            "-c",
+            r#"
+from pathlib import Path
+import hashlib, json, zipfile
+
+with zipfile.ZipFile('map-1.aar', 'w') as z:
+    z.writestr('AndroidManifest.xml', '''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+        <uses-feature/><uses-permission android:name="android.permission.INTERNET"/>
+    </manifest>''')
+with zipfile.ZipFile('product.jar', 'w'):
+    pass
+digest = hashlib.sha256(Path('map-1.aar').read_bytes()).hexdigest()
+deps = [dict(module=group+':map', version='1', file='map-1.aar', via=group)
+        for group in ('one', 'one', 'two')]
+Path('graph.json').write_text(json.dumps(dict(product='product.jar', dependencies=deps)))
+meta = Path('SDK/gradle/verification-metadata.xml')
+meta.parent.mkdir(parents=True)
+components = ''.join(f'<component group="{g}" name="map" version="1">'
+    f'<artifact name="map-1.pom"><sha256 value="0"/></artifact>'
+    f'<artifact name="map-1.aar"><sha256 value="{digest}"/></artifact></component>' for g in ('one', 'two'))
+meta.write_text('<verification-metadata><configuration><verify-metadata>true</verify-metadata>'
+    f'</configuration><components>{components}</components></verification-metadata>')
+"#,
+        ],
+    );
+    let output = run(dir.path(), "python3", &["-I", "-c", super::STAGE, ".", "."]);
+    let report: super::Contribution = serde_json::from_slice(&output).unwrap();
+    assert_eq!(report.refusals.len(), 2, "{:?}", report.refusals);
+    assert_eq!(report.requests.len(), 2);
+    for group in ["one", "two"] {
+        let path = format!("{group}:map -> map-1.aar!/AndroidManifest.xml:");
+        assert!(report.refusals.iter().any(|r| r.starts_with(&path)));
+    }
+}
+
+#[test]
 fn seeded_shared_maven_pins_name_both_import_chains_on_conflict() {
     let mut graph = Libraries::default();
     let pin = |version: &str, digest: &str| Pin {
