@@ -56,23 +56,10 @@ fn incoming_mail_during_key_repeat() {
         .join("load");
     let app = ws.join("host/macos/tests/mail/load");
     let source = [include_str!("Load.swift"), include_str!("Window.swift")].join("\n");
-    let home = build_window_fixture(&app, &out, "InboxLoad", &source, WindowMode::Offscreen);
+    let window = build_window_fixture(&app, &out, &source, WindowMode::Offscreen);
     for case in CASES {
-        let result = Command::new(home.path().join("InboxLoad.app/Contents/MacOS/InboxLoad"))
-            .arg("--exact-background")
-            .arg(case)
-            .current_dir(home.path())
-            .env("HOME", home.path())
-            .env("CFFIXED_USER_HOME", home.path())
-            .env("TMPDIR", home.path())
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{case} {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let path = home.path().join("report.json");
+        window.run(&["--exact-background", case]);
+        let path = window.home.path().join("report.json");
         let bytes = fs::read(&path).unwrap();
         let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(report["worker"], true);

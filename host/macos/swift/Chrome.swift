@@ -226,10 +226,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
           let session = host.session, !(settings && requests[host.sessionId]?.url == url),
           stringBytes({ exact_session_url(session, $0) }) != url
         {
-          let opened = Array(url.utf8).withUnsafeBufferPointer {
-            exact_session_open(session, $0.baseAddress, $0.count)
-          }
-          if opened { host.take() }
+          if openMacSession(session, url) { host.take() }
         }
         if !ExactWindow.headless {
           existing.makeKeyAndOrderFront(nil)

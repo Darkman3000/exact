@@ -1,4 +1,4 @@
-use super::{build_window_fixture, run_window, workspace_root, WindowMode};
+use super::{build_window_fixture, workspace_root, TestApp, WindowMode};
 use std::{fs, process::Command};
 
 const APPEARANCES: [&[&str]; 3] = [
@@ -136,27 +136,26 @@ fn appkit_commit0_appearance_parity_direct_and_worker() {
 "#,
             );
         }
-        fs::write(app.join("app.contract"), &source).unwrap();
+        app.write_contract(&source);
         let manifest = serde_json::json!({
             "app": { "id": "org.example.commit0", "name": "Commit0" },
             "host": { "macos": { "workerEngine": worker } }
         });
-        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        app.write_manifest(manifest.to_string());
         let plan = contract::compile(&source).unwrap();
         let config = exact_macos::MacosAppConfig::load(app).unwrap();
         let selected = exact_macos::select::select_for_plan(&plan, &config, true);
         assert_eq!(selected.worker_engine, worker);
         assert_eq!(selected.multi_window, worker);
         let out = workspace_root().join(format!("target/macos-cold-boot-{worker}"));
-        let home = build_window_fixture(
+        let window = build_window_fixture(
             app,
             &out,
-            "Commit0",
             include_str!("Commit0Appearance.swift"),
             WindowMode::Offscreen,
         );
         for args in APPEARANCES {
-            run_window(&home, "Commit0", args.iter().copied());
+            window.run(args);
         }
     }
 }
