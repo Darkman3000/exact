@@ -1,0 +1,146 @@
+--- a/Observe.swift
++++ b/Observe.swift
+@@ -57,25 +57,42 @@
+ struct DockEntry: Encodable, Equatable {
+   let subrole: String?
+   let running: Bool?
++  let frame: CGRect?
++  let hitAtCenter: Bool?
+ }
+
+ @MainActor
+-func dockState(for app: NSRunningApplication) throws -> ([DockEntry], [CGRect]) {
++private func hitsTile(_ tile: AXUIElement, _ rect: CGRect?) -> Bool? {
++  guard let rect else { return nil }
++  guard !rect.isEmpty && CGDisplayBounds(CGMainDisplayID()).contains(rect) else { return false }
++  var hit: AXUIElement?
++  let status = AXUIElementCopyElementAtPosition(
++    AXUIElementCreateSystemWide(), Float(rect.midX), Float(rect.midY), &hit)
++  guard status == .success, let hit else { return nil }
++  return CFEqual(hit, tile)
++}
++
++@MainActor
++func dockState(for app: NSRunningApplication) throws -> ([DockEntry], [CGRect], Int, CGFloat?) {
+   let processes = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+   guard processes.count == 1, let dock = processes.first, let url = app.bundleURL
+   else { throw Failure(message: "cannot find the Dock or the app") }
+   let path = url.resolvingSymlinksInPath().path
+   let tree = try accessibleElements(dock.processIdentifier)
+   let bar = tree.filter { attribute($0, kAXRoleAttribute) as? String == kAXListRole }
+-  let entries = tree.compactMap { n -> DockEntry? in
+-    guard attribute(n, kAXRoleAttribute) as? String == "AXDockItem",
+-      let item = attribute(n, kAXURLAttribute) as? URL,
++  let tiles = tree.filter { attribute($0, kAXRoleAttribute) as? String == "AXDockItem" }
++  let widths = tiles.compactMap { try? bounds($0).width }.filter { $0 > 0 }.sorted()
++  let entries = tiles.compactMap { n -> DockEntry? in
++    guard let item = attribute(n, kAXURLAttribute) as? URL,
+       item.resolvingSymlinksInPath().path == path else { return nil }
++    let frame = try? bounds(n)
+     return DockEntry(
+       subrole: attribute(n, kAXSubroleAttribute) as? String,
+-      running: attribute(n, "AXIsApplicationRunning") as? Bool)
++      running: attribute(n, "AXIsApplicationRunning") as? Bool,
++      frame: frame, hitAtCenter: hitsTile(n, frame))
+   }
+-  return (entries, bar.compactMap { try? bounds($0) })
++  let frames = bar.compactMap { try? bounds($0) }
++  return (entries, frames, tiles.count, widths.isEmpty ? nil : widths[widths.count / 2])
+ }
+
+ struct ViewOfApp: Encodable {
+@@ -84,6 +101,8 @@
+   let extras: [Control]
+   let dock: [DockEntry]
+   let dockListFrames: [CGRect]
++  let dockItemCount: Int
++  let middleTileWidth: CGFloat?
+   @MainActor
+   init(_ state: String, _ app: NSRunningApplication) throws {
+     inspecting = state
+@@ -91,7 +110,7 @@
+     controls = try accessibleElements(app.processIdentifier).map(Control.init).filter {
+       $0.role == kAXWindowRole || $0.expectedText || !$0.names.isEmpty
+     }
+-    (dock, dockListFrames) = try dockState(for: app)
++    (dock, dockListFrames, dockItemCount, middleTileWidth) = try dockState(for: app)
+   }
+ }
+
+--- a/Open.swift
++++ b/Open.swift
+@@ -210,7 +210,7 @@
+       try emit(NSScreen.screens.map { $0.visibleFrame })
+       return
+     }
+-    guard args.count == 7, ["stock", "settings", "both"].contains(args[5]),
++    guard args.count == 7, ["stock", "common", "settings", "dock", "both"].contains(args[5]),
+       ["hello", "sequence", "sizes", "files", "main"].contains(args[4]), ["regular", "accessory"].contains(args[3]) else {
+       throw Failure(message: "expected apps directory, document, policy with a file open")
+     }
+@@ -233,7 +233,8 @@
+         try await openInOrder(shelf, hello, file, policy)
+       } else {
+         let app = try await shelf.open(nil)
+-        let visit = Windows(shelf: shelf, app: app, file: file, policy: policy, namedSizes: args[5] != "stock")
++        let visit = Windows(shelf: shelf, app: app, file: file, policy: policy,
++          namedSizes: ["settings", "both"].contains(args[5]))
+         do {
+           let output = URL(fileURLWithPath: args[6], isDirectory: true)
+           try emit(["shelfBeganNS": shelf.began])
+--- a/open.py
++++ b/open.py
+@@ -2,8 +2,6 @@
+ import hashlib, io, json, re, stat, subprocess, sys, time, zipfile
+ from pathlib import Path
+
+-# signed-shelf from the release job at actions/runs/50673421835
+-RELEASE = "db74d08f6b033b68995e7105113c368454d96426b858c8b1ff543e873d68fafe"
+ HERE = Path(__file__).resolve().parent
+
+
+@@ -22,15 +20,19 @@
+
+ def unpack(apps, arms, release):
+     pins = json.loads((HERE / "plain.json").read_bytes())
+-    receipt = {"artifact": RELEASE, "apps": {}}
+-    original = release.read_bytes()
+-    assert sha(original) == RELEASE
+-    with zipfile.ZipFile(io.BytesIO(original)) as artifact:
+-        for name in ("Shelf", "Hello"):
+-            arm = arms[name]
++    source = json.loads((HERE / "release-pins.json").read_bytes())
++    receipt = {"archives": {}, "apps": {}}
++    for name in ("Shelf", "Hello"):
++        arm = arms[name]
++        expected = source["artifacts"][arm]
++        original = (release / ("releases-" + arm + ".zip")).read_bytes()
++        assert len(original) == expected["bytes"] and sha(original) == expected["sha256"]
++        receipt["archives"][arm] = expected
++        with zipfile.ZipFile(io.BytesIO(original)) as artifact:
+             folder = f"{arm}/{name}/"
+             build = json.loads(artifact.read(folder + "build.json"))
+-            assert build["exit"] == 0 and build["product"] == pins[arm]
++            assert build["exit"] == 0 and build["product"] == pins[arm] and build["arm"] == arm
++            assert build["recipe"] == source["recipe"]
+             info = json.loads(artifact.read(folder + "mac.json"))
+             payload = artifact.read(folder + "signed.zip")
+             bundle = apps / (name + ".app")
+@@ -140,7 +142,7 @@
+     train = apps / "Train.txt"
+     text = b"Last train at six.\n"
+     train.write_bytes(text)
+-    policy = "regular" if shelf_arm == "both" else "accessory"
++    policy = "regular" if shelf_arm in ("dock", "both") else "accessory"
+     log = results / "states.ndjson"
+     with log.open("xb") as states:
+         step = run_probe([observer, apps, train, policy, mode, shelf_arm, results], results, states)
+@@ -148,7 +150,7 @@
+     assert train.read_bytes() == text, "opened file changed"
+     step.check_returncode()
+     events = [json.loads(line) for line in log.read_bytes().splitlines()]
+-    case = "beforeSizes" if mode == "sizes" and shelf_arm == "stock" else mode
++    case = "beforeSizes" if mode == "sizes" and shelf_arm not in ("settings", "both") else mode
+     expected = json.loads((HERE / "scenes.json").read_bytes())[case]
+     expected = with_switcher(expected, events, policy == "regular")
+     actual = [e["settled"] for e in events if "settled" in e]

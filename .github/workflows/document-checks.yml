@@ -1,278 +1,123 @@
-name: Check both Mac window options on main
+name: Open the same apps at two display sizes
 on:
   push:
     branches: [checks/take-either-window-first-056e3a]
     paths: [.github/workflows/document-checks.yml, '.github/document-checks/**']
 permissions: {}
+defaults:
+  run:
+    shell: bash
 jobs:
-  compare:
-    if: github.repository == 'expo/exact'
-    runs-on: macos-26
-    timeout-minutes: 200
-    name: Build the signed Shelf releases
-    defaults:
-      run:
-        shell: bash
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      CARGO_BUILD_JOBS: '3'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      EXACT_FEEDBACK: '0'
-      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
-    steps:
-      - name: Verify the product tree
-        run: |
-          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-          git fetch -q origin "$GITHUB_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          d="$RUNNER_TEMP/document-checks"
-          mkdir "$RUNNER_TEMP/results" "$d"
-          git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
-          git fetch -q origin "$TOOLS"
-          test "$(git rev-parse FETCH_HEAD)" = "$TOOLS"
-          git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
-          git log -1 --format="%H %T" "$GITHUB_SHA" >"$RUNNER_TEMP/results/recipe"
-          product=$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["both"][0])' "$d/plain.json")
-          git fetch -q origin "$product"
-          test "$(git rev-parse FETCH_HEAD)" = "$product"
-          git checkout -q --detach cc22e75a6bb288e9c63847a674ae009780ab7643
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.5
-          no-cache: true
-      - name: Prepare Exact's tools
-        id: tools
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
-            --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
-          bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
-          cargo fetch --locked
-          { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
-      - name: Build Shelf and Hello · stock
-        id: build_stock
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: python3 -Bu "$RUNNER_TEMP/document-checks/release.py" stock
-      - name: Keep signed apps · stock
-        if: ${{ !cancelled() && (steps.build_stock.outcome == 'success' || steps.build_stock.outcome == 'failure') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: releases-stock
-          compression-level: 0
-          path: |
-            ${{ runner.temp }}/results/recipe
-            ${{ runner.temp }}/results/machine
-            ${{ runner.temp }}/results/stock
-          retention-days: 5
-          if-no-files-found: error
-      - name: Build Shelf and Hello · common
-        id: build_common
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: python3 -Bu "$RUNNER_TEMP/document-checks/release.py" common
-      - name: Keep signed apps · common
-        if: ${{ !cancelled() && (steps.build_common.outcome == 'success' || steps.build_common.outcome == 'failure') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: releases-common
-          compression-level: 0
-          path: |
-            ${{ runner.temp }}/results/recipe
-            ${{ runner.temp }}/results/machine
-            ${{ runner.temp }}/results/common
-          retention-days: 5
-          if-no-files-found: error
-      - name: Build Shelf and Hello · settings
-        id: build_settings
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: python3 -Bu "$RUNNER_TEMP/document-checks/release.py" settings
-      - name: Keep signed apps · settings
-        if: ${{ !cancelled() && (steps.build_settings.outcome == 'success' || steps.build_settings.outcome == 'failure') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: releases-settings
-          compression-level: 0
-          path: |
-            ${{ runner.temp }}/results/recipe
-            ${{ runner.temp }}/results/machine
-            ${{ runner.temp }}/results/settings
-          retention-days: 5
-          if-no-files-found: error
-      - name: Build Shelf and Hello · dock
-        id: build_dock
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: python3 -Bu "$RUNNER_TEMP/document-checks/release.py" dock
-      - name: Keep signed apps · dock
-        if: ${{ !cancelled() && (steps.build_dock.outcome == 'success' || steps.build_dock.outcome == 'failure') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: releases-dock
-          compression-level: 0
-          path: |
-            ${{ runner.temp }}/results/recipe
-            ${{ runner.temp }}/results/machine
-            ${{ runner.temp }}/results/dock
-          retention-days: 5
-          if-no-files-found: error
-      - name: Build Shelf and Hello · both
-        id: build_both
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: python3 -Bu "$RUNNER_TEMP/document-checks/release.py" both
-      - name: Keep signed apps · both
-        if: ${{ !cancelled() && (steps.build_both.outcome == 'success' || steps.build_both.outcome == 'failure') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: releases-both
-          compression-level: 0
-          path: |
-            ${{ runner.temp }}/results/recipe
-            ${{ runner.temp }}/results/machine
-            ${{ runner.temp }}/results/both
-          retention-days: 5
-          if-no-files-found: error
-  gate:
+  kits:
     if: github.repository == 'expo/exact'
     runs-on: ubuntu-24.04
-    timeout-minutes: 190
-    name: ${{ matrix.check }}
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-          - check: common
-            base: 'cc22e75a6bb288e9c63847a674ae009780ab7643'
-            base_tree: '28381e5946f03486696f2285a80b67dc0539e86b'
-            product: 'b80cecf857e769c12e720d08e65b2c2eaadd3b05'
-            product_tree: '608d40853cec9ee71b7135e06db850ff0f0f70c8'
-          - check: settings
-            base: 'cc22e75a6bb288e9c63847a674ae009780ab7643'
-            base_tree: '28381e5946f03486696f2285a80b67dc0539e86b'
-            product: 'd6636960b502c5a7afc4d73e3ccda60fa28acdda'
-            product_tree: '25376e78cc1909d171bf602332f2dca4db325c0c'
-          - check: dock
-            base: 'cc22e75a6bb288e9c63847a674ae009780ab7643'
-            base_tree: '28381e5946f03486696f2285a80b67dc0539e86b'
-            product: '80dcea54006c36c2c77b93ddb01371c825be97ca'
-            product_tree: 'f101c7d067e82395553a4102ff2526cdaea6e499'
-          - check: both
-            base: 'cc22e75a6bb288e9c63847a674ae009780ab7643'
-            base_tree: '28381e5946f03486696f2285a80b67dc0539e86b'
-            product: 'f20a9c075f46feaacbf48b5be212ea3792b1cf5e'
-            product_tree: '3ec2edb8e12f73a0d38e06deb2754c768dd8c5ad'
-    env:
-      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
-      PRODUCT: ${{ matrix.product }}
-      PRODUCT_TREE: ${{ matrix.product_tree }}
-      BASE: ${{ matrix.base }}
-      BASE_TREE: ${{ matrix.base_tree }}
-      CARGO_INCREMENTAL: '0'
+    timeout-minutes: 12
+    permissions:
+      actions: read
     steps:
-      - name: Read the pinned recipe
+      - name: Read the two test revisions
         run: |
-          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-          git fetch -q origin "$GITHUB_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          mkdir "$RUNNER_TEMP/receipts"
-          git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
-          git fetch -q origin "$HARNESS"
-          test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
-          git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
-          git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
-          sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.4.5
-          no-cache: true
-      - name: Prepare the Linux build tools
+          git init -q
+          git remote add origin https://github.com/expo/exact.git
+          for pin in 737f49c0da7f3ac33cf257adfab345395319f653 "$GITHUB_SHA"; do
+            git fetch -q --filter=blob:none --no-tags origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+      - name: Use the same recorder for every app
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
-            spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
-            --component clippy --component rustfmt --component llvm-tools \
-            --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
-          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;27.1.12297006" </dev/null
-      - name: Run the cold and warm gates
-        run: bash "$RUNNER_TEMP/check.sh"
-      - name: Keep each verdict
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/sealed"
+          kit=$root/kit
+          mkdir -p "$kit" "$root/releases"
+          git archive 737f49c0da7f3ac33cf257adfab345395319f653:.github/document-checks Camera.swift Menus.swift Observe.swift Open.swift Pixels.swift Switcher.swift Windows.swift open.py scenes.json | tar -xf - -C "$kit"
+          git show "$GITHUB_SHA:.github/document-checks/only-these-apps.patch" | git -C "$kit" apply -
+          git archive "$GITHUB_SHA:.github/document-checks" plain.json monitor/Screen.swift visit-both.py release-pins.json kit.sha256 | tar -xf - -C "$kit"
+          git log -1 --format='%H %T' "$GITHUB_SHA" >"$root/recipe"
+          cd "$kit"
+          echo '5b9454577989155abbed53904c8c435abc03b0048811e7c42d6d89e56ac0579f  kit.sha256' | sha256sum -c --quiet
+          sha256sum -c --quiet kit.sha256
+      - name: Get all five pairs of signed apps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/sealed"
+          python3 -I - <<'PY'
+          import hashlib,json,subprocess as sp
+          from pathlib import Path
+          pin=json.loads(Path("kit/release-pins.json").read_bytes())
+          for arm,record in pin["artifacts"].items():
+              name="releases-"+arm
+              endpoint=f"repos/expo/exact/actions/artifacts/{record['id']}"
+              a=json.loads(sp.check_output(["gh","api",endpoint]))
+              run=a["workflow_run"]
+              assert (run["head_sha"],run["id"])==(pin["recipe"],pin["run"])
+              assert a["name"]==name and not a["expired"]
+              assert a["digest"]=="sha256:"+record["sha256"] and a["size_in_bytes"]==record["bytes"]
+              zip=Path("releases",name+".zip")
+              with zip.open("xb") as f:sp.run(["gh","api",endpoint+"/zip"],check=True,stdout=f,stderr=sp.DEVNULL)
+              assert zip.stat().st_size==record["bytes"]
+              with zip.open("rb") as f:assert hashlib.file_digest(f,"sha256").hexdigest()==record["sha256"]
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.check }}-gate
-          path: ${{ runner.temp }}/receipts
+          name: same-apps
+          path: ${{ runner.temp }}/sealed
           if-no-files-found: error
-          retention-days: 5
+          compression-level: 0
+          retention-days: 1
 
-  hardware:
-    if: github.repository == 'expo/exact'
-    runs-on: xcode-27
-    timeout-minutes: 200
-    name: AppKit release · ${{ matrix.arm }}
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        arm: [both]
-    defaults:
-      run:
-        shell: bash
+  screens:
+    needs: kits
+    runs-on: macos-26
+    timeout-minutes: 100
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      CARGO_BUILD_JOBS: '3'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      EXACT_FEEDBACK: '0'
-      ARM: ${{ matrix.arm }}
-      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
-      - name: Verify the product tree
-        run: |
-          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-          git fetch -q origin "$GITHUB_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          d="$RUNNER_TEMP/document-checks"
-          mkdir "$RUNNER_TEMP/results" "$d"
-          git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
-          git fetch -q origin "$TOOLS"
-          test "$(git rev-parse FETCH_HEAD)" = "$TOOLS"
-          git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
-          python3 "$d/window.py" "$ARM" prepare
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          bun-version: 1.4.5
-          no-cache: true
-      - name: Prepare Exact's tools
-        id: tools
+          name: same-apps
+          path: ${{ runner.temp }}/sealed
+      - name: Verify the recorder
         run: |
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
-            --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
-          bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
-          cargo fetch --locked
-          { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
-      - name: Start without a registry
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: python3 -Bu "$RUNNER_TEMP/document-checks/window.py" "$ARM" first
-      - name: Save the first check
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+          set -euo pipefail
+          cd "$RUNNER_TEMP/sealed/kit"
+          echo '5b9454577989155abbed53904c8c435abc03b0048811e7c42d6d89e56ac0579f  kit.sha256' | shasum -a 256 -c
+          shasum -a 256 -c kit.sha256
+          python3 -I - <<'PY'
+          from pathlib import Path
+          expected={"kit.sha256"}|{l.split("  ")[1] for l in Path("kit.sha256").read_text().splitlines()}
+          paths=list(Path(".").rglob("*"))
+          assert not any(p.is_symlink() for p in paths)
+          assert {str(p) for p in paths if p.is_file()}==expected
+          PY
+          test "$(cut -d ' ' -f 1 ../recipe)" = "$GITHUB_SHA"
+      - name: Compile both probes
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP/sealed/kit"
+          xcrun swiftc -O -parse-as-library *.swift -o observe
+          xcrun swiftc -O -parse-as-library monitor/Screen.swift -o screen
+          mkdir "$RUNNER_TEMP/desktop" "$RUNNER_TEMP/test-apps"
+          cp ../recipe plain.json release-pins.json kit.sha256 "$RUNNER_TEMP/desktop/"
+          { sw_vers && uname -m && xcodebuild -version && shasum -a 256 observe screen; } >"$RUNNER_TEMP/desktop/host"
+      - name: Open Settings, a file and the main window
+        run: |
+          cd "$RUNNER_TEMP/sealed/kit"
+          python3 -I visit-both.py "$RUNNER_TEMP/desktop" "$RUNNER_TEMP/test-apps" ../releases
+      - name: Check the display after all visits
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/desktop/initial.json"; then
+            mode=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$RUNNER_TEMP/desktop/initial.json")
+            "$RUNNER_TEMP/sealed/kit/screen" restore "$mode" >"$RUNNER_TEMP/desktop/final.json"
+          fi
+      - name: Keep the Shelf-only recordings and each settled window state
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: first-${{ matrix.arm }}
-          path: ${{ runner.temp }}/results/first
+          name: desktops
+          path: ${{ runner.temp }}/desktop
           if-no-files-found: error
-          retention-days: 7
-      - name: Check each window policy
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: python3 -Bu "$RUNNER_TEMP/document-checks/window.py" "$ARM" windows
-      - name: Save the windows check
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: windows-${{ matrix.arm }}
-          path: ${{ runner.temp }}/results/windows
-          if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
