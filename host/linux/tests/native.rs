@@ -223,10 +223,17 @@ fn seeded_native_fields_keep_the_authored_frame_and_palette() {
         ..host.view()
     };
     let editing = paint_native(&editor, Surface::default(), &mut Labels::default());
+    assert_eq!(editing.frame.pixel(0, 8), Some(0xff00_0000));
     assert_eq!(editing.frame.pixel(4, 8), Some(0xffff_ffff));
     assert_eq!(editing.frame.pixel(5, 8), Some(0xff00_0000));
     for (dark, canvas, fill, hint, ink) in [
-        (false, 0xffff_ffff, 0xfffe_dcba, 0x3456_78ff, 0x0000_00ffu32),
+        (
+            false,
+            0xffff_ffff,
+            0xfffe_dcba,
+            0x3456_78ffu32,
+            0x0000_00ffu32,
+        ),
         (true, 0xff12_1212, 0xff11_2233, 0xabcd_efff, 0xffff_ffff),
     ] {
         let mut labels = Labels::default();
@@ -235,6 +242,22 @@ fn seeded_native_fields_keep_the_authored_frame_and_palette() {
             backdrop: None,
         };
         let painted = paint_native(&view, surface, &mut labels);
+        let fallback = paint_native(&view, surface, &mut |_, _, _| false);
+        assert_eq!(fallback.controls, panel.controls);
+        for y in [8, 40, 72, 104] {
+            for x in [0, 110] {
+                assert_eq!(fallback.frame.pixel(x, y), painted.frame.pixel(x, y));
+            }
+        }
+        assert!(fallback.frame.pixels[..120 * 32].contains(&hint.rotate_right(8)));
+        let mut masked = values.clone();
+        masked.insert(host.find("code").unwrap(), "***".to_string());
+        let masked = View {
+            typed: &masked,
+            ..host.view()
+        };
+        let secret = paint_native(&masked, surface, &mut |_, _, _| false);
+        assert_eq!(fallback.frame, secret.frame);
         assert_eq!(painted.frame.pixel(0, 8), Some(canvas));
         assert_eq!(painted.frame.pixel(8, 8), Some(canvas));
         assert_eq!(painted.frame.pixel(0, 40), Some(0xff33_4455));
@@ -253,4 +276,40 @@ fn seeded_native_fields_keep_the_authored_frame_and_palette() {
             ]
         );
     }
+}
+
+#[test]
+fn bare_search_keeps_its_text_and_caret_on_the_authored_ground() {
+    use exact_linux::paint::{paint_native, Surface, View};
+    use std::collections::HashMap;
+
+    let source = r##"component App:
+  view:
+    column background-color="#2468ac":
+      input testId="query" type="search" appearance="none" aria-label="Search" width=120 height=32 background-color="transparent" border-width=0 color="white"
+      input testId="locked" disabled=true aria-label="Locked" width=120 height=32
+"##;
+    let host = Host::boot(contract::compile(source).unwrap(), "/", (), (), (120, 64)).unwrap();
+    let query = host.find("query").unwrap();
+    let typed = HashMap::from([
+        (query, "Hi".into()),
+        (host.find("locked").unwrap(), "fixed".into()),
+    ]);
+    let mut view = View {
+        typed: &typed,
+        ..host.view()
+    };
+    let fallback = |view: &View<'_>| paint_native(view, Surface::default(), &mut |_, _, _| false);
+    let idle = fallback(&view);
+    assert_eq!(idle.frame.pixel(0, 8), Some(0xff24_68ac));
+    assert!(idle.frame.pixels[..120 * 32].contains(&0xffff_ffff));
+    assert_eq!(idle.frame.pixel(0, 40), Some(0xff99_9999));
+    assert_eq!(idle.frame.pixel(110, 40), Some(0xffcc_cccc));
+    view.focus = Some(query);
+    view.caret = Some(query);
+    let editing = fallback(&view);
+    assert_eq!(editing.controls, idle.controls);
+    assert_eq!(editing.frame.pixel(0, 8), Some(0xffdb_9753));
+    let caret = 5 + exact_linux::font::width("Hi") as i32;
+    assert_eq!(editing.frame.pixel(caret, 16), Some(0xff00_0000));
 }

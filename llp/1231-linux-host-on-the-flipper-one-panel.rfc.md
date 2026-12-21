@@ -126,7 +126,8 @@ These are the system interface's own rules, from its guide to writing an app (`d
     The panel uses one physical pixel per layout unit.
     A CPU presenter can draw an inactive field through its label painter.
     Match its default fill and ink to the canvas. A bare field keeps the
-    author's box when the presenter takes the label. Preserve the inset,
+    author's box on a native surface through label fallback and focus.
+    The basic panel keeps its one pixel frame. Preserve the inset,
     clip, placeholder colour, typed spaces and password mask. Keep a focused
     field and its caret with the same editor.
   - A native painter can record each label at the number of fills that

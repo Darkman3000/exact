@@ -654,8 +654,7 @@ fn node<'scene, const HARDWARE: bool>(
         Some(clip)
     };
     if kind.drawn_by_role() && !delegated {
-        let idle = kind == Kind::Field && view.focus != Some(id) && view.caret != Some(id);
-        let field = (idle && from.surface.is_some()).then(|| (palette, label_ink()));
+        let field = (kind == Kind::Field && from.surface.is_some()).then(|| (palette, label_ink()));
         radii = face::<HARDWARE>(
             view, out, id, kind, rect, from.clip, alpha, flags, field, batch, native,
         );
@@ -1077,8 +1076,7 @@ fn face<const HARDWARE: bool>(
         Kind::Field => {
             finish::<HARDWARE>(frame, batch, native);
             let meta = view.companion.nodes.get(&id);
-            let bare = flags & flag::FIELDBARE != 0;
-            if !bare {
+            if native_field.is_none() || flags & flag::FIELDBARE == 0 {
                 draw_face(frame, SQUARE);
             }
             let padding = [1, 1 + FIELD_PAD, 1, 1 + FIELD_PAD];
@@ -1092,29 +1090,31 @@ fn face<const HARDWARE: bool>(
                 (value, 0)
             };
             let placeholder = meta.and_then(|m| m.placeholder.as_deref()).unwrap_or("");
+            let ink = match native_field {
+                Some((_, text)) if !disabled => faded(text, alpha),
+                _ => ink,
+            };
             let mask;
             let (shown, colour) = match (value.is_empty(), secure) {
-                (true, _) => (placeholder, faded(DISABLED_INK, alpha)),
+                (true, _) => {
+                    let hint = meta.and_then(|m| m.preferences.as_ref()?.placeholder_colour);
+                    let hint = match (native_field, hint) {
+                        (Some((palette, _)), Some(pair)) => palette.pick(pair),
+                        _ => DISABLED_INK,
+                    };
+                    (placeholder, faded(hint, alpha))
+                }
                 (false, true) => {
                     mask = "*".repeat(value.chars().count());
                     (mask.as_str(), ink)
                 }
                 (false, false) => (value, ink),
             };
-            if let Some((palette, text)) = native_field {
-                let hint = meta.and_then(|m| m.preferences.as_ref()?.placeholder_colour);
-                let tone = match (value.is_empty(), hint) {
-                    (true, Some(pair)) => faded(palette.pick(pair), alpha),
-                    (false, _) if !disabled => faded(text, alpha),
-                    _ => colour,
-                };
-                let label = title(shown, bounds.inset(padding), tone, Pre);
+            if native_field.is_some() && !caret && view.focus != Some(id) {
+                let label = title(shown, bounds.inset(padding), colour, Pre);
                 if native.label(view, frame, label, batch) {
                     return SQUARE;
                 }
-            }
-            if bare {
-                draw_face(frame, SQUARE);
             }
             let inside = clip.within(within);
             let left = within.x - (end + 1 - within.w).max(0);
