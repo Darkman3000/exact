@@ -104,8 +104,8 @@ public final class ExactSDKHost {
     anchor = nil
   }
 
-  private func cancel(_ key: String, _ slot: Slot) {
-    guard slots[key] === slot else { return }
+  private func cancel(_ key: String, _ slot: Slot?) {
+    guard let slot, slots[key] === slot else { return }
     slots.removeValue(forKey: key)
     slot.cancelled = true
     slot.retire?()
@@ -174,10 +174,8 @@ public final class ExactSDKHost {
           reply.fail(error)
         }
       }
-    } onCancel: { [weak self, weak slot] in
-      Task { @MainActor in
-        if let slot { self?.cancel(key, slot) }
-      }
+    } onCancel: {
+      Task { @MainActor [weak self, weak slot] in self?.cancel(key, slot) }
     }
     try require(call, module: module)
     return try result.get()
