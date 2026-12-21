@@ -27,6 +27,21 @@ fn workspace_root() -> PathBuf {
         .unwrap()
 }
 
+trait TestApp: AsRef<Path> {
+    #[track_caller]
+    fn write_manifest(&self, manifest: impl AsRef<[u8]>) {
+        fs::write(self.as_ref().join("app.json"), manifest).unwrap();
+    }
+
+    #[track_caller]
+    fn write_contract(&self, contract: impl AsRef<[u8]>) {
+        fs::write(self.as_ref().join("app.contract"), contract).unwrap();
+    }
+}
+
+impl TestApp for Path {}
+impl TestApp for tempfile::TempDir {}
+
 fn run_with_probe_and_script(
     exec: &Path,
     probe_path: &Path,
@@ -482,8 +497,7 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
     //    scroll quiet-band skips, and `RowRecycle` adoption (`LLP 1251`, `LLP 1252` D3/W10).
     let bench_dir = out_root.join("list-bench-app");
     fs::create_dir_all(&bench_dir).unwrap();
-    fs::write(
-        bench_dir.join("app.contract"),
+    bench_dir.write_contract(
         r##"component ListBench:
   state cursor = 0
   state batch = 0
@@ -503,8 +517,7 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
           row height=36 padding=6 background-color=(i == cursor ? "#dceaff" : "#ffffff"):
             text `Batch ${batch} Row ${i} — subject line` font-size=13 color="#111111"
 "##,
-    )
-    .unwrap();
+    );
     let bench = build_app(&bench_dir, &release_in(out_root.join("list-bench-build")))
         .expect("build 1000-row virtualized list benchmark");
 
@@ -607,9 +620,7 @@ fn slice1c_verifies_vectors_images_transport_notes_and_dev_host_stamping() {
         img_dir.join("assets/sample.png"),
     )
     .unwrap();
-    fs::write(
-        img_dir.join("app.contract"),
-        r##"component MacImages:
+    img_dir.write_contract(r##"component MacImages:
   state tinted = false
   action toggleTint:
     tinted = !tinted
@@ -620,9 +631,7 @@ fn slice1c_verifies_vectors_images_transport_notes_and_dev_host_stamping() {
       image "symbol:sf/star.fill" width=40 height=40 color=(tinted ? "#ff3b30" : "#007aff") aria-label="Favourite" testId="symbol"
       image "assets/sample.png" width=80 height=40 object-fit="contain" aria-label="Bundled" testId="asset"
       image "assets/sample.png" width=80 height=80 object-fit="cover" aria-label="Cover" testId="cover"
-"##,
-    )
-    .unwrap();
+"##);
     let img_app = build_app(&img_dir, &release_in(out_root.join("mac-images-build")))
         .expect("build release mac-images-app");
     let img_probe = run_with_probe_and_script(
@@ -944,9 +953,7 @@ fn slice2_and_3_verifies_origin_control_server_metal_world_and_dmg_packaging() {
 fn reversing_keyed_siblings_reorders_existing_views() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(
-        root.join("app.contract"),
-        r##"component Cards:
+    root.write_contract(r##"component Cards:
   state reverse = false
   action flip:
     reverse = !reverse
@@ -957,9 +964,7 @@ fn reversing_keyed_siblings_reorders_existing_views() {
       box width=240 height=240 position="relative" background-color="#ababab":
         for i in range(3) key=(reverse ? 2 - i : i):
           box width=150 height=150 position="absolute" top=16 left=16 background-color=((reverse ? 2 - i : i) == 0 ? "#ff8800" : "#123456")
-"##,
-    )
-    .unwrap();
+"##);
     let app = build_app(
         root,
         &MacosBuildOptions {
@@ -1034,9 +1039,7 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
     // 3. Real hover + W3C keyboard event delivery app (`hover-enter`, `hover-leave`, `key`).
     let hk_dir = out_root.join("hover-key-app");
     fs::create_dir_all(&hk_dir).unwrap();
-    fs::write(
-        hk_dir.join("app.contract"),
-        r##"component HoverKey:
+    hk_dir.write_contract(r##"component HoverKey:
   state hovered = 0
   state lastKey = "none"
   action onHover(over: bool):
@@ -1049,9 +1052,7 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
       input keydown=onKey aria-label="Key input" width=180 height=36 testId="keybox"
       column hover=onHover width=160 height=44 background-color="#e5e5ea" border-radius=8 testId="target":
         text "Target"
-"##,
-    )
-    .unwrap();
+"##);
     let hk = build_dev(&hk_dir, "hover-key-out");
     let hk_probe = run_with_probe_and_script(
         &hk.executable,
@@ -1246,7 +1247,7 @@ fn fieldbook_workspace_on_main() {
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(app.join("app.json")).unwrap()).unwrap();
     manifest["host"]["macos"]["workerEngine"] = false.into();
-    fs::write(direct.path().join("app.json"), manifest.to_string()).unwrap();
+    direct.write_manifest(manifest.to_string());
     exercise_window(
         direct.path(),
         &ws.join("target/macos-fieldbook-direct"),
@@ -1329,10 +1330,6 @@ fn build_window_fixture(
             &exact_macos::select::swift_target_triple(&config.minimum_os),
             "-whole-module-optimization",
             "-Osize",
-            "-framework",
-            "Security",
-            "-framework",
-            "QuartzCore",
             "-Xlinker",
             "-dead_strip",
             "-import-objc-header",
@@ -1346,75 +1343,21 @@ fn build_window_fixture(
         .arg(&work)
         .arg("-I")
         .arg(ws.join("apple/include"));
-    for &source in exact_macos::build::HOST_SOURCES {
-        let path = match source {
-            "App.swift" => entry.clone(),
-            "Input.swift" if live => mail::window_input(&root, "MailWheelWindow"),
-            "Input.swift" if name == "ListWeights" => mail::window_input(&root, "LabelScaleWindow"),
-            _ => host.join(source),
-        };
-        compile.arg(path);
-    }
-    compile.args([work.join("Links.swift"), work.join("Scene.swift")]);
-    let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
-    let chrome = selected.nav_chrome
-        || selected.material
-        || selected.multi_window
-        || selected.router
-        || selected.workspace;
-    for (enabled, file) in [
-        (
-            selected.workspace || selected.field || selected.field_keys || menus || chrome,
-            "WorkspaceRules",
-        ),
-        (config.store || app.join("app.ts").is_file(), "Calls"),
-        (selected.scroll, "Scroll"),
-        (selected.scroll, "ScrollReports"),
-        (selected.scroll, "RowRecycle"),
-        (menus, "Menus"),
-        (selected.field, "DragDrop"),
-        (selected.field, "Field"),
-        (selected.recipient_fields, "Recipients"),
-        (selected.workspace, "Workspace"),
-        (selected.workspace, "Documents"),
-        (selected.router, "Router"),
-        (selected.segmented_controls(), "TabStrip"),
-        (selected.dialogs, "Dialogs"),
-        (
-            selected.form_controls && selected.native_hints,
-            "FormControls",
-        ),
-        (chrome, "Chrome"),
-        (selected.archive_plan.images, "Images"),
-        (selected.tier2, "GlyphText"),
-        (selected.vectors, "Vectors"),
-        (selected.custom_fonts, "Fonts"),
-        (selected.clock, "Wake"),
-        (selected.transport, "TransportHost"),
-        (selected.video_controls, "VideoControls"),
-    ] {
-        if enabled {
-            compile.arg(host.join(format!("{file}.swift")));
-        }
-    }
-    if selected.box_shadow && selected.native_hints {
-        compile.args([host.join("BoxShadow.swift"), work.join("ShadowWire.swift")]);
-    }
-    if selected.tier2 {
-        compile.arg(ws.join("apple/selection/GlyphLayout.swift"));
-        compile.arg(work.join("ExglWire.swift"));
-    }
-    if selected.transport {
-        compile.arg(ws.join("apple/transport/Carrier.swift"));
-    }
+    compile.args(exact_macos::build::frameworks(&selected));
     if selected.worker_engine {
         compile.args(["-D", "TEST_WORKER_ENGINE"]);
-        compile.arg(ws.join("apple/worker/CoreTextMeasure.swift"));
     }
-    if selected.video {
-        compile
-            .arg(host.join("VideoView.swift"))
-            .args(["-framework", "AVFoundation"]);
+    let calls = config.store || shipped.join("Resources/app.ibc").is_file();
+    for path in exact_macos::build::host_sources(&selected, &work, calls) {
+        let file = path.strip_prefix(&host).ok().and_then(Path::to_str);
+        compile.arg(match file {
+            Some("App.swift") => entry.clone(),
+            Some("Input.swift") if live => mail::window_input(&root, "MailWheelWindow"),
+            Some("Input.swift") if name == "ListWeights" => {
+                mail::window_input(&root, "LabelScaleWindow")
+            }
+            _ => path,
+        });
     }
     if name == "ProcessIdentity" {
         compile
@@ -1427,13 +1370,6 @@ fn build_window_fixture(
     }
     if selected.archive_plan.clipboard_writer {
         mail::clipboard::link_named_board(&mut compile, &ws, &work, &root);
-    }
-    if selected.webview {
-        compile.arg(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
-        compile.args(["-framework", "WebKit"]);
-    }
-    if selected.vectors {
-        compile.arg(ws.join("apple/vectors/swift/VectorRecord.swift"));
     }
     let core = if selected.tier2 {
         "rust-core-tier2"
