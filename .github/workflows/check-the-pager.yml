@@ -1,4 +1,4 @@
-name: Prepare the paging and typing checks
+name: Trace a tap in the UIKit reference
 'on':
   push:
     branches:
@@ -47,40 +47,7 @@ jobs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: ${{ !cancelled() }}
       with:
-        name: ordinary
-        path: ${{ runner.temp }}/results
-        retention-days: 7
-        if-no-files-found: error
-  pan:
-    if: github.repository == 'expo/exact'
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    name: Verify the reporter’s gesture tool
-    runs-on: ubuntu-24.04
-    steps:
-    - name: Read the pinned test
-      run: |-
-        set -euo pipefail
-        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-        git fetch -q origin "$GITHUB_SHA"
-        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-        mkdir "$RUNNER_TEMP/kit" "$RUNNER_TEMP/results"
-        git log -1 --format="%H %T" FETCH_HEAD >"$RUNNER_TEMP/results/recipe"
-        git archive FETCH_HEAD:.github/ordinary | tar -xf - -C "$RUNNER_TEMP/kit"
-        cd "$RUNNER_TEMP/kit"
-        shasum -a 256 ./* >"$RUNNER_TEMP/results/inputs.sha256"
-    - name: Check the package against its public release
-      run: |-
-        set -euo pipefail
-        cd "$RUNNER_TEMP/results"
-        { uname -a; node --version; npm --version; } > machine
-        node "$RUNNER_TEMP/kit/swipe.mjs" "$(command -v npm)"
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      if: ${{ !cancelled() }}
-      with:
-        name: tool
+        name: ordinary-taps
         path: ${{ runner.temp }}/results
         retention-days: 7
         if-no-files-found: error

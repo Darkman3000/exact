@@ -19,7 +19,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
     _ scene: UIScene, willConnectTo session: UISceneSession,
     options: UIScene.ConnectionOptions
   ) {
-    let w = UIWindow(windowScene: scene as! UIWindowScene)
+    let w = TouchWindow(windowScene: scene as! UIWindowScene)
     let page = UserDefaults.standard.string(forKey: "screen") ?? "pages"
     switch page {
     case "note": w.rootViewController = Composer()
@@ -31,6 +31,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
     }
     window = w
     w.makeKeyAndVisible()
+    w.readAfter("open")
   }
 }
 
@@ -206,5 +207,147 @@ final class Composer: UIViewController, UITextViewDelegate {
   private func record(_ step: String) {
     event(step, ["text": note.text ?? "", "focus": note.isFirstResponder,
                  "selection": [note.selectedRange.location, note.selectedRange.length]])
+  }
+}
+
+// This window is used only in a separate diagnostic build of the sample apps.
+#if FIELD_KEYS
+  private typealias SampleWindow = KeyWindow
+#else
+  private typealias SampleWindow = UIWindow
+#endif
+
+private final class TouchWindow: SampleWindow {
+  private let ids = NSMapTable<UIView, NSNumber>(
+    keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+  private var count = 0
+  private var rows: [[String: Any]] = []
+  private var dropped = 0
+  private var visit = 0
+
+  private func id(_ v: UIView?) -> Int {
+    guard let v else { return 0 }
+    if let n = ids.object(forKey: v) { return n.intValue }
+    count += 1
+    ids.setObject(NSNumber(value: count), forKey: v)
+    return count
+  }
+
+  private func rect(_ r: CGRect) -> [Double] {
+    [r.minX, r.minY, r.width, r.height].map { Double($0) }
+  }
+  private func pt(_ p: CGPoint) -> [Double] { [Double(p.x), Double(p.y)] }
+  private func insets(_ i: UIEdgeInsets) -> [Double] {
+    [i.top, i.left, i.bottom, i.right].map { Double($0) }
+  }
+
+  private func read(_ v: UIView, fit: Bool) -> [String: Any] {
+    var r: [String: Any] = [
+      "id": id(v), "parent": id(v.superview), "type": String(reflecting: type(of: v)),
+      "bounds": rect(v.bounds), "inWindow": rect(v.convert(v.bounds, to: self)),
+      "alpha": v.alpha, "hidden": v.isHidden, "clips": v.clipsToBounds,
+      "interactive": v.isUserInteractionEnabled, "first": v.isFirstResponder,
+    ]
+    r["test"] = v.accessibilityIdentifier
+    r["gestures"] = v.gestureRecognizers?.map {
+      ["class": String(reflecting: type(of: $0)), "state": String($0.state.rawValue)]
+    }
+    if let s = v as? UIScrollView {
+      r["offset"] = pt(s.contentOffset)
+      r["content"] = rect(CGRect(origin: .zero, size: s.contentSize))
+      r["insets"] = insets(s.contentInset)
+      r["adjusted"] = insets(s.adjustedContentInset)
+      r["paging"] = s.isPagingEnabled
+      r["rate"] = s.decelerationRate.rawValue
+      r["scrolls"] = s.isScrollEnabled
+      r["drag"] = s.isDragging
+      r["decel"] = s.isDecelerating
+      r["tracking"] = s.isTracking
+      r["velocity"] = pt(s.panGestureRecognizer.velocity(in: self))
+      r["translation"] = pt(s.panGestureRecognizer.translation(in: self))
+    }
+    if let t = v as? UITextView {
+      r["editable"] = t.isEditable
+      r["selectable"] = t.isSelectable
+      r["mayFocus"] = t.canBecomeFirstResponder
+      r["selection"] = NSStringFromRange(t.selectedRange)
+    }
+    if let c = v as? UIControl {
+      r["selected"] = c.isSelected
+      r["enabled"] = c.isEnabled
+      r["pressed"] = c.isHighlighted
+      r["on"] = (c as? UISwitch)?.isOn
+    }
+    if fit, let l = v as? UILabel {
+      r["typeSize"] = l.traitCollection.preferredContentSizeCategory.rawValue
+      r["codeUnits"] = l.attributedText?.length ?? l.text?.utf16.count
+      r["lineLimit"] = l.numberOfLines
+      r["shrinks"] = l.adjustsFontSizeToFitWidth
+      r["fontSize"] = l.font?.pointSize
+      r["natural"] = rect(CGRect(origin: .zero, size: l.intrinsicContentSize))
+      r["textRect"] = rect(l.textRect(forBounds: l.bounds, limitedToNumberOfLines: l.numberOfLines))
+    }
+    return r
+  }
+
+  private func sample(_ step: String, _ touch: UITouch? = nil) {
+    guard rows.count < 800 else { dropped += 1; return }
+    var r: [String: Any] = [
+      "uptime": ProcessInfo.processInfo.systemUptime, "step": step, "key": isKeyWindow,
+    ]
+    r["scene"] = windowScene?.activationState.rawValue
+    if let touch {
+      r["hit"] = id(touch.view)
+      r["phase"] = touch.phase.rawValue
+      r["when"] = touch.timestamp
+      r["point"] = pt(touch.location(in: self))
+    }
+    let moving = touch?.phase == .moved
+    var views: [UIView] = [self]
+    var seen: [[String: Any]] = []
+    while let v = views.popLast() {
+      if !moving || v is UIScrollView || v.isFirstResponder {
+        seen.append(read(v, fit: touch == nil))
+      }
+      views.append(contentsOf: v.subviews)
+    }
+    r["views"] = seen
+    rows.append(r)
+  }
+
+  private func save() {
+    do {
+      let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("touches.json")
+      let data = try JSONSerialization.data(withJSONObject: [
+        "app": Bundle.main.bundleIdentifier ?? "",
+        "pid": ProcessInfo.processInfo.processIdentifier,
+        "dropped": dropped, "events": rows,
+      ] as [String: Any])
+      try data.write(to: file, options: .atomic)
+    } catch { print("Could not save the view readings", error) }
+  }
+
+  func readAfter(_ step: String) {
+    let trial = visit
+    for delay in [0.3, 1.0] {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        guard let self, self.visit == trial else { return }
+        self.sample(step)
+        self.save()
+      }
+    }
+  }
+
+  override func sendEvent(_ event: UIEvent) {
+    guard let t = event.touches(for: self)?.first else {
+      super.sendEvent(event)
+      return
+    }
+    if t.phase == .began { visit += 1 }
+    sample("dispatch", t)
+    super.sendEvent(event)
+    sample("sent", t)
+    if t.phase == .ended || t.phase == .cancelled { readAfter("lift") }
   }
 }
