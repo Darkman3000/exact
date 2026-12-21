@@ -1076,3 +1076,12 @@ component Panel(shown: bool)
         .expect("the sheet property needs a dialog");
     assert!(error.to_string().contains("navigationDetent"), "{error}");
 }
+
+#[test]
+fn development_host_supports_both_window_options() {
+    let host = dynamic_dev_selection("14.0");
+    let features = host.capabilities();
+    for option in ["named_sizes", "dock_when_open"] {
+        assert!(features.contains(option), "missing {option}");
+    }
+}
