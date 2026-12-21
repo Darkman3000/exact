@@ -40,6 +40,9 @@ try { opened = fetch("https://api.example.test/opened", "POST", "opened"); } cat
 function label() { return "label:" + opened; }
 async function save(url) {
     await null;
+    const part = {path: "app:/data/film", start: 5242880, end: 10485760};
+    try { fetch(url, {method: "PUT", exactBodyFrom: part}); } catch (e) { if (e.name !== "TypeError") throw e; }
+    try { fetch(url, "PUT", part); } catch (e) { if (e.name !== "TypeError") throw e; }
     try { return fetch(url, "POST", "saved"); } catch (e) { return "refused:" + e.reason; }
 }
 function sneak(url) {

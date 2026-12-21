@@ -764,28 +764,24 @@ impl CapSecResolver {
             .mint_host_cap(
                 "exact:http.fetch",
                 Box::new(move |vm, _this, args| {
-                    let Some(url) = args.first().copied().and_then(|v| js_str(vm, v)) else {
-                        return Err(vm.make_type_error("http.fetch(url, method?) requires a URL"));
+                    let string = |i: usize, default: Option<&'static str>| match args.get(i) {
+                        Some(v) if !v.is_undefined() => js_str(vm, *v),
+                        _ => default.map(Cow::Borrowed),
                     };
-                    let method = args
-                        .get(1)
-                        .copied()
-                        .and_then(|v| js_str(vm, v))
-                        .unwrap_or(Cow::Borrowed("GET"));
-                    let body = args
-                        .get(2)
-                        .copied()
-                        .and_then(|v| js_str(vm, v))
-                        .map(Cow::into_owned)
-                        .unwrap_or_default();
+                    let (Some(url), Some(method), Some(body)) =
+                        (string(0, None), string(1, Some("GET")), string(2, Some("")))
+                    else {
+                        return Err(vm.make_type_error(
+                            "http.fetch expects a URL string and optional method and body strings",
+                        ));
+                    };
+                    let body = body.into_owned();
                     let heap_headroom = vm
                         .heap
                         .max_heap_bytes
                         .saturating_sub(vm.heap.charged_bytes());
                     let fetch_res =
                         carrier.fetch_simple(&pkg, &url, &method, body.into_bytes(), heap_headroom);
-                    drop(method);
-                    drop(url);
                     match fetch_res {
                         Ok(resp) => {
                             let text = String::from_utf8_lossy(&resp.body);
