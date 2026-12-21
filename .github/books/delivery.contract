@@ -1,0 +1,49 @@
+component App:
+  state choice = "a"
+  state events = 0
+  state pickup = false
+  state reminders = false
+  state changes = 0
+  state presses = 0
+  state reserved = false
+
+  action choose(next: string):
+    choice = next
+    events = events + 1
+  action repeat():
+    choice = choice == "c" ? "a" : "c"
+  action collect(value: bool):
+    pickup = value
+  action remind(value: bool):
+    reminders = value
+    changes = changes + 1
+  action count():
+    presses = presses + 1
+  action reserve():
+    reserved = !reserved
+
+  view:
+    main width="100%" height="100%" background-color="-exact-background":
+      scroll height="100%":
+        column padding=16 width="100%" box-sizing="border-box" gap=10 align-items="flex-start":
+          text "Delivery"
+          select value=choice change=choose aria-label="Shelf" testId="shelf":
+            option "Alpha" value="a"
+            option "Large print" value="b"
+            option "かわせみ" value="c"
+          text (choice == "a" ? "Alpha" : choice == "b" ? "Large print" : "かわせみ") testId="label"
+          text `Selections · ${events}` testId="choices"
+          button "Change shelf" press=repeat testId="update"
+          row width="100%" align-items="center":
+            text "Pick up" flex=1 min-width=0
+            input type="checkbox" switch checked=pickup change=collect aria-label="Pick up" testId="pickup"
+          text (pickup ? "Collect at desk" : "Send by mail") testId="delivery"
+          row width="100%" align-items="center":
+            text "Remind me" flex=1 min-width=0
+            input type="checkbox" switch checked=reminders change=remind press=count aria-label="Remind me" testId="remind"
+          text `Changes · ${changes}` testId="changes"
+          text `Presses · ${presses}` testId="presses"
+          row width="100%" align-items="center":
+            text "Reserved" flex=1 min-width=0
+            input type="checkbox" switch checked=reserved aria-label="Reserved" testId="reserved"
+          button (reserved ? "Release" : "Reserve") press=reserve testId="reserve"
