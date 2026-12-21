@@ -782,37 +782,49 @@ fn a_shared_root_can_declare_one_document_fit() {
       text "Title"
 "#;
     let manifest = r#"{"app":{"id":"dev.exact.shared","name":"Shared"},"web_viewport_fit":"auto"}"#;
-    let build = |manifest: &str, source: &str| crate::tests::build_app(manifest, source, true);
-    let (dir, result) = build(manifest, source);
-    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
-    assert_eq!(
-        html.matches("viewport-fit=auto,interactive-widget=resizes-content")
-            .count(),
-        1
-    );
-    assert!(html.contains("env(safe-area-inset-top)"));
-    assert!(!html.contains("viewport-fit=cover"));
-    for (settings, contract) in [
-        (
-            manifest.replace(r#","web_viewport_fit":"auto""#, ""),
-            source.to_string(),
-        ),
-        (manifest.replace("auto", "stretch"), source.to_string()),
-        (
-            manifest.to_string(),
-            source.replace(r#"(full ? "cover" : "auto")"#, r#""cover""#),
-        ),
-    ] {
-        let (_, result) = build(&settings, &contract);
-        assert!(
-            result
-                .findings
-                .iter()
-                .any(|d| d.message.contains("viewport-fit")
-                    || d.message.contains("web_viewport_fit")),
-            "{:?}",
-            result.findings
+    for development in [false, true] {
+        let build =
+            |manifest: &str, source: &str| crate::tests::build_app(manifest, source, development);
+        let (dir, result) = build(manifest, source);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+        assert_eq!(
+            html.matches("viewport-fit=auto,interactive-widget=resizes-content")
+                .count(),
+            1
         );
+        assert!(html.contains("env(safe-area-inset-top)"));
+        assert!(!html.contains("viewport-fit=cover"));
+        let widget = source.replace(
+            r#""resizes-content""#,
+            r#"(full ? "resizes-content" : "resizes-visual")"#,
+        );
+        let (_, refused) = build(manifest, &widget);
+        assert!(refused
+            .findings
+            .iter()
+            .any(|d| d.message.contains("interactive-widget")));
+        for (settings, contract) in [
+            (
+                manifest.replace(r#","web_viewport_fit":"auto""#, ""),
+                source.to_string(),
+            ),
+            (manifest.replace("auto", "stretch"), source.to_string()),
+            (
+                manifest.to_string(),
+                source.replace(r#"(full ? "cover" : "auto")"#, r#""cover""#),
+            ),
+        ] {
+            let (_, result) = build(&settings, &contract);
+            assert!(
+                result
+                    .findings
+                    .iter()
+                    .any(|d| d.message.contains("viewport-fit")
+                        || d.message.contains("web_viewport_fit")),
+                "{:?}",
+                result.findings
+            );
+        }
     }
 }
