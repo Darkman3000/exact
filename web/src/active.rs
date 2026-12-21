@@ -1129,17 +1129,16 @@ pub(crate) fn resource_inputs<'a>(
 }
 pub(crate) fn writable<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
     plan.facts.writable.get_or_init(|| {
-        // A bound callback cannot run without a handler, timer or stream.
-        if plan.handlers.is_empty() && plan.timers.is_empty() && !plan.facts.replies.has_streams() {
-            return BTreeSet::new();
-        }
-        let bodies = plan
+        let mut roots = plan
             .view_handlers()
             .map(|h| h.action)
-            .chain(plan.component_use_actions.iter().map(|ua| ua.target))
             .chain(plan.facts.replies.actions())
-            .map(|action| plan.action(action).body)
-            .collect();
+            .collect::<Vec<_>>();
+        if !plan.component_use_actions.is_empty() {
+            roots.extend(plan.timers.iter().map(|t| t.action));
+            roots = plan.action_targets(roots);
+        }
+        let bodies = roots.into_iter().map(|id| plan.action(id).body).collect();
         stores(plan, bodies, false)
     })
 }

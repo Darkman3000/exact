@@ -80,6 +80,13 @@ component Card
     let home = std::str::from_utf8(&site.files["index.html"]).unwrap();
     assert!(home.contains("function _c0("));
     assert!(home.contains("function routeMove("));
+
+    let idle = source.replace("    open()\n", "");
+    let (_temp, mut request) = regressions_tests::fixture(&idle);
+    request.development = false;
+    let site = prepare(&request).unwrap();
+    let home = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(!home.contains("function routeMove("));
 }
 
 #[test]

@@ -993,6 +993,16 @@ impl<'p> Plan<'p> {
                         .map(|id| self.component_use_action(id).target),
                 );
             } else {
+                // A local action can call a prop after updating the instance.
+                let code = self.code(self.action(action).body);
+                if code.contains(&(Opcode::CallActionProp as u8)) {
+                    pending.extend(
+                        exact_plan::bytecode::instructions(code)
+                            .flatten()
+                            .filter(|i| i.op == Opcode::CallActionProp)
+                            .map(|i| ActionsId(i.args[0] as u32)),
+                    );
+                }
                 targets.push(action);
             }
         }
