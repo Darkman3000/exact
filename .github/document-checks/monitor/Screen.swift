@@ -68,6 +68,10 @@ private enum ScreenProbe {
       pixels: [mode.pixelWidth, mode.pixelHeight],
       screen: [Double(screen.frame.width), Double(screen.frame.height)],
       scale: Double(screen.backingScaleFactor), usable: screen.visibleFrame, apps: apps)
-    FileHandle.standardOutput.write(try JSONEncoder().encode(reading))
+    FileHandle.standardOutput.write(try JSONEncoder().encode(reading) + Data([0x0a]))
+    if args.first == "to" {
+      // The window server reverts a process's display mode when that process exits.
+      _ = FileHandle.standardInput.readDataToEndOfFile()
+    }
   }
 }

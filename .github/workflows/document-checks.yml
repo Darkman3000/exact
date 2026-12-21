@@ -35,7 +35,7 @@ jobs:
           git archive "$GITHUB_SHA:.github/document-checks" plain.json monitor/Screen.swift visit-both.py release-pins.json kit.sha256 | tar -xf - -C "$kit"
           git log -1 --format='%H %T' "$GITHUB_SHA" >"$root/recipe"
           cd "$kit"
-          echo '5b9454577989155abbed53904c8c435abc03b0048811e7c42d6d89e56ac0579f  kit.sha256' | sha256sum -c --quiet
+          echo '5c7ddd1611edfbc3208fc2b75332bb6257c1836201a7f6f3789b18fd735f3c38  kit.sha256' | sha256sum -c --quiet
           sha256sum -c --quiet kit.sha256
       - name: Get all five pairs of signed apps
         env:
@@ -83,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/sealed/kit"
-          echo '5b9454577989155abbed53904c8c435abc03b0048811e7c42d6d89e56ac0579f  kit.sha256' | shasum -a 256 -c
+          echo '5c7ddd1611edfbc3208fc2b75332bb6257c1836201a7f6f3789b18fd735f3c38  kit.sha256' | shasum -a 256 -c
           shasum -a 256 -c kit.sha256
           python3 -I - <<'PY'
           from pathlib import Path
