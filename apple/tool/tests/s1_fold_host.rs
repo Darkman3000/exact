@@ -767,12 +767,13 @@ struct FoldHostProbeMain {
     other.layoutIfNeeded()
     other.host = view
     let paired = probe_owner_calls()
+    let secondaryBefore = probe_second_calls()
     content.layoutSubviews()
     other.layoutSubviews()
     content.safeAreaInsetsDidChange()
     other.safeAreaInsetsDidChange()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-    check(probe_owner_calls() == paired + 1 && probe_second_calls() == 1,
+    check(probe_owner_calls() == paired + 1 && probe_second_calls() == secondaryBefore + 1,
       "one pane displaced another pane's report")
     other.host = nil
     other.removeFromSuperview()
