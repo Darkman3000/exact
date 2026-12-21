@@ -58,9 +58,15 @@ fn sharing_past_the_placement_budget_is_refused_not_dropped() {
         .replace("    values: number[]","    values: number[]\n    step: number")
         .replace("    text", "    column\n      Clock(seed=step)\n      for i in [1] key=i\n        Clock(seed=0)\n      text");
     let clock = "component Clock(seed: number)\n  state n = seed\n  task pulse mount\n    every(10, tick)\n  action tick\n    n = n + 1\n  view\n    text(n.toString())\n";
-    let (sites, inputs) = super::misplaced_tasks(&crate::parse(&(calls + clock)).unwrap());
-    assert_eq!(sites.len(), 1);
-    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    // A timer can also read the arm inside the refused expression.
+    let wide = format!("[{}].length + step", vec!["values.length"; 3_000].join(","));
+    for seed in ["step", &wide] {
+        let app = calls.replace("seed=step", &format!("seed={seed}")) + clock;
+        let (sites, inputs) = super::misplaced_tasks(&crate::parse(&app).unwrap());
+        assert_eq!(sites.len(), 1);
+        assert_eq!(inputs.len(), 1, "{inputs:?}");
+        assert!(inputs[0].message.contains("`t`"), "{inputs:?}");
+    }
 
     // An unrelated large expression that never reads the computed prop is not
     // subject to the prop-sharing placement budget.

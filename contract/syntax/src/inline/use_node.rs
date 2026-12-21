@@ -956,25 +956,9 @@ fn prepare_use<'a>(
     })
 }
 
-fn expr_mentions_free(expr: &Expr, names: &BTreeSet<&str>) -> bool {
-    if names.is_empty() {
-        return false;
-    }
-    match expr {
-        Expr::Ident(n, _) => names.contains(n.as_str()),
-        _ => expr.scoped_operands().any(|(child, binds)| {
-            if binds.iter().any(|b| names.contains(b)) {
-                let remaining: BTreeSet<&str> = names
-                    .iter()
-                    .copied()
-                    .filter(|n| !binds.contains(n))
-                    .collect();
-                expr_mentions_free(child, &remaining)
-            } else {
-                expr_mentions_free(child, names)
-            }
-        }),
-    }
+fn free_idents(expr: &Expr) -> impl Iterator<Item = (&str, &Expr)> {
+    expr.free_reads()
+        .filter(|(_, read)| matches!(read, Expr::Ident(..)))
 }
 
 /// Share the instance's repeated computed prop and inject reads in its
@@ -1085,23 +1069,27 @@ fn share_view_props(
 ) -> Result<(), SyntaxError> {
     let names_action =
         |e: &Expr| matches!(e, Expr::Ident(n, _) | Expr::Call(n, _, _) if actions.contains(n));
-    let shared_refs: BTreeSet<&str> = shared.iter().map(String::as_str).collect();
     for node in nodes {
-        // The first refusal is kept; the expression it refused stays as it was.
         let mut refused = None;
         let mut share = |e: &Expr| {
             let e = subst_expr(e, derives);
-            if !expr_mentions_free(&e, &shared_refs) {
+            if !free_idents(&e).any(|(name, _)| shared.contains(name)) {
                 return e;
             }
             derives::share_props(&e, shared, &c.name).unwrap_or_else(|error| {
-                // The checklist can skip this expression. Other bindings may
-                // still reveal a timer's inputs or a row that owns a timer.
-                if ctx.misplaced_tasks.is_some() {
-                    return absent(e.span());
+                if ctx.misplaced_tasks.is_none() {
+                    refused.get_or_insert(error);
+                    return e;
                 }
-                refused.get_or_insert(error);
-                e
+                // Only the checklist reads this list. Keep each name once,
+                // in order, so a timer still sees its first arm input without
+                // copying a computed argument at every occurrence.
+                let mut seen = BTreeSet::new();
+                let reads = free_idents(&e)
+                    .filter(|(name, _)| seen.insert(*name))
+                    .map(|(_, read)| read.clone())
+                    .collect();
+                Expr::List(reads, e.span())
             })
         };
         match node {
