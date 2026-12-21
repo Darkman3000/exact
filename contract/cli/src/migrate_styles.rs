@@ -79,22 +79,9 @@ impl crate::CompileSession {
             if children.iter().all(|c| c.tasks.is_empty()) {
                 return Vec::new();
             }
-            // Use the inliner's placement decision, including regions around slot fills.
-            // Several refused uses still require just one edit per declaration.
-            let (expanded, errors) = contract_syntax::inline::expand_checked(&file, true);
-            let sites: BTreeSet<_> = errors
-                .iter()
-                .filter(|e| e.id == "syntax-child-request-place")
-                .map(|e| e.span)
-                .collect();
-            let misplaced: BTreeSet<_> = expanded
-                .instances
-                .iter()
-                .filter(|i| i.span.is_some_and(|span| sites.contains(&span)))
-                .map(|i| &i.component)
-                .collect();
+            let misplaced = contract_syntax::inline::owned::misplaced_task_owners(&file);
             let mut warnings = Vec::new();
-            for child in children.iter().filter(|c| misplaced.contains(&c.name)) {
+            for child in children.iter().filter(|c| misplaced.contains(&c.span)) {
                 for task in &child.tasks {
                     let id = task.span.source_id as usize;
                     let path = sources.path(task.span);

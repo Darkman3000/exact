@@ -233,6 +233,16 @@ fn callback(
     name
 }
 
+/// Migration needs one warning per declaration, including children of a refused use.
+pub fn misplaced_task_owners(file: &File) -> BTreeSet<crate::Span> {
+    let (_, errors) = expand_with_sites(file, (false, Expansion::TaskOwners), None);
+    errors
+        .into_iter()
+        .filter(|e| e.id == "syntax-child-request-place")
+        .map(|e| e.span)
+        .collect()
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -243,6 +253,7 @@ pub(super) fn lift_tasks(
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
     let Some(shown) = shown else {
+        let checklist = matches!(ctx.mode, Expansion::TaskOwners);
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(
@@ -250,9 +261,9 @@ pub(super) fn lift_tasks(
             format!(
                 "`{name}` owns task `{task}`. A root timer cannot reach state in a `for` row, an optional `match` arm, a tab panel or a route screen. Move `{name}` outside these regions or declare the task in the root and pass state as props."
             ),
-            span,
+            if checklist { c.span } else { span },
         );
-        return None;
+        return checklist.then(Vec::new);
     };
     let mut wrappers = Vec::new();
     for t in &c.tasks {

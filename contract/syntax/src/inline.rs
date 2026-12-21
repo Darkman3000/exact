@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 pub mod calls;
 mod derives;
-mod owned;
+pub mod owned;
 pub mod routes;
 mod subst;
 #[cfg(test)]
@@ -251,6 +251,7 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
 
 #[derive(Clone, Copy)]
 enum Expansion {
+    TaskOwners,
     Full,
     Typed,
     Pruned,
