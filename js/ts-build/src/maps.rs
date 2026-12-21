@@ -108,10 +108,12 @@ pub(crate) fn stage(path: &Path, js: &str, map: &SourceMap) -> Result<(), BuildE
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| bundle_error("missing module name"))?;
-    fs::write(
-        &target,
-        serde_json::to_vec(map).map_err(|e| bundle_error(e.to_string()))?,
-    )?;
+    // esbuild treats sources as urls. carry only the staged module name
+    // through composition, then restore the exact path from the input graph.
+    let staged = serde_json::json!({
+        "version": 3, "sources": [name], "names": map.names, "mappings": map.mappings
+    });
+    fs::write(&target, staged.to_string())?;
     fs::write(path, format!("{js}\n//# sourceMappingURL={name}\n"))?;
     Ok(())
 }
@@ -124,21 +126,29 @@ pub(crate) fn compose(
     let mut map: SourceMap =
         serde_json::from_slice(&fs::read(path)?).map_err(|e| bundle_error(e.to_string()))?;
     for source in &mut map.sources {
-        if account {
-            *source = source
+        let input = if account {
+            let file = source
                 .strip_prefix("../")
-                .ok_or_else(|| bundle_error("invalid login module path"))?
-                .into();
-            if source == "__exact_login.mjs" {
+                .ok_or_else(|| bundle_error("invalid login module path"))?;
+            if file == "__exact_login.mjs" {
+                *source = file.to_owned();
                 continue;
             }
+            file
         } else if let Some(binding) = source.strip_prefix("../node_modules/local/") {
-            *source = format!("local/{binding}");
+            *source = format!("node_modules/local/{binding}");
             continue;
-        }
-        if !maps.iter().any(|input| input.sources.contains(source)) {
-            return Err(bundle_error("unknown browser source map input"));
-        }
+        } else {
+            source.as_str()
+        };
+        *source = input
+            .strip_prefix('m')
+            .and_then(|name| name.strip_suffix(".mjs.map"))
+            .and_then(|index| index.parse::<usize>().ok())
+            .and_then(|i| maps.get(i))
+            .and_then(|map| map.sources.first())
+            .ok_or_else(|| bundle_error("unknown browser source map input"))?
+            .clone();
     }
     if !account {
         // the local-module factory adds one line before the bundle.

@@ -273,15 +273,42 @@ fn typescript_driver_publishes_and_rolls_back_app_ibc_atomically() {
         .contains("source map"));
     assert_eq!(fs::read(app.0.join("app.ibc")).unwrap(), b"IBC0\x02\x00ok");
 
-    let mapped = serde_json::json!({"Ok": [
-        "export { countLetters };\n", "{}", "4942433002006e6f",
-        r#"{"version":3,"sources":["app.ts"],"names":[],"mappings":"AAAA"}"#
-    ]});
-    fs::write(
-        &driver,
-        format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{mapped}'\n"),
-    )
-    .unwrap();
+    use sha2::{Digest, Sha256};
+    let bundle = "export { countLetters };\n";
+    let map = r#"{"version":3,"sources":["app.ts"],"names":[],"mappings":"AAAA"}"#;
+    let respond = |payload: &str, expected_map: &str| {
+        let manifest = serde_json::json!({
+            "bundle_sha256": format!("{:x}", Sha256::digest(bundle)),
+            "bytecode_sha256": format!("{:x}", Sha256::digest(b"IBC0\x02\x00no")),
+            "source_map_sha256": format!("{:x}", Sha256::digest(expected_map)),
+        });
+        let result = serde_json::json!({"Ok": [
+            bundle, manifest.to_string(), "4942433002006e6f", payload
+        ]});
+        fs::write(
+            &driver,
+            format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{result}'\n"),
+        )
+        .unwrap();
+    };
+    let embedded = map.replace(
+        "\"sources\":",
+        "\"sourcesContent\":[\"private\"],\"sources\":",
+    );
+    app.write(TS_MAP, "previous");
+    for (payload, expected) in [
+        ("not-a-map", "not-a-map"),
+        (map, "different"),
+        (&embedded, &embedded),
+    ] {
+        respond(payload, expected);
+        let bad = diagnostics(&run(BUILD), 1);
+        assert_eq!(bad[0]["id"], "contract-ts-driver");
+        assert_eq!(fs::read(app.0.join(TS_MAP)).unwrap(), b"previous");
+        assert_eq!(fs::read(app.0.join("app.ibc")).unwrap(), b"IBC0\x02\x00ok");
+    }
+    fs::remove_file(app.0.join(TS_MAP)).unwrap();
+    respond(map, map);
     for name in [MAP, TS_MAP] {
         let map = app.0.join(name);
         fs::create_dir(&map).unwrap();

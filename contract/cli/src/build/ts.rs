@@ -32,6 +32,39 @@ pub(super) struct BuiltTs {
     source_map: Option<String>,
 }
 
+fn verify_symbols(
+    bundle: &str,
+    bytecode: &[u8],
+    manifest: &str,
+    source_map: &str,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    let invalid = || "invalid private TypeScript source map from driver".to_owned();
+    let map: Value = serde_json::from_str(source_map).map_err(|_| invalid())?;
+    if map["version"] != 3
+        || !map["sources"].is_array()
+        || !map["mappings"].is_string()
+        || map.get("sourcesContent").is_some()
+    {
+        return Err(invalid());
+    }
+    let manifest: Value = serde_json::from_str(manifest)
+        .map_err(|_| "invalid TypeScript bundle manifest from driver")?;
+    for (field, bytes) in [
+        ("bundle_sha256", bundle.as_bytes()),
+        ("bytecode_sha256", bytecode),
+        ("source_map_sha256", source_map.as_bytes()),
+    ] {
+        if manifest[field] != format!("{:x}", Sha256::digest(bytes)) {
+            return Err(format!(
+                "TypeScript driver output does not match {field} in the bundle manifest"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
     if !hex.len().is_multiple_of(2) {
         return Err("odd-length hex bytecode payload".into());
@@ -154,9 +187,11 @@ pub(super) fn build(
         }
     };
     let source_map = if options.map.is_some() {
-        Some(parts.next().filter(|map| !map.is_empty()).ok_or_else(|| {
-            io_error("missing TypeScript source map; rebuild ts-tools or set EXACT_TS_TOOLS_DIR to a directory with a matching bin/exact-ts-build".into())
-        })?)
+        let (Some(bytes), Some(map)) = (bytecode.as_deref(), parts.next()) else {
+            return Err(io_error("missing TypeScript source map; rebuild ts-tools or set EXACT_TS_TOOLS_DIR to a directory with a matching bin/exact-ts-build".into()));
+        };
+        verify_symbols(&bundle, bytes, &manifest, &map).map_err(io_error)?;
+        Some(map)
     } else {
         None
     };
