@@ -251,7 +251,7 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
 
 #[derive(Clone, Copy)]
 enum Expansion<'a> {
-    TaskScan(&'a std::cell::RefCell<BTreeSet<(String, u32, usize)>>),
+    TaskScan(&'a owned::Blocked),
     Full,
     Typed,
     Pruned,

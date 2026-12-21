@@ -925,6 +925,10 @@ fn prepare_use<'a>(
         Cow::Borrowed(c.view.as_slice())
     };
     if let Err(e) = share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx) {
+        if let Expansion::TaskScan(blocked) = ctx.mode {
+            // Keep the warnings but retry incomplete paths with the next caller's values.
+            blocked.borrow_mut().values_mut().for_each(BTreeSet::clear);
+        }
         ctx.refuse(e.id, e.message, e.span);
         return None;
     }

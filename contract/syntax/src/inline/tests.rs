@@ -1204,3 +1204,42 @@ component Label(shown: bool)
     .unwrap();
     assert!(!super::expand(&file).unwrap().decided_arms);
 }
+
+#[test]
+fn a_failed_injection_does_not_hide_a_timer_on_the_next_visit() {
+    let reads = vec!["items.length"; 3000].join(", ");
+    let file = crate::parse(&format!(
+        r#"component App:
+  state ids = [1, 2]
+  view:
+    for id in ids key=id:
+      column:
+        Row(data=range(id))
+        Row(data=ids)
+component Row(data: number[]):
+  provide:
+    items = data
+  view:
+    Card()
+component Card:
+  view:
+    Label()
+component Label:
+  inject:
+    items: number[]
+  view:
+    column:
+      text `${{[{reads}].length}}`
+      Clock()
+component Clock:
+  task pulse mount:
+    every(1000, tick)
+  action tick:
+    let done = true
+  view:
+    text("clock")
+"#
+    ))
+    .unwrap();
+    assert!(super::misplaced_tasks(&file).contains("Clock"));
+}

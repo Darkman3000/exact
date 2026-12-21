@@ -233,12 +233,13 @@ fn callback(
     name
 }
 
+pub(super) type Blocked = std::cell::RefCell<BTreeMap<String, BTreeSet<(u32, usize)>>>;
+
 /// Find components used where a root timer cannot run, even inside refused requests.
 pub fn misplaced_tasks(file: &File) -> BTreeSet<String> {
     let blocked = std::cell::RefCell::default();
     expand_with_sites(file, (false, Expansion::TaskScan(&blocked)), None);
-    let sites = blocked.into_inner();
-    sites.into_iter().map(|(name, ..)| name).collect()
+    blocked.into_inner().into_keys().collect()
 }
 
 pub(super) fn lift_tasks(
@@ -253,12 +254,14 @@ pub(super) fn lift_tasks(
     if let Expansion::TaskScan(blocked) = ctx.mode {
         // A shallower use may reach children a depth limit cut off.
         // Slot fills can differ even at the same depth.
-        let first = || {
-            blocked
-                .borrow_mut()
-                .insert((c.name.clone(), ctx.depth, ctx.site_depth))
-        };
-        return (shown.is_some() || first() || c.slot).then(Vec::new);
+        if shown.is_none() {
+            let mut visits = blocked.borrow_mut();
+            let depths = visits.entry(c.name.clone()).or_default();
+            if !depths.insert((ctx.depth, ctx.site_depth)) && !c.slot {
+                return None;
+            }
+        }
+        return Some(Vec::new());
     }
     let Some(shown) = shown else {
         let name = c.declared_name();
