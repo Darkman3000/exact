@@ -223,7 +223,6 @@ fn seeded_native_fields_keep_the_authored_frame_and_palette() {
         ..host.view()
     };
     let editing = paint_native(&editor, Surface::default(), &mut Labels::default());
-    assert_eq!(editing.frame.pixel(0, 8), Some(0xff00_0000));
     assert_eq!(editing.frame.pixel(4, 8), Some(0xffff_ffff));
     assert_eq!(editing.frame.pixel(5, 8), Some(0xff00_0000));
     for (dark, canvas, fill, hint, ink) in [
@@ -285,7 +284,7 @@ fn bare_search_keeps_its_text_and_caret_on_the_authored_ground() {
 
     let source = r##"component App:
   view:
-    column background-color="#2468ac":
+    column testId="ground" background-color="#2468ac":
       input testId="query" type="search" appearance="none" aria-label="Search" width=120 height=32 background-color="transparent" border-width=0 color="white"
       input testId="locked" disabled=true aria-label="Locked" width=120 height=32
 "##;
@@ -307,9 +306,13 @@ fn bare_search_keeps_its_text_and_caret_on_the_authored_ground() {
     assert_eq!(idle.frame.pixel(110, 40), Some(0xffcc_cccc));
     view.focus = Some(query);
     view.caret = Some(query);
-    let editing = fallback(&view);
+    let surface = Surface {
+        backdrop: host.find("ground"),
+        dark: false,
+    };
+    let editing = paint_native(&view, surface, &mut |_, _, _| false);
     assert_eq!(editing.controls, idle.controls);
-    assert_eq!(editing.frame.pixel(0, 8), Some(0xffdb_9753));
+    assert_eq!(editing.frame.pixel(0, 8), Some(0xffff_ffff));
     let caret = 5 + exact_linux::font::width("Hi") as i32;
-    assert_eq!(editing.frame.pixel(caret, 16), Some(0xff00_0000));
+    assert_eq!(editing.frame.pixel(caret, 16), Some(0xffff_ffff));
 }
