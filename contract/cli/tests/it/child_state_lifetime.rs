@@ -592,7 +592,15 @@ component Clock(step: number):
       if on:
         text(n.toString(), testId="n")
 "#;
-    for src in [root, lifted] {
+    let local = lifted
+        .replace(
+            "    column:",
+            "    let show = on\n    let half = 5\n    let delta = half + half\n    column:",
+        )
+        .replace("if on:", "if show:")
+        .replace("step=10", "step=delta")
+        .replace("refresh mount:", "refresh when step > 0 key=step:");
+    for src in [root, lifted, &local] {
         let mut r = boot(src);
         r.advance_timed(2_500.0);
         assert_eq!(text(&r, "n"), "20");
@@ -654,9 +662,13 @@ component Clock(active: bool, step: number):
     assert_eq!(r.timer_due_ms(), None);
     assert_eq!(text(&r, "n"), "10");
 
-    let err = contract::compile(&src.replace("step=10", "step=step")).unwrap_err();
-    assert_eq!(err.id, "syntax-child-request-state", "{err}");
-    assert!(err.message.contains("reads `step`"), "{err}");
+    for arg in ["step", "value"] {
+        let call = format!("let value = step\n            Clock(active=enabled, step={arg})");
+        let err =
+            contract::compile(&src.replace("Clock(active=enabled, step=10)", &call)).unwrap_err();
+        assert_eq!(err.id, "syntax-child-request-state", "{err}");
+        assert!(err.message.contains("reads `step`"), "{err}");
+    }
 }
 
 #[test]
