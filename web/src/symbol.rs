@@ -4,7 +4,7 @@ use crate::projection::escape;
 use crate::resource::quote;
 use std::collections::BTreeMap;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Symbol {
     view_box: String,
     pub content: String,
@@ -88,9 +88,31 @@ fn file_symbol(plan: &Plan, file: &str, view_box: &str) -> Result<Symbol, String
     })
 }
 
+/// Only checked local paths enter the markup. Both layers use the same
+/// content-hashed bytes. The browser changes ink without replacing the image.
+pub(crate) fn template(url: &str, (width, height): (u32, u32)) -> Symbol {
+    Symbol {
+        view_box: format!("0 0 {width} {height}"),
+        mask: None,
+        content: format!(
+            concat!(
+                r#"<image href="/{0}" width="100%" height="100%" style="display:var(--exact-original,inline)"></image>"#,
+                r#"<svg width="100%" height="100%" mask="url(/{0}) center/contain no-repeat">"#,
+                r#"<rect width="100%" height="100%" fill="var(--exact-template,transparent)"></rect></svg>"#
+            ),
+            url
+        ),
+    }
+}
+
+pub(crate) const TINT: &str = "--exact-original:none;--exact-template:currentColor;";
+
 /// Portable web artwork is declared in the schema under the repository's MIT licence.
 /// Opaque platform names with no web row remain a named build refusal.
 pub(crate) fn symbol(plan: &Plan, source: &str) -> Result<Symbol, String> {
+    if let Some(template) = plan.facts.templates.get(source) {
+        return Ok(template.clone());
+    }
     let icon = exact_core_plan::icons::resolve_source(plan, source);
     let source = icon.as_deref().unwrap_or(source);
     let name = source
@@ -126,7 +148,7 @@ pub(crate) fn symbol(plan: &Plan, source: &str) -> Result<Symbol, String> {
 /// A design with portable icons can construct icon names from live data.
 /// Literal sources still go through the static symbol and URL checks.
 pub(crate) fn dynamic(plan: &Plan, code: exact_plan::Code) -> bool {
-    !plan.icons.is_empty()
+    (!plan.icons.is_empty() || !plan.facts.templates.is_empty())
         && !matches!(
             crate::lowering::lower(plan, code),
             Ok(crate::lowering::Body {
@@ -184,6 +206,12 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
             row.extend(art.mask);
             sources.insert(source, row);
         }
+    }
+    for (name, art) in plan.facts.templates.iter() {
+        sources.insert(
+            name.clone(),
+            vec![art.view_box.clone(), art.content.clone()],
+        );
     }
     // A row that switches back to a path must clear its previous image mask.
     let mask = if masks { "mask:src[2]||'none'," } else { "" };

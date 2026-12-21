@@ -365,6 +365,12 @@
       "description": "Resolve dynamic ID references against unique targets in the mounted web app.",
       "x-ios-impact": "metadata-only"
     },
+    "web_image_templates": {
+      "type": "object",
+      "description": "Map image names to local, sized SVG or PNG files for full color and template tint.",
+      "additionalProperties": {"type": "string"},
+      "x-ios-impact": "metadata-only"
+    },
     "web_tooltips": {
       "type": "object",
       "description": "Presentation of delayed manual tooltips in the web document.",

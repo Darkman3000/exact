@@ -341,6 +341,7 @@ pub(crate) struct Facts {
     pub(crate) asset_dims: Arc<BTreeMap<String, (u32, u32)>>,
     /// Build-time content-hashed URLs for collected local `assets/*` files (`LLP 1240.006` D1).
     pub(crate) asset_urls: Arc<BTreeMap<String, String>>,
+    pub(crate) templates: Arc<BTreeMap<String, crate::projection::props::artwork::Symbol>>,
 }
 
 /// Content-hashed, reference-counted map of folded constant root derives (`O(1)` clone and key).
@@ -404,6 +405,7 @@ impl Facts {
             release_single_session,
             asset_dims,
             asset_urls,
+            templates,
             view,
         )
     }
@@ -412,6 +414,7 @@ impl Facts {
         target.replies.clone_from(&self.replies);
         target.asset_dims.clone_from(&self.asset_dims);
         target.asset_urls.clone_from(&self.asset_urls);
+        target.templates.clone_from(&self.templates);
         target.app_module.clone_from(&self.app_module);
         target.test_hooks = self.test_hooks;
         target.route_options.clone_from(&self.route_options);

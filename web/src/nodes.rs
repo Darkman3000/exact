@@ -634,6 +634,9 @@ pub(crate) fn plan_element_in(
                 ..
             }) = crate::lowering::lower(plan, b.expr)
             {
+                if plan.facts.templates.contains_key(&value) {
+                    return Ok(("svg".into(), SVG));
+                }
                 symbol = value.starts_with("symbol:").then_some(value);
             } else if let Some(scope) = scope {
                 let mut other_source = false;

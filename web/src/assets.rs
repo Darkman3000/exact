@@ -113,6 +113,7 @@ pub(crate) struct Collected {
     pub warnings: Vec<exact_diag::Diagnostic>,
     pub files: BTreeMap<String, Vec<u8>>,
     pub fingerprints: Cache,
+    pub templates: BTreeMap<String, crate::projection::props::artwork::Symbol>,
     pub reads: usize,
     pub hashed: usize,
 }
@@ -1083,6 +1084,38 @@ pub(crate) fn collect(
     };
     if let Some(m) = manifest {
         head::emit(plan, m, &mut result, &mut add)?;
+        if let Some(files) = m["web_image_templates"].as_object() {
+            for (name, value) in files {
+                let file = value.as_str().unwrap_or_default();
+                let safe = |s: &str| {
+                    s.split('/').all(|part| {
+                        !part.is_empty()
+                            && !part.starts_with('.')
+                            && part
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                    })
+                };
+                if !safe(name)
+                    || name == "__proto__"
+                    || !safe(file)
+                    || !file.starts_with("assets/")
+                    || !(file.ends_with(".svg") || file.ends_with(".png"))
+                {
+                    return Err(format!(
+                        "Image template {name} needs a local SVG or PNG under assets/"
+                    ));
+                }
+                add(&mut result, file)?;
+                let asset = &result.fingerprints[file];
+                let dims = asset
+                    .dims
+                    .flatten()
+                    .ok_or_else(|| format!("Image template {file} needs a width and height"))?;
+                let art = crate::projection::props::artwork::template(&asset.published_path, dims);
+                result.templates.insert(name.clone(), art);
+            }
+        }
     }
     for row in &plan.icons {
         if let Some(file) = exact_core_plan::icons::icon_of(plan, row).and_then(icon_file) {

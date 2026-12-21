@@ -330,11 +330,18 @@ impl Site<'_> {
             if themed {
                 tokens.insert(style.name(), value.text().to_string());
             }
-            let css = if style == StyleId::TextColor {
+            let mut css = if style == StyleId::TextColor {
                 demand.color(plan, ink, css.text, themed.then_some((b, value)))?
             } else {
                 css.text
             };
+            if style == StyleId::TintColor
+                && !plan.facts.templates.is_empty()
+                && plan.node(exact_plan::NodesId(node_site as u32)).node_type
+                    == exact_kernel_style::NodeType::Image as u8
+            {
+                css.push_str(crate::projection::props::artwork::TINT);
+            }
             Ok(quote(&css))
         };
         let css = if let Some(dyn_css) =

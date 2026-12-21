@@ -751,6 +751,13 @@ fn emit_checked(
     };
     let (tag, namespace) = if crate::preview::managed(plan, &plan.node(site)) {
         ("exact-preview", nodes::HTML)
+    } else if kind == NodeType::Image
+        && node
+            .props
+            .str(PropId::ImageSource)
+            .is_some_and(|source| plan.facts.templates.contains_key(source))
+    {
+        ("svg", nodes::SVG)
     } else if let Some(custom_tag) = native_view {
         (custom_tag, nodes::HTML)
     } else {
