@@ -275,3 +275,22 @@ fn seeded_rejects_invalid_text_and_ambiguous_forms_before_writing() {
         .is_err());
     assert!(!folder.path().join("letter.md").exists());
 }
+
+#[cfg(feature = "note-search")]
+#[test]
+fn seeded_stale_search_result_does_not_create_a_lock_in_a_replacement_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("Notes");
+    fs::create_dir(&notes).unwrap();
+    let path = notes.join("Budget.md");
+    fs::write(&path, "Train fare").unwrap();
+    let selected = exact_windows_form::SelectedNote::read(&path).unwrap();
+    // Windows keeps the directory in place while it contains an open file.
+    fs::rename(&path, folder.path().join("Original.md")).unwrap();
+    fs::rename(&notes, folder.path().join("Archive")).unwrap();
+    fs::create_dir(&notes).unwrap();
+    fs::write(&path, "Train fare").unwrap();
+    assert!(form(NOTE).bind_selected(&selected).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Train fare");
+    assert!(!notes.join("Budget.md.exact-lock").exists());
+}

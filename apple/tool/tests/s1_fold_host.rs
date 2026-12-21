@@ -321,9 +321,6 @@ struct ProbeEntry {
 @MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }
 @MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool { route == 1 }
 func bindLinkDestination(_: SessionView, _: UIView) {}
-@MainActor func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView, layout: Bool = false) {
-  if let c = content as? SceneContent { view.scheduleOwnerReport(c, layout: layout) }
-}
 @MainActor func refreshScrollTerms(_ view: SessionView, within owner: UIView? = nil) {
   view.refreshes += 1
   view.onOwnerRefresh?(probe_owner().safe_area.top)
@@ -384,8 +381,10 @@ final class SessionView: UIView {
   var rotatingFrom: CGSize?
   var applyingFieldRevision = false
   var viewportInsets = UIEdgeInsets.zero
+  var resizingWindow = false
   var viewportUpdatePending = false
-  var acknowledgement: UInt64?
+  var acknowledgement: CFRunLoopObserver?
+  var acknowledgeViewport: SceneAckHandler?
   var restoredPlacements: [CGSize] = []
   var contentRect: CGRect { bounds }
   var queries: [UInt32] = []
@@ -1241,6 +1240,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let sheets = include_str!("navigation/SheetInsets.swift");
     let title = include_str!("navigation/TitleMotion.swift");
     let chain = concat!(
+        include_str!("navigation/BackTransition.swift"),
         include_str!("navigation/NativeChain.swift"),
         include_str!("../../swift/KeyboardEdges.swift"),
         include_str!("../../swift/ScrollGeometry.swift"),

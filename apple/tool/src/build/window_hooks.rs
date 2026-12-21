@@ -813,6 +813,11 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         };
         if hooks.appearance {
             let fitted = fits("host");
+            let traits = if hooks.colour_scopes {
+                "content.traitCollection"
+            } else {
+                "host.traitCollection"
+            };
             out.push_str(include_str!("../../../swift/FitSheet.swift"));
             let _ = writeln!(
                 out,
@@ -822,7 +827,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     let content = host.controllers[entry.visit]?.viewIfLoaded,
     let frame = host.snapshot?.node(id)?.frame
   else {{ return }}
-  applyFitSheetGround(content, frame, host.layers[id] ?? host.views[id]?.layer)
+  applyFitSheetGround(content, frame, host.layers[id] ?? host.views[id]?.layer, traits: {traits})
 }}"#
             );
         }

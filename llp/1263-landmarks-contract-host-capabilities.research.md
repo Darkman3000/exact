@@ -856,6 +856,12 @@ On a 440 by 956 point iOS 27.2 simulator, hold Mount Fuji for 1.1 seconds at the
 
 Dismiss by tapping outside the menu. Each time, both the card and the stationary badge button returned to their original frames. Open the card from the third position and go back. The card returned to y = 165⅔ points and the badge button to y = 860. These measurements cover geometry. The automation waited for an animation notification while the menu was open, so its elapsed time does not measure interaction latency.
 
+### R112. What happens to a partially visible card when the menu closes on a fold?
+
+On the iOS 27.2 Duo simulator, scroll the Asia row left by 105 points. Mount Fuji starts 28 points inside the page, so 77 of its 196 points now lie outside it. Hold the visible part for 1.1 seconds. In both postures UIKit lifted the complete photo. With the sidebar visible it extended over the sidebar. Folded, it moved in from the screen edge.
+
+Change posture while the menu is open. UIKit dismissed it. The card started at x = 243 with the 320-point sidebar and x = −77 without it. Tap the visible part, check the Mount Fuji title and go back. The card returned to the same frame in both directions. Repeat without scrolling. The corresponding origins were 348 and 28. These checks cover the menu and the settled frame after transfer. They do not measure every frame of the display switch.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

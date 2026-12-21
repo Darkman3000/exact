@@ -1,20 +1,35 @@
 use exact_plan::Value;
 use exact_windows::{Answer, Calls, Sources};
 use exact_windows_form::SelectedNote;
-use std::{path::PathBuf, sync::mpsc};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
 
 #[cfg(test)]
 #[path = "../tests/desktop/collection.rs"]
 mod tests;
 
-struct Selection(Vec<PathBuf>, mpsc::Sender<Vec<SelectedNote>>);
+struct Selection {
+    paths: Vec<PathBuf>,
+    folder: bool,
+    picked: mpsc::Sender<Vec<SelectedNote>>,
+}
 
 #[cfg(windows)]
-pub(super) fn choose() -> Result<Option<(SelectedNote, usize)>, String> {
-    let paths = exact_windows::choose(
-        "Find in up to 32 notes in one folder",
-        Some(("Markdown", "*.md")),
-    )
+pub(super) fn choose(folder: bool) -> Result<Option<(SelectedNote, usize)>, String> {
+    let paths = if folder {
+        exact_windows::choose(
+            "Choose a local folder to read up to 32 Markdown notes",
+            None,
+        )
+    } else {
+        exact_windows::choose(
+            "Find in up to 32 notes in one folder",
+            Some(("Markdown", "*.md")),
+        )
+    }
     .map_err(|e| e.to_string())?;
     if paths.is_empty() {
         return Ok(None);
@@ -22,7 +37,12 @@ pub(super) fn choose() -> Result<Option<(SelectedNote, usize)>, String> {
     let plan = exact_plan::Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/search.plan")))
         .map_err(|e| format!("Cannot load Notes search: {e:?}"))?;
     let (tx, rx) = mpsc::channel();
-    let Some(choice) = exact_windows::run_picker(plan, Selection(paths, tx), "accepted")? else {
+    let files = Selection {
+        paths,
+        folder,
+        picked: tx,
+    };
+    let Some(choice) = exact_windows::run_picker(plan, files, "accepted")? else {
         return Ok(None);
     };
     let picked = rx.try_recv().ok().and_then(|notes| resolve(notes, &choice));
@@ -53,26 +73,25 @@ impl Sources for Selection {
 
 impl Calls for Selection {
     fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
-        let paths = std::mem::take(&mut self.0);
+        let paths = std::mem::take(&mut self.paths);
+        let folder = self.folder;
         if name != "selectedNotes"
             || !args.is_empty()
             || paths.is_empty()
+            || (folder && paths.len() != 1)
             || paths.len() > 32
             || paths.iter().any(|p| p.parent() != paths[0].parent())
         {
             return answer.give(Err("Choose up to 32 notes from one folder.".into()));
         }
-        let picked = self.1.clone();
+        let picked = self.picked.clone();
         // Dropping the answer also wakes the window if the thread cannot start.
         let _ = std::thread::Builder::new().spawn(move || {
             let mut notes = Vec::new();
             let mut rows = Vec::new();
-            for path in &paths {
-                let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                let Ok(note) = SelectedNote::read(path) else {
-                    continue;
+            let mut add = |note: SelectedNote| {
+                let Some(name) = note.path().file_name().and_then(|s| s.to_str()) else {
+                    return;
                 };
                 rows.push(Value::record(vec![
                     notes.len().to_string().into(),
@@ -80,14 +99,59 @@ impl Calls for Selection {
                     note.text().into(),
                 ]));
                 notes.push(note);
-            }
-            let skipped = paths.len() - rows.len();
+            };
+            let count = if folder {
+                let Ok(count) = notebook(&paths[0], add) else {
+                    return answer.give(Err("Could not list the entire local folder.".into()));
+                };
+                count
+            } else {
+                for path in &paths {
+                    if let Ok(note) = SelectedNote::read(path) {
+                        add(note);
+                    }
+                }
+                paths.len()
+            };
+            let too_many = count > 32;
+            let skipped = if too_many { 0 } else { count - notes.len() };
             if picked.send(notes).is_ok() {
                 answer.give(Ok(Value::record(vec![
                     Value::list(rows),
                     Value::Number(skipped as f64),
+                    Value::Bool(folder),
+                    Value::Bool(too_many),
                 ])));
             }
         });
     }
+}
+
+fn notebook(path: &Path, mut add: impl FnMut(SelectedNote)) -> io::Result<usize> {
+    #[cfg(windows)]
+    let (mut names, open) = {
+        use exact_fs::documents::{local_names, open_local_child, open_local_directory};
+        let root = open_local_directory(path)?;
+        (local_names(&root)?, move |name: &str| {
+            open_local_child(&root, name)
+        })
+    };
+    #[cfg(not(windows))]
+    let (mut names, open) = tests::folder_files(path)?;
+
+    names.retain(|n| {
+        Path::new(n)
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("md"))
+    });
+    if names.len() <= 32 {
+        for name in &names {
+            if let Ok(note) =
+                open(name).and_then(|file| SelectedNote::snapshot(&path.join(name), file))
+            {
+                add(note);
+            }
+        }
+    }
+    Ok(names.len())
 }
