@@ -173,10 +173,12 @@ pub enum Seed {
 /// Why no receipt was made.
 #[derive(Debug)]
 pub enum Refusal {
-    /// The app's source does not compile.
+    /// The app's source or manifest prevents verification.
     NoApp(String),
     /// An operation reached by the walk needs a provider outside its world.
     Unanswered(String),
+    /// Neither hostless model admits the plan.
+    Unsupported(String),
     /// The walk or the receipt failed.
     Failed(String),
 }
@@ -216,6 +218,7 @@ pub fn verify(
         app.canonicalize().map_err(|e| Refusal::NoApp(e.to_string()))?,
     )
     .map_err(Refusal::NoApp)?;
+    compiled.clipboard_writer().map_err(Refusal::NoApp)?;
     let host = match options.built {
         Built::Host(build) => Some(build),
         Built::Development => None,
@@ -337,6 +340,7 @@ fn walked(
     }
     .map_err(|error| match world.unanswered {
         Some(source) => Refusal::Unanswered(source),
+        None if compiled.verification_refused() => Refusal::Unsupported(error),
         None => Refusal::Failed(error),
     })?;
     let sessions =

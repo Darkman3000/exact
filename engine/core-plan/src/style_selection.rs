@@ -138,6 +138,7 @@ pub(super) fn opt_out_row(style: u16) -> bool {
 pub struct StyleOptOuts<'p, const SELECT: u32> {
     plan: &'p Plan,
     host: AdmissionHost,
+    pub(super) preview: bool,
     unthemed: core::cell::OnceCell<bool>,
 }
 
@@ -146,6 +147,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
         Self {
             plan,
             host,
+            preview: false,
             unthemed: Default::default(),
         }
     }
@@ -176,8 +178,8 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
                     _ => matches!(kind, Some(Text | View)) && *passive,
                 });
             }
-            let excluded = match (self.host, kind) {
-                (AppKit, Some(View | Text | Image | ScrollView | List | Pressable)) => true,
+            let excluded = match (self.preview || self.host == AppKit, kind) {
+                (true, Some(View | Text | Image | ScrollView | List | Pressable)) => true,
                 (_, Some(Text)) => *passive && !grouped_inline_run(p, &node),
                 (_, Some(View)) => *passive,
                 _ => false,

@@ -601,7 +601,6 @@ fn grouped_switch_leaves_button_metrics_to_authored_buttons() {
     assert!(exact_core_link::plan_uses_button_face(&mixed));
     assert_eq!(
         button_metrics::content(&mixed)
-            .unwrap()
             .titles
             .into_keys()
             .collect::<Vec<_>>(),

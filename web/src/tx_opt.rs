@@ -505,8 +505,7 @@ pub(crate) fn defer_nav_eligible(
     census: &crate::census::Census,
     startup: bool,
 ) -> bool {
-    plan.facts.tx_split
-        && !plan.facts.route_options.stack_hash
+    !plan.facts.route_options.stack_hash
         && !census.development
         && !startup
         && census.embed.is_none()

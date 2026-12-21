@@ -1,5 +1,6 @@
 use crate::root;
-use exact_plan::{BindingKind, NodesId, Plan};
+use exact_core_plan::{node_bindings, BindingKey};
+use exact_plan::{NodesId, Plan};
 use exact_schema::PropId;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,7 +13,7 @@ pub(crate) use exact_core_plan::needs_button_metrics as sized;
 fn configurations_for(plan: &Plan, node: &exact_plan::NodesRow) -> Vec<(u32, u32)> {
     let mut sizes = BTreeSet::new();
     let mut styles = Vec::new();
-    for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+    for binding in node_bindings(plan, node) {
         if exact_core_plan::button_size_binding(&binding)
             && !exact_core_plan::button_sizes(plan, &binding, |size| {
                 sizes.insert(size);
@@ -20,7 +21,7 @@ fn configurations_for(plan: &Plan, node: &exact_plan::NodesRow) -> Vec<(u32, u32
         {
             return Vec::new();
         }
-        if binding.kind == BindingKind::Prop && binding.id == PropId::ButtonStyle as u16 {
+        if binding.is_prop(PropId::ButtonStyle) {
             exact_core_plan::closed_string_words(plan, &binding, |word| {
                 if let Some(style) = exact_core_plan::measured_button_style(word) {
                     styles.push(style);
@@ -46,23 +47,16 @@ pub(super) struct Content {
 
 /// Collect pre-capture faces, titles, and symbols for buttons that qualify for `ButtonMetrics`
 /// (`LLP 1258.004`). Buttons with custom face overrides or runtime text fall back to `CoreLeaf`.
-pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
+pub(super) fn content(plan: &Plan) -> Content {
     let mut content = Content::default();
     let eligible = exact_core_plan::button_metrics_eligible_nodes(plan);
-    let by_node: Vec<_> = plan
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(index, n)| {
-            if eligible[index] {
-                configurations_for(plan, &n)
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
-    for (index, faces) in by_node.iter().enumerate() {
-        for &face in faces {
+    let mut by_node = vec![Vec::new(); eligible.len()];
+    for (index, node) in plan.nodes.iter().enumerate() {
+        if !eligible[index] {
+            continue;
+        }
+        by_node[index] = configurations_for(plan, &node);
+        for &face in &by_node[index] {
             // All four glass configurations use a different factory before iOS 26.
             if (9..=12).contains(&face.0) {
                 content.glass.get_or_insert(NodesId(index as u32));
@@ -84,12 +78,7 @@ pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
         if faces.is_empty() {
             continue;
         }
-        for binding in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(|b| b.kind == BindingKind::Prop)
-        {
+        for binding in crate::selection::node_props(plan, &node) {
             if text && binding.id == PropId::Text as u16 {
                 // Core Text metrics alone do not identify UIKit's caption insets.
                 // Prepare every reachable spelling, including both arms of a choice.
@@ -124,7 +113,7 @@ pub(super) fn content(plan: &Plan) -> Result<Content, (NodesId, &'static str)> {
             });
         }
     }
-    Ok(content)
+    content
 }
 
 pub(crate) fn target_error(
@@ -134,11 +123,7 @@ pub(crate) fn target_error(
     if !sized(plan) {
         return None;
     }
-    let content = match content(plan) {
-        Ok(content) => content,
-        Err(message) => return Some(message),
-    };
-    if let Some(owner) = content.glass {
+    if let Some(owner) = content(plan).glass {
         let Ok(version) = exact_apple_stamp::plist::minimum_os(manifest, Some("16.0")) else {
             return Some((owner, "Set host.ios.minimumOS to a valid version of 26.0 or later for sized glass buttons."));
         };
@@ -173,7 +158,7 @@ pub(super) fn emit(
          typedef void (*ExactButtonSymbol)(void *, const uint8_t *, size_t, ExactSceneMetrics *);\n\
          bool {prefix}_button_metrics(void *, uint64_t, void *, ExactButtonMeasure, ExactButtonSymbol, void (*)(void *));\n"
     );
-    let content = content(plan).expect("button content passed target admission");
+    let content = content(plan);
     let faces = content
         .titles
         .into_iter()
