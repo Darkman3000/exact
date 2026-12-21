@@ -15,6 +15,8 @@ pub(crate) const KOTLIN: &str = "android/hybrid/app/src/main/java/exact/android"
 pub(crate) struct Features {
     pub images: bool,
     pub paragraphs: bool,
+    pub gradients: bool,
+    pub tier2: bool,
     pub colours: bool,
     pub material: Option<String>,
     pub link_flags: Vec<&'static str>,
@@ -23,6 +25,7 @@ pub(crate) struct Features {
 impl Features {
     pub fn for_plan(plan: &Plan) -> Self {
         let images = link::plan_uses_images(plan);
+        let tier2 = link::plan_needs_tier2_text(plan);
         let colours = link::plan_uses_colour_roles(plan);
         let samples = link::material_sp(plan);
         let material = (samples != "0").then_some(samples);
@@ -30,8 +33,11 @@ impl Features {
         if !colours {
             flags.push("--cfg=exact_no_scene_colours");
         }
-        if images || material.is_some() || link::plan_uses_android_typography(plan) {
+        if tier2 || images || material.is_some() || link::plan_uses_android_typography(plan) {
             flags.push("--cfg=exact_typography");
+        }
+        if tier2 {
+            flags.push("--cfg=exact_tier2_text");
         }
         if images {
             flags.push("--cfg=exact_canvas_images");
@@ -41,6 +47,8 @@ impl Features {
         }
         Self {
             images,
+            tier2,
+            gradients: link::plan_uses_gradient(plan),
             paragraphs: link::plan_uses_paragraphs(plan),
             colours,
             material,
@@ -222,11 +230,15 @@ pub(crate) fn compile_rust(
             .arg("--")
             .arg(input)
             .arg(&links)
-            .args(features.images.then_some("--images")),
+            .args(features.images.then_some("--images"))
+            .args(features.tier2.then_some("--tier2")),
         "generate Android core links",
     )?;
     if features.colours {
         flags.push("--cfg=exact_dynamic_colours");
+    }
+    if features.gradients {
+        flags.push("--cfg=exact_gradients");
     }
     if features.material.is_some() {
         flags.push("--cfg=exact_material_type");
@@ -244,6 +256,7 @@ pub(crate) fn compile_rust(
     run(
         command("build", "exact-android")
             .args(features.paragraphs.then_some("--features=inline-text"))
+            .args(features.tier2.then_some("--features=tier2-text"))
             .args(["--target", RUST_TARGET])
             .args(["--config", "profile.host-dev.strip=false"])
             .env("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", clang)
@@ -305,6 +318,12 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
     use exact_core_plan::vocab::{NodeType, StyleId::*};
     let paragraphs = link::plan_uses_paragraphs(plan);
     if plan.nodes.iter().any(|node| {
+        node.node_type != NodeType::View as u8
+            && exact_core_plan::node_bindings(plan, &node).any(|b| b.is_style(BackgroundImage))
+    }) {
+        return Err("Set background-image on a view containing the text or image.".into());
+    }
+    if plan.nodes.iter().any(|node| {
         node.node_type == NodeType::Text as u8
             && node
                 .parent
@@ -317,7 +336,9 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
         if paragraphs
             && matches!(
                 b.style_id(),
-                Some(LineHeight | LineClamp | WhiteSpace | TextAlign)
+                Some(
+                    LineHeight | LineClamp | WhiteSpace | TextAlign | TextWrapStyle | OverflowWrap
+                )
             )
         {
             return false;
@@ -358,11 +379,16 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
                         | LineClamp
                         | WhiteSpace
                         | TextAlign
+                        | TextWrapStyle
+                        | OverflowWrap
                         | TextColor
                         | BackgroundColor
+                        | BackgroundImage
                 )
             ))
-            && exact_core_plan::literal_value(plan, &b).is_some()
+            && exact_core_plan::literal_value(plan, &b).is_some_and(|value| {
+                !b.is_style(BackgroundImage) || link::parse_style(plan, &b, &value).is_some()
+            })
     };
     if !plan.nodes.iter().all(|n| {
         matches!(
@@ -381,8 +407,7 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
         || !plan.keyframes.is_empty()
         || plan.root_settings_required()
         || exact_core_plan::wakelock_required(plan)
-        || link::plan_needs_tier2_text(plan)
-        || link::plan_uses_gradient(plan)
+        || (paragraphs && link::plan_needs_tier2_text(plan))
     {
         return Err("Windows source builds support static views, text and bundled images. Supply --host-pack STAGE for another app.".into());
     }

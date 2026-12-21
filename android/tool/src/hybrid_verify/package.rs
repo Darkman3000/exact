@@ -158,17 +158,28 @@ fn prepare_host(
     compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, &features).map(Some)
 }
 
-fn kotlin_sources(src: &Path, dir: &Path, features: &Features) -> Result<Vec<PathBuf>> {
+fn kotlin_files(src: &Path) -> Result<Vec<PathBuf>> {
     let mut sources = Vec::new();
-    let stub = src.join("Tier2HostStub.kt").is_file();
     for entry in io(fs::read_dir(src), "list Kotlin sources")? {
         let file = io(entry, "read Kotlin source")?.path();
-        if file.extension().is_some_and(|ext| ext == "kt")
-            && !(stub && file.ends_with("Tier2Shaper.kt"))
-            && file.is_file()
-        {
+        if file.extension().is_some_and(|ext| ext == "kt") && file.is_file() {
             sources.push(file);
         }
+    }
+    Ok(sources)
+}
+
+fn kotlin_sources(src: &Path, dir: &Path, features: &Features) -> Result<Vec<PathBuf>> {
+    let mut sources = kotlin_files(src)?;
+    if features.tier2 {
+        sources.retain(|p| !p.ends_with("Tier2HostStub.kt"));
+        sources.extend(kotlin_files(&src.join("tier2"))?);
+    } else if src.join("Tier2HostStub.kt").is_file() {
+        sources.retain(|p| !p.ends_with("Tier2Shaper.kt"));
+    }
+    if features.gradients {
+        sources.retain(|p| !p.ends_with("ExactGradientsStub.kt"));
+        sources.push(src.join("gradients/ExactGradients.kt"));
     }
     if features.colours {
         sources.retain(|p| !p.ends_with("ExactDynamicPaletteStub.kt"));
