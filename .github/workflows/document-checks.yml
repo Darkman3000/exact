@@ -1,4 +1,4 @@
-name: Take the reviewed Mac branch on main
+name: What does an unused window setting add?
 'on':
   push:
     branches:
@@ -12,7 +12,7 @@ jobs:
     if: github.repository == 'expo/exact'
     runs-on: macos-26
     timeout-minutes: 200
-    name: Sign Shelf and Hello on the actual merge
+    name: Sign each Mac app with and without an unused option
     defaults:
       run:
         shell: bash
@@ -49,7 +49,7 @@ jobs:
           cd "$d"
           echo '687300d8084e310cfb03cb6f814814bb06a86675ab85481b1e45f8ad316717af  release.py' | shasum -a 256 -c -
           patch -t -F 0 -p1 <release.py.patch
-          echo '512e4b124c32d4cfafe77140eda336929c8a3e2741df7343457548ad53c87478  release.py' | shasum -a 256 -c -
+          echo '3056dcbbf92e5265b3570e24098149743259d93a180a11b15abb3281dbb27636  release.py' | shasum -a 256 -c -
         )
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       with:
@@ -66,7 +66,7 @@ jobs:
     - name: Sign Shelf and Hello
       id: builds
       if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-      run: python3 -Bu "$RUNNER_TEMP/document-checks/compare.py" builds
+      run: python3 -Bu "$RUNNER_TEMP/document-checks/unused.py"
     - name: Save releases
       if: ${{ !cancelled() && (steps.builds.outcome == 'success' || steps.builds.outcome == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -76,88 +76,3 @@ jobs:
         path: ${{ runner.temp }}/results
         retention-days: '5'
         if-no-files-found: error
-  gate:
-    if: github.repository == 'expo/exact'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 160
-    name: ${{ matrix.check }}
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-        - check: both
-          base: 59cb696c9b03725102387d7bbe4432972973369f
-          base_tree: 4a6096a03ed50dde1f68c181713efce8d0340c0d
-          product: b7ad42623d3d36dcd6977e6a5fc20fb94d56e32c
-          product_tree: 44253fe83716b6b77c3b067b77ccb35f1a8578c4
-          order: main change
-    env:
-      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
-      PRODUCT: ${{ matrix.product }}
-      PRODUCT_TREE: ${{ matrix.product_tree }}
-      BASE: ${{ matrix.base }}
-      BASE_TREE: ${{ matrix.base_tree }}
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      ORDER: ${{ matrix.order }}
-    steps:
-    - name: Read the pinned recipe
-      run: |
-        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-        git fetch -q origin "$GITHUB_SHA"
-        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-        mkdir "$RUNNER_TEMP/receipts"
-        git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
-        git fetch -q origin "$HARNESS"
-        test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
-        git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
-        git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
-        sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
-
-        d="$RUNNER_TEMP/document-checks"
-        mkdir "$d"
-        git archive "$GITHUB_SHA:.github/document-checks" | tar -xf - -C "$d"
-        git fetch -q origin c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        test "$(git rev-parse FETCH_HEAD)" = c0c0f3ede167d0d3b1b9d26fcbc655caa62aaf0d
-        git show FETCH_HEAD:.github/document-checks/compare-tests.py >"$d/compare-tests.py"
-        (
-          cd "$d"
-          echo '294724e755c7d425aa1670a3cbfe300a052c4ecc15f8a03abb9457753add759e  compare-tests.py' | sha256sum -c -
-          patch -t -F 0 -p1 <compare-tests.py.patch
-          echo '4ee0992ea79217b731860a8f62c35b3cb8dda590e46c02d5c86e1253e93d9e4b  compare-tests.py' | sha256sum -c -
-        )
-
-        git fetch -q origin 447e032083551809f6b9828bff9576959e5a0d0b
-        test "$(git rev-parse FETCH_HEAD)" = 447e032083551809f6b9828bff9576959e5a0d0b
-        git show FETCH_HEAD:.github/component-checks/browser.patch >"$RUNNER_TEMP/browser.patch"
-        cd "$RUNNER_TEMP"
-        echo '053dbf1b2b851ef9a60e68278caed58742bb58ad0e2379114e21555a498b94cb  check.sh' | sha256sum --check
-        patch --batch --fuzz=0 -p1 <browser.patch
-        echo '56617ff13abc5bf8eccfe21625d42ea2460de9d086bfa73414c980d93c715c81  check.sh' | sha256sum --check
-        sha256sum browser.patch check.sh >receipts/with-browsers.txt
-    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-      with:
-        bun-version: 1.4.5
-        no-cache: 'true'
-    - name: Prepare the Linux build tools
-      run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
-          spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
-        rustup toolchain install 1.100.1 --profile minimal --no-self-update \
-          --component clippy --component rustfmt --component llvm-tools \
-          --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
-        JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-          "ndk;27.1.12297006" </dev/null
-    - name: Run the cold and warm gates
-      run: python3 -I -u "$RUNNER_TEMP/document-checks/compare-tests.py"
-    - name: Keep each verdict
-      if: ${{ !cancelled() }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: ${{ matrix.check }}-gate
-        path: ${{ runner.temp }}/receipts
-        if-no-files-found: error
-        retention-days: '5'
