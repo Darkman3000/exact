@@ -138,7 +138,7 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
                             // Regional line heights read live values through the mounted table.
                             || (property == exact_core::style_ir::StylePropId::LINE_HEIGHT
                                 && unit.and_then(|u| u.baked).is_none())
-                            || unit.and_then(|u| u.prepare(p, b, false)).is_none())
+                            || !unit.is_some_and(|u| u.accepts(p, b, false)))
                     {
                         return Err("regions.style-binding.computed");
                     }

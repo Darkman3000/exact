@@ -46,18 +46,11 @@ where
         Ok(target)
     }
 
-    fn palette(&self) -> crate::paint::Palette {
-        crate::paint::Palette {
-            dark: self.dark,
-            ..Default::default()
-        }
-    }
-
     /// Recheck covering panels before the next paint. Their opacity
     /// can change even when layout and the engine revision stay put.
     pub fn set_dark(&mut self, dark: bool) {
-        if self.dark != dark {
-            self.dark = dark;
+        if self.palette.dark != dark {
+            self.palette.dark = dark;
             self.refresh_navigation();
             self.stale = true;
         }
@@ -66,9 +59,7 @@ where
     /// Field background and text in RGBA order for a native dark editor.
     pub fn dark_field_colors(&self, node: u32) -> Option<(u32, u32)> {
         use exact_scene::ColourRole::{Field, FieldText};
-        let colors = self
-            .palette()
-            .at(&self.snapshot, &self.companion, Some(node));
+        let colors = self.palette.at(&self.snapshot, &self.companion, Some(node));
         if !colors.dark {
             return None;
         }
@@ -80,7 +71,7 @@ where
             &self.snapshot,
             &self.companion,
             self.engine.selected_tab_orders(),
-            self.palette(),
+            self.palette,
         );
         if (navigation.visit, &navigation.panels)
             != (self.navigation.visit, &self.navigation.panels)
@@ -264,6 +255,7 @@ where
             links,
             platform,
         )?;
+        host.palette.native_surface = true;
         host.settle()?;
         Ok(host)
     }
@@ -359,7 +351,7 @@ where
         paint_with::<HARDWARE>(
             &self.view(),
             &self.navigation,
-            self.palette(),
+            self.palette,
             None,
             pixels,
             native,
@@ -405,7 +397,7 @@ where
         crate::paint::paint_static::<HARDWARE>(
             &self.view(),
             &self.navigation,
-            self.palette(),
+            self.palette,
             pixels,
             quads,
             previous,

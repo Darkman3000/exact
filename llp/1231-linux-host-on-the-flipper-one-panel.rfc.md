@@ -125,11 +125,12 @@ These are the system interface's own rules, from its guide to writing an app (`d
     Check every cell on both axes (`seeded_physical_clicks_hit_the_painted_cell`).
     The panel uses one physical pixel per layout unit.
     A CPU presenter can draw an inactive field through its label painter.
-    Match its default fill and ink to the canvas. A bare field keeps the
-    author's box even if the presenter declines the inactive label.
-    The basic panel keeps its one pixel frame. Preserve the inset,
-    clip, placeholder colour, typed spaces and password mask. Keep a focused
-    field and its caret with the same editor.
+    Match its default fill and ink to the canvas. In staged windows and on
+    native surfaces, a bare field keeps the author's box even if the
+    presenter declines the inactive label. The basic panel keeps its
+    one-pixel frame. Preserve the inset, clip, placeholder colour, typed
+    spaces and password mask. A focused field keeps its editor face so
+    the focus edge and caret stay visible on transparent backgrounds.
   - A native painter can record each label at the number of fills that
     precede it. Keep the fills and labels together through expose. The
     Windows preview accepts up to 4,096 visible opaque labels with
@@ -189,9 +190,12 @@ These are the system interface's own rules, from its guide to writing an app (`d
   picture so cropping keeps the same samples. When the widths match,
   each visible column maps directly to its source column.
 
-  On a native surface, an image with an authored tint uses the source
-  alpha as a mask for its own resolved ink. Apply inherited opacity
-  after the tint. Other uses of the same picture keep their own colours.
+  Both a staged window and `paint_native` resolve each image's tint
+  in its local colour scheme. A named role follows the active palette.
+  `currentColor` uses the computed text colour or defaults to `CanvasText`.
+  Mask the tint with the source alpha before applying inherited opacity.
+  Other uses of the same picture keep their own colours. Drawing a
+  picture directly with `Frame::picture` preserves its supplied pixels.
 
 - **D10. A keyboard to type on.**
   - Recognize the [media key names](https://www.w3.org/TR/uievents-key/#keys-multimedia) `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaTrackNext` and `MediaTrackPrevious` in button shortcuts. A platform can send them through the desktop keyboard path (LLP 1197 D1).
