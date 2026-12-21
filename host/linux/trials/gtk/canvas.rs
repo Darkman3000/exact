@@ -104,7 +104,7 @@ struct Session<P> {
     nav: Navigation,
     fields: FieldEvents,
     typed: HashMap<u32, String>,
-    scroll: HashMap<u32, f32>,
+    scroll: HashMap<u32, [f32; 2]>,
     pictures: HashMap<String, crate::Picture>,
     ack: Option<CanvasAcknowledgement>,
     shown: Option<Painted>,

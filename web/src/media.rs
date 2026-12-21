@@ -109,7 +109,7 @@ fn push_surface_hooks(plan: &Plan, site: &mut String) {
         "if(row.worldScale!==undefined)gameScale(node,row.worldScale);",
     );
     site.push_if(
-        plan.facts.worlds.enabled(),
+        plan.facts.worlds.has_canvas(),
         "if(row.world)worldMount(node,row.world);",
     );
     site.push_if(
@@ -136,7 +136,7 @@ pub(crate) fn push_row_hooks(plan: &Plan, row_hooks: &mut crate::control_emissio
 /// Collect surface retirement calls (`worldUnmount`, `mediaUnmount`, `$modUnmountView`) for removed rows.
 pub(crate) fn retire_surface_hooks(plan: &Plan) -> String {
     let mut out = String::new();
-    out.push_if(plan.facts.worlds.enabled(), "worldUnmount(node);");
+    out.push_if(plan.facts.worlds.has_canvas(), "worldUnmount(node);");
     out.push_if(plan.facts.media.enabled(), "mediaUnmount(node);");
     out.push_if(plan.facts.modules.has_views(), "$modUnmountView(node);");
     out

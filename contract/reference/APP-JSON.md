@@ -369,6 +369,7 @@ Switches for `exact --static-web build`. See the [web reference](../../web/REFER
 | `web_entries` | list of paths | Paths to pre-render beyond `/`. |
 | `web_closure_limit` | integer from 1 to 4096 | The most URLs the build pre-renders as cold documents. Default: 512. |
 | `web_drawers` | object | Canvas 2D drawers by name, each `{ wasm, memory_pages }`: a WebAssembly file inside the app and its fixed memory, 1 to 65536 pages. |
+| `web_image_templates` | map of names to paths | Sized SVG and PNG files under `assets/` for images that take a tint. See [Web authoring](../../web/AUTHORING.md). |
 | `web_live_markdown` | boolean | Render changing Markdown documents and keyed resource rows with the shared Rust reader. |
 | `web_mounted_references` | boolean | Resolve dynamic ID references against unique targets in the mounted app. |
 | `web_previews` | `{ origin }` or `{ origins }` | The fixed origins of sandboxed web previews. |
@@ -377,7 +378,15 @@ Switches for `exact --static-web build`. See the [web reference](../../web/REFER
 | `web_source_worker` | worker name | A worker in `modules/web` that a live Markdown reader with app sources runs in. |
 | `web_styled_markdown` | boolean | Draw inserted Markdown fields as styled text with source offsets and local undo. |
 | `web_tooltips` | object | How manual tooltips show: `placement` (`above` or `below`), delays, `viewport_inset` and dismissal. |
+| `web_surface_records` | list of strings | [Read a record from a host](#read-a-record-from-a-host) on a standalone page. |
+| `web_viewport_fit` | `auto`, `contain` or `cover` | Set the standalone document's fit when a shared root chooses its fit at runtime. Literal fits must agree. |
 | `web_worlds` | object | Built game directories inside the app, by Contract canvas surface name. |
+
+### Read a record from a host
+
+For a standalone page with a host that supplies records, put `"web_surface_records": ["selection"]` in `app.json` and read `exactSurface("selection")` as a record in Contract. The name must be a literal and cannot name a canvas. Pages with account operations, snapshots and fragments cannot opt in.
+
+After startup the host calls `globalThis.exact.surfaceRecord("selection", JSON.stringify(record))`. Pass `null` to clear it. Each record can contain up to 16 MiB of UTF-8 JSON including unused fields. Only publish records for the current visit. Clear them when their owner leaves.
 
 ### Paths another site serves
 

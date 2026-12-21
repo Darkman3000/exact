@@ -193,7 +193,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                 "setMode" => seen.window = true,
                 "setScheme" => seen.scheme = true,
                 "openWindow" => seen.open_window = true,
-                "postMessage" if plan.facts.worlds.enabled() => seen.post_message = true,
+                "postMessage" if plan.facts.worlds.has_canvas() => seen.post_message = true,
                 "sendGameMessage" => seen.game_message = true,
                 _ if plan.facts.modules.has_command(name) => {
                     seen.module_command = true;
@@ -307,6 +307,9 @@ fn dialog_rows(plan: &Plan) -> DialogRows {
         proof.facts.publication_work = plan.facts.publication_work.clone();
     }
     proof.idref_sources = plan.idref_sources;
+    // These declarations only contribute target identities. Reuse the same
+    // derive calls and lazy conditions as the live view during the proof.
+    proof.facts.derive_cache.set(true);
     let mut handlers = std::collections::BTreeSet::new();
     for (site, node) in proof.view_nodes() {
         if node.handlers.len == 0 || !idref::repeated_site(&proof, site) {
@@ -409,7 +412,7 @@ pub(crate) fn lower(
     if name == "sendGameMessage" {
         return crate::world::send(plan, args);
     }
-    if name == "postMessage" && plan.facts.worlds.enabled() {
+    if name == "postMessage" && plan.facts.worlds.has_canvas() {
         let [text, target] = args else {
             return Err("postMessage needs a command string and a surface target".into());
         };
@@ -468,8 +471,18 @@ pub(crate) fn lower(
         ("showPopover" | "togglePopover", [_, _]) | ("hidePopover", [_]) => {
             return Ok(target_command("popoverCommand"));
         }
-        ("showModal" | "close", [_]) if plan.facts.mounted_refs => {
-            return Ok(target_command("mountedDialog"));
+        ("showModal", [id]) if plan.facts.mounted_refs => {
+            return Ok(format!("browserCommands.push([openMountedDialog,{id},{key}]);"));
+        }
+        ("close", [id]) if plan.facts.mounted_refs => {
+            // Resolve against the issuing row now. The commit can replace a
+            // dialog with another visit that has the very same public id.
+            let source = choose(
+                handler.is_some(),
+                "typeof e==='object'?e?.target:null",
+                "null",
+            );
+            return Ok(format!("queueMountedClose({id},{key},{source});"));
         }
         ("saveFile", [_, path, file])
             if plan.facts.modules.file_picker || plan.facts.app_module.has_owned_sources() =>

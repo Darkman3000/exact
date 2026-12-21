@@ -3,6 +3,36 @@
 use super::*;
 use exact_core_plan::BindingKey;
 
+pub(super) fn frameworks(media: bool, core_text: bool) -> impl Iterator<Item = String> {
+    let names = selected([
+        (true, "UIKit"),
+        (true, "QuartzCore"),
+        (true, "Security"),
+        (media, "AVFoundation"),
+        (media, "CoreMedia"),
+        (core_text, "CoreText"),
+    ]);
+    swift_args("-framework", names)
+}
+
+pub(super) trait SwiftFiles {
+    fn swift(&mut self, enabled: bool, source: &str);
+    fn group(&mut self, directory: &str, files: &[&str]);
+}
+
+impl SwiftFiles for Vec<PathBuf> {
+    fn swift(&mut self, enabled: bool, source: &str) {
+        if enabled {
+            self.push(root().join(format!("apple/{source}.swift")));
+        }
+    }
+
+    fn group(&mut self, directory: &str, files: &[&str]) {
+        let base = root().join("apple").join(directory);
+        self.extend(files.iter().map(|name| base.join(format!("{name}.swift"))));
+    }
+}
+
 impl swift_hooks::SwiftHooks {
     pub(super) fn emit_media_hooks(&self, out: &mut String) {
         use std::fmt::Write;
@@ -388,6 +418,88 @@ pub(super) fn emit_interface(args: &mut Vec<String>, directory: &Path, name: &st
     args.push(path.display().to_string());
 }
 
+fn append_swift_defines(
+    ctx: &SwiftLinkInputs<'_>,
+    sources: &[PathBuf],
+    per_app: bool,
+    args: &mut Vec<String>,
+) {
+    let hooks = &ctx.hooks;
+    if per_app && ctx.flags.field_change {
+        args.extend(strings(&["-D", "FIELD_CHANGE"]));
+    }
+    if let Some((_, _, kind)) = ctx.resident.filter(|(_, _, kind)| kind.draws()) {
+        args.extend(
+            ctx.canvas_product
+                .expect("resident Canvas product")
+                .configuration
+                .resident_swift_defines(kind),
+        );
+    } else if per_app {
+        let transport = sources.iter().any(|p| p.ends_with("TransportHost.swift"));
+        let counted = ctx.probe.is_some_and(|p| p.name == "counted");
+        let lifecycle = ctx.own.config.wakelock || ctx.own.config.orientationlock;
+        args.extend(swift_defines([
+            (hooks.scroll, "SCROLL"),
+            (ctx.flags.accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
+            (hooks.row_recycle, "REPORTS"),
+            (ctx.piece == "image_reports", "IMAGE_REPORTS"),
+            (hooks.clock, "CLOCK"),
+            (transport, "TRANSPORT"),
+            (hooks.heading, "HEADING"),
+            (hooks.button, "BUTTON"),
+            (hooks.select_control, "SELECT_CONTROL"),
+            (hooks.field, "FIELD"),
+            (ctx.flags.field_policy, "FIELD_POLICY"),
+            (ctx.flags.field_input, "FIELD_INPUT"),
+            (hooks.field_keys, "FIELD_KEYS"),
+            (hooks.hover, "HOVER"),
+            (hooks.appearance, "APPEARANCE"),
+            (ctx.flags.box_paint, "BOX_PAINT"),
+            (hooks.text_styles, "TEXT_STYLES"),
+            (hooks.typography, "TYPOGRAPHY"),
+            (hooks.native_hints, "NATIVE_HINTS"),
+            (hooks.alerts, "ALERTS"),
+            (ctx.flags.dialog_commands, "DIALOG_COMMANDS"),
+            (ctx.flags.back_guards, "BACK_GUARDS"),
+            (ctx.flags.prompt_fields, "PROMPT_FIELDS"),
+            (hooks.visual_effects, "VISUAL_STYLE"),
+            (hooks.snap, "SNAP"),
+            (ctx.flags.nav_chrome, "NAV_CHROME"),
+            (hooks.hrefs, "HREFS"),
+            (hooks.viewport, "VIEWPORT"),
+            // This flag links didMoveToWindow even without navigation or a canvas.
+            (hooks.document_head || lifecycle, "DOCUMENT_HEAD"),
+            (ctx.flags.landmarks, "LANDMARKS"),
+            (ctx.flags.status_announcements, "STATUS_ANNOUNCEMENTS"),
+            (ctx.flags.authored_inert, "AUTHORED_INERT"),
+            (hooks.colour_scopes, "COLOUR_SCOPES"),
+            (hooks.tabs_acceptance, "TABS_ACCEPTANCE"),
+            (hooks.images, "IMAGES"),
+            (ctx.flags.image_control_hit, "IMAGE_CONTROL_HIT"),
+            (hooks.vectors, "VECTORS"),
+            (hooks.vector_acceptance, "VECTOR_ACCEPTANCE"),
+            (hooks.accessibility, "ACCESSIBILITY"),
+            (hooks.test_identifiers, "TEST_IDENTIFIERS"),
+            (counted, "ORIGIN_ROW_REUSE"),
+            (hooks.window_host, "NAVIGATION"),
+            (ctx.flags.routed_paint, "ROUTED_PAINT"),
+            (ctx.app == "notes", "NOTES"),
+            (ctx.options.reference, "REFERENCE"),
+            (ctx.options.development, "DEVELOPMENT"),
+        ]));
+    }
+    let captured = ctx
+        .selected_inputs
+        .filter(|_| per_app && ctx.origin.is_none());
+    args.extend(swift_defines([
+        (per_app && hooks.has_acceptance(), "ACCEPTANCE"),
+        (captured.is_some(), "CAPTURED_SESSION"),
+        (captured.is_some_and(|i| i.clock), "CAPTURED_CLOCK"),
+        (captured.is_some_and(|i| i.shown), "CAPTURED_SHOWN"),
+    ]));
+}
+
 pub(super) fn compile_and_link(
     ctx: &SwiftLinkInputs<'_>,
     mut sources: Vec<PathBuf>,
@@ -399,6 +511,13 @@ pub(super) fn compile_and_link(
         development,
         reference,
     } = ctx.options;
+    if let BuildAction::Embed { swift, .. } = action {
+        let mut args = Vec::new();
+        append_swift_defines(ctx, &sources, true, &mut args);
+        swift.defines = args.into_iter().skip(1).step_by(2).collect();
+        swift.sources = sources;
+        return Ok(None);
+    }
     let mut bridge = String::new();
     if !reference {
         bridge += "#include \"Session.h\"\n#include \"Links.h\"\n";
@@ -578,85 +697,13 @@ pub(super) fn compile_and_link(
         }
         args.extend(["-I".into(), ctx.out.display().to_string()]);
     }
-    if ctx.flags.field_change && per_app {
-        args.extend(strings(&["-D", "FIELD_CHANGE"]));
-    }
     if !development {
         args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata"]));
         if !ctx.compile_only {
             args.extend(strings(&["-Xlinker", "-no_function_starts"]));
         }
     }
-    if let Some((_, _, kind)) = ctx.resident.filter(|(_, _, kind)| kind.draws()) {
-        args.extend(
-            ctx.canvas_product
-                .expect("resident Canvas product")
-                .configuration
-                .resident_swift_defines(kind),
-        );
-    } else if per_app {
-        let transport = sources.iter().any(|p| p.ends_with("TransportHost.swift"));
-        let counted = ctx.probe.is_some_and(|p| p.name == "counted");
-        let lifecycle = ctx.own.config.wakelock || ctx.own.config.orientationlock;
-        args.extend(swift_defines([
-            (hooks.scroll, "SCROLL"),
-            (ctx.flags.accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
-            (hooks.row_recycle, "REPORTS"),
-            (ctx.piece == "image_reports", "IMAGE_REPORTS"),
-            (hooks.clock, "CLOCK"),
-            (transport, "TRANSPORT"),
-            (hooks.heading, "HEADING"),
-            (hooks.button, "BUTTON"),
-            (hooks.select_control, "SELECT_CONTROL"),
-            (hooks.field, "FIELD"),
-            (ctx.flags.field_policy, "FIELD_POLICY"),
-            (ctx.flags.field_input, "FIELD_INPUT"),
-            (hooks.field_keys, "FIELD_KEYS"),
-            (hooks.hover, "HOVER"),
-            (hooks.appearance, "APPEARANCE"),
-            (ctx.flags.box_paint, "BOX_PAINT"),
-            (hooks.text_styles, "TEXT_STYLES"),
-            (hooks.typography, "TYPOGRAPHY"),
-            (hooks.native_hints, "NATIVE_HINTS"),
-            (hooks.alerts, "ALERTS"),
-            (ctx.flags.dialog_commands, "DIALOG_COMMANDS"),
-            (ctx.flags.back_guards, "BACK_GUARDS"),
-            (ctx.flags.prompt_fields, "PROMPT_FIELDS"),
-            (hooks.visual_effects, "VISUAL_STYLE"),
-            (hooks.snap, "SNAP"),
-            (ctx.flags.nav_chrome, "NAV_CHROME"),
-            (hooks.hrefs, "HREFS"),
-            (hooks.viewport, "VIEWPORT"),
-            // This flag links didMoveToWindow even without navigation or a canvas.
-            (hooks.document_head || lifecycle, "DOCUMENT_HEAD"),
-            (ctx.flags.landmarks, "LANDMARKS"),
-            (ctx.flags.status_announcements, "STATUS_ANNOUNCEMENTS"),
-            (ctx.flags.authored_inert, "AUTHORED_INERT"),
-            (hooks.colour_scopes, "COLOUR_SCOPES"),
-            (hooks.tabs_acceptance, "TABS_ACCEPTANCE"),
-            (hooks.images, "IMAGES"),
-            (ctx.flags.image_control_hit, "IMAGE_CONTROL_HIT"),
-            (hooks.vectors, "VECTORS"),
-            (hooks.vector_acceptance, "VECTOR_ACCEPTANCE"),
-            (hooks.accessibility, "ACCESSIBILITY"),
-            (hooks.test_identifiers, "TEST_IDENTIFIERS"),
-            (counted, "ORIGIN_ROW_REUSE"),
-            (hooks.window_host, "NAVIGATION"),
-            (ctx.flags.routed_paint, "ROUTED_PAINT"),
-            (ctx.app == "notes", "NOTES"),
-            (reference, "REFERENCE"),
-            (development, "DEVELOPMENT"),
-        ]));
-    }
-    let captured = ctx
-        .selected_inputs
-        .filter(|_| per_app && ctx.origin.is_none());
-    args.extend(swift_defines([
-        (per_app && hooks.has_acceptance(), "ACCEPTANCE"),
-        (captured.is_some(), "CAPTURED_SESSION"),
-        (captured.is_some_and(|i| i.clock), "CAPTURED_CLOCK"),
-        (captured.is_some_and(|i| i.shown), "CAPTURED_SHOWN"),
-    ]));
+    append_swift_defines(ctx, &sources, per_app, &mut args);
     sources.swift(ctx.observed || hooks.notes_acceptance, "swift/Observation");
     if simulator && !ctx.own.module_host {
         if hooks.nested_paging_fixture {

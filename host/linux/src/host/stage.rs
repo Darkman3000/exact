@@ -9,14 +9,8 @@ pub(super) enum Aim {
     Row(Vec<Value>, Option<(u32, u32)>),
 }
 
-impl<
-        C: Calls,
-        H: Http,
-        const DATA: bool,
-        const EDITS: bool,
-        const ROUTES: bool,
-        const SELECT: u32,
-    > Host<C, H, DATA, EDITS, ROUTES, SELECT>
+impl<C: Calls, H: Http, const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    Host<C, H, DATA, EDITS, ROUTES, SELECT>
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
@@ -271,6 +265,38 @@ where
         }
     }
 
+    /// Scroll each scroller above `node` the least that brings `node` into its port.
+    pub(super) fn reveal(&mut self, node: u32) {
+        let Some((x, y, w, h)) = self.snapshot.window_frame(node) else {
+            return;
+        };
+        let mut pos = [x, y];
+        let mut at = self.snapshot.parent(node);
+        while let Some(scroller) = at {
+            at = self.snapshot.parent(scroller);
+            let Some((clip, _)) = self.port(scroller) else {
+                continue;
+            };
+            let Some((x, y, _, _)) = self.snapshot.window_frame(scroller) else {
+                continue;
+            };
+            let origin = [x + clip.x, y + clip.y];
+            let span = [clip.width, clip.height];
+            let limits = Scroller::limits(&self.snapshot, scroller);
+            for i in 0..2 {
+                let start = pos[i] - origin[i];
+                let offset = self.offsets(scroller)[i];
+                let wanted = if start < offset {
+                    start
+                } else {
+                    offset.max(start + [w, h][i] - span[i])
+                };
+                self.move_axis(scroller, i, wanted, limits[i]);
+                pos[i] -= wanted.clamp(0., limits[i]);
+            }
+        }
+    }
+
     #[cfg(feature = "list-seek")]
     fn seek_row(&mut self, args: Vec<Value>, measured: Option<(u32, u32)>) {
         let [list, key, block, _, _, outer, offset] = args.as_slice() else {
@@ -295,15 +321,15 @@ where
         let wanted = match block.as_str() {
             Some("end") => end,
             Some("center") => (top + end) / 2.,
-            Some("nearest") => f64::from(self.offset(node)).clamp(top.min(end), top.max(end)),
+            Some("nearest") => f64::from(self.offsets(node)[1]).clamp(top.min(end), top.max(end)),
             _ => top + offset.as_number().unwrap_or(0.),
         };
         if wanted.is_finite() {
-            let before = self.offset(node);
-            self.scroll_to(node, wanted as f32, most);
+            let before = self.offsets(node)[1];
+            self.move_axis(node, 1, wanted as f32, most);
             // A distant row and the end of its list can both be estimates.
             // Apply the same alignment once after measuring that window.
-            if measured.is_none() && before != self.offset(node) {
+            if measured.is_none() && before != self.offsets(node)[1] {
                 self.aimed.push(Aim::Row(args, Some((node, generation))));
             }
         }

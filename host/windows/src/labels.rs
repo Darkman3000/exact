@@ -185,6 +185,8 @@ type Shape = (Style, Option<f32>, i32, i32, bool, u32, bool);
 pub struct Labels {
     /// Map layout units to the client pixels of the next frame.
     pub grid: Grid,
+    /// An embedded editor paints its own text, placeholder and selection.
+    pub owns_edit: fn(&View<'_>, u32) -> bool,
     pub(super) shown: Grid,
     measure: Measurer,
     layouts: VecDeque<(Box<str>, Shape, IDWriteTextLayout)>,
@@ -200,6 +202,7 @@ impl Labels {
             let apartment = Apartment;
             Ok(Self {
                 grid: Grid::ONE,
+                owns_edit: |_, _| false,
                 shown: Grid::ONE,
                 measure: Measurer::new()?,
                 layouts: VecDeque::new(),
@@ -218,6 +221,19 @@ impl Labels {
     /// Check both measurement and drawing before presenting the frame.
     pub fn check(&self) -> std::result::Result<(), String> {
         self.measure.check()
+    }
+
+    /// Draw a CPU frame without retaining private text or pixels between views.
+    pub fn paint_view(
+        &mut self,
+        view: &View<'_>,
+        surface: display::paint::Surface,
+    ) -> std::result::Result<display::paint::Painted, String> {
+        let painted = display::paint::paint_native(view, surface, self);
+        self.layouts.clear();
+        self.software = None;
+        self.check()?;
+        Ok(painted)
     }
 
     fn prepare(&mut self, view: &View<'_>, frame: &Frame, label: Label<'_>) -> Result<Option<Ink>> {
@@ -503,6 +519,9 @@ impl Native for Labels {
         label: Label<'_>,
         batch: &mut Option<&mut Vec<Quad>>,
     ) -> bool {
+        if label.field(view) && (self.owns_edit)(view, label.id) {
+            return true;
+        }
         if let Err(e) = self.draw(view, frame, label, batch) {
             self.measure.failure.set(Some(e.code()));
         }

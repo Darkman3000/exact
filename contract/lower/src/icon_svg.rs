@@ -19,6 +19,7 @@ pub(crate) struct Svg {
     /// Its paths are filled even-odd (every one: [`read`] refuses a mix),
     /// else nonzero.
     pub even_odd: bool,
+    pub current_color: bool,
     /// Why it is no one-colour shape, when it is not.
     pub not_template: Option<String>,
     /// What to change in the file so that it is one, beside `not_template`.
@@ -426,6 +427,7 @@ pub(crate) fn read(text: &str) -> Result<Svg, String> {
             .collect::<Vec<_>>()
             .join(" "),
         path: paths.join(";"),
+        current_color: fill.as_deref() == Some("currentcolor"),
         even_odd,
         fix: fixes.join("; "),
         not_template: (!why.is_empty()).then(|| {

@@ -172,6 +172,7 @@ pub(crate) type RangeReads = std::rc::Rc<std::cell::RefCell<std::collections::BT
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
+    proof_derives: Option<analysis::ProofDerives>,
     pub(crate) pending_derives: Option<crate::derive::Pending>,
     pub(crate) gesture: bool,
     pub(crate) ordered: bool,
@@ -324,6 +325,8 @@ struct Entry {
     negates: Option<Condition>,
     binding: Option<(String, usize)>,
     projection: Option<(String, u32)>,
+    style_fields: Option<std::rc::Rc<[Entry]>>,
+    style_record: Option<std::rc::Rc<Entry>>,
     slot: Option<u32>,
     carried: bool,
     forwards: bool,
@@ -864,7 +867,8 @@ fn lower_checked(
                 {
                     let d = &plan.derives[id as usize];
                     let option = is_option(d.ty);
-                    let mut read = crate::derive::call(plan, id, scope)?;
+                    let mut read =
+                        crate::derive::call(plan.selection_page.unwrap_or(plan), id, scope)?;
                     // The root cannot change during a derive. Wait for the
                     // first taken read so empty lists and short circuits
                     // retain their refusal boundary.
@@ -955,14 +959,17 @@ fn lower_checked(
                         || scope.finite_items && i.op == Opcode::List
                     {
                         list.value = values
-                            .into_iter()
-                            .map(|v| v.value)
+                            .iter()
+                            .map(|v| v.value.clone())
                             .collect::<Option<Vec<_>>>()
                             .map(if i.op == Opcode::List {
                                 Value::list
                             } else {
                                 Value::record
                             });
+                        if scope.optional_style && i.op == Opcode::Record {
+                            list.style_fields = Some(values.into());
+                        }
                     }
                     Some(list)
                 }
@@ -1112,7 +1119,7 @@ fn lower_checked(
                         }
                         value
                     };
-                    if scope.numeric_style.is_some() && i.op == Opcode::Concat {
+                    if !join_choices && scope.numeric_style.is_some() && i.op == Opcode::Concat {
                         value.template = finite_eval::Template::join(&args[0], &args[1]);
                     }
                     if scope.credential_alternatives.is_some() && i.op == Opcode::Concat {
@@ -1145,11 +1152,18 @@ fn lower_checked(
                     {
                         return Err("resource failure message is host-specific".into());
                     }
-                    let printed = record.project(plan, id);
+                    let mut printed = record.project(plan, id);
                     let project = record.value.is_some() || scope.credential_alternatives.is_some();
                     Some(if project {
                         alternatives::attach(printed, alternatives::field(&record, id as usize))
                     } else {
+                        if scope.optional_style
+                            && (record.choice.is_some()
+                                || record.style_fields.is_some()
+                                || record.lazy_derive.is_some())
+                        {
+                            printed.style_record = Some(std::rc::Rc::new(record));
+                        }
                         printed
                     })
                 }

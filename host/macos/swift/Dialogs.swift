@@ -139,6 +139,15 @@ final class MacDialogHost {
   func isOpenDialog(_ id: UInt32) -> Bool {
     openSheets[id] != nil || openAlerts[id] != nil || openPopovers[id] != nil
   }
+  // An asynchronous opening can outlive either end of the invocation.
+  func popoverSource(_ id: UInt32) -> UInt32? {
+    guard let pop = openPopovers[id], let source = pop.invoker,
+      let generation = pop.invokerGeneration, let host, !host.retired, let snapshot = host.snapshot,
+      snapshot.node(id)?.generation == pop.generation, snapshot.node(source)?.generation == generation
+    else { return nil }
+    return source
+  }
+
   var inputWindow: NSWindow? {
     stack.last.flatMap { openAlerts[$0.node]?.window ?? host?.views[$0.node]?.window }
   }

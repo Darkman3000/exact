@@ -660,7 +660,14 @@ unsafe fn boot_inputs(
     let material = window_font(env, font)?;
     #[cfg(exact_material_type)]
     let font = material.points();
+    #[cfg(exact_rust_sources)]
+    unsafe extern "Rust" {
+        // The embedding crate defines this symbol with register_rust_sources!.
+        fn exact_android_rust_sources() -> &'static [&'static str];
+    }
     let inputs = crate::BootInputs {
+        #[cfg(exact_rust_sources)]
+        rust_sources: exact_android_rust_sources(),
         kept: (!kept.is_empty()).then_some(kept),
         ibc: ibc.map(|_| code),
         #[cfg(exact_material_type)]

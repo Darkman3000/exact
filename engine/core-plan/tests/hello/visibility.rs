@@ -499,3 +499,55 @@ fn hidden_text_requires_a_noninteractive_leaf_and_a_literal() {
     let missing = admit(&computed).unwrap().missing;
     assert_eq!(missing.get("value.style.visibility"), Some(&1));
 }
+
+#[test]
+fn repeated_inline_children_must_be_text_in_every_arm() {
+    let source = r#"component App:
+  state words = ["one", "two"]
+  action swap:
+    words = ["two", "three"]
+  view:
+    column:
+      if words.length>0:
+        text:
+          for word in words key=word:
+            if word=="two":
+              text word font-weight=700
+            else:
+              text word
+"#;
+    let plan = compile(source);
+    let missing = admit(&plan).unwrap().missing;
+    assert!(missing.is_empty(), "{missing:?}");
+    let mut session = exact_core_link::boot(
+        &plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
+    let runs = |s: &exact_core_plan::Session| {
+        let scene = s.reader();
+        let order = scene.child_order(scene.node_at(1).unwrap().id);
+        (0..order.len())
+            .map(|i| {
+                scene
+                    .get(order.get(i).unwrap())
+                    .unwrap()
+                    .text
+                    .try_string()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(runs(&session), ["one", "two"]);
+    session.action(exact_plan::ActionsId(0), &[]).unwrap();
+    assert_eq!(runs(&session), ["two", "three"]);
+    let mut invalid = plan;
+    let last = invalid.nodes.len() - 1;
+    invalid.nodes.to_mut()[last].node_type = NodeType::View as u8;
+    assert!(admit(&invalid)
+        .unwrap()
+        .missing
+        .contains_key("nodes.parent.non-container"));
+}

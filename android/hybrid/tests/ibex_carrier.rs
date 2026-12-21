@@ -1,5 +1,8 @@
 //! Integration & P9 opt-in tests for precompiled `app.ibc` (`ibex-carrier`) on `android/hybrid`.
 
+#[cfg(exact_rust_sources)]
+mod wire;
+
 use exact_android::{FixedMeasure, Session};
 use exact_engine_api::{SafeAreaInsets, Viewport};
 
@@ -64,7 +67,7 @@ fn non_ibc_boot_and_stub_isolation_contracts_hold() {
 
 #[cfg(not(feature = "ibex-carrier"))]
 #[test]
-fn non_empty_ibc_and_app_source_plans_fail_closed_without_ibex_carrier_feature() {
+fn without_ibex_reject_bytecode_and_require_exactly_the_linked_sources() {
     let plan = contract::compile("component App\n  view\n    text \"hello\"\n")
         .expect("compile plain contract")
         .encode();
@@ -82,23 +85,87 @@ fn non_empty_ibc_and_app_source_plans_fail_closed_without_ibex_carrier_feature()
         .expect("any Some(ibc) must fail closed without ibex-carrier feature");
         assert!(err.contains("ibex-carrier"), "{err}");
     }
-    let src_plan = contract::compile(
-        "type Out = { msg: string }\ncomponent App\n  resource r = greet(\"world\") as shape Out else empty()\n  view\n    text r.msg\n",
-    )
-    .expect("compile app-source contract")
-    .encode();
-    let err = Session::boot_with_kept_and_ibc(
+    let source = "type Out = { msg: string }\ncomponent App\n  resource r = greet(\"world\") as shape Out else empty()\n  view\n    text r.msg\n";
+    let src_plan = contract::compile(source).unwrap().encode();
+    let error = Session::boot(
         &src_plan,
         1,
         viewport(),
         SafeAreaInsets::default(),
         FixedMeasure,
-        None,
-        None,
     )
     .err()
-    .expect("app-source plan must fail closed without ibex-carrier feature");
-    assert!(err.contains("ibex-carrier"), "{err}");
+    .expect("no carrier registered");
+    #[cfg(not(exact_rust_sources))]
+    assert!(error.contains("ibex-carrier"));
+    #[cfg(exact_rust_sources)]
+    {
+        use exact_engine_api::{Calls, Engine, Reply, Verdict};
+        assert!(error.contains("sources differ"));
+        let other = contract::compile(&source.replace("greet", "welcome"))
+            .unwrap()
+            .encode();
+        let open = |bytes: &[u8], rust_sources: &[&str]| {
+            let inputs = exact_android::BootInputs {
+                rust_sources,
+                ..Default::default()
+            };
+            Session::boot_with_inputs(
+                bytes,
+                1,
+                viewport(),
+                SafeAreaInsets::default(),
+                FixedMeasure,
+                inputs,
+            )
+        };
+        for bad in [
+            open(&plan, &["greet"]),
+            open(&src_plan, &["welcome"]),
+            open(&other, &["greet"]),
+            open(&src_plan, &["greet", "welcome"]),
+        ] {
+            assert!(bad.err().unwrap().contains("sources differ"));
+        }
+        let first = open(&src_plan, &["greet"]).unwrap();
+        let second = open(&other, &["welcome"]).unwrap();
+        for (mut session, name, answer) in [
+            (first, "greet", "hello"),
+            (second, "welcome", "good morning"),
+        ] {
+            let mut delivered = false;
+            session.drive_sources(|engine| {
+                let calls = engine.take_calls();
+                if delivered {
+                    assert!(calls.is_empty());
+                    return false;
+                }
+                let [call] = calls.as_slice() else {
+                    panic!("expected one call")
+                };
+                assert_eq!(call.source, name);
+                let value = exact_plan::Value::record(vec![exact_plan::Value::str(answer)]);
+                let reply = Reply::Called(Ok(value.to_bytes()));
+                assert_eq!(engine.deliver(&call.capability, reply), Verdict::Accepted);
+                assert!(!engine.accepts_reply(&call.capability));
+                delivered = true;
+                true
+            });
+            assert!(delivered);
+            let mut view = wire::Mirror::default();
+            view.apply(session.take_delta().unwrap());
+            let snapshot = session.snapshot();
+            assert!(view.reachable().into_iter().any(|id| {
+                let node = &view.nodes[&id];
+                node.text == answer
+                    && snapshot.item(id).unwrap().node.generation == node.generation
+                    && snapshot
+                        .row::<exact_scene::Text>(id)
+                        .is_some_and(|(_, text)| text == answer)
+            }));
+            assert!(session.acknowledge_in_flight());
+        }
+    }
 }
 
 #[cfg(feature = "ibex-carrier")]

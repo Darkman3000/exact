@@ -31,7 +31,7 @@ function refreshFocusTarget(node){
 }
 
 function rememberFocusRow(node,row){
-  const next=row.focus;
+  const next=/*control.focus-row*/;
   if(!next)return;
   const previous=focusRows.get(node);
   if(previous&&previous[0]===next[0]&&previous[1]===next[1])return;

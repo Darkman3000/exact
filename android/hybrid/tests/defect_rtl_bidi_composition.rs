@@ -237,6 +237,22 @@ class BidiProbeInstrumentation : Instrumentation() {
             val finalText = "${afterSwap}本語"
             val finalState = expectEdit(finalText, 7, "lost composition on late finish")
             expectComposition(finalText, finalText.length, false, "wrong final text or selection")
+            // A replacement can take ownership of the same composing region before the
+            // old keyboard closes. Its text and composing state belong to the new connection.
+            onUi {
+                for (close in listOf(false, true)) {
+                    val previous = keyboard()
+                    check(previous.setComposingRegion(0, 1))
+                    val current = keyboard()
+                    check(current.setComposingRegion(1, 2))
+                    check(previous.getTextBeforeCursor(32, 0).isNullOrEmpty())
+                    check(!previous.commitText("stale", 1))
+                    if (close) previous.closeConnection() else previous.finishComposingText()
+                    check(BaseInputConnection.getComposingSpanStart(checkNotNull(edit.text)) == 1)
+                    check(current.finishComposingText())
+                }
+            }
+            expectComposition(finalText, finalText.length, false, "stale connection edited the new composition")
             if (errors.isNotEmpty()) return reportErrors()
             results.putString("final_state", finalState)
             results.putString("status", "ok")

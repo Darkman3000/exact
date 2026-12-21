@@ -68,17 +68,21 @@ extension ExactMacAppDelegate {
       NSApp.sendAction(command, to: current.target, from: current)
     else { fatalError("key window menu command") }
     check("1/0/0", open: true)
+    precondition(dialogs.popoverSource(popover) == find("plain"))
     let anchored = host.views[popover]!.superview!.frame
     let button = host.views[find("plain")]!
     let rect = button.convert(button.bounds, to: host)
     precondition(anchored.minY == floor(rect.maxY + 6))
     press("cycle")
     check("1/0/1", open: true)
+    precondition(dialogs.popoverSource(popover) == anchor)
     precondition(dialogs.presentedCount == 2)
     press("hide")
     check("1/1/1", open: false)
+    precondition(dialogs.popoverSource(popover) == nil)
     press("plain")
     check("2/1/1", open: true)
+    precondition(dialogs.popoverSource(popover) == nil)
     precondition(dialogs.presentedCount == 3)
     precondition(host.views[popover]!.superview!.frame != anchored)
     let escape = NSEvent.keyEvent(
@@ -92,6 +96,7 @@ extension ExactMacAppDelegate {
     precondition(host.views[box] == nil && !placement.frame.isEmpty)
     press("layout")
     check("3/2/1", open: true)
+    precondition(dialogs.popoverSource(popover) == box)
     let overlay = host.views[popover]!.superview!.frame
     let boxRect = placement.parent.convert(placement.frame, to: host)
     precondition(overlay.minY == floor(boxRect.maxY + 6))

@@ -2,6 +2,7 @@ use exact_windows::{Display, Frame, Held, Input::*};
 
 #[path = "window/close.rs"]
 mod close;
+mod scroll;
 #[path = "window/slider.rs"]
 mod slider;
 

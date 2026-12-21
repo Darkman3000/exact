@@ -380,3 +380,30 @@ fn seeded_window_turn_requires_the_draft_and_acceptance_points() {
         }
     }
 }
+
+#[test]
+fn mutation_assignments_only_conflict_with_sends_to_the_same_slot() {
+    let source = r#"source save() -> string:
+  url "https://requests.example/save"
+  method "POST"
+component App:
+  mutation first as shape string
+  mutation second as shape string
+  action submit:
+    first = none
+    send second = save()
+  view:
+    button "Submit" press=submit
+"#;
+    let manifest = include_str!("../../apps/web-fixture/sources/app.json");
+    for development in [false, true] {
+        let (_, result) = crate::tests::build_app(manifest, source, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let conflict = source.replace("first = none", "second = none");
+        let (_, result) = crate::tests::build_app(manifest, &conflict, development);
+        assert!(result
+            .findings
+            .iter()
+            .any(|d| d.message.contains("cannot mix sends")));
+    }
+}

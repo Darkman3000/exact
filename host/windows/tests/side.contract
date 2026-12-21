@@ -1,0 +1,13 @@
+component App
+  state picked = 0
+  action choose(n: number)
+    picked = n
+  view
+    column
+      text `Picked: ${picked}` testId="picked"
+      scroll width=180 height=110 overflow-x="auto" overflow-y="auto" testId="outer"
+        column width=400 height=260 flex-shrink=0
+          scroll width=160 height=80 overflow-x="auto" overflow-y="auto" testId="inner"
+            row width=320 height=180 flex-shrink=0
+              for n in [1, 2] key=n
+                button `Card ${n}` width=160 height=60 flex-shrink=0 aria-label=`Choose ${n}` press=choose(n)

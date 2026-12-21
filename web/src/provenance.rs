@@ -416,6 +416,12 @@ pub(crate) fn selection_expression(
         .ok_or("missing selection program")?;
     let mut projected = crate::plan::Plan::new(plan);
     projected.facts.app_module = page.facts.app_module.clone();
+    // Selection code extends the mapped plan. Its derives are defined by the page.
+    projected.selection_page = Some(page);
+    projected
+        .facts
+        .derive_cache
+        .set(page.facts.derive_cache.get());
     let lower = |code: &serde_json::Value| {
         let pair: [u32; 2] = serde_json::from_value(code.clone()).map_err(|e| e.to_string())?;
         crate::expr::lower(

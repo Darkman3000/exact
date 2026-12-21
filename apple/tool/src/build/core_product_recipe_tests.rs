@@ -199,6 +199,32 @@ fn the_slot_parent_decides_whether_a_link_needs_inline_controls() {
 }
 
 #[test]
+fn embedded_swift_uses_the_plan_for_inline_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    for (body, linked) in [
+        (
+            "text:\n      text \"go\" href=\"https://example.com/\"",
+            true,
+        ),
+        ("text \"Hello\"", false),
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {body}\n")).unwrap();
+        let inputs = embedded_swift(dir.path(), plan, &out).unwrap();
+        for name in ["InlineControls.swift", "TextSelectionLayout.swift"] {
+            assert_eq!(
+                inputs.sources.iter().filter(|p| p.ends_with(name)).count(),
+                usize::from(linked)
+            );
+        }
+        assert_eq!(inputs.defines.iter().any(|d| d == "HREFS"), linked);
+        assert!(!fs::read_to_string(out.join("Links.swift"))
+            .unwrap()
+            .contains("func appLinks("));
+    }
+}
+
+#[test]
 fn only_macos_release_archives_merge_functions_and_tails() {
     let own = Selected::of(&BuildAction::LinkOwn(Own::Core));
     for (target, development, debug_info, merge, outline) in [

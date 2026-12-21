@@ -116,7 +116,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::ImageSource => Attribute("src", Printer::Image, Target::Image),
         P::Decoding => Attribute("decoding", Printer::String, Target::Image),
         P::DefaultSurface => Inert("the browser paints its default popover surface"),
-        P::GlassGroup => Inert("a glass group draws nothing and changes no layout off Apple hosts"),
+        P::GlassGroup | P::GlassInteractive => Inert("glass grouping and touch feedback belong to native glass"),
         P::SafeAreaExtend => Inert("the browser paints the image within its authored box"),
         P::Loading => Attribute("loading", Printer::String, Target::Image),
         P::Fetchpriority => Attribute("fetchpriority", Printer::String, Target::Image),
@@ -292,7 +292,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Decorations | P::DecorationStyles | P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
         P::AtomStyles | P::AtomFaces | P::Orientationlock |
         P::ParagraphDirs | P::NavigationHistory | P::ReturnPresses | P::SystemBarsHidden |
-        P::SvgRelativeFontWeight | P::GlassInteractive | P::Tip | P::TipMessage |
+        P::SvgRelativeFontWeight | P::Tip | P::TipMessage |
         P::TipImage | P::TipDone => Behaviour("this property needs host behaviour beyond an HTML attribute"),
     }
 }
@@ -314,8 +314,12 @@ pub(crate) fn editor_scope(control: bool, editable: bool) -> Result<(), String> 
 pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
     hatch(binding)
         || (binding.kind == exact_plan::BindingKind::Prop
-            && (binding.id == PropId::FocusGuide as u16
+            // viewport_meta checks document policy before any element can own it.
+            && (binding.id == PropId::ViewportFit as u16
+                || binding.id == PropId::InteractiveWidget as u16
+                || binding.id == PropId::FocusGuide as u16
                 || binding.id == PropId::GlassGroup as u16
+                || binding.id == PropId::GlassInteractive as u16
                 || binding.id == PropId::ToolbarPlacement as u16
                 || binding.id == PropId::KeyboardDismissMode as u16
                 || exact_kernel_style::safe_area::SCROLL_PROPERTIES
@@ -564,7 +568,7 @@ pub(crate) fn live(plan: &Plan) -> bool {
             (b.kind == exact_plan::BindingKind::Prop
                 && matches!(
                     PropId::from_wire(b.id),
-                    Some(PropId::Editable | PropId::RetainFocus)
+                    Some(PropId::Editable | PropId::RetainFocus | PropId::BackgroundMaterial)
                 )
                 && crate::active::reads_state(plan, b.expr))
                 || (dataset(&b) && crate::active::depends(plan, b.expr))
@@ -646,6 +650,25 @@ fn inert(id: PropId) -> bool {
     )
 }
 
+fn material(plan: Option<&Plan>, value: Option<&str>) -> Result<bool, String> {
+    match value {
+        Some("glass" | "regular") => {}
+        Some("none" | "sidebar") => return Ok(false),
+        _ => return Err("backgroundMaterial needs glass, regular, sidebar or none".into()),
+    }
+    if let Some(plan) = plan {
+        plan.facts.part_rules.borrow_mut().insert(
+            concat!(
+                "[data-exact-material=blur]{backdrop-filter:blur(20px) saturate(150%)}",
+                "@media(prefers-reduced-transparency:reduce),(forced-colors:active){",
+                "[data-exact-material=blur]{background-color:Canvas!important;backdrop-filter:none!important}}"
+            )
+            .into(),
+        );
+    }
+    Ok(true)
+}
+
 fn attribute_with_plan(
     plan: Option<&Plan>,
     id: PropId,
@@ -656,6 +679,13 @@ fn attribute_with_plan(
 ) -> Result<String, String> {
     if matches!(id, PropId::ScrollTop | PropId::ScrollLeft) && plan.is_some() {
         return Ok(String::new());
+    }
+    if id == PropId::BackgroundMaterial {
+        return Ok(if material(plan, value.as_str())? {
+            r#" data-exact-material="blur""#.into()
+        } else {
+            String::new()
+        });
     }
     if id == PropId::Dataset {
         let data: std::collections::BTreeMap<String, String> = serde_json::from_str(
@@ -685,11 +715,7 @@ fn attribute_with_plan(
         }
         return Ok(out);
     }
-    if inert(id)
-        || id == PropId::ScrollDocument && value.as_bool() == Some(false)
-        || id == PropId::BackgroundMaterial
-            && matches!(value.as_str(), Some("glass" | "sidebar" | "none"))
-    {
+    if inert(id) || id == PropId::ScrollDocument && value.as_bool() == Some(false) {
         return Ok(String::new());
     }
     let (name, printer) = row(id, tag, namespace)?;
@@ -908,7 +934,13 @@ pub(crate) fn direct(plan: &exact_plan::Plan, site: usize, id: PropId) -> Option
 
 pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
     let code = binding(plan, site, id)?.expr;
-    serde_json::from_str(&lower(plan, code, &Scope::default()).ok()?).ok()
+    let read = if plan.facts.derive_cache.get() || plan.facts.development {
+        crate::plan::direct(plan, code)?
+    } else {
+        crate::plan::direct_source(plan, code, None)?
+    };
+    (read.op == exact_plan::Opcode::Str)
+        .then(|| plan.str(exact_plan::StrId(read.args[0] as u32)).to_owned())
 }
 
 /// Maps internal `link window=` target sentinels lowered onto `PropId::Target`
@@ -964,11 +996,18 @@ pub(crate) fn expression_scoped(
             .unwrap_or_else(|| Err(format!("property {} has no site value", id.name())));
     }
     if id == PropId::BackgroundMaterial {
-        crate::expr::finite(plan, code, scope, &mut |value| match value.as_str() {
-            Some("glass" | "sidebar" | "none") => Ok(String::new()),
-            _ => Err("use an authored background-color for the web surface".into()),
+        let mut has_blur = false;
+        let (paint, _) = crate::expr::finite(plan, code, scope, &mut |value| {
+            let blur = material(Some(plan), value.as_str())?;
+            has_blur |= blur;
+            Ok(if blur { "'blur'" } else { "'none'" }.into())
         })?;
-        return Ok("...{}".into());
+        // Live attributes must clear the previous material when its branch stops matching.
+        return Ok(if has_blur {
+            format!("'data-exact-material':{paint}")
+        } else {
+            "...{}".into()
+        });
     }
     if tag == "a" && ns == super::nodes::HTML {
         let target_lit = direct(plan, site, PropId::Target);
@@ -1234,7 +1273,11 @@ fn alert_targets(
     }
     Ok(out)
 }
-pub(crate) fn viewport_meta(plan: &Plan, fragment: bool) -> Result<String, (usize, String)> {
+pub(crate) fn viewport_meta(
+    plan: &Plan,
+    fragment: bool,
+    document_fit: Option<&str>,
+) -> Result<String, (usize, String)> {
     let root = plan.nodes.iter().position(|node| node.parent.is_none());
     let mut content = String::new();
     for (prop, name, choices) in [
@@ -1252,7 +1295,8 @@ pub(crate) fn viewport_meta(plan: &Plan, fragment: bool) -> Result<String, (usiz
         if fragment && prop == PropId::ViewportFit {
             continue;
         }
-        let mut selected = None;
+        let fit = document_fit.filter(|_| prop == PropId::ViewportFit);
+        let mut selected = fit.map(str::to_owned);
         for (site, node) in plan.nodes.iter().enumerate() {
             for binding in crate::plan::bindings(plan, &node).filter(|binding| {
                 binding.kind == exact_plan::BindingKind::Prop && binding.id == prop as u16
@@ -1266,6 +1310,7 @@ pub(crate) fn viewport_meta(plan: &Plan, fragment: bool) -> Result<String, (usiz
                 let value: String = lower(plan, binding.expr, &Scope::default())
                     .ok()
                     .and_then(|value| serde_json::from_str(&value).ok())
+                    .or_else(|| fit.filter(|_| root == Some(site)).map(str::to_owned))
                     .ok_or_else(|| (site, format!("{name} needs constant document metadata")))?;
                 if !choices.contains(&value.as_str())
                     || selected.as_ref().is_some_and(|old| old != &value)
@@ -1316,7 +1361,10 @@ pub(crate) fn attribute_at(
             .map(|text| html_attribute(name, &text))
             .unwrap_or_default());
     }
-    if id == PropId::ImageSource && node.style.mask.has(exact_kernel_style::StyleId::TintColor) {
+    if id == PropId::ImageSource
+        && value.as_str() != Some("")
+        && node.style.mask.has(exact_kernel_style::StyleId::TintColor)
+    {
         return Err(RASTER_TINT.into());
     }
     let target_id = |target: usize, name: &str| -> Result<String, String> {

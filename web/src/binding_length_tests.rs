@@ -409,6 +409,7 @@ fn a_numeric_slot_takes_the_units_its_row_accepts() {
 fn calculated_lengths_require_whole_number_slots() {
     for (value, divisors) in [
         ("calc(${size} * 1px)", 0),
+        (r#"calc(${size}px + ${size > 24 ? "4px" : "8px"})"#, 0),
         ("min(${size}px, ${size}%)", 0),
         ("max(1px, ${size}*2px/2)", 0),
         ("clamp(0px, 100%/+${size}, 90px)", 1),

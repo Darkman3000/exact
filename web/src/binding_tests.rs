@@ -1,4 +1,37 @@
 use super::*;
+
+#[test]
+fn style_reads_only_the_chosen_record_field() {
+    use crate::component_factories::component_dom;
+
+    let source = r##"type Paint = { ink: string, label: string, height: string }
+component App:
+  state name = "day"
+  derive paint = name=="day" ? Paint(ink="#123456",label=name,height="30px") : Paint(ink="#abcdef",label=name,height="36px")
+  derive row = name=="day" ? (paint with { height: "48px" }) : paint
+  action change:
+    name = "night"
+  view:
+    column:
+      button "Change" press=change
+      text paint.label color=paint.ink background-color=paint.ink min-height=row.height
+"##;
+    let html = crate::expr_tests::build(source).unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(&html),
+        r#"
+buttons(root)[0].onclick(ev());
+const style = root.firstElementChild.children[1].getAttribute("style");
+if (!style.includes("min-height:36px;")) throw Error(style);
+if (!style.includes("background-color:#abcdef") || !/(^|;)color:#abcdef/.test(style)) throw Error(style);
+"#,
+    );
+    let unknown = source.replace("color=paint.ink", "color=paint.label");
+    assert!(crate::expr_tests::build(&unknown)
+        .unwrap_err()
+        .contains("finite constant alternatives"));
+}
+
 #[test]
 fn covered_token_edits_match_fresh_rows_and_refuse_stale_and_excess_work() {
     let compiled = contract::compile(

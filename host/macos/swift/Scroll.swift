@@ -226,6 +226,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     }
   }
   private var knob: KnobPosition?
+  var isKnobDragging: Bool { knob != nil }
   private var canRestoreKnob: Bool { pendingPosition == nil && placement?.end != .held }
   private var nodeGeneration: UInt32? { host?.snapshot?.node(nodeId)?.generation }
 
@@ -413,16 +414,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       if phase == .ended || phase == .cancelled { wheelState = MacWheelState() }
       return
     }
-    if phase == .ended || phase == .cancelled || !momentum.isEmpty {
-      wheelState.dragging = false
-    }
-    if let incarnation = wheelState.parentIncarnation {
-      let target = wheelState.parent
-      if phase == .cancelled || momentum == .ended || momentum == .cancelled {
-        wheelState = MacWheelState()
-      }
-      guard let target, target.incarnation == incarnation, target.window === window else { return }
-      target.scrollWheel(with: event)
+    let route = wheelState.route(event, in: window)
+    if route.chained {
+      route.target?.scrollWheel(with: event)
       return
     }
     super.scrollWheel(with: event)

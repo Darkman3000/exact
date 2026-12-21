@@ -167,7 +167,8 @@ fn frameworks(s: &SelectedPlan) -> Vec<String> {
         .collect()
 }
 
-fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
+/// Return the selected Swift compilation inputs, including the generated files under `work`.
+pub fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     let ws = root();
     let dir = ws.join("host/macos/swift");
     let mut sources: Vec<_> = HOST_SOURCES.iter().map(|f| dir.join(f)).collect();

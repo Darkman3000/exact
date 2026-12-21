@@ -432,6 +432,9 @@ pub(crate) fn script(
     let head_helpers = f.expr_helpers.take();
     census.mode_children = false;
     census.list_windows = Default::default();
+    if !development && f.route_options.client_shell && large_view(shell) {
+        f.input_readers.borrow_mut().get_or_insert_default();
+    }
     let view = view(plan, None, None, census, instances);
     if plan.facts.tx_split {
         census.list_windows.include_siblings(plan, cap_plan);
@@ -1135,10 +1138,11 @@ pub(crate) fn script(
             "previewText(node._text,value);",
         )?;
     }
+    // Install symbol hooks while the patch function still has its original name.
+    crate::projection::nodes::specialize(plan, page, &mut dom)?;
     if patch_guard {
         dom = events::guard_patch(&dom)?;
     }
-    crate::projection::nodes::specialize(plan, page, &mut dom)?;
     js.push_str(&dom);
     js.push_str(&row_hooks.listeners);
     if census.list_windows.enabled() {
@@ -1318,7 +1322,7 @@ pub(crate) fn script(
                 fast_adopt && plan.facts.mounted_refs && focus,
                 "mountedReferences([]);",
             );
-            js.push_if(plan.facts.worlds.enabled(), "worldStart();");
+            js.push_if(plan.facts.worlds.has_canvas(), "worldStart();");
             controls.boot_turn(&mut js, development, platform, page.cold.actions());
             if cooperative {
                 // The route loader owns both pauses and keeps capturing presses
@@ -1349,6 +1353,11 @@ pub(crate) fn script(
         crate::list_maximum::runtime(plan, development, crate::list_maximum::Carrier::Transaction);
     insert_head(maximum_start, &maximum_code);
     let view_code = shapes.runtime(reached.len(), detached || module_url) + &view_functions;
+    if let Some(readers) = f.input_readers.borrow().as_ref() {
+        for (body, id) in readers {
+            definitions.push_str(&format!("function $inputs{id}(items,indices){{return [{body}]}}"));
+        }
+    }
     let view_start = shape_start + definitions.len();
     let added = definitions.len() + view_code.len();
     page.boot.session += added + maximum_code.len();

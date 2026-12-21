@@ -9,7 +9,7 @@ use crate::plan::Plan;
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{Code, Opcode, TypeKind, TypesId, Value};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Default)]
 pub(crate) struct StyleFacts {
@@ -154,6 +154,14 @@ pub(super) fn concat_choices(left: &Entry, right: &Entry, scope: &Scope) -> Chec
             result.choice = Some(std::rc::Rc::new((condition.clone(), yes, no)));
             Ok(Some(result))
         } else {
+            // A choice can select a numeric length template as well as a literal.
+            if left.template.is_some() || right.template.is_some() {
+                scope.spend(left.js.len() + right.js.len())?;
+                return Ok(Template::join(left, right).map(|template| Entry {
+                    template: Some(template),
+                    ..entry(super::primitive(Opcode::Concat, &[left, right], true), true)
+                }));
+            }
             let (Some(left), Some(right)) = (
                 left.value.as_ref().and_then(Value::as_str),
                 right.value.as_ref().and_then(Value::as_str),
@@ -456,6 +464,59 @@ pub(super) fn unfold(
     Ok(())
 }
 
+// A style may read one finite field of an otherwise live record. Keep the
+// record read intact, including any checks on its other fields.
+fn field_choices(
+    plan: &Plan,
+    value: &Entry,
+    scope: &Scope,
+    traps: &mut bool,
+    map: &mut impl FnMut(&Value) -> Checked<String>,
+) -> Checked<Option<String>> {
+    let (Some(record), Some((_, field))) = (&value.style_record, &value.projection) else {
+        return Ok(None);
+    };
+    let mut names = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut work = vec![(record.as_ref().clone(), Some(*field as usize))];
+    while let Some((mut item, field)) = work.pop() {
+        if let Some((_, yes, no)) = item.choice.as_deref() {
+            work.push((yes.clone(), field));
+            work.push((no.clone(), field));
+        } else if let Some((id, _)) = item.lazy_derive {
+            if seen.insert((id, field)) {
+                unfold(plan, &mut item, scope, traps)?;
+                work.push((item, field));
+            }
+        } else if let Some(index) = field {
+            let Some(child) = item.style_fields.as_ref().and_then(|row| row.get(index)) else {
+                return Ok(None);
+            };
+            work.push((child.clone(), None));
+        } else if let (Some(row), Some((_, index))) = (&item.style_record, &item.projection) {
+            work.push((row.as_ref().clone(), Some(*index as usize)));
+        } else if let Some(text) = item.value.as_ref().and_then(Value::as_str) {
+            names.insert(text.to_owned());
+        } else {
+            return Ok(None);
+        }
+    }
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let mut cases = String::new();
+    for name in &names {
+        let key = crate::resource::quote(name);
+        let css = map(&Value::str(name))?;
+        scope.spend(key.len() + css.len())?;
+        cases.push_str(&format!("case {key}:return {css};"));
+    }
+    Ok(Some(format!(
+        "((v)=>{{switch(v){{{cases}}}throw Error('Invalid style field')}})({})",
+        value.js
+    )))
+}
+
 /// Evaluate `expr::finite()` with on-demand lazy derive unfolding for value leaves
 /// while keeping branch conditions as short `dN(...)` calls.
 pub(super) fn finite_lower(
@@ -520,6 +581,8 @@ pub(super) fn finite_lower(
                 u
             };
             visit(&unfolded, dimension, path, cx, map)
+        } else if let Some(css) = field_choices(cx.plan, value, cx.scope, cx.traps, map)? {
+            Ok(css)
         } else if let Some(slot) = value.slot.filter(|_| cx.scope.validate_only) {
             // No CSS is emitted, so a mutable slot needs only a check of its possible strings.
             let names = crate::option_color::literals(cx.plan, slot)

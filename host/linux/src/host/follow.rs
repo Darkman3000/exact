@@ -47,7 +47,7 @@ where
                     node,
                     Pin {
                         generation: item.node.generation,
-                        pinned: scroll_limit(scene, &item.node) == 0.,
+                        pinned: Scroller::limits(scene, node)[1] == 0.,
                     },
                 );
             }
@@ -58,15 +58,12 @@ where
     pub(super) fn place_followers(&mut self) {
         let scene = &self.snapshot;
         self.follow.pins.retain(|&node, pin| {
-            let Some(item) = scene
-                .item(node)
-                .filter(|i| i.node.generation == pin.generation)
-            else {
+            if scene.item(node).map(|item| item.node.generation) != Some(pin.generation) {
                 self.scroll.remove(&node);
                 return false;
             };
-            let most = scroll_limit(scene, &item.node);
-            let offset = self.scroll.entry(node).or_default();
+            let most = Scroller::limits(scene, node)[1];
+            let offset = &mut self.scroll.entry(node).or_default()[1];
             *offset = if pin.pinned { most } else { offset.min(most) };
             true
         });
@@ -77,6 +74,6 @@ where
         if let Some(pin) = self.follow.pins.get_mut(&node) {
             pin.pinned = (most - wanted.clamp(0., most)) * self.follow.scale.max(1.) <= 1.;
         }
-        self.scroll_to(node, wanted, most);
+        self.move_axis(node, 1, wanted, most);
     }
 }

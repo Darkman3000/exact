@@ -130,6 +130,7 @@ pub(crate) fn document_sheet(css: &str) -> String {
 pub(crate) fn cache_session(
     files: &mut BTreeMap<String, Vec<u8>>,
     activations: &BTreeMap<String, std::ops::Range<usize>>,
+    worker: bool,
 ) {
     for (document, range) in activations {
         let html = files
@@ -143,10 +144,22 @@ pub(crate) fn cache_session(
         else {
             continue;
         };
-        let digest = format!("{:x}", Sha256::digest(script.as_bytes()));
+        let hash = Sha256::digest(script.as_bytes());
+        let digest = format!("{hash:x}");
         let file = format!("assets/session.{}.js", &digest[..12]);
         let bytes = script.as_bytes().to_vec();
-        let tag = format!(r#"<script src="/{file}"></script>"#);
+        let tag = if worker {
+            use base64::Engine;
+            let integrity = base64::engine::general_purpose::STANDARD.encode(hash);
+            let path = crate::sanitize::escape_inline_script(&file);
+            // A rollback can remove this session between the document and script requests.
+            // Retry a fresh navigation once, and only on an asset load error.
+            format!(
+                r#"<script>{{const fail=e=>{{if(e.target?.getAttribute?.('src')==='/{path}'&&performance.getEntriesByType('navigation')[0]?.type==='navigate')location.reload()}};addEventListener('error',fail,true);document.addEventListener('DOMContentLoaded',()=>removeEventListener('error',fail,true),{{once:true}});document.currentScript.remove()}}</script><script src="/{file}" integrity="sha256-{integrity}"></script>"#
+            )
+        } else {
+            format!(r#"<script src="/{file}"></script>"#)
+        };
         html.splice(range.clone(), tag.bytes());
         files.insert(file, bytes);
     }

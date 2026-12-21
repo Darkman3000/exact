@@ -24,27 +24,44 @@ fn enclosing<'a>(
         .map(|arm| (plan.arm(arm).region, arm))
 }
 
-fn arm_value(plan: &Plan, id: RegionsId) -> Option<Value> {
+// A region's lexical owner is fixed. Only keep the selected arm or row count.
+#[derive(Clone, Copy)]
+pub(crate) enum Mount {
+    Arm(usize),
+    Rows(usize),
+}
+
+fn mount(plan: &Plan, id: RegionsId) -> Option<Mount> {
+    let cache = &plan.facts.focus_arms;
+    if let Some(&fact) = cache.borrow().get(&id) {
+        return fact;
+    }
     let region = plan.region(id);
-    let scope = crate::expr::Scope::at_arm(plan, region.arm);
-    expr::constant(plan, region.subject, &scope)
+    let scope = expr::Scope::at_arm(plan, region.arm);
+    let fact = match (region.kind, expr::constant(plan, region.subject, &scope)) {
+        (RegionKind::When, Some(Value::Bool(yes))) => Some(Mount::Arm(usize::from(!yes))),
+        (RegionKind::Each, Some(Value::List(items))) => Some(Mount::Rows(items.len())),
+        (RegionKind::Each, _) => crate::list_hint::literal_range(plan, region.subject)
+            .filter(|&n| n >= 0.0)
+            .map(|n| Mount::Rows(n as usize)),
+        _ => None,
+    };
+    cache.borrow_mut().insert(id, fact);
+    fact
 }
 
 fn selected_arm(plan: &Plan, id: RegionsId, arm: exact_plan::ArmsId) -> Option<bool> {
-    let Value::Bool(yes) = arm_value(plan, id)? else {
+    let Mount::Arm(selected) = mount(plan, id)? else {
         return None;
     };
-    Some(plan.region(id).arms.iter().nth(usize::from(!yes)) == Some(arm))
+    Some(plan.region(id).arms.iter().nth(selected) == Some(arm))
 }
 
 fn row_count(plan: &Plan, id: RegionsId) -> Option<usize> {
-    if let Some(Value::List(items)) = arm_value(plan, id) {
-        return Some(items.len());
-    }
-    // A literal range gives its cardinality without materializing its rows.
-    crate::list_hint::literal_range(plan, plan.region(id).subject)
-        .filter(|&n| n >= 0.0)
-        .map(|n| n as usize)
+    let Mount::Rows(n) = mount(plan, id)? else {
+        return None;
+    };
+    Some(n)
 }
 
 fn row_sites(plan: &Plan, site: usize) -> Vec<RegionsId> {
@@ -128,7 +145,7 @@ pub(crate) fn wire_rows(plan: &Plan, hooks: &mut crate::control_emission::RowHoo
     if plan.facts.mounted_refs {
         hooks
             .attrs
-            .push_str("if(name==='id'&&scopedIds.get(node)===value)continue;");
+            .push_str("if(name==='id'&&(scopedIds.get(node)===value||row.focus&&!row.focus[0]))continue;");
     }
 }
 
@@ -153,6 +170,7 @@ pub(crate) fn runtime(
         include_str!("focus-target.js"),
         &[
             ("targets", targets),
+            ("focus-row", choose(mounted, "mountedRow(node,row)", "row.focus")),
             ("target-arg", args),
             ("check-aria", check_aria),
             ("target-action", action),

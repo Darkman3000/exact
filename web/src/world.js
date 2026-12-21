@@ -1,5 +1,5 @@
 const worldExact=globalThis.exact??=(globalThis.exact={});
-const worldViews=worldExact.views??=(new Map());
+/*canvas{*/const worldViews=worldExact.views??=(new Map());
 let worldNextId=1,worldReady=false,worldBusy=false,worldDirty=false;
 const worldMounted=new Map();
 function worldNotify(id,name){
@@ -73,15 +73,17 @@ function worldPost(text,target){
   for(const [key,node] of worldMounted)if(node._worldName===name)id=key;
   if(queue.length<64)queue.push({id,name,text:body,at:performance.now()});
 }
-function worldApplyRecord(name,json){
+/*}else{*//*}canvas*/function worldApplyRecord(name,json){
+  if(hidden)return;
   if(json==null){
     let any=false;
     for(const row of resources){if(row.world===name){row.value=row.zero();row.pending=false;row.failed=false;row.failure=null;any=true;}}
-    if(any){if(worldBusy)worldDirty=true;else if(!hidden)turn(()=>{});}
+    if(any){/*canvas{*/if(worldBusy)worldDirty=true;else /*}else{*//*}canvas*/turn(()=>{});}
     return;
   }
   const text=String(json);
-  if(text.length>16777216)return;
+  const limit=16<<20;
+  if(text.length>limit||text.length*3>limit&&new TextEncoder().encode(text).length>limit)return;
   let parsed;
   try{parsed=JSON.parse(text);}catch{return;}
   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return;
@@ -91,6 +93,6 @@ function worldApplyRecord(name,json){
     try{row.value=row.decode(parsed);row.failed=false;row.failure=null;any=true;}
     catch(e){row.failed=true;row.failure=['shape',e.message,''];any=true;}
   }
-  if(any){if(worldBusy)worldDirty=true;else if(!hidden)turn(()=>{});}
+  if(any){/*canvas{*/if(worldBusy)worldDirty=true;else /*}else{*//*}canvas*/turn(()=>{});}
 }
 worldExact.surfaceRecord=worldApplyRecord;

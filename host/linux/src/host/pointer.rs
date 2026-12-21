@@ -4,6 +4,7 @@
 
 use super::{Calls, Host, Http};
 use crate::keys::Keys;
+use crate::paint::Scroller;
 use exact_core_engine::{CoreEngine, DataPath};
 use exact_scene::flag;
 
@@ -126,7 +127,7 @@ where
     ) -> Result<(), String> {
         if let Some((node, single)) = self.scroll_target((x, y), dy) {
             if let Some((_, most)) = self.port(node) {
-                let mut next = self.offset(node);
+                let mut next = self.offsets(node)[1];
                 for delta in std::iter::once(dy).chain(more) {
                     let before = next;
                     next = (before + delta).clamp(0., most);
@@ -215,19 +216,33 @@ where
         hit.map(|c| c.node)
     }
 
+    fn scroll_chain(&self, x: f32, y: f32) -> impl Iterator<Item = &Scroller> {
+        let ports = self.presented().map_or(&[][..], |p| p.scrollers.as_slice());
+        Scroller::chain(&self.snapshot, ports, x.floor() as i32, y.floor() as i32)
+    }
+
     /// The scroll target and whether it is the only port at the point. At an edge only
     /// an ancestor can take over. Otherwise keep the top port for a pan that reverses.
     fn scroll_target(&self, (x, y): (f32, f32), by: f32) -> Option<(u32, bool)> {
-        let (x, y) = (x.floor() as i32, y.floor() as i32);
-        let ports = self.presented.as_ref()?.scrollers.iter().rev();
-        let mut hits = ports.filter(|s| s.port.contains(x, y)).peekable();
-        let top = hits.next()?.node;
+        let mut hits = self.scroll_chain(x, y).map(|s| s.node).peekable();
+        let top = hits.next()?;
         let single = hits.peek().is_none();
-        if single || self.room(top, by) {
+        let room = |&id: &u32| self.scroll_step(id, |_| by).is_some();
+        if single || room(&top) {
             return Some((top, single));
         }
-        let parent = hits.find(|s| self.inside(top, s.node) && self.room(s.node, by));
-        Some((parent.map_or(top, |s| s.node), false))
+        Some((hits.find(room).unwrap_or(top), false))
+    }
+
+    pub fn wheel_x(&mut self, x: f32, y: f32, dx: f32) -> Result<(), String> {
+        let target = self.scroll_chain(x, y).find_map(|port| {
+            let next = port.turn(&self.snapshot, self.offsets(port.node), [dx, 0.])?;
+            Some((port.node, next[0]))
+        });
+        if let Some((node, left)) = target {
+            self.move_axis(node, 0, left, Scroller::limits(&self.snapshot, node)[0]);
+        }
+        self.settle()
     }
 
     /// Move the focus as a press at `target` does: to an enabled control that takes the

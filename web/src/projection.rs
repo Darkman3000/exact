@@ -512,6 +512,13 @@ pub(crate) fn project_plan<'p>(
     page.control_needs = crate::control::needs(plan, map, context.app);
     page.animation_style = crate::keyframes::stylesheet(plan);
     page.part_style = plan.facts.part_rules.borrow().iter().cloned().collect();
+    // Authored display can override the browser's closed-dialog style.
+    if plan.view_nodes().any(|(_, node)| {
+        props::dialog(plan, &node) && crate::mode::style(plan, &node, StyleId::Display).is_some()
+    }) {
+        page.part_style
+            .push_str("dialog:not([open]):not(:popover-open){display:none!important}");
+    }
     if crate::commands::popovers(plan, false) {
         page.part_style
             .push_str("[popover]:not(:popover-open):not(dialog[open]){display:none!important}");
@@ -763,6 +770,13 @@ fn open(
     };
     let (tag, namespace) = if crate::preview::managed(plan, &plan.node(site)) {
         ("exact-preview", nodes::HTML)
+    } else if kind == NodeType::Image
+        && node
+            .props
+            .str(PropId::ImageSource)
+            .is_some_and(|source| plan.facts.templates.contains_key(source))
+    {
+        ("svg", nodes::SVG)
     } else if let Some(custom_tag) = native_view {
         (custom_tag, nodes::HTML)
     } else {

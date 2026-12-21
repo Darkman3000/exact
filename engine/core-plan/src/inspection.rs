@@ -1391,7 +1391,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     );
     tree_gaps(
         &boxes,
-        |i| node(i).parent.map(|n| n.0 as usize),
+        layout_parent,
         p.regions
             .iter()
             .filter_map(|r| r.parent.map(|n| n.0 as usize)),

@@ -1,5 +1,5 @@
 //! Embedded game world surfaces (`"worlds"`, `exactSurface`, `postMessage`) on `web/` (LLP 1241 D2).
-//! Emits zero bytes on pages whose manifest declares no `"worlds"` surfaces.
+//! Host records share the decoder. Only mounted worlds link the canvas lifecycle.
 use crate::control_emission::{optional, pick};
 use crate::diagnostic::input_error;
 use crate::diagnostic::reject_if;
@@ -26,6 +26,7 @@ pub(crate) const CANVAS_STYLE: &str =
 #[derive(Clone, Default)]
 pub(crate) struct Worlds {
     names: BTreeSet<String>,
+    records: BTreeSet<String>,
     input_outcomes: BTreeSet<String>,
     bundles: BTreeMap<String, bundle::Delivery>,
     options: BTreeMap<usize, String>,
@@ -113,11 +114,47 @@ impl Worlds {
                     .insert(name.clone(), bundle.delivery);
             }
         }
+        if let Some(value) = manifest.get("web_surface_records") {
+            let fail = |message: String| {
+                Box::new(crate::diagnostic::refusal(
+                    crate::diagnostic::INPUT,
+                    message,
+                    "Declare only standalone exactSurface names in web_surface_records",
+                ))
+            };
+            let records = serde_json::from_value::<BTreeSet<String>>(value.clone())
+                .map_err(|e| fail(e.to_string()))?;
+            if static_only || crate::admission::auth::declared(plan) {
+                return Err(fail(
+                    "Host records require a live standalone document without account operations"
+                        .into(),
+                ));
+            }
+            for name in &records {
+                if name.is_empty()
+                    || plan.surfaces.iter().any(|s| plan.str(s.name) == name)
+                    || !plan.resources.iter().any(|r| {
+                        plan.str(r.source) == exact_plan_analysis::surface_record::SOURCE
+                            && exact_plan_analysis::surface_record::surface_name(plan, &r)
+                                == Some(name)
+                    })
+                {
+                    return Err(fail(format!(
+                        "Unknown or canvas-backed host record {name:?}"
+                    )));
+                }
+            }
+            plan.facts.worlds.records = records;
+        }
         census.worlds = plan.facts.worlds.clone();
         Ok(())
     }
 
     pub(crate) fn enabled(&self) -> bool {
+        self.has_canvas() || !self.records.is_empty()
+    }
+
+    pub(crate) fn has_canvas(&self) -> bool {
         !self.names.is_empty()
     }
 
@@ -139,7 +176,7 @@ impl Worlds {
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
-        self.names.contains(name)
+        self.names.contains(name) || self.records.contains(name)
     }
 
     pub(crate) fn surface_name<'a>(&self, plan: &'a Plan, node: &NodesRow) -> Option<&'a str> {
@@ -410,12 +447,13 @@ pub(crate) fn runtime(plan: &Plan, development: bool) -> String {
         .view_nodes()
         .any(|(_, node)| plan.facts.worlds.admits(plan, &node) && press_cursor(plan, &node));
     js.push_str(&crate::routes::select_template(&world, "cursor", cursor));
+    let js = crate::routes::select_template(&js, "canvas", plan.facts.worlds.has_canvas());
     js.lines().map(str::trim).collect()
 }
 
 /// Retire every mounted world when its owning page closes.
 pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
-    if !plan.facts.worlds.enabled() {
+    if !plan.facts.worlds.has_canvas() {
         return Ok(runtime);
     }
     crate::active::events::replace_once(

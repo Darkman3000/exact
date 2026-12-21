@@ -7,11 +7,11 @@ pub use display::{AudioEvent, AudioTrack};
 /// An off-thread interpreter for packaged TypeScript functions.
 #[cfg(feature = "script")]
 pub type Script = display::worker::Worker<false>;
-use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
+use exact_core_plan::{Links, StyleColumn, vocab::NodeType};
 use exact_plan::Plan;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use std::{collections::HashMap, time::Duration};
 
@@ -39,7 +39,10 @@ pub use win32::run_animated;
 #[cfg(all(windows, feature = "file-picker"))]
 pub use win32::run_desktop;
 #[cfg(windows)]
-pub use win32::{run, run_program, run_with_calls, with_window};
+pub use win32::{
+    Bitmap, client_size, paint_window, run, run_program, run_with_calls, with_window,
+    with_window_class,
+};
 
 #[cfg(all(windows, feature = "directwrite"))]
 mod labels;
@@ -70,10 +73,14 @@ impl<C: Sources> Animation<C> {
     /// node ids only. Return the next absolute sample time or None to sleep
     /// until the scene changes. Late samples skip directly to the current time.
     pub fn new(
-        sample: impl FnMut(&Host<C>, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
-            + Send
-            + std::panic::UnwindSafe
-            + 'static,
+        sample: impl FnMut(
+            &Host<C>,
+            Duration,
+            &mut HashMap<u32, Effect>,
+        ) -> Result<Option<Duration>, String>
+        + Send
+        + std::panic::UnwindSafe
+        + 'static,
     ) -> Self {
         Self {
             sample: Some(Box::new(sample)),
@@ -109,15 +116,9 @@ impl<C: Sources> Animation<C> {
         batch: &mut Vec<Quad>,
         mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
     ) -> Result<bool, String> {
-        dispatch_frame::<false, false, _>(
-            host,
-            input,
-            spare,
-            Some(batch),
-            Some((self, now)),
-            None,
-            |frame, q, _, _| show(frame, q),
-        )
+        let sample = Some((self, now));
+        let present = |frame, q, _, _| show(frame, q);
+        dispatch_frame::<false, false, _>(host, input, spare, Some(batch), sample, None, present)
     }
 }
 
@@ -459,21 +460,21 @@ impl Program {
     }
 
     fn checked<C: Sources>(plan: Plan, url: &str, _calls: &C) -> Result<Self, String> {
+        let permanent_root = |node: &exact_plan::NodesRow| {
+            node.parent.is_none() && node.arm.is_none() && node.node_type == NodeType::View as u8
+        };
+        #[cfg(any(feature = "paired-arrows", feature = "before-unload"))]
+        let root_listener = |event| {
+            let mut listeners = exact_core_plan::native_tables::listeners(&plan, event);
+            let (_, node) = listeners.next()?;
+            let single_root = permanent_root(&node) && listeners.next().is_none();
+            Some(single_root && plan.handlers.iter().filter(|h| h.event == event).count() == 1)
+        };
         #[cfg(feature = "paired-arrows")]
-        if C::ROOT_ARROWS || C::ROOT_GRID.is_some() {
-            let key = exact_plan::EventKind::Key;
-            let mut listeners = exact_core_plan::native_tables::listeners(&plan, key);
-            if !listeners.next().is_some_and(|(_, node)| {
-                node.parent.is_none()
-                    && node.arm.is_none()
-                    && node.node_type == NodeType::View as u8
-            }) || listeners.next().is_some()
-                || plan.handlers.iter().filter(|h| h.event == key).count() != 1
-            {
-                return Err(
-                    "Root arrows need one keydown listener on a permanent root view".into(),
-                );
-            }
+        if (C::ROOT_ARROWS || C::ROOT_GRID.is_some())
+            && root_listener(exact_plan::EventKind::Key) != Some(true)
+        {
+            return Err("Root arrows need one keydown listener on a permanent root view".into());
         }
         #[cfg(feature = "picture-preview")]
         let pictures = !C::NAMES.is_empty() && _calls.preview().is_some();
@@ -493,7 +494,7 @@ impl Program {
                 .ok_or("Windows preview has no HTTP carrier")?
                 .admit(&plan, _calls.local_post())?;
         }
-        let links = if C::NAMES.is_empty() && offline {
+        let mut links = if C::NAMES.is_empty() && offline {
             LINKS
         } else if pictures {
             exact_core_link::dynamic_images(StyleColumn::Neutral)
@@ -512,26 +513,15 @@ impl Program {
         };
         #[cfg(not(feature = "copy-text"))]
         let writer = false;
-        let links = links.with_clipboard_writer(writer);
+        links = links.with_clipboard_writer(writer);
         #[cfg(feature = "before-unload")]
-        let guarded = {
-            let event = exact_plan::EventKind::Beforeunload;
-            let mut listeners = exact_core_plan::native_tables::listeners(&plan, event);
-            if let Some((_, node)) = listeners.next() {
-                if node.parent.is_some()
-                    || node.arm.is_some()
-                    || node.node_type != NodeType::View as u8
-                    || listeners.next().is_some()
-                    || plan.handlers.iter().filter(|h| h.event == event).count() != 1
-                {
-                    return Err(
-                        "Windows needs one beforeunload listener on a permanent root view".into(),
-                    );
-                }
-                true
-            } else {
-                false
+        let guarded = match root_listener(exact_plan::EventKind::Beforeunload) {
+            Some(false) => {
+                return Err(
+                    "Windows needs one beforeunload listener on a permanent root view".into(),
+                );
             }
+            other => other.is_some(),
         };
         #[cfg(all(not(feature = "before-unload"), feature = "range-text"))]
         let guarded = false;
@@ -541,20 +531,15 @@ impl Program {
         #[cfg(all(not(feature = "range-text"), feature = "before-unload"))]
         let range = false;
         #[cfg(any(feature = "range-text", feature = "before-unload"))]
-        let links = if guarded || range {
-            Links {
-                native: Some(&const { display_tables() }),
-                ..links
-            }
-        } else {
-            links
-        };
+        if guarded || range {
+            links.native = Some(&const { display_tables() });
+        }
         #[cfg(feature = "player")]
         let mut audio = _calls.media().is_some();
         #[cfg(feature = "player")]
         let mut video = C::VIDEO && audio && !pictures;
         #[cfg(feature = "text-export")]
-        let links = if C::TEXT_EXPORT
+        if C::TEXT_EXPORT
             && exact_core_plan::any_command(&plan, |name, n| name == "saveFile" && n == 4)
         {
             let manifest: serde_json::Value = serde_json::from_str(output_manifest.unwrap_or("{}"))
@@ -567,26 +552,16 @@ impl Program {
                     "saveFile with text requires the fs.write doc:/ grant in app.json".into(),
                 );
             }
-            Links {
-                native: Some(&const { display_tables().with_text_export() }),
-                ..links
-            }
-        } else {
-            links
-        };
+            links.native = Some(&const { display_tables().with_text_export() });
+        }
         #[cfg(feature = "player")]
-        let links = if audio {
-            Links {
-                native: Some(if video {
-                    &const { media_tables::<C>(true) }
-                } else {
-                    &const { media_tables::<C>(false) }
-                }),
-                ..links
-            }
-        } else {
-            links
-        };
+        if audio {
+            links.native = Some(if video {
+                &const { media_tables::<C>(true) }
+            } else {
+                &const { media_tables::<C>(false) }
+            });
+        }
         let admission = if C::NAMES.is_empty() && offline {
             links.admit_selected::<false>(&plan)?
         } else {
@@ -615,12 +590,7 @@ impl Program {
                 Some(Head) => {
                     if caption
                         || node.arm.is_some()
-                        || !node.parent.is_some_and(|id| {
-                            let parent = plan.node(id);
-                            parent.parent.is_none()
-                                && parent.arm.is_none()
-                                && parent.node_type == View as u8
-                        })
+                        || !node.parent.is_some_and(|id| permanent_root(&plan.node(id)))
                         || node.bindings.len != 1
                         || !node.bindings.iter().all(|id| {
                             let b = plan.binding(id);
@@ -726,6 +696,7 @@ pub enum Input {
     Context(Option<(i32, i32)>),
     Cancel,
     Wheel(i32, i32, f32),
+    Horizontal(i32, i32, f32),
     Stroke(&'static str, Held, bool),
     #[cfg(feature = "fields")]
     FieldFocus(bool),
@@ -821,6 +792,21 @@ struct Viewport {
     labels: Option<labels::Labels>,
 }
 
+/// WM_MOUSEHWHEEL is positive right. Shift + wheel down also moves right.
+#[cfg(windows)]
+pub fn wheel_delta(message: u32, w: usize) -> [f32; 2] {
+    use windows_sys::Win32::System::SystemServices::MK_SHIFT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WHEEL_DELTA, WM_MOUSEHWHEEL};
+    let step = (w >> 16) as i16 as f32 * 48. / WHEEL_DELTA as f32;
+    if message == WM_MOUSEHWHEEL {
+        [step, 0.]
+    } else if w & MK_SHIFT as usize != 0 {
+        [-step, 0.]
+    } else {
+        [0., -step]
+    }
+}
+
 impl Viewport {
     fn accept(&self, message: &Message) -> Option<Input> {
         if !Arc::ptr_eq(&message.window.version, &self.targets.version) {
@@ -834,11 +820,14 @@ impl Viewport {
         Some(match message.input {
             #[cfg(feature = "slider")]
             Input::Drag(_) if message.version != current => Input::Cancel,
-            Input::Wheel(..) if message.version >= self.wheel_since => message.input,
+            Input::Wheel(..) | Input::Horizontal(..) if message.version >= self.wheel_since => {
+                message.input
+            }
             Input::Down(..)
             | Input::Up(..)
             | Input::Context(..)
             | Input::Wheel(..)
+            | Input::Horizontal(..)
             | Input::Stroke(..)
                 if message.version == 0 || message.version != current =>
             {
@@ -944,37 +933,26 @@ impl<C: Sources> Display<C> {
             .unwrap_or_else(|| Box::new(display::font::Measurer));
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = Box::new(display::font::Measurer);
-        let host = if C::NAMES.is_empty() && program.app.plan().fetches.is_empty() {
-            Host::boot_window_measured(
-                &program.app,
-                (id, &program.url),
-                (calls, ()),
-                size,
-                program.links,
-                wake,
-                platform,
-            )?
+        let app = &program.app;
+        let window = (id, program.url.as_ref());
+        let links = program.links;
+        let host = if C::NAMES.is_empty() && app.plan().fetches.is_empty() {
+            Host::boot_window_measured(app, window, (calls, ()), size, links, wake, platform)?
         } else {
             let wake = Arc::new(wake);
             let notify = Arc::downgrade(&wake);
+            let wake = move || wake();
             #[cfg(feature = "picture-preview")]
             let pictures = calls.preview().cloned();
-            let mut host = Host::boot_window_measured(
-                &program.app,
-                (id, &program.url),
-                (calls, ()),
-                size,
-                program.links,
-                move || wake(),
-                platform,
-            )?;
+            let mut host =
+                Host::boot_window_measured(app, window, (calls, ()), size, links, wake, platform)?;
             #[cfg(feature = "picture-preview")]
             if let Some(preview) = pictures {
                 host.pictures_with(Box::new(move |key| preview.take(key)));
             }
             #[cfg(feature = "loopback")]
-            if !program.app.plan().fetches.is_empty() {
-                host.loopback_with(program.app.plan())?;
+            if !app.plan().fetches.is_empty() {
+                host.loopback_with(app.plan())?;
                 #[cfg(feature = "post-attention")]
                 if let Some((gate, success)) = C::POST_ATTENTION {
                     host.post_attention(gate, success)?;
@@ -1147,9 +1125,8 @@ pub fn dispatch_layers(
     batch: Option<&mut Vec<Quad>>,
     mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
-    dispatch_frame::<false, false, _>(host, input, spare, batch, None, None, |frame, q, _, _| {
-        show(frame, q)
-    })
+    let present = |frame, q, _, _| show(frame, q);
+    dispatch_frame::<false, false, _>(host, input, spare, batch, None, None, present)
 }
 
 /// A hardware presenter clears its target before drawing a nonempty batch.
@@ -1162,15 +1139,8 @@ pub fn dispatch_composed(
     animation: Option<(&mut Animation, Duration)>,
     mut show: impl FnMut(Frame, Vec<Quad>) -> Result<(Frame, Vec<Quad>), String>,
 ) -> Result<bool, String> {
-    dispatch_frame::<true, false, _>(
-        host,
-        input,
-        spare,
-        Some(batch),
-        animation,
-        None,
-        |frame, q, _, _| show(frame, q),
-    )
+    let present = |frame, q, _, _| show(frame, q);
+    dispatch_frame::<true, false, _>(host, input, spare, Some(batch), animation, None, present)
 }
 
 fn position<C: Sources>(host: &Host<C>, view: Option<&Viewport>, x: i32, y: i32) -> (f32, f32) {
@@ -1217,6 +1187,8 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
     if matches!(input, Input::Size(..) | Input::Resize(..)) {
         host.pointer_leave();
     }
+    #[cfg(feature = "fields")]
+    let field = view.as_ref().and_then(|v| v.entry.as_ref());
     match input {
         Input::Size(w, h) | Input::Resize((w, h), _) if w == 0 || h == 0 => (),
         Input::Size(w, h) | Input::Resize((w, h), _) => {
@@ -1253,13 +1225,17 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
             host.context_menu(at)?;
         }
         Input::Cancel => host.pointer_leave(),
+        Input::Horizontal(px, py, dx) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.wheel_x(x, y, dx)?;
+        }
         Input::Wheel(px, py, dy) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.wheel(x, y, dy)?;
         }
         #[cfg(feature = "fields")]
         Input::FieldFocus(focused) => {
-            if let Some(field) = view.as_ref().and_then(|v| v.entry.as_ref()) {
+            if let Some(field) = field {
                 if field.focused(host) != focused {
                     host.set_focus(focused.then_some(field.node()));
                 }
@@ -1267,17 +1243,12 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
         }
         #[cfg(feature = "fields")]
         Input::FieldTab(shift) => {
-            if let Some(field) = view.as_ref().and_then(|v| v.entry.as_ref()) {
-                if field.focused(host) {
-                    host.stroke(
-                        "Tab",
-                        Held {
-                            shift,
-                            ..Held::default()
-                        },
-                        false,
-                    )?;
-                }
+            if field.is_some_and(|entry| entry.focused(host)) {
+                let held = Held {
+                    shift,
+                    ..Held::default()
+                };
+                host.stroke("Tab", held, false)?;
             }
         }
         // A focused field receives text from its native store, including
@@ -1286,13 +1257,7 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
         Input::Stroke(key, _, _)
             if key != "Tab"
                 && C::SINGLE_INPUT
-                && view
-                    .as_ref()
-                    .and_then(|v| v.entry.as_ref())
-                    .is_some_and(|entry| entry.focused(host)) =>
-        {
-            ()
-        }
+                && field.is_some_and(|entry| entry.focused(host)) => {}
         Input::Stroke(key, held, repeat) => {
             if host.stroke(key, held, repeat)? != display::After::Stay {
                 return Ok(false);

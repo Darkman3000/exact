@@ -280,7 +280,8 @@ impl Session {
             wake,
         )
         .map_err(|r| format!("the session refused the plan: {r}"))?;
-        let crate::BootInputs { kept, ibc, .. } = inputs;
+        #[cfg(not(feature = "ibex-carrier"))]
+        crate::core_engine::refuse_unlinked_ibc(&engine, &inputs)?;
         #[cfg(any(exact_wall_clock, not(exact_core_product)))]
         let wall_clock = crate::wall_clock::launch_facts(&mut engine, inputs.wall_clock);
         #[cfg(any(test, exact_root_settings))]
@@ -291,9 +292,7 @@ impl Session {
         engine.stage_window_font(inputs.material);
         before_open(&mut engine)?;
         #[cfg(feature = "ibex-carrier")]
-        let carrier = crate::core_engine::open_ibc_carrier(&engine, ibc)?;
-        #[cfg(not(feature = "ibex-carrier"))]
-        crate::core_engine::refuse_unlinked_ibc(&engine, ibc)?;
+        let carrier = crate::core_engine::open_ibc_carrier(&engine, inputs.ibc)?;
         let url = if initial_url.is_empty() {
             "/"
         } else {
@@ -306,7 +305,10 @@ impl Session {
         }
         #[cfg(not(exact_native))]
         let _ = insets;
-        let open_res = match kept.filter(|b| is_primary && !rooted && !b.is_empty()) {
+        let open_res = match inputs
+            .kept
+            .filter(|b| is_primary && !rooted && !b.is_empty())
+        {
             Some(bytes) => exact_engine_api::KeptAnswers::open_kept(&mut engine, url, bytes),
             None => engine.open(url),
         };

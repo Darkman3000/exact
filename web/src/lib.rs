@@ -23,12 +23,14 @@ pub(crate) mod binding_elide;
 pub(crate) mod bindings;
 mod build_entry;
 pub(crate) use build_entry::build_for;
+#[cfg(test)]
+use build_entry::compile_publication;
+use build_entry::compile_publication_warned;
 pub use build_entry::{
     build, build_dev, build_in_session, build_recorded, build_recorded_with_measure,
     build_recorded_with_test_hooks, build_unmeasured, build_with_cold_entries,
     build_with_page_drawer_for_lab, build_with_test_hooks, check, DevSession,
 };
-use build_entry::{compile_publication, compile_publication_warned};
 pub mod build_record;
 pub(crate) mod census;
 pub mod chunk_api;
@@ -250,6 +252,8 @@ fn prepare_for(
     checked: Option<&Compiled>,
     resolve: &mut ResolveInput,
 ) -> Result<Prepared, Vec<Diagnostic>> {
+    // Emission, fallback and diagnostics must all use the same source revision.
+    let mut local = None;
     let mut router_cache = plan::RouterCache::default();
     let mut prepare = |census: &mut census::Census, entries| {
         prepare_inner(
@@ -260,6 +264,7 @@ fn prepare_for(
             entries,
             drawing_transport,
             checked,
+            &mut local,
             resolve,
         )
     };
@@ -312,14 +317,9 @@ fn prepare_for(
         }
         (result, false) => {
             let app = options.app.canonicalize().unwrap();
-            let compiled;
-            let (plan, map) = if let Some(checked) = checked {
-                checked
-            } else {
-                compiled = compile_publication(&app.join("app.contract"), census)
-                    .expect("The emission plan already compiled");
-                &compiled
-            };
+            let (plan, map) = checked
+                .or_else(|| local.as_ref().map(|(source, _)| source))
+                .expect("emission needs a compiled plan");
             let mut errors = census.diagnostics(&plan::Plan::new(plan), map, &app);
             if let Err(d) = result {
                 errors.push(*d);
@@ -340,6 +340,7 @@ fn prepare_inner(
     cold_entries: ColdEntries,
     drawing_transport: drawing::Transport,
     checked: Option<&Compiled>,
+    local: &mut Option<(Compiled, Vec<String>)>,
     resolve: &mut ResolveInput,
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
@@ -366,11 +367,7 @@ fn prepare_inner(
         census.fragment_mode = Some(format!("--exact-mode-{root}--"));
     }
     let entry = app.join("app.contract");
-    let compiled_here;
-    let mut layout_warnings = Vec::new();
-    let (compiled, map) = if let Some(checked) = checked {
-        checked
-    } else {
+    if checked.is_none() && local.is_none() {
         let compiling = timed();
         let (compiled, map, lw) = compile_publication_warned(&entry, census).map_err(|errors| {
             let mut diagnostics = errors.into_iter().map(|error| {
@@ -385,14 +382,19 @@ fn prepare_inner(
             )
         })?;
 
-        layout_warnings = lw;
         finish_edit(
             compiling,
             "compile source",
             || json!({"nodes":compiled.nodes.len(),"bindings":compiled.bindings.len()}),
         );
-        compiled_here = (compiled, map);
-        &compiled_here
+        *local = Some(((compiled, map), lw));
+    }
+    let ((compiled, map), layout_warnings) = match checked {
+        Some(source) => (source, Vec::new()),
+        None => {
+            let (source, warnings) = local.as_ref().unwrap();
+            (source, warnings.clone())
+        }
     };
     if let Some(unpruned) = map.unpruned() {
         // The emitter checks references across arms, including those the
@@ -633,6 +635,7 @@ fn prepare_inner(
     }
     plan.facts.asset_dims = std::sync::Arc::new(collected.dims());
     plan.facts.asset_urls = std::sync::Arc::new(collected.urls());
+    plan.facts.templates = std::sync::Arc::new(collected.templates);
     let fonts = projection::styles::font_faces(&plan)
         .map_err(input_error("Use a local font file in the assets directory"))?;
     let mut assets = collected.files;
@@ -642,7 +645,8 @@ fn prepare_inner(
     }
     let snapshot =
         snapshot::Snapshot::read(manifest.get("web"), &app, &mut external_inputs, resolve)?;
-    if plan.facts.replies.enabled()
+    let worker = manifest.get("web_source_worker").is_some();
+    if (worker || plan.facts.replies.enabled())
         && (snapshot.is_some()
             || options.fragment.is_some()
             || (plan.router.is_some() || static_pages::has_static_pages(&plan))
@@ -708,16 +712,20 @@ fn prepare_inner(
     let control_paired_paint = census.paired_paint;
     let base_live = (drag || resource::live(&plan, snapshot.is_some())) && !literal_mode;
     grouped::admit(&plan, map, &app, census, &grouped_pointer);
-    let viewport_meta = projection::props::viewport_meta(&plan, options.fragment.is_some())
-        .map_err(|(site, why)| {
-            let mut diagnostic = refusal(
-                diagnostic::STATIC,
-                why,
-                "Give the standalone document one constant viewport policy",
-            );
-            diagnostic.range = provenance::range(map, site, &app).ok();
-            diagnostic
-        });
+    let viewport_meta = projection::props::viewport_meta(
+        &plan,
+        options.fragment.is_some(),
+        manifest["web_viewport_fit"].as_str(),
+    )
+    .map_err(|(site, why)| {
+        let mut diagnostic = refusal(
+            diagnostic::STATIC,
+            why,
+            "Give the standalone document one constant viewport policy",
+        );
+        diagnostic.range = provenance::range(map, site, &app).ok();
+        diagnostic
+    });
     let mut digest = Sha256::new();
     digest.update(b"exact-static-web-v1\0");
     for (name, bytes) in &inputs {
@@ -890,10 +898,13 @@ fn prepare_inner(
     plan.facts.authored_tab_keys.clone_from(&all_tabs.authored);
     let client_shell = plan.facts.route_options.client_shell;
     // Live readers use a per-document policy. Split regions require a separate module policy.
-    let can_split = !client_shell && !plan.facts.replies.enabled();
+    let inline = worker || plan.facts.replies.enabled();
+    let can_split = !client_shell && !inline;
     let standalone = options.fragment.is_none() && census.embed.is_none();
-    let cache_session =
-        client_shell && standalone && !options.development && !plan.facts.replies.enabled();
+    let cache_session = client_shell
+        && standalone
+        && !options.development
+        && (!inline || (worker && routed && mutation::large_view(&plan)));
     let full_documents =
         can_split && standalone && snapshot.is_none() && !routes::split::selected(&plan);
     let supports_regions = full_documents && !drawing::Drawings::any_surface(&plan);
@@ -1037,7 +1048,7 @@ fn prepare_inner(
         &mut census.boots,
     );
     if cache_session {
-        output::cache_session(&mut files, &activations);
+        output::cache_session(&mut files, &activations, worker);
     }
     let document_statuses = head::apply_statuses(&mut files, statuses)
         .map_err(input_error("Restore the route table"))?;
@@ -1150,7 +1161,7 @@ fn prepare_inner(
     let lowering_witness = Some(witness::build_witness_for_files(&compiled, &files, &hash));
     Ok(Prepared {
         regions: census.regions.clone(),
-        reader_policies: if plan.facts.replies.editor || !plan.facts.replies.sites.is_empty() {
+        reader_policies: if worker || plan.facts.replies.editor || !plan.facts.replies.sites.is_empty() {
             let docs = document_files.into_iter().collect::<Vec<_>>();
             Some(
                 chunk_api::reader_policies(&docs, &files, &import_map, &plan, manifest).map_err(

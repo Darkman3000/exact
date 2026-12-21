@@ -172,3 +172,54 @@ component Card(path: string, choose: action(string)):
     found.sort();
     assert_eq!(found, ["assets/chosen", "assets/start"]);
 }
+
+#[test]
+fn template_images_publish_closed_masks_and_keep_the_original() {
+    let source = r##"style Ink:
+  -exact-tint-color="currentColor"
+component App:
+  state colored = false
+  action flip:
+    colored = !colored
+  view:
+    column:
+      image "" alt="Cleared" width=32 height=16 -exact-tint-color="currentColor"
+      image "stamp" alt="Stamp" width=32 height=16 object-fit="contain" color="#008000" -exact-tint-color="currentColor"
+      image (colored ? "seal" : "stamp") alt="Selected stamp" testId="choice" width=32 height=16 object-fit="contain" color="#008000" style=[colored ? none : Ink]
+      button "Change" press=flip
+"##;
+    let (dir, mut options) = crate::regressions_tests::fixture(source);
+    let app = &options.app;
+    let path = app.join("assets");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("badge.svg"),r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><circle cx="8" cy="8" r="7" fill="#ff0000"/></svg>"##).unwrap();
+    let manifest = r#"{"app":{"name":"Badges","id":"dev.exact.badges"},"web_image_templates":{"stamp":"assets/badge.svg","seal":"assets/badge.svg"}}"#;
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    for development in [false, true] {
+        options.development = development;
+        options.out = dir.path().join(format!("site-{development}"));
+        let result = crate::build(&options);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(options.out.join("index.html")).unwrap();
+        assert!(html.contains("aria-label=\"Stamp\""));
+        assert!(html.contains("mask=\"url(/assets/badge."));
+        assert!(html.contains("<image href=\"/assets/badge."));
+        assert!(html.contains("var(--exact-mask-mode)"));
+        assert!(!html.contains("<circle"));
+    }
+    std::fs::write(
+        app.join("app.json"),
+        manifest.replace("assets/badge.svg", "assets/../badge.svg"),
+    )
+    .unwrap();
+    options.out = dir.path().join("refused");
+    let refused = crate::build(&options);
+    assert!(
+        refused
+            .findings
+            .iter()
+            .any(|d| d.message.contains("Image template")),
+        "{:?}",
+        refused.findings
+    );
+}

@@ -100,7 +100,7 @@ pub use core_product::{
     build_app_core, build_app_core_from, build_app_core_seed, build_core, build_core_seed,
     build_dev_device, build_observed_pair, build_path, build_simulator_app,
     build_target_core_archive, build_target_dynamic_core_archive, build_tier2, core_archive_recipe,
-    link_wall_clock, CoreArchivePlan,
+    embedded_swift, link_wall_clock, CoreArchivePlan, EmbeddedSwift,
 };
 pub mod dev_host;
 pub(crate) mod images;
@@ -150,6 +150,7 @@ pub use swift_hooks::{
     TRANSFORM_FRAME_VIEW_HOOK, WORKER_ENGINE_C_HEADER,
 };
 pub use swift_link::compile_macos_release;
+use swift_link::{frameworks, SwiftFiles};
 pub mod resident;
 pub mod seed_patches;
 mod vectors;
@@ -163,18 +164,6 @@ pub(crate) fn swift_args<'a>(
     values
         .into_iter()
         .flat_map(move |value| [option.to_owned(), value.to_owned()])
-}
-
-fn frameworks(media: bool, core_text: bool) -> impl Iterator<Item = String> {
-    let names = selected([
-        (true, "UIKit"),
-        (true, "QuartzCore"),
-        (true, "Security"),
-        (media, "AVFoundation"),
-        (media, "CoreMedia"),
-        (core_text, "CoreText"),
-    ]);
-    swift_args("-framework", names)
 }
 
 fn selected<'a>(flags: impl IntoIterator<Item = (bool, &'a str)>) -> impl Iterator<Item = &'a str> {
@@ -192,7 +181,13 @@ const SWIFT_VECTORS: &[&str] = &["-Xcc", "-DVECTORS"];
 const SWIFT_NATIVE_HINTS: &[&str] = &["-Xcc", "-DNATIVE_HINTS"];
 const SWIFT_SCENE_ADMISSION: &[&str] = &["-Xcc", "-DSCENE_ADMISSION"];
 const SWIFT_OBSERVATION: &[&str] = &["-D", "OBSERVATION"];
+
 enum BuildAction<'a> {
+    Embed {
+        plan: Option<Box<exact_plan::Plan>>,
+        out: &'a Path,
+        swift: &'a mut EmbeddedSwift,
+    },
     Compile,
     Link,
     LinkWithLaunchAudit(&'a Path),
@@ -223,24 +218,6 @@ enum BuildAction<'a> {
     PrepareAndLink(fn(bool) -> Result<PathBuf>),
 }
 
-trait SwiftFiles {
-    fn swift(&mut self, enabled: bool, source: &str);
-    fn group(&mut self, directory: &str, files: &[&str]);
-}
-
-impl SwiftFiles for Vec<PathBuf> {
-    fn swift(&mut self, enabled: bool, source: &str) {
-        if enabled {
-            self.push(root().join(format!("apple/{source}.swift")));
-        }
-    }
-
-    fn group(&mut self, directory: &str, files: &[&str]) {
-        let base = root().join("apple").join(directory);
-        self.extend(files.iter().map(|name| base.join(format!("{name}.swift"))));
-    }
-}
-
 fn build_fix(platform: &str) -> [&str; 7] {
     let tool = "exact-apple-tool";
     ["cargo", "run", "-p", tool, "--", "build", platform]
@@ -252,9 +229,10 @@ fn build_at(
     transport: bool,
     unused: bool,
     resident: Option<(&str, &Path, ResidentKind)>,
-    action: BuildAction<'_>,
+    mut action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Option<Product>> {
+    let embedded = matches!(action, BuildAction::Embed { .. });
     let compile_only = matches!(action, BuildAction::Compile);
     let mut own = core_product::Selected::for_build(&action, options.development);
     let probe = match action {
@@ -265,13 +243,18 @@ fn build_at(
     #[cfg(test)]
     let qualify_origin =
         qualify_origin || matches!(action, BuildAction::OriginLinkSeed { origin: true, .. });
-    let unpublished = compile_only || options.reference;
+    let unpublished = embedded || compile_only || options.reference;
     let app_dir = match source.parent() {
         Some(dir) if dir.as_os_str().is_empty() => Path::new("."),
         Some(dir) => dir,
         None => return Err("app source needs a parent directory".into()),
     };
-    let manifest = contract::Manifest::read(app_dir).map_err(Failure::check)?;
+    // An embedding application owns its own packaging manifest.
+    let manifest = if embedded {
+        contract::Manifest::default()
+    } else {
+        contract::Manifest::read(app_dir).map_err(Failure::check)?
+    };
     let manifest_id = publication::manifest_id(&action, &manifest, options)?;
     let versions = manifest_id
         .as_ref()
@@ -297,7 +280,17 @@ fn build_at(
     let mut origin = None;
     let mut haptics = haptics::Patterns::default();
     let mut app_bytecode = None;
-    let compiled = if reference {
+    let compiled = if let BuildAction::Embed { plan, .. } = &mut action {
+        let plan = *plan.take().unwrap();
+        // The embedded session resolves popovers when it mounts each scene.
+        // The standalone publisher instead requires statically unique targets.
+        own.config.bar_menus = selection::native_property(&plan, &[exact_schema::PropId::Popover]);
+        let bytes = plan.encode();
+        let vectors = exact_apple_stamp::vectors::needed(&plan)
+            .then(|| exact_apple_stamp::vectors::bake(&plan))
+            .transpose()?;
+        Some(((plan, None), bytes, vectors))
+    } else if reference {
         None
     } else {
         let fix = build_fix(platform);
@@ -412,7 +405,7 @@ fn build_at(
             && (resident.is_some() || exact_apple_stamp::vectors::needed(&compiled.0)))
         .then(|| exact_apple_stamp::vectors::bake(&compiled.0))
         .transpose()?;
-        Some((compiled, bytes, vector_data))
+        Some(((compiled.0, Some(compiled.1)), bytes, vector_data))
     };
     // Account apps dispatch through the door. Their view is never a Session pointer.
     let ibex_carrier = origin.is_none() && app_bytecode.is_some();
@@ -448,6 +441,7 @@ fn build_at(
         .or_else(|| matrix.as_ref().map(|root| root.join(&name)))
         .or_else(|| match action {
             BuildAction::LinkPath { out, .. } => out.map(Path::to_owned),
+            BuildAction::Embed { out, .. } => Some(out.to_owned()),
             _ => None,
         })
         .unwrap_or_else(|| product_directory(&name));
@@ -465,15 +459,28 @@ fn build_at(
         .transpose()?;
     let (mut cache, mut jobs) = (matrix, None);
     let shared_host = resident.is_some() || reference || own.is_shared_host();
-    let (names, bundle, executable, stage) = publication::ProductNames::prepare(
-        &out,
-        &manifest,
-        shared_host,
-        output.as_ref().filter(|_| simulator_dev),
-    )?;
+    let (names, bundle, executable, stage) = if embedded {
+        (
+            publication::ProductNames::for_build(&manifest, false)?,
+            out.clone(),
+            PathBuf::new(),
+            None,
+        )
+    } else {
+        publication::ProductNames::prepare(
+            &out,
+            &manifest,
+            shared_host,
+            output.as_ref().filter(|_| simulator_dev),
+        )?
+    };
     let app_target = (resident.is_none() && !reference).then_some(&manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
-    let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
+    let sdk = if embedded {
+        String::new()
+    } else {
+        sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?
+    };
     let identifier = publication::identifier(
         manifest_id,
         (app, engine, flavor),
@@ -625,7 +632,9 @@ fn build_at(
                 selection::viewport_preferences(&plan),
                 "swift/ViewportPreferences",
             );
-            sources.push(fold_sdk_source(&sdk)?);
+            if !embedded {
+                sources.push(fold_sdk_source(&sdk)?);
+            }
         }
         sources.swift(flags.nav_chrome, "swift/Chrome");
         sources.swift(hooks.tabs_acceptance, "tool/tests/navigation/Tabs");
@@ -748,7 +757,10 @@ fn build_at(
             || (own.is_core() && images)
             || account_images;
         let every_row = is_resident || (canvas && hooks.alerts && flags.authored_inert);
-        let ((mut header, mut registry), router) = if let Some(origin) = &origin {
+        let ((mut header, mut registry), router) = if embedded {
+            let swift = format!("import UIKit\n{}", images::core_shims(images));
+            ((String::new(), swift), plan.router.is_some())
+        } else if let Some(origin) = &origin {
             selection::swift_origin_registry(&origin.envelope)?
         } else {
             let lists = is_resident || selection::reports(&plan);
@@ -760,7 +772,7 @@ fn build_at(
             sources.push(root().join("apple/swift/ContentOwners.swift"));
             sources.swift(owner.bar_width, "swift/AdjacentBar");
             sources.swift(
-                owner.sidebar && paths::sdk_version(&sdk)? >= (27, 0),
+                owner.sidebar && !embedded && paths::sdk_version(&sdk)? >= (27, 0),
                 "swift/TabSidebar",
             );
         }
@@ -846,16 +858,18 @@ fn build_at(
         } else {
             "session"
         };
-        own.register(
-            &plan,
-            Some(&map),
-            navigation,
-            images,
-            native_hints,
-            flags.scene_admission,
-            &mut header,
-            &mut registry,
-        )?;
+        if let Some(map) = &map {
+            own.register(
+                &plan,
+                Some(map),
+                navigation,
+                images,
+                native_hints,
+                flags.scene_admission,
+                &mut header,
+                &mut registry,
+            )?;
+        }
         swift_hooks::link_markdown(markdown, &mut sources, &mut header);
         if paragraphs {
             registry += include_str!("../../swift/InlineParagraph.swift");
@@ -881,7 +895,9 @@ fn build_at(
         hooks.configure_window_hosts(
             &plan,
             navigation,
-            navigation
+            // Embedded hosts supply their own session, without an ExactApp constructor.
+            !embedded
+                && navigation
                 && canvas_product.is_none()
                 && origin.is_none()
                 && (selected_inputs.is_none() || own.is_core()),
@@ -889,12 +905,14 @@ fn build_at(
             development,
             dynamic_core,
         );
-        let worker_engine = hooks.worker_engine_enabled(
-            app_dir,
-            own.is_core(),
-            own.config.button_metrics,
-            simulator,
-        ) && !is_resident
+        let worker_engine = !embedded
+            && hooks.worker_engine_enabled(
+                app_dir,
+                own.is_core(),
+                own.config.button_metrics,
+                simulator,
+            )
+            && !is_resident
             && origin.is_none()
             && !main_thread_host
             && !owner.element_scroll
@@ -969,7 +987,7 @@ fn build_at(
                     navigation,
                     live_routes: hooks.live_routes(),
                     dialog_sheet,
-                    core_in_app: navigation && own.is_core(),
+                    core_in_app: hooks.in_app_abi && own.is_core(),
                     styled: text_styles,
                     worker: worker_engine,
                 },
@@ -1025,7 +1043,7 @@ fn build_at(
         sources.swift(hooks.image_acceptance, "tool/tests/images/ProductChecks");
         if account_images {
             header += "bool exact_account_view_image_sizes(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n";
-            registry += core_product::CORE_IMAGE_SHIMS;
+            registry += images::CORE_IMAGE_SHIMS;
             registry += "let exact_images_sizes = exact_account_view_image_sizes\n";
         }
         if companion {
@@ -1103,6 +1121,8 @@ fn build_at(
             &mut registry,
         );
         if hooks.field {
+            // An embedded host can handle hardware Return before UIKit calls
+            // the delegate. Keep its submit installer but omit the stock delegate.
             captured_inputs::emit_field_entries(
                 &mut sources,
                 &mut header,
@@ -1112,7 +1132,7 @@ fn build_at(
                     canvas,
                     selected: selected_inputs,
                     companion,
-                    submit: field_submit,
+                    submit: field_submit && !embedded,
                     completion: selection::field_completion(&plan),
                     image_queue_probe: simulator
                         && matches!(action, BuildAction::LinkImageFieldProbe),
@@ -1268,13 +1288,15 @@ fn build_at(
         let launch_transport =
             transport && !is_resident && (dynamic_core || !plan.fetches.is_empty());
         launch_marks = development && launch_transport;
-        registry += &swift_hooks::launch_hooks(
-            launch_marks,
-            audit_launch.is_some(),
-            launch_transport,
-            origin.as_ref().is_some_and(|o| o.account.is_none()) && simulator_checks,
-            simulator_checks,
-        );
+        if !embedded {
+            registry += &swift_hooks::launch_hooks(
+                launch_marks,
+                audit_launch.is_some(),
+                launch_transport,
+                origin.as_ref().is_some_and(|o| o.account.is_none()) && simulator_checks,
+                simulator_checks,
+            );
+        }
         if let Some(target) = app_target {
             if let Some(entry) = crate::admit::fresh_entry(&plan, &target.json)? {
                 registry += &format!(
@@ -1285,41 +1307,43 @@ fn build_at(
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));
-        if development {
-            fs::write(
-                bundle.join("hello.sites"),
-                development_sites(&map, &bytes, origin.as_ref())?,
-            )
-            .map_err(|e| e.to_string())?;
-            if is_resident {
+        if let Some(map) = map {
+            if development {
                 fs::write(
-                    bundle.join("hello.selections"),
-                    map.selection_table(&bytes, app_dir)?,
+                    bundle.join("hello.sites"),
+                    development_sites(&map, &bytes, origin.as_ref())?,
                 )
                 .map_err(|e| e.to_string())?;
+                if is_resident {
+                    fs::write(
+                        bundle.join("hello.selections"),
+                        map.selection_table(&bytes, app_dir)?,
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
             }
-        }
-        images::refresh_assets(
-            &bundle,
-            app_dir,
-            &map,
-            images
-                || canvas
-                || media
-                || !hooks.app_fonts.is_empty()
-                || selection::drag_assets(&plan),
-        )?;
-        haptics.stage(&bundle)?;
-        publication::stage_font_stacks(&bundle, &plan)?;
-        delivery::stage_bundle_assets(
-            &bundle,
-            delivery_json.as_deref(),
-            origin.as_ref(),
-            &bytes,
-            app_bytecode.as_deref(),
-        )?;
-        if app == "notes" {
-            fs::write(bundle.join("fixtures.json"), "[]").map_err(|e| e.to_string())?;
+            images::refresh_assets(
+                &bundle,
+                app_dir,
+                &map,
+                images
+                    || canvas
+                    || media
+                    || !hooks.app_fonts.is_empty()
+                    || selection::drag_assets(&plan),
+            )?;
+            haptics.stage(&bundle)?;
+            publication::stage_font_stacks(&bundle, &plan)?;
+            delivery::stage_bundle_assets(
+                &bundle,
+                delivery_json.as_deref(),
+                origin.as_ref(),
+                &bytes,
+                app_bytecode.as_deref(),
+            )?;
+            if app == "notes" {
+                fs::write(bundle.join("fixtures.json"), "[]").map_err(|e| e.to_string())?;
+            }
         }
         let (scene_h, scene_swift) = own.scene_headers(
             flags.scene_admission,

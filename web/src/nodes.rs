@@ -620,11 +620,18 @@ pub(crate) fn plan_element_in(
         }
         if id == PropId::ImageSource {
             let source = crate::lowering::text(plan, b.expr).ok().flatten();
-            if !plan.icons.is_empty() && source.is_none() {
+            if super::props::artwork::has_symbols(plan) && source.is_none() {
                 return Ok(("img".into(), HTML));
             }
             let mut symbol = None;
             if let Some(value) = source {
+                if value.is_empty() {
+                    props.set(id, "".into());
+                    continue;
+                }
+                if plan.facts.templates.contains_key(&value) {
+                    return Ok(("svg".into(), SVG));
+                }
                 symbol = value.starts_with("symbol:").then_some(value);
             } else if let Some(scope) = scope {
                 let mut other_source = false;

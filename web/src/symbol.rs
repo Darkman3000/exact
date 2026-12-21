@@ -221,7 +221,7 @@ impl SymbolControl {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Symbol {
     view_box: String,
     pub content: String,
@@ -320,9 +320,34 @@ fn file_symbol(plan: &Plan, file: &str, view_box: &str) -> Result<Symbol, String
     })
 }
 
+/// Only checked local paths enter the markup. Both layers use the same
+/// content-hashed bytes. WebKit needs the mask on the outer SVG. Without
+/// tint the missing mask mode resets the mask, preserving the original alpha.
+pub(crate) fn template(url: &str, (width, height): (u32, u32)) -> Symbol {
+    Symbol {
+        view_box: format!("0 0 {width} {height}"),
+        mask: Some(format!(
+            "url(/{url}) center/contain no-repeat var(--exact-mask-mode)"
+        )),
+        content: format!(
+            concat!(
+                r#"<image href="/{0}" width="100%" height="100%" style="display:var(--exact-original,inline)"></image>"#,
+                r#"<rect width="100%" height="100%" fill="var(--exact-template,transparent)"></rect>"#
+            ),
+            url
+        ),
+    }
+}
+
+pub(crate) const TINT: &str =
+    "--exact-original:none;--exact-template:currentColor;--exact-mask-mode:alpha;";
+
 /// Portable web artwork is declared in the schema under the repository's MIT licence.
 /// Opaque platform names with no web row remain a named build refusal.
 pub(crate) fn symbol(plan: &Plan, source: &str) -> Result<Symbol, String> {
+    if let Some(template) = plan.facts.templates.get(source) {
+        return Ok(template.clone());
+    }
     let icon = exact_core_plan::icons::resolve_source(plan, source);
     let source = icon.as_deref().unwrap_or(source);
     let name = source
@@ -358,7 +383,11 @@ pub(crate) fn symbol(plan: &Plan, source: &str) -> Result<Symbol, String> {
 /// A design with portable icons can construct icon names from live data.
 /// Literal sources still go through the static symbol and URL checks.
 pub(crate) fn dynamic(plan: &Plan, code: exact_plan::Code) -> bool {
-    !plan.icons.is_empty() && !matches!(crate::lowering::text(plan, code), Ok(Some(_)))
+    has_symbols(plan) && !matches!(crate::lowering::text(plan, code), Ok(Some(_)))
+}
+
+pub(crate) fn has_symbols(plan: &Plan) -> bool {
+    !plan.icons.is_empty() || !plan.facts.templates.is_empty()
 }
 
 pub(super) fn live_source(
@@ -424,8 +453,8 @@ pub(crate) fn runtime(plan: &Plan, deferred: bool) -> String {
                 s.strip_prefix("symbol:")
                     .or_else(|| exact_kernel_style::generated::symbol_role(s).map(|_| s))
             }));
-    for name in keys {
-        let source = format!("symbol:{name}");
+    let symbols = keys.map(|name| format!("symbol:{name}"));
+    for source in symbols.chain(plan.facts.templates.keys().cloned()) {
         if let Ok(art) = symbol(plan, &source) {
             masks |= art.mask.is_some();
             let mut row = vec![art.view_box, art.content];

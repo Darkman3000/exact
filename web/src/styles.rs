@@ -486,6 +486,13 @@ pub(crate) fn node_styles(
                 continue;
             }
         };
+        if id == StyleId::TintColor
+            && node.node_type == exact_kernel_style::NodeType::Image
+            && node.style.mask.has(id)
+            && !plan.facts.templates.is_empty()
+        {
+            css.push_str(super::props::artwork::TINT);
+        }
         if split_dyn.is_some_and(|s| s.contains(&id)) {
             dyn_css.push_str(&declaration);
         } else {

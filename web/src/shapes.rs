@@ -107,7 +107,7 @@ impl ViewFunctions {
         }
         let env = environment(plan, scope);
         // Keep the joined router's packed row vectors byte-stable.
-        let packed = scope.component_def.is_none() && crate::routes::joined(plan);
+        let packed = scope.uses_route_frames(plan) && plan.facts.input_readers.borrow().is_none();
         let locals = env
             .iter()
             .enumerate()
@@ -180,6 +180,35 @@ pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String
 pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
     if scope.flat {
         deps.extend(environment(plan, scope));
+    }
+    // Hoist code, never values. Consecutive version reads keep their original
+    // position and still visit the current resources and lexical row each turn.
+    if let Some(readers) = plan.facts.input_readers.borrow_mut().as_mut() {
+        let kind = |s: &String| {
+            if s.starts_with("resources[") {
+                Some("")
+            } else if s.starts_with("items[") || s.starts_with("indices[") {
+                Some(if crate::expr::indexed(plan) { "items,indices" } else { "items" })
+            } else {
+                None
+            }
+        };
+        let mut parts = Vec::new();
+        for run in deps.chunk_by(|a, b| kind(a) == kind(b)) {
+            let body = run.join(",");
+            if let Some(args) = kind(&run[0]).filter(|_| body.len() >= 80) {
+                let next = readers.len();
+                let id = readers.entry(body).or_insert(next);
+                let call = format!("$inputs{id}({args})");
+                if run.len() == deps.len() {
+                    return call;
+                }
+                parts.push(format!("...{call}"));
+            } else {
+                parts.push(body);
+            }
+        }
+        return format!("[{}]", parts.join(","));
     }
     format!("[{}]", deps.join(","))
 }

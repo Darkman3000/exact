@@ -362,6 +362,7 @@ fn build_for_checked(
     )
 }
 
+#[cfg(test)]
 pub(super) fn compile_publication(
     entry: &Path,
     census: &mut census::Census,

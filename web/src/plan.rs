@@ -79,6 +79,25 @@ pub(crate) fn direct(plan: &RawPlan, code: Code) -> Option<Instruction> {
     (ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none()).then_some(op)
 }
 
+/// Follow direct aliases until the first expression that does work.
+pub(crate) fn direct_source(
+    plan: &RawPlan,
+    mut code: Code,
+    mut scope: Option<ArmsId>,
+) -> Option<Instruction> {
+    for _ in 0..=plan.derives.len() {
+        let op = direct(plan, code)?;
+        if op.op != Opcode::LoadDerive {
+            return Some(op);
+        }
+        let derive = plan.derives.get(op.args[0] as usize)?;
+        plan.frame_cut(scope, derive.owner)?;
+        scope = derive.owner;
+        code = derive.body;
+    }
+    None
+}
+
 /// Match two instructions followed by Return, with no trailing bytecode.
 pub(crate) fn pair(plan: &RawPlan, code: Code) -> Option<[Instruction; 2]> {
     let mut ops = exact_plan::bytecode::instructions(plan.code(code));
@@ -107,6 +126,7 @@ pub(crate) fn style_literal(plan: &RawPlan, code: Code) -> Option<Value> {
 
 pub(crate) struct Plan<'p> {
     plan: &'p exact_plan::Plan,
+    pub(crate) selection_page: Option<&'p Plan<'p>>,
     pub(crate) idref_sources: Option<&'p contract::SourceMap>,
     pub(crate) router_cache: Option<&'p RouterCache>,
     pub(crate) timers: Timers<'p>,
@@ -230,6 +250,7 @@ pub(crate) struct Facts {
     dialog_arguments: Cell<Option<Box<Facts>>>,
     pub(crate) dialog_copies: OnceCell<Arc<[crate::projection::props::idref::ComponentCopy]>>,
     pub(crate) part_rules: RefCell<BTreeSet<String>>,
+    pub(crate) focus_arms: RefCell<BTreeMap<RegionsId, Option<crate::focus::Mount>>>,
     pub(crate) dialog_row_ids: RefCell<BTreeMap<usize, String>>,
     pub(crate) dialog_row_handlers: RefCell<BTreeSet<u32>>,
     pub(crate) scoped_dialog: Cell<bool>,
@@ -275,6 +296,7 @@ pub(crate) struct Facts {
     pub(crate) passive_lists: OnceCell<bool>,
     pub(crate) hatch_bindings: OnceCell<Vec<usize>>,
     pub(crate) derive_functions: RefCell<BTreeMap<u32, String>>,
+    pub(crate) input_readers: RefCell<Option<BTreeMap<String, usize>>>,
     pub(crate) view: Arc<ViewIndex>,
     #[cfg(test)]
     pub(crate) route_index_work: Cell<u64>,
@@ -360,6 +382,7 @@ pub(crate) struct Facts {
     pub(crate) asset_dims: Arc<BTreeMap<String, (u32, u32)>>,
     /// Build-time content-hashed URLs for collected local `assets/*` files (`LLP 1240.006` D1).
     pub(crate) asset_urls: Arc<BTreeMap<String, String>>,
+    pub(crate) templates: Arc<BTreeMap<String, crate::projection::props::artwork::Symbol>>,
 }
 
 /// Content-hashed, reference-counted map of folded constant root derives (`O(1)` clone and key).
@@ -423,6 +446,7 @@ impl Facts {
             release_single_session,
             asset_dims,
             asset_urls,
+            templates,
             view,
         )
     }
@@ -431,6 +455,7 @@ impl Facts {
         target.replies.clone_from(&self.replies);
         target.asset_dims.clone_from(&self.asset_dims);
         target.asset_urls.clone_from(&self.asset_urls);
+        target.templates.clone_from(&self.templates);
         target.app_module.clone_from(&self.app_module);
         target.test_hooks = self.test_hooks;
         target.route_options.clone_from(&self.route_options);
@@ -558,6 +583,7 @@ impl<'p> Plan<'p> {
     pub(crate) fn with_facts(plan: &'p exact_plan::Plan, facts: Facts) -> Self {
         Plan {
             plan,
+            selection_page: None,
             idref_sources: None,
             router_cache: None,
             timers: Timers {

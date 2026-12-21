@@ -228,6 +228,7 @@ class ExactCanvasView(
     }
 
     internal fun cancelActiveInteractionForPredictiveBack() {
+        pressGuard?.cancel()
         cancelActivePress()
         releaseVelocityTracker()
         stopScroll()
@@ -322,6 +323,7 @@ class ExactCanvasView(
     }
 
     fun onPredictiveBackStarted(swipeEdge: Int, touchYPx: Float, hasOpenDialog: Boolean) {
+        interruptTouch()
         if (!ExactPredictiveBack.ENABLED) return
         val pb = ensurePredictiveBack()
         val wasActive = pb.isActive
@@ -1136,6 +1138,32 @@ class ExactCanvasView(
         velocityTracker = null
     }
 
+    internal var pressGuard: WindowPress? = null
+        private set
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (GUARDED_PRESSES) pressGuard = windowId?.let { WindowPress(it, viewTreeObserver, hasWindowFocus()) }
+    }
+
+    override fun dispatchWindowFocusChanged(hasFocus: Boolean) {
+        super.dispatchWindowFocusChanged(hasFocus)
+        // Loss and regain can arrive as a single gain.
+        interruptTouch()
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (GUARDED_PRESSES && velocityTracker != null && event.isSecondaryPress()) cancelTouch(lastX, lastY)
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    private fun interruptTouch(): Boolean {
+        if (!GUARDED_PRESSES) return true
+        pressGuard?.cancel()
+        if (velocityTracker != null) cancelTouch(lastX, lastY)
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean = handleTouch(event, null)
 
     private fun claimedByGesture(event: MotionEvent): Boolean {
@@ -1149,33 +1177,30 @@ class ExactCanvasView(
     }
 
     internal fun handleTouch(event: MotionEvent, fieldHit: CanvasHitResult?): Boolean {
+        val action = event.actionMasked
         if (ExactPredictiveBack.ENABLED) {
-            val action = event.actionMasked
             if (swallowingTouchForPredictiveBack) {
-                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                    swallowingTouchForPredictiveBack = false
-                }
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) swallowingTouchForPredictiveBack = false
                 return true
             }
             val pb = predictiveBack
             if (pb != null && pb.isActive && action != MotionEvent.ACTION_CANCEL) {
-                if ((pb.phase == ExactPredictiveBack.Phase.SETTLING_CANCEL ||
-                        pb.phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) &&
-                    action == MotionEvent.ACTION_DOWN
-                ) {
-                    cancelPredictiveBackImmediate()
-                } else {
-                    if (action == MotionEvent.ACTION_DOWN) {
-                        swallowingTouchForPredictiveBack = true
-                    }
+                if (action != MotionEvent.ACTION_DOWN) return true
+                if (pb.phase != ExactPredictiveBack.Phase.SETTLING_CANCEL && pb.phase != ExactPredictiveBack.Phase.SETTLING_COMMIT) {
+                    swallowingTouchForPredictiveBack = true
                     return true
                 }
+                cancelPredictiveBackImmediate()
             }
         }
+        if (GUARDED_PRESSES && velocityTracker == null && action != MotionEvent.ACTION_DOWN) return true
+        if (GUARDED_PRESSES && action == MotionEvent.ACTION_POINTER_DOWN) cancelActivePress()
         (velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }).addMovement(event)
+        if (GUARDED_PRESSES && event.buttonState and MotionEvent.BUTTON_PRIMARY.inv() != 0) return cancelTouch(lastX, lastY)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (GUARDED_PRESSES) pressGuard?.begin(event.downTime)
                 stopScroll()
                 downX = event.x
                 downY = event.y
@@ -1298,6 +1323,8 @@ class ExactCanvasView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                if (GUARDED_PRESSES && downTargetId != 0 && !dragging && isAttachedToWindow &&
+                    (!hasWindowFocus() || pressGuard?.canRelease() != true)) return interruptTouch()
                 val video = if (EXACT_VIDEO_CONTROLS_ENABLED) downHit?.videoTap else null
                 if (claimedByGesture(event)) {
                     releaseVelocityTracker()
@@ -1335,7 +1362,9 @@ class ExactCanvasView(
                         video.tap()
                     } else {
                         ripple.release()
-                        onPress(downTargetRev, downTargetId, downTargetGen)
+                        if (GUARDED_PRESSES) pressGuard?.release(
+                            this, scene, downX / density, downY / density, downTargetRev, downTargetId, downTargetGen, onPress,
+                        ) else onPress(downTargetRev, downTargetId, downTargetGen)
                     }
                 } else if (downTargetId != 0 && rippleNodeId == downTargetId) {
                     clearPressRipple()
@@ -1368,7 +1397,7 @@ class ExactCanvasView(
         return super.onTouchEvent(event)
     }
 
-    private fun hitTest(xDp: Float, yDp: Float): CanvasHitResult =
+    internal fun hitTest(xDp: Float, yDp: Float): CanvasHitResult =
         hitTestScene(
             scene,
             renderRootOverride,
@@ -1384,11 +1413,13 @@ class ExactCanvasView(
     fun syncAccessibilityTrackingBeforeDelta() = ax.syncTrackingBeforeDelta()
 
     fun onSurfaceActivityChanged(active: Boolean) {
+        if (!active) interruptTouch()
         ax.onSurfaceActivityChanged(active)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) interruptTouch()
         ax.onSurfaceVisibilityChanged(visibility == VISIBLE)
     }
 
@@ -1415,6 +1446,9 @@ class ExactCanvasView(
     }
 
     override fun onDetachedFromWindow() {
+        interruptTouch()
+        pressGuard?.close()
+        pressGuard = null
         if (LIST_PLACEMENT) cancelActiveInteractionForPredictiveBack()
         if (ExactPredictiveBack.ENABLED) cancelPredictiveBackImmediate(clearGestureFence = true)
         clearPressRipple()

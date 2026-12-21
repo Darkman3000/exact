@@ -550,6 +550,7 @@ extension SessionView {
     refreshMaterialAppearanceHook(self)
     refreshBoxShadowAppearanceHook(self)
     refreshMotionAppearanceHook(self)
+    refreshHostAppearanceHook(self)
   }
   func paint(_ p: ExactScenePaint, _ size: CGSize, on layer: CALayer) {
     #if COLOUR_SCOPES
@@ -770,6 +771,7 @@ private func boxShadowFaceHook(_: some UIView, _: UInt32) {}
 private func outerShadowLayers(_: some UIView, _: UInt32) -> [CALayer] { [] }
 private func refreshBoxShadowAppearanceHook(_: some UIView) {}
 private func refreshMotionAppearanceHook(_: some UIView) {}
+private func refreshHostAppearanceHook(_: some UIView) {}
 private func notifyScrollRebalanceImages(_: some UIView) {}
 private func paragraphOwner(_: some UIView, _: UInt32) -> Bool { false }
 private func isNativeViewContainer(_: some UIView) -> Bool { false }

@@ -16,6 +16,26 @@ use contract_syntax::{DesignSource, Span};
 use exact_forma as forma;
 use std::path::Path;
 
+/// Build a symbol source for a host-side template catalogue. A fixed fill or
+/// a fallback image cannot follow the caller's tint, even on a single path.
+pub fn current_color_symbol(text: &str) -> Result<String, String> {
+    let svg = crate::icon_svg::read(text)?;
+    if let Some(reason) = svg.not_template {
+        return Err(reason);
+    }
+    if !svg.current_color {
+        return Err("expected currentColor paths".into());
+    }
+    Ok(exact_kernel_style::Icon {
+        sf: "",
+        view_box: &svg.view_box,
+        path: &svg.path,
+        svg: "",
+        even_odd: svg.even_odd,
+    }
+    .form())
+}
+
 /// An icon as the build resolved it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Resolved {

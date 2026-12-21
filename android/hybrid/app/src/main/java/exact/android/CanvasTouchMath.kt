@@ -6,6 +6,9 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RenderNode
 import android.os.Build
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
 import android.widget.EdgeEffect
 import android.widget.OverScroller
 import kotlin.math.abs
@@ -437,6 +440,19 @@ internal interface VideoTouch {
     val accessibilityView: android.view.View? get() = null
     fun hitsBar(fromBottomDp: Float): Boolean
     fun tap()
+}
+
+internal fun MotionEvent.isSecondaryPress(): Boolean =
+    actionMasked == MotionEvent.ACTION_BUTTON_PRESS && actionButton != MotionEvent.BUTTON_PRIMARY
+
+internal fun View.cancelTouch(x: Float, y: Float): Boolean {
+    val now = SystemClock.uptimeMillis()
+    val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, x, y, 0)
+    return try {
+        onTouchEvent(cancel)
+    } finally {
+        cancel.recycle()
+    }
 }
 
 internal fun shouldFirePressOnUp(

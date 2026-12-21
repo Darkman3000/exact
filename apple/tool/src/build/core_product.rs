@@ -60,6 +60,37 @@ impl Options {
     }
 }
 
+/// The build inputs for an application that links its own core session.
+/// Paths refer to the SDK or to generated files in the caller's output directory.
+#[derive(Default)]
+pub struct EmbeddedSwift {
+    pub sources: Vec<PathBuf>,
+    pub defines: Vec<String>,
+}
+
+/// Select the production UIKit host without invoking Xcode or packaging an app.
+/// The caller owns the packaging manifest, appLinks, launch, transport,
+/// and UITextField return delegate. Pass a plan admitted by the caller’s
+/// dynamic session. Link the matching Rust session and
+/// resolve the fold implementation at link time.
+pub fn embedded_swift(app_dir: &Path, plan: exact_plan::Plan, out: &Path) -> Result<EmbeddedSwift> {
+    let mut swift = EmbeddedSwift::default();
+    build_at(
+        Options::release(false),
+        ("embedded", &app_dir.join("app.contract")),
+        false,
+        false,
+        None,
+        BuildAction::Embed {
+            plan: Some(Box::new(plan)),
+            out,
+            swift: &mut swift,
+        },
+        None,
+    )?;
+    Ok(swift)
+}
+
 fn product_for(
     options: Options,
     app: &str,
@@ -176,9 +207,9 @@ impl Selected {
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
             BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
-            BuildAction::LinkPath { core: true, .. } | BuildAction::LinkSimulatorApp => {
-                (Some(Own::Core), false)
-            }
+            BuildAction::Embed { .. }
+            | BuildAction::LinkPath { core: true, .. }
+            | BuildAction::LinkSimulatorApp => (Some(Own::Core), false),
             BuildAction::LinkOwn(own) => (Some(*own), false),
             BuildAction::LinkObserved(own) => (Some(*own), true),
             _ => (None, false),
@@ -504,7 +535,7 @@ impl Selected {
         } else {
             "extension SessionView { func presentEntries() throws {} }\n"
         };
-        let image_shims = if images { CORE_IMAGE_SHIMS } else { "" };
+        let image_shims = images::core_shims(images);
         *registry = format!("import UIKit\n{OPENS}\n{entries}{image_shims}");
         if self.text_root {
             registry.push_str(
@@ -618,15 +649,6 @@ impl Selected {
 
 /// What a core product's host passes where another product passes its link registry.
 const OPENS: &str = "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { openAtCreation ? nil : UnsafeMutableRawPointer(bitPattern: 1) }";
-
-/// Core products with images publish `ImageSource` and `ImageStyle` directly through the
-/// primary scene tables, so `ImageHost.swift` reads sources from `exact_snapshot_side_text`
-/// without linking the companion image archive.
-pub(super) const CORE_IMAGE_SHIMS: &str = "\
-func exact_images_snapshot_source(_ raw: UnsafeRawPointer?, _ id: UInt32, _ count: UnsafeMutablePointer<Int>?) -> UnsafePointer<UInt8>? {
-  exact_snapshot_side_text(raw, SceneTable.imagesource.rawValue, UInt64(id), count)
-}
-";
 
 /// Map a supported core product piece to its Cargo package and library target name.
 fn package_for(piece: &str) -> Option<(&'static str, &'static str)> {

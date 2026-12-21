@@ -235,11 +235,40 @@ pub struct BootInputs<'a> {
     pub material: Option<exact_core::style_ir::BodyFont>,
     pub kept: Option<&'a [u8]>,
     pub ibc: Option<Vec<u8>>,
+    /// Names in the order used by the calling application's Rust provider.
+    #[cfg(exact_rust_sources)]
+    pub rust_sources: &'a [&'a str],
     #[cfg(any(exact_wall_clock, not(exact_core_product)))]
     pub wall_clock: Option<WallClockSample>,
 }
 
+#[cfg(all(exact_rust_sources, any(feature = "ibex-carrier", exact_local_calls)))]
+compile_error!("only one carrier may drain app sources");
+
+/// Supply the JNI launcher's fixed registration from the embedding crate.
+/// Link the application and host with the same Rust toolchain.
+#[cfg(exact_rust_sources)]
+#[macro_export]
+macro_rules! register_rust_sources {
+    ($names:expr) => {
+        #[unsafe(no_mangle)]
+        pub fn exact_android_rust_sources() -> &'static [&'static str] {
+            &$names
+        }
+    };
+}
+
 impl Session {
+    /// Run a linked Rust provider on the owner thread before taking a delta.
+    /// Return true after delivering replies to run their effects before the next drain.
+    #[cfg(exact_rust_sources)]
+    pub fn drive_sources(&mut self, mut pump: impl FnMut(&mut ActiveEngine) -> bool) {
+        self.drain_engine();
+        while pump(&mut self.engine) {
+            self.drain_engine();
+        }
+    }
+
     #[inline]
     fn engine(&self) -> &ActiveEngine {
         &self.engine
@@ -346,22 +375,21 @@ impl Session {
         insets: SafeAreaInsets,
         inputs: BootInputs<'_>,
     ) -> Result<Self, String> {
-        let BootInputs { kept, ibc, .. } = inputs;
+        #[cfg(not(feature = "ibex-carrier"))]
+        core_engine::refuse_unlinked_ibc(&engine, &inputs)?;
         #[cfg(any(exact_wall_clock, not(exact_core_product)))]
         let wall_clock = wall_clock::launch_facts(&mut engine, inputs.wall_clock);
         #[cfg(exact_material_type)]
         engine.stage_window_font(inputs.material);
         #[cfg(feature = "ibex-carrier")]
-        let carrier = core_engine::open_ibc_carrier(&engine, ibc)?;
-        #[cfg(not(feature = "ibex-carrier"))]
-        core_engine::refuse_unlinked_ibc(&engine, ibc)?;
+        let carrier = core_engine::open_ibc_carrier(&engine, inputs.ibc)?;
         #[cfg(exact_native)]
         if insets != SafeAreaInsets::default() {
             let _ = engine.resize_with_insets(viewport, insets);
         }
         #[cfg(not(exact_native))]
         let _ = (viewport, insets);
-        match kept.filter(|b| !b.is_empty()) {
+        match inputs.kept.filter(|b| !b.is_empty()) {
             Some(bytes) => engine
                 .open_kept("/", bytes)
                 .map_err(|error| format!("open_kept /: {error:?}"))?,

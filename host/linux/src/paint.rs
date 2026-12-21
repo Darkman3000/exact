@@ -11,7 +11,7 @@ use crate::navigation::Navigation;
 use exact_core_engine::{TerminalCompanion, TerminalNodeMeta};
 use exact_scene::text::WhiteSpace::{self, Nowrap, Pre};
 use exact_scene::{flag, state, Authored, ClipRect, Font, Heading, Kind, Paint, PaintOrder};
-use exact_scene::{Snapshot, Text, TextColour, TextStyle};
+use exact_scene::{ScrollExtent, Snapshot, Text, TextColour, TextStyle};
 use std::collections::HashMap;
 
 mod offsets;
@@ -47,12 +47,60 @@ pub struct Scroller {
     pub port: Rect,
     pub content: f32,
     pub offset: f32,
+    pub left: f32,
 }
 
-pub(crate) fn scroll_limit(scene: &Snapshot, owner: &exact_scene::Node) -> f32 {
-    scene
-        .row::<exact_scene::ScrollExtent>(owner.node)
-        .map_or(0., |(extent, _)| (extent.height - owner.height).max(0.))
+pub(crate) fn inside(scene: &Snapshot, node: u32, ancestor: u32) -> bool {
+    std::iter::successors(scene.parent(node), |&id| scene.parent(id)).any(|id| id == ancestor)
+}
+
+impl Scroller {
+    /// Once a port covers a sibling, an edge can hand off only to ancestors.
+    pub fn chain<'a>(
+        scene: &'a Snapshot,
+        ports: &'a [Self],
+        x: i32,
+        y: i32,
+    ) -> impl Iterator<Item = &'a Self> {
+        let mut child = None;
+        ports
+            .iter()
+            .rev()
+            .filter(move |p| {
+                let hit = p.port.contains(x, y) && child.is_none_or(|id| inside(scene, id, p.node));
+                if hit {
+                    child = Some(p.node);
+                }
+                hit
+            })
+            .take_while(|p| !scene.inert(p.node))
+    }
+
+    /// An axis may have no overflow even when the other one scrolls.
+    pub fn limits(scene: &Snapshot, node: u32) -> [f32; 2] {
+        let Some((extent, _)) = scene.row::<ScrollExtent>(node) else {
+            return [0.; 2];
+        };
+        let owner = &scene.item(node).unwrap().node;
+        [
+            (extent.width - owner.width).max(0.),
+            (extent.height - owner.height).max(0.),
+        ]
+    }
+
+    /// A native scroll notification is scalar even on a two-axis surface.
+    pub fn report_axis(scene: &Snapshot, node: u32) -> usize {
+        let extent = scene.row::<ScrollExtent>(node);
+        usize::from(!extent.is_some_and(|(e, _)| e.report_axis == 1))
+    }
+
+    /// Start from live travel, which can be ahead of the displayed frame.
+    pub fn turn(&self, scene: &Snapshot, old: [f32; 2], delta: [f32; 2]) -> Option<[f32; 2]> {
+        let limit = Self::limits(scene, self.node);
+        let from = std::array::from_fn(|i| old[i].clamp(0., limit[i]));
+        let to = std::array::from_fn(|i| (from[i] + delta[i]).clamp(0., limit[i]));
+        (from != to).then_some(to)
+    }
 }
 
 /// One painted frame, with what input is aimed at while it is shown.
@@ -202,8 +250,8 @@ pub struct View<'a> {
     pub snapshot: &'a Snapshot,
     pub companion: &'a TerminalCompanion,
     pub menus: Option<&'a exact_core_engine::terminal_menus::Menus>,
-    /// Each scroller's offset down its content, in pixels.
-    pub scroll: &'a HashMap<u32, f32>,
+    /// Each scroller's [left, top] offsets in layout pixels.
+    pub scroll: &'a HashMap<u32, [f32; 2]>,
     /// The control the keys are on, where that is shown.
     pub focus: Option<u32>,
     /// The field that takes each key as it is typed: its caret is drawn.
@@ -747,23 +795,22 @@ fn node<'scene, const HARDWARE: bool>(
         };
         below.clip = content_clip(radii).unwrap_or(from.clip);
         if flags & flag::SCROLLS != 0 {
-            let most = scroll_limit(snapshot, &record);
-            let offset = view
-                .scroll
-                .get(&id)
-                .copied()
-                .unwrap_or(0.0)
-                .clamp(0.0, most);
+            let [right, most] = Scroller::limits(snapshot, id);
+            let [left, top] = view.scroll.get(&id).copied().unwrap_or_default();
+            let left = left.clamp(0., right);
+            let offset = top.clamp(0., most);
             out.scrollers.push(Scroller {
                 node: id,
                 port: rect.intersect(from.clip.rect),
                 content: record.height + most,
+                left,
                 offset,
             });
             if delegated {
                 // A native viewport moves its own backgrounds together with its children.
                 below.clip = Clip::to(Rect::default());
             } else {
+                below.origin.0 -= left.round();
                 below.origin.1 -= offset.round();
             }
         }
@@ -775,8 +822,11 @@ fn node<'scene, const HARDWARE: bool>(
         }
         if let Some((old, run, port)) = previous.and_then(|old| {
             let port = out.scrollers.first()?;
-            (port.node == id && old.controls.len() == children.len() && whole(port.offset.round()))
-                .then_some((old, old.rows?, *port))
+            (port.node == id
+                && port.left == old.scrollers[0].left
+                && old.controls.len() == children.len()
+                && whole(port.offset.round()))
+            .then_some((old, old.rows?, *port))
         }) {
             let shift = old.scrollers[0].offset.round() as i32 - port.offset.round() as i32;
             let clip = below.clip.rect;

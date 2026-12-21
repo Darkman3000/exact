@@ -33,6 +33,22 @@ struct MacWheelState {
   weak var parent: SceneScrollView?
   // A retired parent must not hand its remaining events to a different list.
   var parentIncarnation: UInt64?
+
+  // Finish the state change before calling the parent. A recycled target
+  // still owns the gesture, but must receive no more events.
+  @MainActor mutating func route(_ event: NSEvent, in window: NSWindow?)
+    -> (chained: Bool, target: SceneScrollView?)
+  {
+    let phase = event.phase, momentum = event.momentumPhase
+    if phase == .ended || phase == .cancelled || !momentum.isEmpty { dragging = false }
+    guard let parentIncarnation else { return (false, nil) }
+    let target = parent
+    if phase == .cancelled || momentum == .ended || momentum == .cancelled { self = Self() }
+    guard let target, target.incarnation == parentIncarnation, target.window === window else {
+      return (true, nil)
+    }
+    return (true, target)
+  }
 }
 
 /// Sequence zero signals a gesture epoch. Sample the clip when sending the answer.

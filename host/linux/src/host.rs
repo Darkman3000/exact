@@ -9,9 +9,9 @@
 use crate::answer::{Answer, HttpAnswer, Mail, Mailbox, Typed};
 use crate::font;
 use crate::frame::{Frame, Picture, Rect};
-use crate::keys::{chord_matches, Held, Key, Keys};
-use crate::paint::{field_value, paint_with, scroll_limit, Control, Effect, Painted, View};
-use crate::remote::{nearest, Direction};
+use crate::keys::{Held, Key, Keys, chord_matches};
+use crate::paint::{Control, Effect, Painted, Scroller, View, field_value, paint_with};
+use crate::remote::{Direction, nearest};
 use exact_core_engine::{Capability, CoreEngine, DataPath, HostInputs, TerminalCompanion};
 pub use exact_core_engine::{ExactApp, TerminalNodeMeta};
 use exact_core_plan::{Links, StyleColumn};
@@ -20,7 +20,7 @@ use exact_engine_api::{
     ScrollPosition, Verdict, Viewport,
 };
 use exact_plan::{Plan, Value};
-use exact_scene::{flag, ClipRect, Kind, Snapshot};
+use exact_scene::{ClipRect, Kind, Snapshot, flag};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -260,7 +260,7 @@ pub struct Host<
     awaiting_display: bool,
     presented: Option<Painted>,
     focus: Option<u32>,
-    scroll: HashMap<u32, f32>,
+    scroll: HashMap<u32, [f32; 2]>,
     #[cfg(feature = "follow-end")]
     follow: follow::Follow,
     typed: HashMap<u32, String>,
@@ -355,14 +355,8 @@ impl<C: Calls, H: Http> Host<C, H> {
     }
 }
 
-impl<
-        C: Calls,
-        H: Http,
-        const DATA: bool,
-        const EDITS: bool,
-        const ROUTES: bool,
-        const SELECT: u32,
-    > Host<C, H, DATA, EDITS, ROUTES, SELECT>
+impl<C: Calls, H: Http, const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    Host<C, H, DATA, EDITS, ROUTES, SELECT>
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
@@ -795,7 +789,7 @@ where
                         Ok(After::Stay)
                     }
                     after => Ok(after),
-                }
+                };
             }
             Key::Named("Escape") if !self.companion.open_modals.is_empty() => return self.back(),
             Key::Named(_) => {}
@@ -1211,8 +1205,7 @@ where
     }
 
     fn inside(&self, node: u32, ancestor: u32) -> bool {
-        std::iter::successors(self.snapshot.parent(node), |&id| self.snapshot.parent(id))
-            .any(|id| id == ancestor)
+        crate::paint::inside(&self.snapshot, node, ancestor)
     }
 
     /// A control a keypad reaches by a key of its own: its `aria-keyshortcuts` names a
@@ -1233,9 +1226,6 @@ where
     /// a keypad a control with a key of its own is reached by that key and is no stop for
     /// the arrows; `keyed` says whether such a control is a stop, as it is for Tab.
     fn stops(&self, keyed: bool) -> Vec<(u32, Rect)> {
-        let Some(shown) = self.presented.as_ref() else {
-            return Vec::new();
-        };
         let reachable = |node: u32| {
             let flags = self.snapshot.item(node).map_or(0, |item| item.node.flags);
             let takes =
@@ -1246,9 +1236,10 @@ where
                         && (keyed || !self.keyed(meta.aria_keyshortcuts.as_deref()))
                 })
         };
-        let all: Vec<(u32, Rect)> = shown
-            .controls
+        let all: Vec<(u32, Rect)> = self
+            .presented
             .iter()
+            .flat_map(|frame| &frame.controls)
             .filter(|control| reachable(control.node))
             .map(|control| (control.node, control.rect))
             .collect();
@@ -1290,33 +1281,6 @@ where
         self.reveal(node);
     }
 
-    /// Scroll each scroller above `node` the least that brings `node` into its port.
-    fn reveal(&mut self, node: u32) {
-        let Some((_, mut top, _, height)) = self.snapshot.window_frame(node) else {
-            return;
-        };
-        let mut at = self.snapshot.parent(node);
-        while let Some(scroller) = at {
-            at = self.snapshot.parent(scroller);
-            let Some((clip, most)) = self.port(scroller) else {
-                continue;
-            };
-            let Some((_, y, _, _)) = self.snapshot.window_frame(scroller) else {
-                continue;
-            };
-            let (within, offset) = (top - (y + clip.y), self.offset(scroller));
-            let wanted = if within < offset {
-                within
-            } else if within + height > offset + clip.height {
-                within + height - clip.height
-            } else {
-                offset
-            };
-            self.scroll_to(scroller, wanted, most);
-            top -= self.offset(scroller);
-        }
-    }
-
     /// Transfer ordered focus, reveal and editor requests to the native presenter.
     pub fn take_native_aim(&mut self) -> Vec<(u32, Aimed)> {
         std::mem::take(self.native_aim.get_or_insert_with(Vec::new))
@@ -1335,8 +1299,7 @@ where
     }
 
     fn has_scroller(&self, node: u32) -> bool {
-        self.presented
-            .as_ref()
+        self.presented()
             .is_some_and(|frame| frame.scrollers.iter().any(|s| s.node == node))
     }
 
@@ -1361,7 +1324,7 @@ where
     pub fn scroll_root(&mut self, offset: u32) -> Result<(), String> {
         if let &[root] = self.snapshot.roots() {
             if let Some((_, most)) = self.port(root) {
-                self.scroll_to(root, offset as f32, most);
+                self.move_axis(root, 1, offset as f32, most);
                 return self.settle();
             }
         }
@@ -1375,23 +1338,28 @@ where
             return None;
         }
         let (clip, _) = self.snapshot.row::<ClipRect>(node)?;
-        Some((clip, scroll_limit(&self.snapshot, &item.node)))
+        Some((clip, Scroller::limits(&self.snapshot, node)[1]))
     }
 
-    fn offset(&self, scroller: u32) -> f32 {
-        self.scroll.get(&scroller).copied().unwrap_or(0.0)
+    fn offsets(&self, node: u32) -> [f32; 2] {
+        self.scroll.get(&node).copied().unwrap_or_default()
     }
 
-    fn scroll_to(&mut self, scroller: u32, wanted: f32, most: f32) {
+    fn move_axis(&mut self, scroller: u32, axis: usize, wanted: f32, most: f32) {
         #[cfg(feature = "list-seek")]
-        self.aimed
-            .retain(|aim| !matches!(aim, Aim::Row(_, Some((node, _))) if *node == scroller));
+        if axis == 1 {
+            self.aimed
+                .retain(|aim| !matches!(aim, Aim::Row(_, Some((node, _))) if *node == scroller));
+        }
         let next = wanted.clamp(0.0, most);
-        if next == self.offset(scroller) {
+        if next == self.offsets(scroller)[axis] {
             return;
         }
-        self.scroll.insert(scroller, next);
+        self.scroll.entry(scroller).or_default()[axis] = next;
         self.stale = true;
+        if Scroller::report_axis(&self.snapshot, scroller) != axis {
+            return;
+        }
         self.posted = true;
         self.engine.post(Event::Scroll {
             node: scroller,
@@ -1405,19 +1373,15 @@ where
 
     fn scroll_step(&self, node: u32, by: impl FnOnce(f32) -> f32) -> Option<(f32, f32)> {
         let (clip, most) = self.port(node)?;
-        let before = self.offset(node);
+        let before = self.offsets(node)[1];
         let next = (before + by(clip.height)).clamp(0.0, most);
         (before != next).then_some((next, most))
-    }
-
-    fn room(&self, scroller: u32, by: f32) -> bool {
-        self.scroll_step(scroller, |_| by).is_some()
     }
 
     /// Move `scroller` by `by` pixels, as far as its content goes.
     fn scroll_node(&mut self, scroller: u32, by: f32) {
         if let Some((_, most)) = self.port(scroller) {
-            self.user_scroll(scroller, self.offset(scroller) + by, most);
+            self.user_scroll(scroller, self.offsets(scroller)[1] + by, most);
         }
     }
 

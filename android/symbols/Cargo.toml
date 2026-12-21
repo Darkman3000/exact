@@ -1,0 +1,19 @@
+# The HWUI symbol encoder for build tools, without a session or JNI.
+[package]
+name = "exact-android-symbols"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "../hybrid/src/symbols.rs"
+
+[dependencies]
+exact-schema = { path = "../../kernel/schema" }
+exact-svg-parse = { path = "../../svg-parse" }
+
+[dev-dependencies]
+contract = { path = "../../contract/cli", default-features = false }
+contract-lower = { path = "../../contract/lower" }
+tempfile = "3"

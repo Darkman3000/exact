@@ -1,13 +1,10 @@
 extension SessionView {
-  func updateHover(_ hit: NSView?) {
+  func hoverTarget(_ hit: NSView?) -> UInt32? {
     // A nested action can own the click while its row owns hover.
     var candidate = hit
     var nextId: UInt32?
     while let view = candidate, view !== self {
-      if macScrollIsLive(view) {
-        nextId = nil
-        break
-      }
+      if macScrollIsLive(view) { return nil }
       if nextId == nil, let box = view as? SceneBoxView, box.listensHover,
         !box.isDisabled, !box.pointerEventsNone
       {
@@ -15,8 +12,17 @@ extension SessionView {
       }
       candidate = view.superview
     }
-    let previous = hoveredNode
+    return nextId
+  }
+
+  func updateHover(_ hit: NSView?) {
+    let previous = hoveredNode, nextId = hoverTarget(hit)
     hoveredNode = nextId
+    sendHover(from: previous, to: nextId)
+  }
+
+  // Each native window tracks its own row, even when sharing a session.
+  func sendHover(from previous: UInt32?, to nextId: UInt32?) {
     guard previous != nextId, let session, let snapshot else { return }
 
     func post(_ id: UInt32?, _ event: SceneNativeEvent) -> Bool {

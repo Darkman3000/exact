@@ -205,6 +205,60 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
     });
   });
 
+  test('mounted close evaluates its target once and retains the issuing dialog', async () => {
+    const source = `component App:
+  state leaf = true
+  state picked = 0
+  state visible = false
+  action first:
+    leaf = true
+  action second:
+    leaf = false
+  action pick:
+    picked = picked + 1
+    close((leaf ? "leaf" : "stone"))
+  action show:
+    visible = true
+    showModal("details")
+  action done:
+    close("details")
+  view:
+    column:
+      text picked id="total"
+      button "Leaves" id="green" press=first popovertarget="leaf"
+      button "Stones" id="grey" press=second popovertarget="stone"
+      dialog id="leaf" popover="manual" aria-label="Leaf":
+        button id="oak" aria-label="Oak" press=pick:
+          text "Oak" aria-hidden=true id="mark"
+      dialog id="stone" popover="manual" aria-label="Stone":
+        button "Jade" id="jade" press=pick
+      button "Details" id="info" press=show
+      if visible:
+        dialog id="details" display="flex" aria-label="Details":
+          button "Done" id="done" press=done
+`;
+    for(const mode of ['development','release']){
+      const product = await publish(mode, source, undefined, {mountedRefs:true});
+      await page(mode,product,async p=>{
+        const state=()=>p.evaluate("[leaf.matches(':popover-open'),stone.matches(':popover-open'),total.textContent]");
+        await press(p,'#green');
+        await press(p,'#mark');
+        expect(await state()).toEqual([false,false,'1']);
+        await press(p,'#green');
+        await press(p,'#grey');
+        await p.evaluate("document.querySelector('#oak').click()");
+        expect(await state()).toEqual([true,true,'1']);
+        await p.evaluate("document.querySelector('#jade').click()");
+        expect(await state()).toEqual([true,false,'2']);
+        await p.evaluate("document.querySelector('#leaf').hidePopover()");
+        await press(p,'#info');
+        expect(await p.evaluate("document.querySelector('#details').matches(':modal')")).toBe(true);
+        await press(p,'#done');
+        expect(await p.evaluate("getComputedStyle(details).display")).toBe('none');
+      });
+    }
+  });
+
   const opener = `  action open
     showModal("d1")
   view
