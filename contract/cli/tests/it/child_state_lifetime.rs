@@ -703,8 +703,20 @@ component Clock:
     assert_eq!(err.id, "syntax-child-request-state", "{err}");
 }
 
+fn check_timer_refusal(app: &super::diagnostics::App, source: &str, read: &str) {
+    let err = contract::compile(source).unwrap_err();
+    assert_eq!(err.id, "syntax-child-request-state", "{err}");
+    assert!(err.message.contains(read), "{err}");
+    let path = app.write("app.contract", source);
+    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(&err.message), "{warnings:?}");
+    assert!(warnings[0].starts_with(&format!("app.contract:{}:", err.span)));
+}
+
 #[test]
 fn a_childs_task_cannot_use_an_enclosing_arms_state() {
+    let app = super::diagnostics::App::new("timer-inputs");
     let src = r#"component App:
   view:
     column:
@@ -713,7 +725,9 @@ fn a_childs_task_cannot_use_an_enclosing_arms_state() {
 component Outer:
   state s = 10
   view:
-    Clock(step=s)
+    column:
+      Clock(step=s)
+      Clock(step=s)
 component Clock(step: number):
   state n = 0
   action tick:
@@ -723,12 +737,24 @@ component Clock(step: number):
   view:
     text(n.toString())
 "#;
-    let indirect = src.replace("Clock(step=s)", "let local = s\n    Clock(step=local)");
+    let indirect = src
+        .replace(
+            "state s = 10\n  view:",
+            "state s = 10\n  view:\n    let local = s",
+        )
+        .replace("Clock(step=s)", "Clock(step=local)");
     let safe = indirect
         .replace("let local = s", "let unused = s\n    let local = 10")
         .replace("n + 1", "n + step")
         .replace("mount:", "when step > 0:");
     assert_eq!(boot(&safe).timer_due_ms(), Some(1_000.0));
+    let distinct = src
+        .replace("state s = 10", "state s = 10\n  state t = 20")
+        .replacen("Clock(step=s)", "Clock(step=t)", 1)
+        .replace("mount:", "when step > 0:");
+    let path = app.write("app.contract", &distinct);
+    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
     for (from, to) in [
         ("n + 1", "n + step"),
         ("mount", "when step > 0"),
@@ -737,15 +763,14 @@ component Clock(step: number):
         ("state n = 0", "state n = step"),
     ] {
         for input in [src, &indirect] {
-            let err = contract::compile(&input.replace(from, to)).err().expect(to);
-            assert_eq!(err.id, "syntax-child-request-state", "{to}: {err}");
-            assert!(err.message.contains("`s`"), "{to}: {err}");
+            check_timer_refusal(&app, &input.replace(from, to), "`s`");
         }
     }
 }
 
 #[test]
 fn a_childs_task_checks_reads_and_writes_through_action_props() {
+    let app = super::diagnostics::App::new("timer-actions");
     let src = r#"component App:
   view:
     column:
@@ -768,11 +793,7 @@ component Clock(onTick: action):
     text("clock")
 "#;
     for body in ["count = 1", "let old = count"] {
-        let err = contract::compile(&src.replace("count = 1", body))
-            .err()
-            .expect("the timer cannot reach count in the outer arm");
-        assert_eq!(err.id, "syntax-child-request-state", "{err}");
-        assert!(err.message.contains("`count`"), "{err}");
+        check_timer_refusal(&app, &src.replace("count = 1", body), "`count`");
     }
     let valid = src
         .replace("if true:\n        Outer()", "Outer()")

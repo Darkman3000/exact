@@ -856,8 +856,9 @@ fn prepare_use<'a>(
     } else {
         owner
     };
+    let mut wrappers = Vec::new();
     if !owned.is_empty() {
-        let thens = super::owned::lift(
+        wrappers = super::owned::lift(
             c,
             n,
             &owned,
@@ -870,16 +871,12 @@ fn prepare_use<'a>(
         )?;
         ctx.requests
             .extend(owned.values().map(|r| (r.clone(), (owner, instance))));
-        ctx.extra_actions
-            .extend(thens.into_iter().map(|a| (a, instance)));
     }
     let mut child = Subst::new(&child_subst, records)
         .with_value_only(&value_names)
         .with_resources(&lifted_resources);
     if !c.tasks.is_empty() {
-        let wrappers = super::owned::lift_tasks(c, n, &mut child, *span, routed, ctx)?;
-        ctx.extra_actions
-            .extend(wrappers.into_iter().map(|a| (a, instance)));
+        super::owned::lift_tasks(c, n, &mut child, *span, routed, &mut wrappers, ctx)?;
     }
     for st in &c.states {
         let mut expr = subst_expr(&st.expr, &mut child);
@@ -900,7 +897,7 @@ fn prepare_use<'a>(
         ));
     }
     ctx.extra_actions
-        .extend(actions.into_iter().map(|a| (a, instance)));
+        .extend(wrappers.into_iter().chain(actions).map(|a| (a, instance)));
     if !children.is_empty() && !c.slot {
         ctx.refuse(
             "syntax-no-slot",
