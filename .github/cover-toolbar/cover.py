@@ -47,6 +47,15 @@ def screenshot(device):
     return flags
 
 
+def find_duo(sims, model):
+    pair, = (
+        (r, d)
+        for r in sims["runtimes"] if r["name"] == "iOS 27.2" and r["isAvailable"]
+        for d in r["supportedDeviceTypes"] if d["identifier"] == model
+    )
+    return pair
+
+
 @contextmanager
 def closed_duo():
     helper = Path(read("bun", "-e", """
@@ -56,8 +65,7 @@ console.log(compiledHingeHelper())
     read("codesign", "--verify", "--strict", helper)
     model = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
     sims = json.loads(read(*CTL, "list", "runtimes", "-j"))
-    runtime, = (r for r in sims["runtimes"] if r["name"] == "iOS 27.2" and r["isAvailable"])
-    duo, = (d for d in runtime["supportedDeviceTypes"] if d["identifier"] == model)
+    runtime, duo = find_duo(sims, model)
     name = "First route " + os.environ["GITHUB_RUN_ID"]
     device = read(*CTL, "create", name, model, runtime["identifier"])
     uuid.UUID(device)
