@@ -191,6 +191,10 @@ impl Entry {
             Input::FieldFocus(focused) if self.focused(host) != focused => {
                 host.set_focus(focused.then_some(self.node()));
             }
+            #[cfg(feature = "paired-fields")]
+            Input::Stroke(key, held, false) if C::INPUTS == 2 && self.focused(host) => {
+                host.stroke(key, held, false)?;
+            }
             Input::FieldTab(shift) if self.focused(host) => {
                 host.stroke(
                     "Tab",
@@ -254,6 +258,26 @@ impl Targets {
 
     pub fn field_tab(&self, field: Field, shift: bool) -> Message {
         self.route(field, Input::FieldTab(shift))
+    }
+
+    /// Forward search and dismissal only after the focused editor and text service decline.
+    #[cfg(feature = "paired-fields")]
+    pub fn field_shortcut(
+        &self,
+        field: Field,
+        key: &'static str,
+        held: crate::Held,
+        repeat: bool,
+    ) -> Option<Message> {
+        if repeat || held.alt || held.meta {
+            return None;
+        }
+        match (key, held.control, held.shift) {
+            ("f", true, false) | ("F3", false, _) | ("Escape", false, false) => {
+                Some(self.route(field, Input::Stroke(key, held, false)))
+            }
+            _ => None,
+        }
     }
 
     /// Capture an edit on its owning window. The live field supplies the frame it saw.

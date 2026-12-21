@@ -636,6 +636,10 @@ D2 should be selected. Find searches the text shown in cells, including
 columns off screen. It ignores case. Press F3 or Shift+F3 in the grid
 to move between matches. Both directions wrap.
 
+Ctrl+F also works in **New value or formula**. Escape leaves Find
+after a miss. F3 and Shift+F3 also work in either editor. While an
+input method is composing text, finish the composition first.
+
 Escape in the grid restores the selection you had before searching.
 If you had a draft, **Back to** also takes you there. Click a cell or
 move with the arrows to choose a new destination. Only applying the

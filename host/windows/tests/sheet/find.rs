@@ -113,3 +113,94 @@ fn seeded_search_refreshes_after_recalculation_and_formula_view_changes() {
     assert_eq!(app.host.text("address").as_deref(), Some("A1"));
     assert_eq!(app.host.text("matches").as_deref(), Some("1 match"));
 }
+
+#[test]
+fn seeded_find_from_the_draft_and_escape_from_a_miss() {
+    let mut app = open("Tea\tCake");
+    let targets = app.targets();
+    let (draft, shown) = app.input_face().unwrap();
+    let find = app.input_face_at(1).unwrap().0;
+    let show = |f, _| Ok(f);
+    let mut doc = Document::new(draft.field, shown, "").unwrap();
+    app.deliver(targets.field_focus(draft.field, true), show)
+        .unwrap();
+    let edit = doc.replace(0..0, "Keep me").unwrap().unwrap();
+    app.deliver(targets.edit(edit), show).unwrap();
+    let ctrl = Held {
+        control: true,
+        ..Default::default()
+    };
+    let plain = Held::default();
+    for (key, held) in [
+        ("f", plain),
+        ("c", ctrl),
+        ("Escape", ctrl),
+        ("F3", ctrl),
+        ("f", Held { alt: true, ..ctrl }),
+        ("f", Held { meta: true, ..ctrl }),
+        (
+            "f",
+            Held {
+                shift: true,
+                ..ctrl
+            },
+        ),
+    ] {
+        assert!(targets
+            .field_shortcut(draft.field, key, held, false)
+            .is_none());
+    }
+    assert!(targets
+        .field_shortcut(draft.field, "f", ctrl, true)
+        .is_none());
+    let delayed = targets
+        .field_shortcut(draft.field, "Escape", plain, false)
+        .unwrap();
+    app.deliver(
+        targets
+            .field_shortcut(draft.field, "f", ctrl, false)
+            .unwrap(),
+        show,
+    )
+    .unwrap();
+    app.deliver(delayed, show).unwrap();
+    assert_eq!(app.host.focus(), Some(find.field.node));
+    let mut query = Document::new(find.field, shown, "").unwrap();
+    let edit = query.replace(0..0, "cup").unwrap().unwrap();
+    app.deliver(targets.edit(edit), show).unwrap();
+    app.deliver(targets.submit(find.field, shown, 1), show)
+        .unwrap();
+    assert_eq!(app.host.focus(), Some(find.field.node));
+    app.deliver(
+        targets
+            .field_shortcut(find.field, "Escape", plain, false)
+            .unwrap(),
+        show,
+    )
+    .unwrap();
+    assert_eq!(app.host.focus(), app.host.find("selection"));
+    assert_eq!(app.host.field_text(draft.field.node), "Keep me");
+    assert_eq!(app.host.field_text(find.field.node), "cup");
+    assert_eq!(app.host.text("address").as_deref(), Some("A1"));
+
+    app.deliver(targets.field_focus(find.field, true), show)
+        .unwrap();
+    let edit = query.replace(0..3, "a").unwrap().unwrap();
+    app.deliver(targets.edit(edit), show).unwrap();
+    let shift = Held {
+        shift: true,
+        ..plain
+    };
+    let previous = targets
+        .field_shortcut(find.field, "F3", shift, false)
+        .unwrap();
+    app.deliver(previous, show).unwrap();
+    at(&app, "B1", "2 of 2");
+    app.deliver(targets.field_focus(draft.field, true), show)
+        .unwrap();
+    let next = targets
+        .field_shortcut(draft.field, "F3", plain, false)
+        .unwrap();
+    app.deliver(next, show).unwrap();
+    at(&app, "A1", "1 of 2");
+}

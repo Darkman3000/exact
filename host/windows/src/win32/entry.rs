@@ -174,7 +174,21 @@ impl Port {
         let Some(field) = self.controls().find(|c| c.hwnd.0 == msg.hwnd) else {
             return Ok(false);
         };
-        field.key(
+        #[cfg(feature = "paired-fields")]
+        let shortcut = if msg.message == WM_KEYDOWN
+            && self.children[1].get().is_some()
+            && matches!(VIRTUAL_KEY(msg.wParam as u16), VK_F | VK_F3 | VK_ESCAPE)
+            && !field.store().is_composing()
+        {
+            let held = super::modifiers();
+            super::keys::name(msg.message, msg.wParam as u16, held).and_then(|name| {
+                self.targets
+                    .field_shortcut(field.id, name, held, msg.lParam & (1 << 30) != 0)
+            })
+        } else {
+            None
+        };
+        if field.key(
             self,
             &MSG {
                 hwnd: field.hwnd,
@@ -183,7 +197,17 @@ impl Port {
                 lParam: LPARAM(msg.lParam),
                 ..Default::default()
             },
-        )
+        )? {
+            return Ok(true);
+        }
+        #[cfg(feature = "paired-fields")]
+        if let Some(message) = shortcut {
+            if field.prepare_command(self)? {
+                self.post_field(message)?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 

@@ -873,7 +873,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Intervening pastes supply their own text. A fill in the other
     direction can read the earlier result along its starting edge.
     [Check both directions and undo at 128 edits](../host/windows/tests/sheet/history.rs).
-  - In the grid, Ctrl+F focuses Find. Enter searches every cell in row
+  - Ctrl+F focuses Find from the grid or draft. Enter searches in row
     order. Compare lowercase substrings of the displayed value or, in
     formula view, the source. Keep the matching offsets for F3 and
     Shift+F3. Invalidate them on query edits, recalculation or a mode
@@ -1074,8 +1074,15 @@ window, field generation and next draft revision. Reject a split
 surrogate, null character, carriage return or overflow before changing
 the value. Admit LF only in a textarea. Normalize pasted line endings
 in the native control. [Check row breaks and tabs](../host/windows/tests/window.rs)
-across edits from the same frame. While the
-field has focus, send only Tab traversal through desktop key handling.
+across edits from the same frame. Tab traverses the display.
+
+With two editors, offer Ctrl+F, F3, Shift+F3 and Escape to desktop
+key handling after the text service and editor decline them. Require
+the original field to remain focused. Refuse repeats and composition,
+including a key that ends composition. Flush pending text before
+posting the command. Keep other editing keys in the field.
+[Check](../host/windows/tests/sheet/find.rs) a selected draft, a
+miss, forward and backward search and a late Escape.
 
 Use [one ordered queue](../host/windows/src/win32/input.rs) per display
 with fields. Reserve 4,096 places for edits outside composition that
