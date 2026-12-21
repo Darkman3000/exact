@@ -674,6 +674,81 @@ component Field(title: string, prefix: string):
 }
 
 #[test]
+fn shared_inputs_require_one_unconditional_external_label_per_id() {
+    let fields = |state: &str, flip: &str, labels: &str| {
+        format!(
+            r#"component App:
+  state {state}
+  action flip:
+    {flip}
+  view:
+    column:
+      button "Flip" press=flip
+      {labels}
+      Field(refID="front")
+      Field(refID="back")
+
+component Field(refID: string):
+  view:
+    column:
+      input aria-labelledby=refID
+"#
+        )
+    };
+    let app = |labels: &str| fields("on = true", "on = !on", labels);
+    let valid = app(r#"text "Front" id="front"
+      text "Back" id="back""#);
+    let (_temp, mut request) = fixture(&valid);
+    for development in [false, true] {
+        request.development = development;
+        prepare(&request).unwrap();
+    }
+    let row = app(r#"for name in ["back"] key=name:
+        text name id=name"#);
+    let static_row = row.replace(r#"button "Flip" press=flip"#, "");
+    for (invalid, reason) in [
+        (static_row, "no constant target"),
+        (row, "no constant target"),
+        (
+            app(r#"text "Front" id=(on ? "other" : "front")
+      text "Back" id="back""#),
+            "no constant target",
+        ),
+        (
+            fields(
+                r#"name = "front""#,
+                r#"name = "other""#,
+                r#"text "Front" id="front"
+      text "Duplicate" id=name
+      text "Back" id="back""#,
+            ),
+            "non-constant id could take the same value",
+        ),
+        (
+            app(r#"if on:
+        text "Front" id="front"
+      text "Back" id="back""#),
+            "target is conditional",
+        ),
+    ] {
+        let (_temp, mut request) = fixture(&invalid);
+        for development in [false, true] {
+            request.development = development;
+            let result = crate::build_unmeasured(&request);
+            assert_eq!(result.exit_code, 1, "{invalid}");
+            assert!(
+                result.findings.iter().any(|d| d.id == "web.static-required"
+                    && d.message.contains(r#"id reference "front""#)
+                    && d.message.contains(reason)),
+                "{invalid}\n{:?}",
+                result.findings
+            );
+            assert!(!request.out.exists());
+        }
+    }
+}
+
+#[test]
 fn computed_ids_keep_the_caption() {
     let caption = &[("target", "Caption")];
     let ids = form(

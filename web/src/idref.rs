@@ -188,6 +188,7 @@ pub(crate) struct Declarations {
     dynamic: Vec<usize>,
     constants: BTreeMap<String, Vec<usize>>,
     per_call: BTreeSet<usize>,
+    call_refs: std::cell::RefCell<BTreeMap<(usize, PropId), bool>>,
     open: Vec<(usize, IdText)>,
 }
 
@@ -552,7 +553,24 @@ pub(super) fn reference_target(
     if ids.sites(name).iter().any(|s| ids.per_call.contains(s)) {
         return unique_constant(plan, name);
     }
-    existing_target(plan, Some(site), name)
+    let target = existing_target(plan, Some(site), name)?;
+    // Static HTML can skip expression lowering. Cache whether the callers
+    // supply constant references so each rendered copy needn't walk them all.
+    if site_arm(plan, site).is_some() && !plan.component_defs.is_empty() {
+        let mut refs = ids.call_refs.borrow_mut();
+        let per_call = refs.entry((site, id)).or_insert_with(|| {
+            literal(plan, site, id).is_none()
+                && binding(plan, site, id)
+                    .is_some_and(|b| call_texts(&plan.unselected(), site, b.expr).is_some())
+        });
+        if *per_call {
+            unique_constant(plan, name)?;
+            if site_arm(plan, target).is_some() {
+                return Err(conditional_target(name));
+            }
+        }
+    }
+    Ok(target)
 }
 
 pub(super) fn alert_id(plan: &Plan, site: usize) -> Result<String, String> {
