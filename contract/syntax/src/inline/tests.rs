@@ -1204,3 +1204,48 @@ component Label(shown: bool)
     .unwrap();
     assert!(!super::expand(&file).unwrap().decided_arms);
 }
+
+#[test]
+fn migration_visits_each_closed_fill_once_inside_a_row() {
+    let file = crate::parse(
+        r#"component App:
+  view:
+    for n in [1, 2] key=n:
+      Twice():
+        Forward():
+          Clock()
+        Forward():
+          Alarm()
+component Twice:
+  slot
+  view:
+    column:
+      children
+      children
+component Forward:
+  slot
+  view:
+    Twice():
+      children
+component Clock:
+  view:
+    text "clock"
+component Alarm:
+  view:
+    text "alarm"
+"#,
+    )
+    .unwrap();
+    let mode = super::Expansion::TaskOwners(Default::default());
+    let (expanded, errors) = super::expand_with_sites(&file, (false, mode), None);
+    assert!(errors.is_empty(), "{errors:?}");
+    let names: Vec<_> = expanded
+        .instances
+        .iter()
+        .map(|i| i.component.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["App", "Twice", "Forward", "Twice", "Clock", "Forward", "Twice", "Alarm"]
+    );
+}

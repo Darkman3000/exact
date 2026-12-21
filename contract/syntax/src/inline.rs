@@ -249,9 +249,9 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
     expand_hygienic(file, (true, Expansion::Full))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Expansion {
-    TaskOwners,
+    TaskOwners(Box<BTreeSet<(crate::Span, u32, usize)>>),
     Full,
     Typed,
     Pruned,
@@ -325,7 +325,7 @@ pub fn expand_selective_sites(
     };
     let flags = (capture_callers, mode);
     let (body_instances, body_errors) =
-        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags);
+        vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags.clone());
     let records = record_constructors(&called);
     let declarations: BTreeMap<_, _> = file
         .components

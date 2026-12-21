@@ -339,6 +339,16 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
+    if let Expansion::TaskOwners(seen) = &mut ctx.mode {
+        // A row blocks every nested timer. At the same remaining depth a use
+        // can differ only when it forwards a slot from its own caller.
+        if ctx.gates.iter().any(Option::is_none)
+            && !Node::walk(children).any(|n| matches!(n, Node::Children { .. } | Node::Slot { .. }))
+            && !seen.insert((*span, ctx.depth, ctx.site_depth))
+        {
+            return None;
+        }
+    }
     // Renaming walks the child's authored tree while the caller's inline
     // frames remain live. Refuse an over-deep expansion before that walk.
     let Some(rename) = needs_rename(

@@ -235,7 +235,8 @@ fn callback(
 
 /// Migration needs one warning per declaration, including children of a refused use.
 pub fn misplaced_task_owners(file: &File) -> BTreeSet<crate::Span> {
-    let (_, errors) = expand_with_sites(file, (false, Expansion::TaskOwners), None);
+    let mode = Expansion::TaskOwners(Default::default());
+    let (_, errors) = expand_with_sites(file, (false, mode), None);
     errors
         .into_iter()
         .filter(|e| e.id == "syntax-child-request-place")
@@ -253,7 +254,7 @@ pub(super) fn lift_tasks(
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
     let Some(shown) = shown else {
-        let checklist = matches!(ctx.mode, Expansion::TaskOwners);
+        let checklist = matches!(ctx.mode, Expansion::TaskOwners(_));
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(
