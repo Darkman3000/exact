@@ -1044,7 +1044,8 @@ pub(crate) fn script(
     if plan.facts.binding_graph.get() || mode_sheet {
         dom = crate::bindings::dom(&dom, mode_sheet, pins, count_scans, row_hooks.placement())?;
     }
-    if split && crate::routes::split::has_resizable(plan) {
+    // Viewport lists already skip unkeyed children at lookup and cursor advance.
+    if split && !viewport_lists && crate::routes::split::has_resizable(plan) {
         let record = "old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);";
         if dom.contains(record) {
             dom.before(record, "if(n.dataset.routeSplitRail===undefined)")?;
