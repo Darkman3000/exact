@@ -276,8 +276,8 @@ pub(super) fn prepare_for(
         "--config",
         &format!("build.rustflags={}", recipe.rust_flags(true, true)),
     ]));
-    if kind == ResidentKind::Calls {
-        rust_args.extend(strings(&["--features", "app-calls"]));
+    if let Some(features) = recipe.rust_features() {
+        rust_args.extend(strings(&["--features", features]));
     }
     let archive_started = Instant::now();
     let frozen_home = read.freeze_cargo_home(&work)?;

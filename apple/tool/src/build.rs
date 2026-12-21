@@ -257,6 +257,7 @@ fn build_at(
 ) -> Result<Option<Product>> {
     let compile_only = matches!(action, BuildAction::Compile);
     let mut own = core_product::Selected::for_build(&action, options.development);
+    let stamp_device = own.is_dynamic_core() && !own.module_host;
     let probe = match action {
         BuildAction::LinkOriginProbe(source) => Some(source),
         _ => None,
@@ -415,7 +416,9 @@ fn build_at(
             }
         }
         let vector_data = (!has_canvas
-            && (resident.is_some() || exact_apple_stamp::vectors::needed(&compiled.0)))
+            && (resident.is_some()
+                || stamp_device
+                || exact_apple_stamp::vectors::needed(&compiled.0)))
         .then(|| exact_apple_stamp::vectors::bake(&compiled.0))
         .transpose()?;
         Some((compiled, bytes, vector_data))
@@ -542,7 +545,8 @@ fn build_at(
             sources.push(root().join("apple/vectors/Host.swift"));
             sources.swift(vector_acceptance, "tool/tests/vectors/Checks");
         }
-        let images = canvas_images || !canvas && (is_resident || selection::native(&plan, "Image"));
+        let images = canvas_images
+            || !canvas && (is_resident || stamp_device || selection::native(&plan, "Image"));
         let mut hooks = swift_link::select_opt_in_hosts(
             &plan,
             app_dir,
@@ -640,7 +644,8 @@ fn build_at(
         }
         let account_images = origin.as_ref().is_some_and(|o| o.account_images);
         let account = origin.as_ref().is_some_and(|o| o.account.is_some());
-        let companion = !canvas && !own.is_core() && !account && (images || vectors);
+        let companion =
+            !canvas && !own.is_core() && !dynamic_core && !account && (images || vectors);
         let dialogs =
             captured_inputs::DialogEntries::for_plan(&plan, canvas, is_resident, companion);
         (flags.dialog_commands, flags.back_guards) =
@@ -680,10 +685,12 @@ fn build_at(
         }
         flags.field_input =
             reloadable || flags.field_change || selection::field_handles(&plan, EventKind::Input);
-        let gestures = swift_hooks::needs_gesture_bridge(&plan);
+        let template_gestures =
+            stamp_device || resident.is_some_and(|(_, _, kind)| kind == ResidentKind::Core);
+        let gestures = template_gestures || swift_hooks::needs_gesture_bridge(&plan);
         own.config.gestures = gestures;
         let layout_pan = swift_hooks::LayoutPan::for_plan(&plan);
-        let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
+        let gesture_commits = template_gestures || swift_hooks::plan_uses_gesture_commits(&plan);
         let separator_keys = resident_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "swift/Separator");
         let keys = hooks.field_keys || separator_keys;
@@ -831,7 +838,7 @@ fn build_at(
         );
         piece = if companion && !is_resident && reports {
             "image_reports"
-        } else if vectors && clock && !own.is_core() {
+        } else if vectors && clock && !own.is_core() && !dynamic_core {
             "vectors"
         } else if companion {
             swift(clock, "images", "images_shown")

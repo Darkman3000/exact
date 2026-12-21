@@ -141,6 +141,14 @@ impl Recipe {
         &["exact-apple-development", "exact-apple-tool"]
     }
 
+    fn rust_features(&self) -> Option<&'static str> {
+        match self.kind {
+            ResidentKind::Core => Some("exact-apple-session/gestures"),
+            ResidentKind::Calls | ResidentKind::CanvasCalls => Some("app-calls"),
+            ResidentKind::Canvas => None,
+        }
+    }
+
     fn key(&self, read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<Identity> {
         let version = match self.kind {
             ResidentKind::Core => "resident-all-v1",
@@ -257,12 +265,7 @@ impl Recipe {
             ("rust flag selection".into(), self.rust_flags(true, true)),
             (
                 "rust features".into(),
-                if self.kind.calls() {
-                    "app-calls"
-                } else {
-                    "default"
-                }
-                .into(),
+                self.rust_features().unwrap_or("default").into(),
             ),
             ("swift flag selection".into(), swift),
         ])

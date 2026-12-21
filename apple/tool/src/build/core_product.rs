@@ -813,6 +813,9 @@ fn dynamic_archive(
     let dir = out.join(DYNAMIC_DIRECTORY);
     let target = catalogue::target(options.simulator);
     let mut args = dynamic_recipe(archive_path(&dir)?, target, catalogue, piece, &[]);
+    if !module_host {
+        args.extend(strings(&["--features", "exact-apple-session/gestures"]));
+    }
     if module_host {
         args.extend(strings(&[
             "--features",

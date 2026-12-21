@@ -770,7 +770,7 @@ fn classify_plan(
             "This host lacks UIKit system bar preferences. Update the host pack or build from source.",
         );
     }
-    if crate::gesture::needs_gesture_bridge(plan) {
+    if !template.gesture_bridge && crate::gesture::needs_gesture_bridge(plan) {
         let detail = format!(
             "host `{}` lacks the native gesture bridge for gesture programs, drag handles and reorder lists",
             template.id
@@ -815,7 +815,7 @@ fn classify_plan(
     let linked = |package, symbol| !core || template.supports_surface(package, symbol);
     let link_error = |feature: &str| format!("host `{}` does not yet link {feature}", template.id);
     if crate::vectors::needed(plan) {
-        if !linked("exact/vectors", "svg") {
+        if !template.svg_vectors && !linked("exact/vectors", "svg") {
             contract_reason(
                 reasons,
                 "svg_vectors_unsupported",
@@ -829,7 +829,7 @@ fn classify_plan(
             );
         }
     }
-    let images = linked("exact/images", "image");
+    let images = template.images || linked("exact/images", "image");
     if !images && exact_core_link::plan_uses_images(plan) {
         contract_reason(reasons, "images_unsupported", link_error("image loading"));
     }
@@ -873,6 +873,7 @@ fn classify_plan(
     }
     if (exact_core_link::plan_uses_custom_fonts(plan)
         || !crate::plist::collect_bundled_fonts(app_dir, plan).is_empty())
+        && !template.custom_fonts
         && !linked("exact/fonts", "fonts")
     {
         contract_reason(

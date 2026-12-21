@@ -101,6 +101,10 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
             scroll_policy: false,
             view_margins: false,
             system_bars: false,
+            gesture_bridge: false,
+            svg_vectors: false,
+            images: false,
+            custom_fonts: false,
             surface_set: ArtifactSurfaceSet {
                 artifact_kind: ArtifactKind::MainExecutable,
                 artifact_id: host_id.into(),
@@ -305,6 +309,66 @@ fn plan_grants_include_only_reachable_clipboard_writes() {
         let plan = contract::compile(&source).unwrap();
         let grants = exact_apple_stamp::plist::derive_plan_grants(&plan);
         assert_eq!(grants.contains("clipboard.write"), required);
+    }
+}
+
+#[test]
+fn stock_dice_requires_the_templates_linked_features() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"org.exact.dicecheck","name":"Dice"}}),
+    );
+    fs::write(app.path().join("app.contract"), r#"component App:
+  action roll:
+    haptic("success")
+  view:
+    column gesture="swipe(both, knee=64, commit=110, resistance=0.2)" swiperight=roll swipeleft=roll:
+      text "20" font-family="DejaVu Sans"
+      image "assets/sample.png" width=80 height=40 aria-label="Die"
+      svg width=64 height=64 viewBox="0 0 64 64":
+        path d="M4 4H28V28H4Z"
+"#).unwrap();
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let current = HostPackManifest::default_for(sdk);
+        for (field, reason) in [
+            ("", ""),
+            ("gesture_bridge", "gesture_bridge_unsupported"),
+            ("svg_vectors", "svg_vectors_unsupported"),
+            ("images", "images_unsupported"),
+            ("custom_fonts", "custom_fonts_unsupported"),
+        ] {
+            let mut data = serde_json::to_value(&current).unwrap();
+            if !field.is_empty() {
+                data["hosts"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field)
+                    .unwrap();
+            }
+            let result = classify(&ClassifyRequest {
+                app_dir: app.path(),
+                overrides: Default::default(),
+                sdk,
+                host_target: Target::LinuxX64,
+                host_env: HostEnvironment::default(),
+                development_host: Some(DevelopmentHost {
+                    manifest: &serde_json::from_value(data).unwrap(),
+                    part_pin: None,
+                }),
+            })
+            .unwrap();
+            let missing =
+                !field.is_empty() && (sdk == SdkTarget::Device || field == "gesture_bridge");
+            assert_eq!(
+                result.stampable, !missing,
+                "{sdk:?} without {field}: {:?}",
+                result.native_reasons
+            );
+            if missing {
+                assert!(result.native_reasons.iter().any(|r| r.kind == reason));
+            }
+        }
     }
 }
 
