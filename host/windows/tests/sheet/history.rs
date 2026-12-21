@@ -1,6 +1,143 @@
 use super::*;
 
 #[test]
+fn seeded_copy_keeps_the_last_blank_when_pasting_a_column() {
+    let table = "4\t1\n\t2\n\t3";
+    let (mut app, rx) = open_with_wake(table);
+    let (send, copied) = mpsc::channel();
+    app.host
+        .on_copy(move |text| send.send(text.to_owned()).unwrap());
+    click(&mut app, "column-A");
+    click(&mut app, "copy");
+    let text = copied.try_recv().unwrap();
+    assert_eq!(text, "4\n\n\n");
+    click(&mut app, "column-B");
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let change = draft.replace(0..0, &text).unwrap().unwrap();
+    app.deliver(app.targets().edit(change), |f, _| Ok(f))
+        .unwrap();
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), "4\t4\n\t\n\t");
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), table);
+}
+
+#[test]
+fn seeded_copy_counts_the_last_blank_at_the_byte_limit() {
+    let rows = format!("{}x\n", "茶".repeat(85)).repeat(254);
+    for length in [241, 242] {
+        let input = format!("{rows}{}\n=1/3\n\n", "x".repeat(length));
+        let mut app = open(&input);
+        let (send, copied) = mpsc::channel();
+        app.host
+            .on_copy(move |text| send.send(text.to_owned()).unwrap());
+        click(&mut app, "all");
+        assert_eq!(app.host.find("copy-limit").is_some(), length == 242);
+        click(&mut app, "copy");
+        if length == 241 {
+            let text = copied.try_recv().unwrap();
+            assert_eq!(text.len(), 65536);
+            assert!(text.ends_with("\n\n"));
+        } else {
+            assert!(copied.try_recv().is_err());
+        }
+        click(&mut app, "toggle");
+        click(&mut app, "copy");
+        assert_eq!(copied.try_recv().unwrap(), input);
+    }
+}
+
+#[test]
+fn seeded_column_paste_keeps_the_last_row_and_one_undo_step() {
+    let source = format!("0\t=SUM(A1:A512)\n{}", "0\t\n".repeat(511));
+    let (mut app, rx) = open_with_wake(&source);
+    click(&mut app, "column-A");
+    let (face, shown) = app.input_face().unwrap();
+    let mut field = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let values = format!("{}0000002\n", "0000001\n".repeat(511));
+    let change = field.replace(0..0, &values).unwrap().unwrap();
+    app.deliver(app.targets().edit(change), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(app.host.unanswered(), 0);
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:A512"));
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert_eq!(app.host.text("value-B1").as_deref(), Some("513"));
+    click(&mut app, "apply");
+    assert_eq!(app.host.unanswered(), 0, "duplicate column paste");
+    assert!(export(&mut app).ends_with("0000002\t"));
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    assert_eq!(export(&mut app), source.trim_end_matches('\n'));
+    assert_eq!(app.host.field_text(face.field.node), values);
+    click(&mut app, "redo");
+    settle(&mut app, &rx);
+    click(&mut app, "B1");
+    click(&mut app, "edit-cell");
+    let (_, request) = app.take_replacement().unwrap();
+    assert_eq!(request.range, Some([0, 4096]));
+    assert_eq!(request.text, "=SUM(A1:A512)");
+}
+
+#[test]
+fn seeded_large_drafts_check_cells_and_the_applied_prefix_before_recording() {
+    let (mut app, rx) = open_with_wake(&"1\n".repeat(16));
+    let (face, frame) = app.input_face().unwrap();
+    let mut field = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    let mut replace = |app: &mut Display<Table>, text: &str| {
+        let change = field.replace(0..field.units(), text).unwrap().unwrap();
+        app.deliver(app.targets().edit(change), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(app.host.unanswered(), 0);
+    };
+    let full = "🦊".repeat(128);
+    for text in [
+        format!("1\t{full}x"),
+        format!("1\n{full}x"),
+        "\t".repeat(4096),
+        "\n".repeat(4096),
+    ] {
+        replace(&mut app, &text);
+        assert!(app.host.find("paste-limit").is_some());
+        assert!(app.host.find("expand").is_none());
+        click(&mut app, "apply");
+        assert_eq!(app.host.unanswered(), 0);
+    }
+    for n in 1..=8 {
+        let block = format!(
+            "{full}\n{}{n}{}",
+            "x".repeat(254),
+            format!("\n{}", "z".repeat(255)).repeat(14)
+        );
+        assert_eq!(block.encode_utf16().count(), 4096);
+        replace(&mut app, &block);
+        click(&mut app, "apply");
+        settle(&mut app, &rx);
+        assert_eq!(export(&mut app), block);
+    }
+    let large = vec![full.as_str(); 13].join("\n");
+    replace(&mut app, &large);
+    assert!(app.host.find("paste-limit").is_some());
+    click(&mut app, "apply");
+    assert_eq!(app.host.unanswered(), 0);
+    replace(&mut app, "2");
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert!(export(&mut app).starts_with("2\n"));
+    replace(&mut app, &large);
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    click(&mut app, "undo");
+    settle(&mut app, &rx);
+    click(&mut app, "apply");
+    settle(&mut app, &rx);
+    assert!(export(&mut app).starts_with(&large));
+}
+
+#[test]
 fn seeded_overlapping_fills_keep_the_last_source_at_the_edit_limit() {
     let mut edits = Vec::new();
     for n in 1..=64 {

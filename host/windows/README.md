@@ -676,8 +676,10 @@ Press Escape to return to one starting cell.
 Paste a rectangle in the input. Each row needs the same
 number of columns. One final line break ends the last row. The
 entire replacement, including tabs and line breaks, must fit in
-256 UTF-16 units. A longer paste leaves the previous draft intact.
-Check the draft before applying it.
+4,096 UTF-16 units after Windows converts CRLF to LF. For example,
+512 rows of seven digits each fit with a line break after every row.
+A longer paste leaves the previous draft intact. Check the destination
+and draft before applying it. Each cell still has a 256-unit limit.
 
 To paste past the edge, select one starting cell. **Apply** stays
 disabled. Check the destination at the bottom, then choose **Expand
@@ -689,6 +691,9 @@ one step. The table must still fit in 512 rows, 26 columns and
 Sheet keeps up to 128 changes in this window. Ctrl+Z and Ctrl+Y undo
 and redo a change in the grid. Inside the input, they edit the
 draft. A new change after Undo drops the redo history.
+Sheet reserves 256 UTF-16 units for each edit. Larger pastes can
+share another 32,768 units in this window. If a paste needs more
+space, undo a large paste or save a copy and reopen it.
 
 Apply the draft before choosing **Save a copy** or pressing
 Ctrl+Shift+S in the grid. Choose a new `.tsv` name. The copy keeps
@@ -710,7 +715,7 @@ Click a column letter or press Ctrl+Space in the grid to select the
 whole column. Click a row number or press Shift+Space for the whole
 row. The field keeps its own shortcuts. Copy includes hidden cells.
 To paste, match the entire selection, even for a one-cell column.
-If the draft would exceed 256 UTF-16 units, select a smaller range.
+If the draft would exceed 4,096 UTF-16 units, select a smaller range.
 
 Sheet shows up to six columns at a time. Use the arrows beside the
 column letters to browse without moving the selection. Choose **Show**
@@ -730,6 +735,9 @@ Press Ctrl+C or choose
 **Copy cell** or **Copy range** to copy the displayed text. Sheet
 preserves empty cells and separates columns with tabs. If the text
 exceeds 64 KiB, select a smaller range.
+When copying several rows of one column, Sheet adds a final line
+break if the last cell is empty. Pasting the column then clears
+the corresponding cell at the destination.
 
 Give a virtualized list a positive literal row estimate such as
 `estimated-item-height=42`. A state value or a computed height can
@@ -832,7 +840,7 @@ Changing order clears the selection and keeps your filter and search.
 For text searches, it reads the files on the new first page.
 Back restores the parent folder's page and order.
 
-Press Ctrl+F or click **Filter this page** and type part of a name. The
+Press Ctrl+F or click **Filter names** and type part of a name. The
 filter applies to the current page of up to 128 items. Changing the
 search term shows the first match, even after End. Paging and Refresh
 keep the filter active. Press Ctrl+A and Backspace in the
@@ -844,6 +852,19 @@ The search skips subfolders' contents. Files shows the applied term and
 total above the list. The count below the list is for this page.
 Next, Previous and Refresh keep the search. If the last page disappears,
 Files shows the last page still available.
+
+In a folder with 129 to 8,192 items, choose **All names** or press
+Ctrl+G. In a name search choose **All matches**. Filter the list
+with Ctrl+F. In the list, use Home, End or the up and down arrows.
+Click a name or choose **Show on page** to reveal it without opening
+it. Escape returns to the page. If you typed a filter it still applies.
+
+The [worker](files/main.rs) reads names without fetching file details
+or replacing the page's keys. [Contract](../../apps/files/app.contract)
+filters the names locally. Revealing an entry reads its current page
+and selects the exact name. A new file with that name can take the
+place of the old one. Use pages for larger folders or when the names
+exceed 1 MiB including four bytes per name.
 
 To find a passage in notes, type the words and choose **Find in .md
 and .txt**. Files checks up to 128 names with those extensions in
@@ -1040,7 +1061,7 @@ initial string. Enter inserts a line break. Tab leaves the field.
 
 Enable `range-text` for a display with one editable field. Give the
 field a unique `id`. [Sheet](../../apps/sheet/app.contract) uses
-`setRangeText("draft", active.source, 0, 256, "end")` to replace
+`setRangeText("draft", active.source, 0, 4096, "end")` to replace
 the entire draft. The last offset is the field's maximum length.
 Windows clamps both UTF-16 offsets to the current text. An offset
 inside a surrogate pair cancels the edit.

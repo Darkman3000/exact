@@ -257,8 +257,13 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
   const fills = new Map<number, { source: string, down: number, right: number }>()
   // Later pastes can widen a table without moving an earlier fill.
   const stride = letters.length
+  let historyUnits = 0
   for (let index = 0; index < edits.length; index++) {
     const edit = edits.at(index)!
+    historyUnits += edit.text.length
+    if (index >= 128 || edit.text.length > 4096 || historyUnits > 32768 + 256 * (index + 1)) {
+      return empty("Undo the last edit to stay within the history limit.")
+    }
     if (edit.fill && edit.fill !== "expand") {
       const across = edit.fill === "right"
       if ((!across && edit.fill !== "down" && edit.fill !== "clear") ||
@@ -302,8 +307,8 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
       while (data.length < rows) data.push([])
     }
     if (edit.row < 0 || edit.column < 0 ||
-        edit.column + columns > width || edit.text.length > 256 || /[\r\0]/.test(edit.text) ||
-        block.some(row => row.length !== columns)) {
+        edit.column + columns > width || /[\r\0]/.test(edit.text) ||
+        block.some(row => row.length !== columns || row.some(value => value.length > 256))) {
       return empty("Choose a rectangle that fits in the table.")
     }
     let r = edit.row
@@ -383,8 +388,8 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
           result = typeof e === "string" ? e : "#ERROR!"
         }
       }
-      // Prefix sums include one separator per cell. A rectangle needs four
-      // lookups and drops the final separator before checking the copy limit.
+      // Count one separator per cell. Copy and export decide whether
+      // the last row needs its terminator.
       const size = byteLength(source)
       sources += size + 1
       values += (computed ? byteLength(result) : size) + 1

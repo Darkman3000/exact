@@ -126,13 +126,24 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   selection by key. Keep the text until the preview closes. [Check a
   file that changes during reading](../host/windows/tests/files/folder.rs).
   Close the preview when the filter or selection changes. Retire previous keys on a
-  successful directory read. **Search folder** submits a term of up
+  successful page read. **Search folder** submits a term of up
   to 128 UTF-16 units. Match immediate names by lowercase substring
   before sorting and paging. Return the applied term, count and page
   with the rows. Clamp the page if the directory shrinks. Request
   metadata for up to 128 entries. Keep a selection on the
   current page by entry key. Retire it when the listing changes.
   Filter that page in Contract without another directory read.
+  For a name listing with more than one page, Ctrl+G can request
+  up to 8,192 sorted names from the same directory and submitted
+  search. Limit the UTF-8 payload plus four bytes per name to 1 MiB.
+  Keep pages available beyond either limit. Issue no entry keys,
+  retire none and read no metadata or contents for this list.
+  Virtualize and filter the result in Contract. Escape keeps the
+  page usable. On selection, find the exact name in a fresh listing
+  before paging. Reveal it by its new key without opening it. Show
+  an empty selection if the name disappeared. A name identifies
+  the current entry only. [Check cancellation, insertion, removal,
+  filtering and both bounds](../host/windows/tests/files/folder.rs).
   Show the current name order in the folder bar. Reverse the sorted
   names before paging, including the candidate names for text search.
   Changing order returns to the first page with the current filter
@@ -473,8 +484,11 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   order](../host/windows/tests/window.rs) and [copying values and
   formulas](../host/windows/tests/sheet/app.rs). Sheet copies the
   rectangle in reading order with tabs between cells and a newline
-  between rows. Reject nulls at import. Count the UTF-8 bytes of
-  the displayed selection before enabling Copy. A formula can
+  between rows. For a single column with multiple rows and an empty
+  last cell, include a final newline. Paste consumes one terminator.
+  [Check the last blank and the byte limit](../host/windows/tests/sheet/history.rs).
+  Reject nulls at import. Count the UTF-8 bytes including any
+  terminator before enabling Copy. A formula can
   expand beyond the limit even when its source fits.
 - **Audio.** A packaged display can select `desktop-audio` for the
   built-in audio element. [Admit](../engine/core-plan/src/admission_tests.rs)
@@ -712,8 +726,17 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     the table. Apply the whole rectangle on one explicit command. Preserve
     formulas as entered and clear cells with empty values. Treat one
     paste as one edit for undo and redo. Ignore a paste that matches
-    the entire destination. Keep up to 128 edits
-    of at most 256 UTF-16 units each in window state. Undo and redo
+    the entire destination. Compare one source row at a time.
+    Allow 4,096 UTF-16 units in the draft after newline conversion.
+    A column of 512 seven-digit numbers fits with a final newline.
+    Keep each cell within 256 units. Check these bounds before
+    applying or expanding and again when replaying the edits.
+    Keep up to 128 edits in window state. For the first N edits,
+    limit the combined replacement text to 32,768 + 256 × N units.
+    This leaves room for a full cell in every remaining edit even
+    after eight large pastes. Count the stored text after removing
+    one terminator. [Check the column, a correction and a new branch
+    after undo](../host/windows/tests/sheet/history.rs). Undo and redo
     move through the applied prefix. After undo, a new edit replaces
     the remaining history. The input owns its editing keys while focused.
   - For a rectangular paste starting at one cell and crossing a table
