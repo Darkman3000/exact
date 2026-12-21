@@ -1,0 +1,77 @@
+{
+  "Window.m": {
+    "pin": "fede3291b48f15b6a781d8044517f54424e6746c",
+    "path": ".github/window-checks/phone/Window.m",
+    "blob": "f0ba29a80da7a5220aa0221252cda6c9598cbb9a"
+  },
+  "watch.py": {
+    "pin": "fede3291b48f15b6a781d8044517f54424e6746c",
+    "path": ".github/window-checks/phone/watch.py",
+    "blob": "67d753d060720ef0b5f00a8503608b3b6b1ffdcc"
+  },
+  "paired.py": {
+    "pin": "fede3291b48f15b6a781d8044517f54424e6746c",
+    "path": ".github/window-checks/phone/paired.py",
+    "blob": "ea9ac74b0eec9d4324971f9092bfa1512c6f29e1"
+  },
+  "check.py": {
+    "pin": "8a78a316a201ec8575b0f05fc06c5ed0d4916921",
+    "path": ".github/page-lift/check.py",
+    "blob": "bfd318da1f4e55dc710067f41034f253a3ed265a"
+  },
+  "appkit.py": {
+    "pin": "fede3291b48f15b6a781d8044517f54424e6746c",
+    "path": ".github/window-checks/appkit.py",
+    "blob": "a1729bb70d7a80c989ca87c1414efbc93b99c9b4"
+  },
+  "product.py": {
+    "pin": "c3b04e4c1a8b7365e2da1c23b2ab10dd9b57979c",
+    "path": ".github/first-notes/product.py",
+    "blob": "ff7b12e6feff501c7f9ae76528f2e3501ca3e9eb"
+  },
+  "notes.py": {
+    "pin": "c3b04e4c1a8b7365e2da1c23b2ab10dd9b57979c",
+    "path": ".github/first-notes/notes.py",
+    "blob": "2c525a4bd0b2cbe3376db8bd2cafd508dc7e991c"
+  },
+  "release.py": {
+    "pin": "c3b04e4c1a8b7365e2da1c23b2ab10dd9b57979c",
+    "path": ".github/first-notes/release.py",
+    "blob": "d9c2134bce2073233cd924b8662d4866cae50679"
+  },
+  "plain.contract": {
+    "pin": "c3b04e4c1a8b7365e2da1c23b2ab10dd9b57979c",
+    "path": ".github/first-notes/plain.contract",
+    "blob": "daf44dc7ca0563ac9743fc3572cf631599660fc0"
+  },
+  "tabs.contract": {
+    "pin": "c3b04e4c1a8b7365e2da1c23b2ab10dd9b57979c",
+    "path": ".github/first-notes/tabs.contract",
+    "blob": "6e8033ae52f9c4e77bf5f56f6dd882af54e3104e"
+  },
+  "app.ts": {
+    "pin": "c3b04e4c1a8b7365e2da1c23b2ab10dd9b57979c",
+    "path": ".github/first-notes/app.ts",
+    "blob": "5198159b7969382fa59fa4efeb56075f4fbf45fa"
+  },
+  "app.test.contract": {
+    "pin": "c3b04e4c1a8b7365e2da1c23b2ab10dd9b57979c",
+    "path": ".github/first-notes/app.test.contract",
+    "blob": "6392724d41b8fcd020836e647d3b678ca2d3c136"
+  },
+  "cover.py": {
+    "pin": "2a6d503aff914348713039b2d8718d3f52998b2d",
+    "path": ".github/cover-toolbar/cover.py",
+    "blob": "cf1bf7accd5b2327bdb3de160e51d30ce34ce0ef"
+  },
+  "class_table.py": {
+    "pin": "fede3291b48f15b6a781d8044517f54424e6746c",
+    "path": ".github/window-checks/phone/class_table.py",
+    "blob": "8cd69b489991914933221519c7edf91622531ee3"
+  },
+  "build.py": {
+    "pin": "8a78a316a201ec8575b0f05fc06c5ed0d4916921",
+    "path": ".github/page-lift/build.py",
+    "blob": "30ffeac19e63326eb5d983c13877b92f369ccabb"
+  }
+}

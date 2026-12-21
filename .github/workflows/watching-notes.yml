@@ -1,0 +1,115 @@
+name: Watch the first menu on a closed Duo
+'on':
+  push:
+    branches:
+    - checks/watching-notes-056e3a
+    paths:
+    - .github/workflows/watching-notes.yml
+    - .github/watching-notes/**
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'expo/exact'
+    name: Check the signed builds and recorders
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    timeout-minutes: 45
+    steps:
+    - name: Read the public cold-visit test
+      run: |
+        set -euo pipefail
+        git init -q
+        git remote add origin https://github.com/expo/exact.git
+        for pin in 2a6d503aff914348713039b2d8718d3f52998b2d 8a78a316a201ec8575b0f05fc06c5ed0d4916921 c3b04e4c1a8b7365e2da1c23b2ab10dd9b57979c fede3291b48f15b6a781d8044517f54424e6746c "$GITHUB_SHA"; do
+          git fetch -q --filter=blob:none --no-tags origin "$pin"
+          test "$(git rev-parse FETCH_HEAD)" = "$pin"
+        done
+        mkdir "$RUNNER_TEMP/visit"
+        git archive "$GITHUB_SHA:.github/watching-notes" | tar -x -C "$RUNNER_TEMP/visit"
+    - name: Assemble the pinned window recorder
+      run: |
+        set -euo pipefail
+        python3 -I -B "$RUNNER_TEMP/visit/seal.py" assemble
+        git show -s --format='%H %T' "$GITHUB_SHA" >"$RUNNER_TEMP/sealed/recipe"
+        cd "$RUNNER_TEMP/sealed/kit"
+        echo '61dceb2592d4c59d7118c029d2be7d8bbf716e89d270728352533f8301aa450c  kit.sha256' | shasum -a 256 -c
+        shasum -a 256 -c kit.sha256
+    - name: Select the two signed builds
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -I -B "$RUNNER_TEMP/visit/seal.py" download
+    - name: Check all twelve apps
+      run: python3 -I -B "$RUNNER_TEMP/sealed/kit/audit.py"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: notes-to-visit
+        path: ${{ runner.temp }}/sealed
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+  visit:
+    if: github.repository == 'expo/exact'
+    name: Open Notes on ${{ matrix.arm }}
+    needs: verify
+    runs-on: xcode-27
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+        - arm: release
+          commit: 191552e5ac0a9c262d8a56627e4273bc3a3b9b51
+          tree: 007ca66e0df3d11d6dee1fdfcd51dffb28c386a6
+        - arm: review
+          commit: f1b325f86434595fae11e1cf89154de4785922a2
+          tree: 04a7a247ddcd11a8bb3ff7089cc82558c1f34e04
+    env:
+      ARM: ${{ matrix.arm }}
+      ARM_REV: ${{ matrix.commit }}
+      ARM_TREE: ${{ matrix.tree }}
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      EXACT_FEEDBACK: '0'
+    steps:
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: notes-to-visit
+        path: ${{ runner.temp }}/sealed
+    - name: Verify the recorder and select the SDK
+      run: |
+        set -euo pipefail
+        git clone --quiet --no-checkout --single-branch --no-tags --filter=blob:none https://github.com/expo/exact.git .
+        git fetch --quiet --no-tags origin "$GITHUB_SHA" "$ARM_REV"
+        test "$(git show -s --format='%H %T' "$GITHUB_SHA")" = "$(cat "$RUNNER_TEMP/sealed/recipe")"
+        git checkout -q --detach "$ARM_REV"
+        test "$(git show -s --format='%H %T')" = "$ARM_REV $ARM_TREE"
+        out="$RUNNER_TEMP/results"
+        mkdir "$out"
+        cp "$RUNNER_TEMP/sealed/recipe" "$RUNNER_TEMP/sealed/selection.json" "$out/"
+        git show -s --format='%H %T' >"$out/product"
+        { sw_vers; uname -m; xcodebuild -version; python3 -V; } >"$out/machine"
+        cd "$RUNNER_TEMP/sealed/kit"
+        echo '61dceb2592d4c59d7118c029d2be7d8bbf716e89d270728352533f8301aa450c  kit.sha256' | shasum -a 256 -c
+        shasum -a 256 -c kit.sha256
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      with:
+        bun-version: 1.4.2
+        no-cache: 'true'
+    - name: Watch Add before using it
+      run: |
+        set -euo pipefail
+        bun install --frozen-lockfile
+        bun -v >>"$RUNNER_TEMP/results/machine"
+        test -z "$(git status --porcelain -uall)"
+        python3 -I -B "$RUNNER_TEMP/sealed/kit/visit.py"
+        test "$(git show -s --format='%H %T')" = "$ARM_REV $ARM_TREE"
+        test -z "$(git status --porcelain -uall)"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: ${{ !cancelled() }}
+      with:
+        name: ${{ matrix.arm }}
+        path: ${{ runner.temp }}/results
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0

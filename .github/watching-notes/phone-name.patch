@@ -1,0 +1,17 @@
+--- a/cover.py
++++ b/cover.py
+@@ -59,5 +59,5 @@
+ @contextmanager
+-def closed_duo():
++def closed_duo(name):
+     helper = Path(read("bun", "-e", """
+ import { compiledHingeHelper } from "./scripts/duo/hinge.mjs"
+ console.log(compiledHingeHelper())
+@@ -66,7 +66,6 @@
+     model = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+     sims = json.loads(read(*CTL, "list", "runtimes", "-j"))
+     runtime, duo = find_duo(sims, model)
+-    name = "First route " + os.environ["GITHUB_RUN_ID"]
+     device = read(*CTL, "create", name, model, runtime["identifier"])
+     uuid.UUID(device)
+     hinge = [*CTL, "spawn", device, helper]
