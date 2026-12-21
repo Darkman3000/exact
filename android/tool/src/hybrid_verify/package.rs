@@ -15,7 +15,7 @@ pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
     package_hybrid_to(Some(stage), app, &stage.join("signed.apk"), None, None)
 }
 
-/// Without a pack, build the host for the checked static plan from this checkout.
+/// Without a pack, build the host for the checked plan from this checkout.
 pub fn package_hybrid_to(
     stage: Option<&Path>,
     app: &Path,

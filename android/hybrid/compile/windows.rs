@@ -9,6 +9,9 @@ use exact_plan::Plan;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "interactive.rs"]
+mod interactive;
+
 pub(crate) const KOTLIN: &str = "android/hybrid/app/src/main/java/exact/android";
 
 #[derive(Default)]
@@ -313,7 +316,19 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
     }) {
         return Err("Android cannot paint a background on an inline text run. Set background-color on the paragraph instead.".into());
     }
-    let supported = |b: exact_plan::BindingsRow| {
+    let supported = |b: exact_plan::BindingsRow, button: bool| {
+        if button
+            && !b.written
+            && (b.is_prop(PropId::Type)
+                || b.is_prop(PropId::AccessibilityRole)
+                || b.is_style(Appearance)
+                || b.is_style(BoxSizing))
+        {
+            return b.direct_text(plan).is_some();
+        }
+        if b.is_prop(PropId::TestId) {
+            return b.direct_text(plan).is_some();
+        }
         if paragraphs
             && matches!(
                 b.style_id(),
@@ -328,7 +343,7 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
                 .is_some_and(|src| src.starts_with("assets/"));
         }
         if b.is_prop(PropId::Text) {
-            return b.direct_text(plan).is_some();
+            return b.direct_text(plan).is_some() || interactive::local_read(plan, b.expr);
         }
         (b.is_prop(PropId::FontShorthand)
             || matches!(
@@ -365,15 +380,15 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
             && exact_core_plan::literal_value(plan, &b).is_some()
     };
     if !plan.nodes.iter().all(|n| {
-        matches!(
-            NodeType::from_wire(n.node_type),
-            Some(NodeType::View | NodeType::Text | NodeType::Image)
-        )
-    }) || !plan.bindings.iter().all(supported)
-        || !plan.regions.is_empty()
-        || !plan.handlers.is_empty()
-        || !plan.actions.is_empty()
-        || !plan.slots.is_empty()
+        let button = exact_core_plan::button_box(plan, &n) || exact_core_plan::button(plan, &n);
+        (button
+            || (n.handlers.is_empty()
+                && matches!(
+                    NodeType::from_wire(n.node_type),
+                    Some(NodeType::View | NodeType::Text | NodeType::Image)
+                )))
+            && exact_core_plan::node_bindings(plan, &n).all(|b| supported(b, button))
+    }) || !interactive::supported(plan)
         || !plan.resources.is_empty()
         || !plan.routes.is_empty()
         || !plan.timers.is_empty()
@@ -384,7 +399,7 @@ pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
         || link::plan_needs_tier2_text(plan)
         || link::plan_uses_gradient(plan)
     {
-        return Err("Windows source builds support static views, text and bundled images. Supply --host-pack STAGE for another app.".into());
+        return Err("Windows source builds support views, text, bundled images and buttons with local state. Supply --host-pack STAGE for another app.".into());
     }
     Ok(())
 }
