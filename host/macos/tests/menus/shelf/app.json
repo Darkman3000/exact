@@ -1,0 +1,15 @@
+{
+  "app": { "name": "Shelf", "id": "org.example.shelf" },
+  "host": {
+    "macos": {
+      "activationPolicy": "regularWhenOpen",
+      "workerEngine": true,
+      "workspace": {
+        "panes": ["source", "items", "detail"],
+        "dividers": ["source-width", "items-width"],
+        "documentField": "body", "documentTitle": "title", "rows": "rows"
+      },
+      "window": { "keepRunning": true }
+    }
+  }
+}
