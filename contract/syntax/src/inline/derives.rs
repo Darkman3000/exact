@@ -12,7 +12,7 @@
 //! other derives, so a chain of derives each reading the one before twice
 //! resolves in linear size, not exponential.
 
-use super::{err, renamed_locals};
+use super::renamed_locals;
 use crate::ast::{BinOp, Binding, Component, EnumMatchArm, Expr, Node, Stmt, Task, TemplatePart};
 use crate::parser::SyntaxError;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -28,11 +28,11 @@ pub fn resolved_derives(c: &Component) -> Result<Vec<(&Binding, Expr)>, SyntaxEr
     let mut indices = HashMap::with_capacity(c.derives.len());
     for (i, derive) in c.derives.iter().enumerate() {
         if indices.insert(derive.name.as_str(), i).is_some() {
-            return err(
-                "type-duplicate-name",
-                format!("`{}` declared twice", derive.name),
-                derive.span,
-            );
+            return Err(SyntaxError {
+                id: "type-duplicate-name",
+                message: format!("`{}` declared twice", derive.name),
+                span: derive.span,
+            });
         }
     }
     if c.derives.is_empty() {
@@ -160,14 +160,14 @@ fn visit(
             match state[dep] {
                 2 => {}
                 1 => {
-                    return err(
-                        "type-derive-cycle",
-                        format!(
+                    return Err(SyntaxError {
+                        id: "type-derive-cycle",
+                        message: format!(
                             "cannot resolve `{}`: it depends on itself through other derives",
                             c.derives[dep].name
                         ),
-                        c.derives[dep].span,
-                    )
+                        span: c.derives[dep].span,
+                    })
                 }
                 _ => {
                     state[dep] = 1;

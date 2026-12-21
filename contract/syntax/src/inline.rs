@@ -34,18 +34,6 @@ pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
 
-fn err<T>(
-    id: &'static str,
-    message: impl Into<String>,
-    span: crate::Span,
-) -> Result<T, SyntaxError> {
-    Err(SyntaxError {
-        id,
-        message: message.into(),
-        span,
-    })
-}
-
 /// Use `n` gets a distinct name because authored identifiers cannot contain `#`.
 pub fn lifted(name: &str, n: u32) -> String {
     format!("{name}#{n}")
