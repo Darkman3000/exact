@@ -27,7 +27,7 @@ pub struct VocabEntry {
     pub doc: String,
 }
 
-/// The enums and shapes a set of slices reaches, each in schema declaration order.
+/// Reachable ID entities in lexical order and enums and shapes in declaration order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReachableTypes<'a> {
     pub ids: BTreeSet<&'a str>,
@@ -56,7 +56,7 @@ fn nested(ty: &TypeRef) -> impl Iterator<Item = &TypeRef> {
     })
 }
 
-/// The enums and shapes `slices` reach: each type named by their operations (arguments,
+/// The types `slices` reach: each type named by their operations (arguments,
 /// result and callbacks), published values, streams and views, and each type named by a
 /// field of a reached shape, to a fixed point. This is a slice's type projection in its
 /// `target_schema_digest` too, so a type no requested slice reaches is neither generated
@@ -316,7 +316,10 @@ fn native_package(
     let types = reachable_types(schema, slices);
     check_declarations(schema, slices, &types, native.language)?;
     let mut files: Vec<(GeneratedFile, DeclSource<'_>)> = Vec::with_capacity(slices.len() + 1);
-    if !types.is_empty() {
+    if !types.enums.is_empty()
+        || !types.shapes.is_empty()
+        || (native.language == Language::Swift && !types.ids.is_empty())
+    {
         let mut out = (native.header)(&types_label(slices));
         (native.types)(&mut out, &types);
         let path = (native.path)(schema, "types");
@@ -423,7 +426,7 @@ fn emit_swift_types(out: &mut String, types: &ReachableTypes) {
     for entity in &types.ids {
         writeln!(
             out,
-            "public struct ExactId_{entity}: RawRepresentable, Codable, Hashable, Sendable {{
+            "public struct ExactId_{entity}: Swift.RawRepresentable, Codable, Swift.Hashable, Sendable {{
     public let rawValue: String
     public init(rawValue: String) {{ self.rawValue = rawValue }}
 }}\n"

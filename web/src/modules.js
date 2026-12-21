@@ -36,6 +36,7 @@ function convert(api, type, v, encode) {
       if (!Array.isArray(v) || (type.max_len != null && v.length > type.max_len)) throw Error("invalid list");
       return v.map(item => convert(api, type.item, item, encode));
     case "bool": if (typeof v !== "boolean") throw Error("expected boolean"); break;
+    case "id":
     case "string": if (typeof v !== "string") throw Error("expected string"); break;
     case "float": if (!Number.isFinite(v)) throw Error("expected number"); break;
     case "int": if (!Number.isSafeInteger(v)) throw Error("expected integer"); break;
@@ -118,7 +119,7 @@ function viewProps(mod, name, raw) {
   for (const [key, field] of Object.entries(schema)) {
     if (!Object.hasOwn(raw, key)) continue;
     const ty = field.kind === "option" ? field.inner : field;
-    const value = ["string", "bytes"].includes(ty.kind) ? raw[key] : JSON.parse(raw[key]);
+    const value = ["string", "id", "bytes"].includes(ty.kind) ? raw[key] : JSON.parse(raw[key]);
     props[key] = convert(api, field, value, false);
   }
   return props;

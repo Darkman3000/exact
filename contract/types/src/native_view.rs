@@ -73,6 +73,9 @@ fn agrees(decl: &str, ty: &Ty, flow: Flow) -> bool {
         return matches!(ty, Ty::List(t) | Ty::BoundedList(t, _) if agrees(inner, t, flow));
     }
     match (ty, flow) {
+        (Ty::Id(entity, contract_syntax::IdCarrier::String), _) => {
+            decl.strip_prefix("Id<").and_then(|s| s.strip_suffix('>')) == Some(entity.as_str())
+        }
         (Ty::String, _) => decl == "string",
         // Every case the value can take is one the receiving side names.
         (Ty::Enum(values), Flow::Given) => {

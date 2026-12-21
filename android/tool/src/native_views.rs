@@ -21,7 +21,7 @@ fn kotlin_type(t: &TypeRef) -> Result<String> {
         Bool => "Boolean".into(),
         Int { .. } => "Long".into(),
         Float { .. } => "Double".into(),
-        String { .. } => "String".into(),
+        Id { .. } | String { .. } => "String".into(),
         Bytes { .. } => "ByteArray".into(),
         Option { inner } => {
             if matches!(**inner, Option { .. }) {

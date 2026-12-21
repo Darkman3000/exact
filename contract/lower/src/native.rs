@@ -372,7 +372,7 @@ impl Lowerer<'_> {
             matches!(
                 t,
                 Ty::String | Ty::Enum(_) | Ty::Number | Ty::Bool | Ty::Unknown
-            )
+            ) || local && matches!(t, Ty::Id(_, contract_syntax::IdCarrier::String))
         };
         for (key, a) in &keyed {
             let ty =

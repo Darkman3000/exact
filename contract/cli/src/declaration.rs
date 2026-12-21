@@ -1369,11 +1369,7 @@ fn type_expr(ty: &str, span: Span) -> Result<TypeExpr, String> {
         return Ok(TypeExpr::Option(Box::new(type_expr(inner, span)?), span));
     }
     if let Some(entity) = ty.strip_prefix("Id<").and_then(|t| t.strip_suffix('>')) {
-        if entity.starts_with(|c: char| c.is_ascii_alphabetic())
-            && entity
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        {
+        if exact_module_schema::is_ident(entity) {
             return Ok(TypeExpr::Id(
                 entity.into(),
                 contract_syntax::IdCarrier::String,

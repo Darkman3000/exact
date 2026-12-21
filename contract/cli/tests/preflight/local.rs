@@ -87,6 +87,48 @@ fn local_contract_calls_and_views_bind_to_their_own_packages() {
 }
 
 #[test]
+fn local_ids_keep_their_entity_in_calls_records_and_views() {
+    let app = meters();
+    let module = r#"type Moved = { card: Id<Card>, deck: Id<Deck> }
+module:
+  async move(card: Id<Card>, destination: Id<Deck, string>) -> Moved
+  view card-panel:
+    prop card: Id<Card>
+    event picked(deck: Id<Deck>)
+"#;
+    app.write("modules/one/module.contract", module);
+    let source = r#"use move, Moved, card-panel from "local/one"
+component App:
+  state selected: Id<Card> = parseId<Card>("01")
+  mutation answer as shape Moved
+  action pick(deck: Id<Deck>):
+    send answer = move(card=selected, destination=deck)
+  view:
+    card-panel card=selected picked=pick height=60
+"#;
+    let path = app.0.join("app.contract");
+    let compile = |src: &str| contract::compile_path_source(&path, src);
+    compile(source).unwrap();
+    for (from, to, id) in [
+        ("move(card=selected", "move(card=deck", "type-argument"),
+        ("destination=deck", "destination=\"01\"", "type-argument"),
+        (
+            "panel card=selected",
+            "panel card=parseId<Deck>(\"01\")",
+            "contract-view-prop",
+        ),
+    ] {
+        let wrong = source.replace(from, to);
+        assert_eq!(compile(&wrong).err().unwrap().id, id, "{wrong}");
+    }
+    app.write(
+        "modules/one/module.contract",
+        &module.replace("picked(deck: Id<Deck>", "picked(deck: Id<Card>"),
+    );
+    assert_eq!(compile(source).err().unwrap().id, "lower-handler-type");
+}
+
+#[test]
 fn local_typescript_imports_select_both_calls_and_refuse_unknown_names() {
     let app = meters();
     app.write(

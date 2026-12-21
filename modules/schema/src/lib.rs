@@ -1261,7 +1261,8 @@ fn is_slug(s: &str) -> bool {
         && s.as_bytes()[0].is_ascii_lowercase()
 }
 
-fn is_ident(s: &str) -> bool {
+/// A module identifier starts with an ASCII letter and continues with letters, digits or underscores.
+pub fn is_ident(s: &str) -> bool {
     !s.is_empty()
         && s.as_bytes()[0].is_ascii_alphabetic()
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')

@@ -857,24 +857,23 @@ fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
         .contains("NSPhotoLibraryUsageDescription"));
 }
 
-fn cards_interface() -> Interface {
-    let (interface, _) = parse::read(
-        "type Moved = { card: Id<Card>, deck: Id<Deck> }\nmodule:\n  async move(card: Id<Card>, destination: Id<Deck>) -> Moved\n",
-        "local/cards",
-    ).unwrap();
-    interface
+fn cards_schema() -> ModuleSchema {
+    meter_schema(
+        "type Moved = { card: Id<Card>, deck: Id<Deck> }
+module:
+  async move(card: Id<Card>, destination: Id<Deck>) -> Moved
+",
+    )
 }
 
 #[test]
 fn string_ids_reach_swift_arguments_and_result_fields() {
-    let interface = cards_interface();
-    let schema = &interface.schema;
-    let ty = &schema.operations[0].args[0].ty;
-    assert_eq!(
-        crate::export::type_string(ty, &Default::default()).unwrap(),
-        "Id<Card>"
-    );
-    let swift = crate::codegen::generate_swift6(schema, "core", "ExactModules")
+    let schema = cards_schema();
+    let export = export::export_declaration_json(&schema).unwrap();
+    let doc: Value = serde_json::from_str(&export).unwrap();
+    assert_eq!(doc["operations"][0]["options"]["card"]["type"], "Id<Card>");
+    assert_eq!(doc["shapes"]["Moved"]["deck"]["type"], "Id<Deck>");
+    let swift = codegen::generate_swift6(&schema, "core", "ExactModules")
         .unwrap()
         .content;
     for entity in ["Card", "Deck"] {
@@ -888,23 +887,63 @@ fn string_ids_reach_swift_arguments_and_result_fields() {
     assert!(swift.contains("deck: ExactId_Deck"));
 }
 
+#[test]
+fn only_swift_needs_declarations_for_string_ids() {
+    let schema = meter_schema("module:\n  async read() -> option<Id<Card>[]>\n");
+    let kotlin = codegen::generate_kotlin_package(&schema, &["core"]).unwrap();
+    assert_eq!(kotlin.len(), 1);
+    assert!(kotlin[0].content.contains("List<String>?"));
+    let swift = codegen::generate_swift6_package(&schema, &["core"], "ExactModules").unwrap();
+    assert!(swift[0].content.contains("struct ExactId_Card:"));
+    assert!(swift[1].content.contains("[ExactId_Card]?"));
+    let schema = cards_schema();
+    assert!(codegen::generate_typescript_dts(&schema)
+        .content
+        .contains("card: string"));
+    assert!(codegen::generate_linux(&schema)
+        .unwrap()
+        .contains("pub card: String"));
+}
+
+#[test]
+fn invalid_ids_and_swift_name_collisions_have_a_fix() {
+    let numeric = "module:\n  async read() -> Id<Card, number>\n";
+    let error = parse::read(numeric, "local/meter").err().unwrap();
+    assert!(error.contains("Use `Id<Card>`"), "{error}");
+    let mut schema = meter_schema(
+        "type ExactId_Card = { card: Id<Card> }\nmodule:\n  async read() -> ExactId_Card\n",
+    );
+    let errors = schema.validate().unwrap_err();
+    assert!(errors.iter().any(|e| e.message.contains("Swift")
+        && e.message.contains("Id<Card>")
+        && e.message.contains("ExactId_Card")));
+    schema.shapes[0].fields[0].ty = TypeRef::Id {
+        entity: "bad-name".into(),
+    };
+    let errors = schema.validate().unwrap_err();
+    assert!(errors
+        .iter()
+        .any(|e| e.code == "module.schema.invalid-id" && !e.fix.is_empty()));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn swift_rejects_swapped_ids_and_round_trips_record_fields_as_strings() {
     use std::process::Command;
 
-    let interface = cards_interface();
-    let swift = crate::codegen::generate_swift6(&interface.schema, "core", "Foundation")
+    let swift = codegen::generate_swift6(&cards_schema(), "core", "Foundation")
         .unwrap()
         .content;
     let source = swift
         + r#"
 public protocol ExactModuleSlice {}
 public struct CallContext {}
+public struct Hashable {}
+public struct RawRepresentable {}
 extension Moved: Codable {}
 let card = ExactId_Card(rawValue: "c1")
 let deck = ExactId_Deck(rawValue: "d1")
-let args = LocalCards_MoveArgs(card: card, destination: deck)
+let args = LocalMeter_MoveArgs(card: card, destination: deck)
 let moved = Moved(card: args.card, deck: args.destination)
 let data = try JSONEncoder().encode(moved)
 let wire = try JSONDecoder().decode([String: String].self, from: data)
