@@ -123,6 +123,19 @@ export function probe() {{ return typeof fetch; }}"#
     check("./pkg", 0);
     app.write(metadata, r#"{"main":"../http.ts"}"#);
     check("./pkg", 1);
+    let manifest = app.write("package.json", r##"{"imports":{"#client":"./http.js"}}"##);
+    check("#client", 0);
+    assert!(contract::source_graph(&path).consulted.contains(&manifest));
+    app.write("http.js.ts", "export const fetch = 0;");
+    check("#client", 0);
+    app.write("pkg/bridge.ts", r##"export { fetch } from "#client";"##);
+    check("./pkg/bridge", 1);
+    app.write(metadata, r##"{"imports":{"#client":"./send"}}"##);
+    check("./pkg/bridge", 1);
+    app.write(metadata, r##"{"imports":{"#client":"../http.ts"}}"##);
+    check("./pkg/bridge", 1);
+    app.write(metadata, r##"{"imports":{"#client":"./send.ts"}}"##);
+    check("./pkg/bridge", 0);
 }
 
 #[test]
