@@ -103,12 +103,12 @@ afterAll(async () => {
   server?.stop(true);
   if (root) rmSync(root, {recursive:true, force:true});
 });
-function publish(name, mode, source) {
+function publish(name, mode, source, manifest = config) {
   const app = join(root, name + '-' + mode);
   const out = join(app, 'site');
   if (!publications.has('/' + name + '-' + mode)) {
     mkdirSync(app);
-    writeFileSync(join(app, 'app.json'), config);
+    writeFileSync(join(app, 'app.json'), manifest);
     writeFileSync(join(app, 'app.contract'), source);
     const build = spawnSync(exact, ['--static-web','build',app,'--out',out,'--json',...(mode === 'development' ? ['--dev'] : [])], {encoding:'utf8'});
     expect(build.status, build.stdout + build.stderr).toBe(0);
@@ -202,16 +202,41 @@ const contextMenu = `component App:
         button "Choose" press=choose testId="item"
       text actions testId="actions"
 `;
+const rebindMenu = `component App:
+  state changed = false
+  state chosen = ""
+  action swap(key: string):
+    changed = true
+  action first:
+    chosen = "A"
+  action second:
+    chosen = "B"
+  view:
+    column keydown=swap testId="root":
+      button "Row" contextPopover="menu" testId="row"
+      column id=(changed ? "away" : "menu") popover="auto" role="menu" aria-label="First" testId="A":
+        button "First" press=first testId="itemA"
+      column id=(changed ? "menu" : "away") popover="auto" role="menu" aria-label="Second" testId="B":
+        button "Second" press=second testId="itemB"
+      text chosen testId="chosen"
+`;
 for (const mode of ['release','development']) {
   for (const engine of browserEngines) test(`${mode} ${engine} keeps the context menu usable after right button release`, async () => {
     await drive(engineBrowser(engine), publish('context-menu', mode, contextMenu), async page => {
       const row = page.getByTestId('row');
       const item = page.getByTestId('item');
-      await row.evaluate(node => node.addEventListener('contextmenu', e => { window.menuEvent = e; }, true));
+      await row.evaluate(node => {
+        node.addEventListener('contextmenu', e => { window.menuEvent = e; }, true);
+        window.menuStates = [];
+        document.getElementById('menu').addEventListener('beforetoggle', e => menuStates.push(e.newState));
+      });
       await row.hover();
       await page.mouse.down({button:'right'});
+      // Some platforms deliver contextmenu only on release.
+      expect(await item.isVisible()).toBe(await page.evaluate(() => !!window.menuEvent));
       await page.mouse.up({button:'right'});
       expect(await page.evaluate(() => window.menuEvent.defaultPrevented)).toBe(true);
+      expect(await page.evaluate(() => window.menuStates)).toEqual(['open']);
       expect(await item.isVisible()).toBe(true);
       expect(await item.evaluate(node => node === document.activeElement)).toBe(true);
       await page.keyboard.press('Enter');
@@ -224,23 +249,44 @@ for (const mode of ['release','development']) {
       expect(await item.isVisible()).toBe(false);
     });
   });
-  test(`${mode} a pending context menu belongs to its pointer and row`, async () => {
+  test(`${mode} the context menu keeps its target when two mounted menus exchange IDs`, async () => {
+    const manifest = JSON.stringify({...JSON.parse(config), web_mounted_references:true});
+    await drive(chromium, publish('rebind-menu', mode, rebindMenu, manifest), async page => {
+      const row = page.getByTestId('row');
+      await row.focus();
+      await row.hover();
+      await row.evaluate(node => node.addEventListener('contextmenu', () => { window.received = true; }));
+      await page.mouse.down({button:'right'});
+      const onPress = await page.evaluate(() => window.received);
+      if (onPress) await page.keyboard.press('Shift');
+      await page.mouse.up({button:'right'});
+      if (!onPress) await page.keyboard.press('Shift');
+      expect(await page.getByTestId('B').getAttribute('id')).toBe('menu');
+      expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe('itemA');
+      await page.keyboard.press('Enter');
+      expect(await text(page, 'chosen')).toBe('A');
+      await page.keyboard.press('Escape');
+      await row.click({button:'right'});
+      expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe('itemB');
+    });
+  });
+  test(`${mode} a dismissed context menu stays closed on release`, async () => {
     await drive(chromium, publish('context-menu', mode, contextMenu), async page => {
       const row = page.getByTestId('more');
       const item = page.getByTestId('item');
-      const start = () => row.evaluate(node => node.dispatchEvent(new PointerEvent('contextmenu',
-        {bubbles:true, cancelable:true, button:2, buttons:2, pointerId:7})));
-      expect(await start()).toBe(false);
+      const start = pointerType => row.evaluate((node, pointerType) => node.dispatchEvent(new PointerEvent('contextmenu',
+        {bubbles:true, cancelable:true, button:2, buttons:2, pointerId:7, pointerType})), pointerType);
+      expect(await start('mouse')).toBe(false);
+      expect(await item.isVisible()).toBe(true);
       await row.dispatchEvent('pointerup', {pointerId:8});
-      expect(await item.isVisible()).toBe(false);
-      await row.dispatchEvent('pointerup', {pointerId:7});
       expect(await item.isVisible()).toBe(true);
       await page.keyboard.press('Escape');
-      await start();
       await row.dispatchEvent('pointercancel', {pointerId:7});
       await row.dispatchEvent('pointerup', {pointerId:7});
       expect(await item.isVisible()).toBe(false);
-      await start();
+      expect(await start('touch')).toBe(false);
+      expect(await item.isVisible()).toBe(true);
+      await page.keyboard.press('Escape');
       await row.evaluate(node => node.remove());
       await page.locator('body').dispatchEvent('pointerup', {pointerId:7});
       expect(await item.isVisible()).toBe(false);
