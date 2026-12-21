@@ -635,6 +635,8 @@ component Field(title: string, prefix: string):
             }
         }
     }
+    let with_extra =
+        |extra: &str| source.replacen("      Entry", &format!("      {extra}\n      Entry"), 1);
     for (invalid, reason) in [
         (source.replace("b-label", "a-label"), "target repeats"),
         (
@@ -646,13 +648,18 @@ component Field(title: string, prefix: string):
             "matches target sites []",
         ),
         (
-            source
-                .replacen("  view:", "  state name = \"a-label\"\n  view:", 1)
-                .replacen(
-                    "    column:",
-                    "    column:\n      text \"Other\" id=name",
-                    1,
-                ),
+            with_extra(r#"text "Other" id=name"#).replacen(
+                "  view:",
+                "  state name = \"a-label\"\n  view:",
+                1,
+            ),
+            "non-constant id could take the same value",
+        ),
+        (
+            with_extra(
+                r#"for item in ["a-label"] key=item:
+        text "Extra" id=item"#,
+            ),
             "non-constant id could take the same value",
         ),
         (
@@ -660,75 +667,13 @@ component Field(title: string, prefix: string):
             "matches target sites []",
         ),
         (
-            source.replacen(
-                "    column:",
-                "    column:\n      text \"Other\" id=\"a-label\"",
-                1,
-            ),
+            with_extra(r#"text "Other" id="a-label""#),
             "declared more than once",
         ),
-    ] {
-        let (_temp, request) = fixture(&invalid);
-        crate::regressions_tests::refused(&request, reason);
-    }
-}
-
-#[test]
-fn shared_inputs_require_one_unconditional_external_label_per_id() {
-    let fields = |state: &str, flip: &str, labels: &str| {
-        format!(
-            r#"component App:
-  state {state}
-  action flip:
-    {flip}
-  view:
-    column:
-      button "Flip" press=flip
-      {labels}
-      Field(refID="front")
-      Field(refID="back")
-
-component Field(refID: string):
-  view:
-    column:
-      input aria-labelledby=refID
-"#
-        )
-    };
-    let app = |labels: &str| fields("on = true", "on = !on", labels);
-    let valid = app(r#"text "Front" id="front"
-      text "Back" id="back""#);
-    let (_temp, mut request) = fixture(&valid);
-    for development in [false, true] {
-        request.development = development;
-        prepare(&request).unwrap();
-    }
-    let row = app(r#"for name in ["back"] key=name:
-        text name id=name"#);
-    let static_row = row.replace(r#"button "Flip" press=flip"#, "");
-    for (invalid, reason) in [
-        (static_row, "no constant target"),
-        (row, "no constant target"),
         (
-            app(r#"text "Front" id=(on ? "other" : "front")
-      text "Back" id="back""#),
-            "no constant target",
-        ),
-        (
-            fields(
-                r#"name = "front""#,
-                r#"name = "other""#,
-                r#"text "Front" id="front"
-      text "Duplicate" id=name
-      text "Back" id="back""#,
-            ),
-            "non-constant id could take the same value",
-        ),
-        (
-            app(r#"if on:
-        text "Front" id="front"
-      text "Back" id="back""#),
-            "target is conditional",
+            with_extra(r#"input aria-labelledby="a-label""#)
+                .replace("      input aria-labelledby=labelID", ""),
+            "matches target sites []",
         ),
     ] {
         let (_temp, mut request) = fixture(&invalid);
@@ -737,14 +682,117 @@ component Field(refID: string):
             let result = crate::build_unmeasured(&request);
             assert_eq!(result.exit_code, 1, "{invalid}");
             assert!(
-                result.findings.iter().any(|d| d.id == "web.static-required"
-                    && d.message.contains(r#"id reference "front""#)
-                    && d.message.contains(reason)),
+                result
+                    .findings
+                    .iter()
+                    .any(|d| d.id == "web.static-required" && d.message.contains(reason)),
                 "{invalid}\n{:?}",
                 result.findings
             );
             assert!(!request.out.exists());
         }
+    }
+}
+
+fn external_fields(labels: &str, first: &str) -> String {
+    format!(
+        r#"{labels}
+      Field(refID="{first}")
+      Field(refID="back")
+
+component Field(refID: string):
+  view:
+    column:
+      input aria-labelledby=refID"#
+    )
+}
+
+#[test]
+fn shared_inputs_keep_the_live_check_for_external_targets() {
+    let fields = |state: &str, flip: &str, labels: &str| {
+        let body = external_fields(labels, "front");
+        format!(
+            r#"component App:
+  state {state}
+  action flip:
+    {flip}
+  view:
+    column:
+      button "Flip" press=flip
+      {body}
+"#
+        )
+    };
+    let app = |labels: &str| fields("on = true", "on = !on", labels);
+    for source in [
+        app(r#"for name in ["back"] key=name:
+        text name id=name"#),
+        app(r#"text "Front" id=(on ? "other" : "front")
+      text "Back" id="back""#),
+        fields(
+            r#"name = "front""#,
+            r#"name = "other""#,
+            r#"text "Front" id="front"
+      text "Duplicate" id=name
+      text "Back" id="back""#,
+        ),
+        app(r#"text "Front" id="front"
+      text "Back" id="back""#),
+    ] {
+        let (_temp, mut request) = fixture(&source);
+        for development in [false, true] {
+            request.development = development;
+            crate::regressions_tests::refused(&request, "id reference is not constant");
+        }
+    }
+}
+
+#[test]
+fn external_labels_publish_the_same_bytes_as_literal_targets() {
+    let fields = |labels: &str, first: &str| {
+        let body = external_fields(labels, first);
+        format!("component App:\n  view:\n    column:\n      {body}\n")
+    };
+    let pair = r#"text "Front" id="front"
+      text "Back" id="back""#;
+    for (labels, literals, first) in [
+        (
+            pair.replace(r#"id="front""#, r#"id=("fr,ont".split(",").join(""))"#),
+            pair,
+            "front",
+        ),
+        (
+            pair.replace(r#"id="front""#, r#"id=(true ? "front" : "front")"#),
+            pair,
+            "front",
+        ),
+        (
+            r#"for name in ["front", "back"] key=name:
+        text name id=name"#
+                .to_owned(),
+            r#"text "front" id="front"
+      text "back" id="back""#,
+            "front",
+        ),
+        (
+            r#"text "Back" id="back"
+      text "Other" id=("th,ird".split(",").join(""))"#
+                .to_owned(),
+            r#"text "Back" id="back"
+      text "Other" id="third""#,
+            "back",
+        ),
+    ] {
+        let (_temp, mut request) = fixture(&fields(&labels, first));
+        let (_control, mut control) = fixture(&fields(literals, first));
+        request.development = false;
+        control.development = false;
+        assert_eq!(
+            prepare(&request).unwrap().files,
+            prepare(&control).unwrap().files
+        );
+        request.development = true;
+        crate::regressions_tests::refused(&request, "id reference is not constant");
     }
 }
 

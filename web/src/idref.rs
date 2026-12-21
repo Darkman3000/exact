@@ -3,7 +3,7 @@ use super::{binding, literal, Printer};
 use crate::{expr::Scope, plan::Plan, resource::quote};
 use exact_kernel_style::PropId;
 use exact_plan::{ArmsId, Code, NodesId, RegionKind};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 type MountedView = (
     exact_core_engine::SsrViewId,
@@ -182,13 +182,14 @@ impl IdText {
     }
 }
 
+type CallIds = BTreeMap<String, usize>;
+
 #[derive(Default)]
 pub(crate) struct Declarations {
     candidates: std::cell::RefCell<BTreeMap<String, Vec<usize>>>,
     dynamic: Vec<usize>,
     constants: BTreeMap<String, Vec<usize>>,
-    per_call: BTreeSet<usize>,
-    call_refs: std::cell::RefCell<BTreeMap<(usize, PropId), bool>>,
+    calls: BTreeMap<usize, CallIds>,
     open: Vec<(usize, IdText)>,
 }
 
@@ -196,16 +197,31 @@ impl Declarations {
     fn sites(&self, name: &str) -> &[usize] {
         self.constants.get(name).map_or(&[], Vec::as_slice)
     }
+
+    // An identical expression in this arm reads the same props in each call.
+    // Other references see the original declarations, including open IDs.
+    fn local(&self, plan: &Plan, site: usize, id: PropId) -> Option<(&usize, &CallIds)> {
+        let arm = site_arm(plan, site)?;
+        let code = plan.code(binding(plan, site, id)?.expr);
+        self.calls.iter().find(|&(&target, _)| {
+            site_arm(plan, target) == Some(arm)
+                && binding(plan, target, PropId::Id).is_some_and(|b| plan.code(b.expr) == code)
+        })
+    }
 }
 
-fn call_texts(plan: &Plan, site: usize, code: Code) -> Option<Vec<String>> {
-    Scope::id_calls(plan, site_arm(plan, site)?)?
-        .iter()
-        .map(|scope| match crate::expr::id_text(plan, code, scope)? {
-            IdText::Constant(text) => Some(text),
-            IdText::Edges { .. } => None,
-        })
-        .collect()
+fn call_texts(plan: &Plan, site: usize, code: Code) -> Option<CallIds> {
+    let mut names = CallIds::new();
+    for scope in Scope::id_calls(plan, site_arm(plan, site)?)? {
+        let IdText::Constant(text) = crate::expr::id_text(plan, code, &scope)? else {
+            return None;
+        };
+        if text.is_empty() || text.bytes().any(|c| c.is_ascii_whitespace()) {
+            return None;
+        }
+        *names.entry(text).or_default() += 1;
+    }
+    Some(names)
 }
 
 fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
@@ -216,13 +232,6 @@ fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
             let Some(id) = binding(plan, site, PropId::Id) else {
                 continue;
             };
-            if let Some(names) = call_texts(&proof, site, id.expr) {
-                declarations.per_call.insert(site);
-                for name in names {
-                    declarations.constants.entry(name).or_default().push(site);
-                }
-                continue;
-            }
             // Computed IDs and row keys still need the current scope's proof.
             if crate::routes::split::literal_value(plan, id.expr).is_none()
                 || repeated_site(plan, site)
@@ -233,13 +242,16 @@ fn declarations<'a>(plan: &'a Plan) -> &'a Declarations {
                 Some(IdText::Constant(text)) => {
                     declarations.constants.entry(text).or_default().push(site);
                 }
-                proof => declarations.open.push((
-                    site,
-                    proof.unwrap_or(IdText::Edges {
+                text => {
+                    if let Some(names) = call_texts(&proof, site, id.expr) {
+                        declarations.calls.insert(site, names);
+                    }
+                    let edges = text.unwrap_or(IdText::Edges {
                         prefix: String::new(),
                         suffix: String::new(),
-                    }),
-                )),
+                    });
+                    declarations.open.push((site, edges));
+                }
             }
         }
         declarations
@@ -303,10 +315,9 @@ fn has_tag(plan: &Plan, site: usize, tag: &str) -> bool {
 
 fn duplicate(plan: &Plan, name: &str, sites: &[usize]) -> String {
     if let Some(map) = plan.idref_sources {
-        if let Some(origin) = map.node(sites[0]) {
-            if sites.iter().all(|&site| map.node(site) == Some(origin)) {
-                return repeated_target(name);
-            }
+        let origin = map.node(sites[0]);
+        if origin.is_some() && sites.iter().all(|&site| map.node(site) == origin) {
+            return repeated_target(name);
         }
     }
     let subject =
@@ -321,22 +332,20 @@ fn repeated_target(name: &str) -> String {
     format!("id reference {name:?} target repeats with the same id in several copies; pass each copy a different constant prefix")
 }
 
+fn ambiguous(name: &str) -> String {
+    format!("id reference {name:?} non-constant id could take the same value; use a constant id or distinct literal prefix or suffix")
+}
+
 fn unique_constant(plan: &Plan, name: &str) -> Result<usize, String> {
     let ids = declarations(plan);
-    let sites = ids.sites(name);
-    let site = match sites {
-        [site] => *site,
-        [] => {
-            return Err(format!(
+    match ids.sites(name) {
+        [] => Err(format!(
             "id reference {name:?} has no constant target; declare a target with that constant id"
-        ))
-        }
-        _ => return Err(duplicate(plan, name, sites)),
-    };
-    if ids.open.iter().any(|(_, text)| text.could_be(name)) {
-        return Err(format!("id reference {name:?} non-constant id could take the same value; use a constant id or distinct literal prefix or suffix"));
+        )),
+        [_] if ids.open.iter().any(|(_, text)| text.could_be(name)) => Err(ambiguous(name)),
+        [site] => Ok(*site),
+        sites => Err(duplicate(plan, name, sites)),
     }
-    Ok(site)
 }
 
 fn ancestors<'a>(plan: &'a Plan, site: usize) -> impl Iterator<Item = usize> + 'a {
@@ -550,27 +559,25 @@ pub(super) fn reference_target(
         }
     }
     let ids = declarations(plan);
-    if ids.sites(name).iter().any(|s| ids.per_call.contains(s)) {
-        return unique_constant(plan, name);
-    }
-    let target = existing_target(plan, Some(site), name)?;
-    // Static HTML can skip expression lowering. Cache whether the callers
-    // supply constant references so each rendered copy needn't walk them all.
-    if site_arm(plan, site).is_some() && !plan.component_defs.is_empty() {
-        let mut refs = ids.call_refs.borrow_mut();
-        let per_call = refs.entry((site, id)).or_insert_with(|| {
-            literal(plan, site, id).is_none()
-                && binding(plan, site, id)
-                    .is_some_and(|b| call_texts(&plan.unselected(), site, b.expr).is_some())
-        });
-        if *per_call {
-            unique_constant(plan, name)?;
-            if site_arm(plan, target).is_some() {
-                return Err(conditional_target(name));
+    if let Some((&target, names)) = ids.local(plan, site, id) {
+        if names.get(name) != Some(&1) {
+            return Err(repeated_target(name));
+        }
+        if let Some(&other) = ids.sites(name).first() {
+            return Err(duplicate(plan, name, &[target, other]));
+        }
+        for (other, text) in &ids.open {
+            match ids.calls.get(other) {
+                Some(calls) if *other != target && calls.contains_key(name) => {
+                    return Err(duplicate(plan, name, &[target, *other]));
+                }
+                None if text.could_be(name) => return Err(ambiguous(name)),
+                _ => {}
             }
         }
+        return Ok(target);
     }
-    Ok(target)
+    existing_target(plan, Some(site), name)
 }
 
 pub(super) fn alert_id(plan: &Plan, site: usize) -> Result<String, String> {
@@ -635,12 +642,9 @@ pub(super) fn expression(
             .flatten()
         {
             resolve(&text)?
-        } else if let Some(texts) = scope
-            .component_def
-            .and_then(|_| call_texts(&plan.unselected(), site, binding.expr))
-        {
-            for text in texts {
-                resolve(&text)?;
+        } else if let Some((_, names)) = declarations(plan).local(plan, site, id) {
+            for name in names.keys() {
+                reference_target(plan, site, id, name)?;
             }
             retained()?
         } else {

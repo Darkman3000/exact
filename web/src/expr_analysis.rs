@@ -248,18 +248,17 @@ impl Scope {
     // Only component carriers can lead back to unconditional calls. A loop or
     // branch on any path leaves the declaration to the ordinary row checks.
     pub(crate) fn id_calls(plan: &Plan, arm: ArmsId) -> Option<Vec<Self>> {
-        fn calls(plan: &Plan, arm: ArmsId, root: &Scope) -> Option<Vec<Scope>> {
+        fn calls(plan: &Plan, arm: Option<ArmsId>, root: &Scope) -> Option<Vec<Scope>> {
+            let Some(arm) = arm else {
+                return Some(vec![root.clone()]);
+            };
             let mut scopes = Vec::new();
             for call in &plan.component_uses {
                 let def = plan.component_def(call.def);
                 if def.arm != arm {
                     continue;
                 }
-                let callers = match plan.caller_arm(call) {
-                    Some(parent) => calls(plan, parent, root)?,
-                    None => vec![root.clone()],
-                };
-                for caller in callers {
+                for caller in calls(plan, plan.caller_arm(call), root)? {
                     root.spend(std::mem::size_of::<Scope>()).ok()?;
                     let mut body = Scope::at_arm(plan, arm);
                     body.budget.clone_from(&root.budget);
@@ -276,7 +275,7 @@ impl Scope {
             }
             (!scopes.is_empty()).then_some(scopes)
         }
-        calls(plan, arm, &Self::default().probe())
+        calls(plan, Some(arm), &Self::default().probe())
     }
 
     pub(crate) fn at_use(plan: &Plan, caller: &exact_plan::ComponentUsesRow) -> Self {
