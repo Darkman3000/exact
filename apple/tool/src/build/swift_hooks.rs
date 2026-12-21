@@ -100,8 +100,8 @@ pub(super) fn swift<'a>(selected: bool, enabled: &'a str, disabled: &'a str) -> 
 pub(super) mod background;
 #[path = "control_hooks.rs"]
 mod control_hooks;
-pub(super) use control_hooks::{link_markdown, markdown_source};
-pub use control_hooks::{standalone_search_hooks, TEXT_INPUT_HINTS};
+pub(super) use control_hooks::{link_markdown, markdown_source, NO_SELECTION};
+pub use control_hooks::{standalone_search_hooks, text_input_hints, HEADER_SELECTION};
 #[path = "row_raster.rs"]
 mod row_raster;
 pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
@@ -356,7 +356,7 @@ pub(super) struct SwiftHooks {
     pub field_input: bool,
     pub field_keys: bool,
     pub textarea: bool,
-    pub textarea_selection: bool,
+    pub field_selection: bool,
     pub growing_textarea: bool,
     pub markdown: bool,
     pub native_hints: bool,
@@ -382,6 +382,7 @@ pub(super) struct SwiftHooks {
     pub slider: bool,
     pub switch_control: bool,
     pub file_picker: bool,
+    pub file_cancel: bool,
     pub date_picker: selection::DatePickers,
     pub material: bool,
     pub box_shadow: bool,
@@ -414,6 +415,7 @@ pub(super) struct SwiftHooks {
     pub delete_rows: bool,
     pub chrome_badges: bool,
     pub chrome_readouts: bool,
+    pub chrome_prominence: bool,
     pub viewport: bool,
     pub fold_env: bool,
     pub keyboard_geometry: bool,
@@ -809,7 +811,9 @@ impl SwiftHooks {
                         else "  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target) }\n";
                 }
             }
-            out.when(self.native_hints, TEXT_INPUT_HINTS);
+            if self.native_hints {
+                out.push_str(&text_input_hints(self.field_selection));
+            }
             out.when(self.text_styles, TEXT_INPUT_ALIGNMENT);
             out.when(self.typography, TEXT_INPUT_DIRECTION);
         }
@@ -970,7 +974,7 @@ impl SwiftHooks {
                 "",
             );
         }
-        out.when(self.field && !self.textarea_selection, "struct TextAreaSelections { @inline(__always) func observe(_ area: TextInputView) {} }\n");
+        out.when(self.field && !self.field_selection, NO_SELECTION);
         out.when(self.field && self.textarea, "@MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n");
         if self.window_host && !self.live_routes() && !self.route_sheet_sizes.is_empty() {
             out.push_str("@MainActor func routeSheetStyle(_ view: SessionView, _ route: UInt32) -> UIModalPresentationStyle {\n  switch route {\n");
@@ -993,6 +997,8 @@ impl SwiftHooks {
         out.when(self.vectors, "@MainActor @inline(__always) func isVectorViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVectorView }\n");
         self.emit_media_hooks(out);
         swift_sources! { out;
+            self.chrome_prominence => [include_str!("../../../swift/ChromeProminence.swift")]
+                else "@MainActor @inline(__always) func applyBarProminence(_ item: UIBarButtonItem, _ scene: Snapshot, _ id: UInt32) {}\n";
             self.button && self.button_face => ["func sceneButtonFace(_ s: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {\n\
                  guard let r: ExactSceneButtonFace = s.row(id, .buttonface) else { return nil }\n\
                  return ButtonFaceOverride(style: r.style, controlSize: r.control_size, imagePlacement: r.image_placement, flags: r.flags, imagePadding: r.image_padding, insetTop: r.inset_top, insetRight: r.inset_right, insetBottom: r.inset_bottom, insetLeft: r.inset_left, cornerStyle: r.corner_style, cornerRadius: r.corner_radius, textAlign: r.text_align, lineBreak: r.line_break, tintLight: r.tint_light, tintDark: r.tint_dark)\n\
@@ -1049,7 +1055,11 @@ impl SwiftHooks {
             self.images && self.row_recycle && self.image_companion => [include_str!("../../../swift/ImageLookahead.swift")];
             self.images && self.appearance => ["@MainActor @inline(__always) func notifyScrollRebalanceImages(_ view: SessionView) { view.scheduleImagePriorityRebalance() }\n"];
             self.images && !self.grouped_rows => ["@inline(__always) func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage.SymbolConfiguration? { nil }\n"];
-            self.images && self.button => [include_str!("../../../image-pipeline/ButtonSymbol.swift")];
+            self.images && self.button => [
+                include_str!("../../../image-pipeline/ButtonSymbol.swift"),
+                "@MainActor @inline(__always) func buttonSymbolIdentityHook(_ view: SessionView, _ button: SceneButton) -> (UInt32, UInt32, String)? { view.buttonSymbolIdentity(button) }\n\
+                 @MainActor @inline(__always) func queueButtonFaceSizeHook(_ view: SessionView, _ node: UInt32, _ generation: UInt32, _ source: String, _ size: CGSize?) { view.reportButtonFaceSize(node, generation, source, size) }\n"
+            ];
             self.images && self.symbol_paint => [
                 exact_scene_images::SYMBOL_INK_SWIFT,
                 include_str!("../../../image-pipeline/SymbolPaint.swift")

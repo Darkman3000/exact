@@ -732,6 +732,37 @@ use menus::POPOVER_ERR;
 const HOST_POPOVERS: bool = cfg!(any(exact_host_appkit, exact_android_canvas));
 const UIKIT_BAR_MENUS: bool = !HOST_POPOVERS && cfg!(any(not(exact_core_product), exact_bar_menus));
 
+fn popover_default_closedby(popover: Option<&Value>) -> u32 {
+    let light =
+        |s: &str| s.is_empty() || s.eq_ignore_ascii_case("auto") || s.eq_ignore_ascii_case("hint");
+    match popover {
+        Some(Value::Str(mode)) if mode.with_str(light) => 2,
+        _ => 0,
+    }
+}
+
+#[cfg(any(exact_popovers, all(exact_android_canvas, not(exact_core_product))))]
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    super::CoreEngine<DATA, EDITS, ROUTES, SELECT>
+{
+    /// On the Android canvas, the scene carries the modal policy. Only a popover opening uses HTML mode defaults.
+    pub fn popover_closedby(&self, row: &exact_scene::Dialog) -> u32 {
+        let props = self
+            .view
+            .last
+            .as_ref()
+            .and_then(|frame| frame.dialogs.parts.get(&row.node))
+            .and_then(|(props, _)| props.carried());
+        let Some(props) = props else {
+            return row.closedby;
+        };
+        if props.get(PropId::Closedby as u16).is_some() {
+            return row.closedby;
+        }
+        popover_default_closedby(props.get(PropId::Popover as u16))
+    }
+}
+
 impl Dialogs {
     pub fn entry(
         host: &HostRow,
@@ -769,11 +800,12 @@ impl Dialogs {
                     0
                 }
             } else if has_popover {
-                if cfg!(exact_android_canvas)
-                    && matches!(popover, Some(Value::Str(mode)) if *mode == "auto")
-                    && prop(PropId::Closedby).is_none()
-                {
-                    closes = 2;
+                if prop(PropId::Closedby).is_none() {
+                    if !cfg!(exact_android_canvas) {
+                        closes = popover_default_closedby(popover);
+                    } else if matches!(popover, Some(Value::Str(mode)) if *mode == "auto") {
+                        closes = 2;
+                    }
                 }
                 3
             } else {
@@ -1174,7 +1206,7 @@ pub(super) fn field(
         correction_off: special.into(),
         search: u32::from(ty == "search"),
         secure: u32::from(ty == "password"),
-        selection_change: u32::from(is_textarea && site.selection_change),
+        selection_change: ((is_textarea || Site::SELECTION) && site.selection_change).into(),
         content_sizing: u32::from(is_textarea && site.content_sizing),
         coloured: site.placeholder_colour.is_some().into(),
         light,

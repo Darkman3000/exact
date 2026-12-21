@@ -7,7 +7,7 @@ import UIKit
 private final class OwnerReport {
   static let key = unsafeBitCast(OwnerReport.self, to: UnsafeRawPointer.self)
   weak var host: SessionView?
-  var lastSize: CGSize?
+  var lastLayout: (CGSize, UIEdgeInsets)?
   var pending: (node: UInt32, generation: UInt32, visit: UInt64, route: UInt32)?
 
   func deliver(_ content: SceneContent) {
@@ -21,7 +21,7 @@ private final class OwnerReport {
       current.route == mount.route, acceptsOwner(host, current.route),
       host.snapshot?.node(mount.node)?.generation == mount.generation
     else { return }
-    if current.modal_group != 0 { lastSize = content.bounds.size }
+    if current.modal_group != 0 { lastLayout = (content.bounds.size, content.safeAreaInsets) }
     host.reportContentOwner(
       content, rect: host.entryContent(current), node: mount.node, generation: mount.generation,
       session: session)
@@ -51,6 +51,23 @@ private final class OwnerReport {
   host.modals.resizingSheet && UIView.inheritedAnimationDuration > 0
 }
 
+@MainActor private func settledSheet(_ nav: UINavigationController) -> Bool {
+  nav.presentedViewController == nil && !nav.isBeingPresented && !nav.isBeingDismissed
+    && nav.transitionCoordinator == nil && nav.topViewController?.inPresentedSheet == true
+}
+
+// Window and presenter revisions can intervene between two layouts of the front sheet.
+@MainActor private func sheetBoundsPending(_ host: SessionView) -> Bool {
+  guard host.modals.boundsUpdatePending, let group = host.modals.order.last,
+    let nav = host.modals.navigation[group], let page = nav.topViewController,
+    let content = page.viewIfLoaded as? SceneContent, content.host === host, content.window != nil,
+    let node = UInt32(exactly: content.tag), let entry = host.entryByNode[node],
+    entry.modal_group == group, host.controllers[entry.visit] === page,
+    acceptsOwner(host, entry.route)
+  else { return false }
+  return settledSheet(nav)
+}
+
 @MainActor func flushWindowOwner(_ host: SessionView) {
   guard resizingWindowOwner(host), host.navigation.count == 1,
     let nav = host.navigation.values.first, nav.viewIfLoaded?.superview === host,
@@ -67,7 +84,7 @@ private final class OwnerReport {
     else { continue }
     OwnerReport.forContent(content).deliver(content)
   }
-  return host.pendingPushOwner != nil || host.modals.resizingSheet
+  return host.pendingPushOwner != nil || host.modals.resizingSheet || sheetBoundsPending(host)
 }
 
 @MainActor func refreshPresentedRoute(_ host: SessionView, _ nav: UINavigationController) {
@@ -79,7 +96,7 @@ private final class OwnerReport {
 
 extension SessionView {
   // Coalesce layout and safe-area callbacks for the same mount during apply.
-  func scheduleOwnerReport(_ content: SceneContent) {
+  func scheduleOwnerReport(_ content: SceneContent, layout: Bool = false) {
     guard content.host === self, let node = UInt32(exactly: content.tag),
       let entry = entryByNode[node],
       acceptsOwner(self, entry.route), let generation = snapshot?.node(node)?.generation
@@ -88,16 +105,13 @@ extension SessionView {
     let idle = report.pending == nil
     report.host = self
     report.pending = (node, generation, entry.visit, entry.route)
-    // A moving sheet supplies its bounds during layout, including the spring
-    // after release. Insets alone can arrive before the new bounds.
-    if entry.modal_group != 0, let old = report.lastSize, old != content.bounds.size,
+    // UIKit can change a sheet’s insets before or after its bounds.
+    // Only page layout can advance a resize in the current transaction.
+    if layout, entry.modal_group != 0, let old = report.lastLayout,
+      old != (content.bounds.size, content.safeAreaInsets),
       acknowledgement == nil, !installing, !modals.resizingSheet,
-      let page = content.next as? UIViewController, page.inPresentedSheet,
-      let nav = page.navigationController, nav.topViewController === page,
-      nav.presentedViewController == nil, !nav.isBeingPresented, !nav.isBeingDismissed,
-      nav.transitionCoordinator == nil,
-      let sheet = nav.presentationController as? UISheetPresentationController,
-      sheet.detents.count > 1
+      let page = content.next as? UIViewController, let nav = page.navigationController,
+      nav.topViewController === page, settledSheet(nav)
     {
       modals.resizingSheet = true
       defer { modals.resizingSheet = false }

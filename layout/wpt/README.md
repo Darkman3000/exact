@@ -487,6 +487,33 @@ refuse lost matches by name, and the ordinary replay names new matches.
   to border-box sizing, 2 px border spacing and 1 px cell padding.
   One or two whole-pixel lengths set the spacing. The outer spacing
   consumes room inside the content box. Rows and groups span their cells.
+  Tables with multiple groups can use only automatic or zero block
+  sizes and minimums. Exclude a preferred ratio and flex or grid item
+  sizing because these can give the groups extra height to divide.
+
+  In horizontal tables, a row group, row or cell can use `height: stretch`
+  when each cell holds one empty block with fixed pixel dimensions. The
+  grid sizes the rows from their contents. The table needs automatic
+  width. Its height can be automatic, or stretched with one row group.
+  When the rows share extra height in proportion to their content, the
+  last nonzero row receives the rounding remainder. If all rows start
+  at zero, they share the height equally and the last takes the remainder.
+  Require zero borders and padding, one static check of table or part
+  sizes, and stable selectors when the harness appends its log. Refuse
+  stretch on vertical table parts, where `height` sizes the inline axis.
+
+  Under the same conditions, a decimal `rowspan` from 0 to 65,534 can
+  reserve a cell's column through later rows in the same group. Zero
+  extends to the last row. Each row must start at least one cell and
+  fill the remaining columns. The spanning content must fit the heights
+  established by single-row cells plus the spacing between those rows.
+
+  A top caption with `height: stretch` can hold one empty block of fixed
+  pixel width and height. The table must have automatic height and zero
+  border spacing. The block must fit the columns' combined width. The
+  caption spans those columns and centers its block with
+  `justify-items: center` in layout and replay. A shifted block fails
+  replay even when every checked size stays the same.
   When only table widths are checked in horizontal flow, cells may
   contain fixed inline blocks if the unverified line strut cannot
   affect those widths. The reader refuses ratio tables as
@@ -641,6 +668,19 @@ refuse lost matches by name, and the ordinary replay names new matches.
   both measure 34 px when their heights are automatic. Revalidate the
   column before the check. Keep the read, write and load handler
   in both browser documents.
+
+  Two synchronous checks at the end of the body can enclose a
+  `borderWidth` write to every absolute child in a static class query.
+  Both checks select the same relatively positioned flex or block
+  parents. Count both calls and every write toward the 256-action
+  limit. Refuse logical or important border widths, floats, scroll
+  containers and an existing harness log. Keep the paragraph labels
+  and the absolute children's text in browser replay. Check only
+  border-box sizes independent of those lines. With a 32 px stretched
+  flex row, a 50% item remains 16 px tall as an absolute child's
+  border grows from 1 px to 7 px.
+  [CSS Flexbox §4.1](https://www.w3.org/TR/css-flexbox-1/#abspos-items) ·
+  [CSS Grid §11](https://www.w3.org/TR/css-grid-2/#algo-overview)
 
   After a body offset read, a script can remove the final item from
   each checked flex container. Walk one live class collection from
@@ -1412,8 +1452,13 @@ origins remain unsupported.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 
-The pinned profile reserves no space for scrollbars. On Linux, the launcher
-passes `--hide-scrollbars` to reproduce the geometry of overlay scrollbars.
+The pinned profile reserves no space for scrollbars. On macOS the launcher
+selects `OverlayScrollbar:mode/overlay` in Chrome so neither the system
+preference nor the pointing device changes the gutter. Hiding classic
+scrollbars on macOS still leaves a 30 px deduction for a stable root
+gutter on both edges. On Linux the launcher passes `--hide-scrollbars`
+to recover the 15 px that Chrome reserves on each scrolling axis.
+
 The live replay checks forced scrollbars on the root and the body. Even with
 `scrollbar-gutter: stable both-edges` on the root, `100vw` by `100vh` remains
 800 by 600 px. Thin overlay scrollbars also leave both client dimensions

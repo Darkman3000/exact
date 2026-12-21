@@ -481,6 +481,7 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             ("input", "size")
             | ("select", "multiple" | "size")
             | ("textarea", "cols")
+            | ("td", "rowspan")
             | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
@@ -937,6 +938,7 @@ impl<'a> Document<'a> {
                     result.harness_tests = 1;
                     parsed
                 } else if let Some(parsed) = mutations::flex::auto_height(&source, &result)
+                    .or_else(|| mutations::flex::border_recheck(&source, &result))
                     .or_else(|| mutations::select::measurements(&source, &result))
                     .filter(|_| when == When::Here && !setup && !style_change_loaded)
                 {

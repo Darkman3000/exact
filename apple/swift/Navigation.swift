@@ -1025,8 +1025,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       }
       // Native tab and split containers above can resize independently of the session.
       if containersOnly { continue }
-      let placed =
-        snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)
+      let placed = entryByNode[outlet] == nil ? placement(outlet) : nil
       var frame = bounds
       if let (parent, rect) = placed {
         frame = parent.convert(rect, to: self)
@@ -1234,10 +1233,11 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         if p.opacity != l.opacity || !CATransform3DEqualToTransform(p.transform, l.transform) {
           return true
         }
-        // A display change can leave the previous frame in the presentation layer.
-        // Without an animation or a transition, waiting for it stalls the new page.
+        // UIKit can animate a presenting bar’s frame during a display change.
+        // Its geometry must not hold the front sheet at the previous inset.
         if (p.position != l.position || p.bounds != l.bounds)
-          && (!ignoringPushes || !keys.isEmpty || nav.transitionCoordinator != nil)
+          && (!ignoringPushes || nav.transitionCoordinator != nil
+            || (!keys.isEmpty && !modals.resizingSheet))
         {
           return true
         }
@@ -1418,7 +1418,7 @@ private func syncInspector(_: some UIView, _: [ExactSceneEntry]) -> UInt64? { ni
 // new scene, its existing placement still determines the page to measure.
 @MainActor func settleWindowPlacement(_ host: SessionView, from previous: CGSize) {
   guard usesOwnerViewport(host) else { return }
-  for outlet in host.navigation.keys {
+  for outlet in host.navigation.keys where host.entryByNode[outlet] == nil {
     if let (parent, frame) = host.placement(outlet), parent === host,
       frame == CGRect(origin: .zero, size: previous)
     {
