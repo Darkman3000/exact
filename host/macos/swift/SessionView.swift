@@ -865,12 +865,18 @@ final class SessionView: SessionViewBase {
     return true
   }
 
-  func nodeByTestId(_ tid: String) -> UInt32? {
+  func nodeByTestId(_ tid: String, requireView: Bool = true) -> UInt32? {
     guard macosHasTestIdentifiers else { return nil }
+    var fallback: UInt32?
     for (id, value) in testIds where value == tid {
-      if views[id] != nil || appSearchField(self, id) != nil { return id }
+      guard !requireView || views[id] != nil || appSearchField(self, id) != nil else { continue }
+      if let snapshot, let node = snapshot.node(id),
+        snapshot.acceptsTarget(id, generation: node.generation), !snapshot.inert(id),
+        hasCommandPresentation(node, in: snapshot)
+      { return id }
+      if fallback == nil { fallback = id }
     }
-    return nil
+    return fallback
   }
 
   // A worker can accept a post and later drop the edit. Check the displayed target first.

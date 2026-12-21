@@ -192,10 +192,8 @@ final class MacControlServer {
     case "show":
       return showPayload(host, ok: true)
     case "press", "type", "submit", "scroll", "contextmenu", "select", "toggle", "range":
-      let testID = cmd["testId"] as? String
-      let id = testID.flatMap { name in
-        op == "type" || op == "submit"
-          ? host.nodeByTestId(name) : host.testIds.first(where: { $0.value == name })?.key
+      let id = (cmd["testId"] as? String).flatMap {
+        host.nodeByTestId($0, requireView: op == "type" || op == "submit")
       }
       var value = cmd[op == "type" ? "text" : "value"] as? String
       if op == "range", value == nil {
