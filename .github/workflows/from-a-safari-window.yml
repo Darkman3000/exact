@@ -64,6 +64,8 @@ jobs:
         umask 077
         site="$RUNNER_TEMP/to-open"
         rustup toolchain install
+        cargo fetch --locked
+        cargo metadata --locked --offline --format-version 1 >/dev/null
         { sw_vers; rustc -Vv; xcodebuild -version; bun --version; } >"$site/host"
         bun install --frozen-lockfile
         cargo run --locked --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml -- --target aarch64-apple-darwin
