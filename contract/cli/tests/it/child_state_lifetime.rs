@@ -718,22 +718,30 @@ component Clock(seed: number, limit: number):
     assert_eq!(err.id, "syntax-child-request-state", "{err}");
 }
 
-fn check_timer_refusal(app: &super::diagnostics::App, source: &str, read: &str) {
+fn check_timer_refusal(app: &super::diagnostics::App, source: &str, reads: &[&str]) {
     let err = contract::compile(source).unwrap_err();
     assert_eq!(err.id, "syntax-child-request-state", "{err}");
-    assert!(err.message.contains(read), "{err}");
+    assert!(err.message.contains(reads[0]), "{err}");
     let path = app.write("app.contract", source);
     let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains(&err.message), "{warnings:?}");
-    assert!(warnings[0].starts_with(&format!("app.contract:{}:", err.span)));
+    assert_eq!(warnings.len(), reads.len(), "{warnings:?}");
+    assert!(
+        warnings.iter().any(|w| w.contains(&err.message)),
+        "{warnings:?}"
+    );
+    let saved = format!("app.contract:{}:", err.span);
+    assert!(warnings.iter().all(|w| w.starts_with(&saved)));
+    for read in reads {
+        assert!(warnings.iter().any(|w| w.contains(read)), "{warnings:?}");
+    }
 
     // Preview removes a different state. Locate the refused input by name.
     let before = source.replacen("  view:", "  state task = true\n  view:", 1);
     let edit = (path, before, source.to_owned());
     let preview = contract::CompileSession::new().migration_task_warnings(&app.0, [edit]);
     let at = format!("app.contract:{}:{}:", err.span.line + 1, err.span.col);
-    assert!(preview[0].starts_with(&at), "{preview:?}");
+    assert_eq!(preview.len(), reads.len());
+    assert!(preview.iter().all(|w| w.starts_with(&at)), "{preview:?}");
 }
 
 #[test]
@@ -746,10 +754,13 @@ fn a_childs_task_cannot_use_an_enclosing_arms_state() {
         Outer()
 component Outer:
   state s = 10
+  state t = 11
   view:
     let initial = s
+    let other = t
     column:
       Clock(step=s, seed=initial)
+      Clock(step=t, seed=other)
       Clock(step=s, seed=initial)
 component Clock(step: number, seed: number):
   state n = 0
@@ -768,7 +779,7 @@ component Clock(step: number, seed: number):
         ("state n = 0", "state n = step"),
         ("state n = 0", "state n = seed"),
     ] {
-        check_timer_refusal(&app, &src.replace(from, to), "`s`");
+        check_timer_refusal(&app, &src.replace(from, to), &["`s`", "`t`"]);
     }
 }
 
@@ -797,7 +808,7 @@ component Clock(onTick: action):
     text("clock")
 "#;
     for body in ["count = 1", "let old = count"] {
-        check_timer_refusal(&app, &src.replace("count = 1", body), "`count`");
+        check_timer_refusal(&app, &src.replace("count = 1", body), &["`count`"]);
     }
     let valid = src
         .replace("if true:\n        Outer()", "Outer()")
