@@ -1,32 +1,32 @@
 {
   "common": {
     "pin": [
-      "b80cecf857e769c12e720d08e65b2c2eaadd3b05",
-      "608d40853cec9ee71b7135e06db850ff0f0f70c8"
+      "201c57226cd05d31a24860ea7240701105f1d295",
+      "892a3d121cb348e4264de9190862bb2fb6dcfc49"
     ]
   },
   "settings": {
     "pin": [
-      "d6636960b502c5a7afc4d73e3ccda60fa28acdda",
-      "25376e78cc1909d171bf602332f2dca4db325c0c"
+      "ee56014d9bc3bbb3c59e56175f9d6a0e9e221c12",
+      "057d4d8fae80e0153373eee0d36bb3aea349b99c"
     ]
   },
   "dock": {
     "pin": [
-      "80dcea54006c36c2c77b93ddb01371c825be97ca",
-      "f101c7d067e82395553a4102ff2526cdaea6e499"
+      "d606669362e202c4387e0b0c64641d04f36b70c1",
+      "d9d1b8716b90ba12afe82721a00804105f3464c1"
     ]
   },
   "both": {
     "pin": [
-      "f20a9c075f46feaacbf48b5be212ea3792b1cf5e",
-      "3ec2edb8e12f73a0d38e06deb2754c768dd8c5ad"
+      "a7605f109f8f7b0552a3ffeaad54c4e89cf36980",
+      "a16355ecc3e24a15b3902fe2d612d3f54ee89024"
     ]
   },
   "stock": {
     "pin": [
-      "cc22e75a6bb288e9c63847a674ae009780ab7643",
-      "28381e5946f03486696f2285a80b67dc0539e86b"
+      "c6a0392d3c55890bb5bd5e8c8be4b02de2e187ca",
+      "e6398305660ce10576aea8d695251f7694586ee0"
     ]
   }
 }

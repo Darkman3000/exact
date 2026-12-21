@@ -59,6 +59,10 @@ def logged(arm, dest, tag, cwd, *args):
         r.check_returncode()
 
 
+def named_size():
+    return {"settings": dict(width=540, height=560, minWidth=540, minHeight=520)}
+
+
 def settings(source, arm):
     manifest = json.loads(source)
     host = manifest["host"]["macos"]
@@ -68,12 +72,22 @@ def settings(source, arm):
     host["window"] = dict(
         width=1140, height=720, minWidth=820, minHeight=540, keepRunning=True)
     if arm in ("settings", "both"):
-        host["window"]["named"] = {"settings": dict(
-            width=540, height=560, minWidth=540, minHeight=520)}
+        host["window"]["named"] = named_size()
     return manifest
 
 
-def stage(app, name, arm):
+def cases(arm):
+    yield "Shelf", "Shelf", arm
+    yield "Hello", "Hello", arm
+    if arm not in ("stock", "common"):
+        yield "Unchanged", "Shelf", "stock"
+    yield "NoNamedLink", "Shelf", "stock"
+    if arm in ("settings", "both"):
+        yield "UnusedSetting", "Shelf", "settings"
+        yield "UnusedHelloSetting", "Hello", "settings"
+
+
+def stage(case, app, name, arm):
     app.mkdir()
     issue = name == "Shelf"
     pin, _ = PINS["both" if issue else "stock"]
@@ -82,7 +96,16 @@ def stage(app, name, arm):
         raw = sp.check_output(["git", "show", f"{pin}:{prefix}/{file}"], cwd=ROOT)
         if issue and file == "app.json":
             record(app/file, settings(raw, arm))
+        elif case == "UnusedHelloSetting" and file == "app.json":
+            manifest = json.loads(raw)
+            host = manifest.setdefault("host", {}).setdefault("macos", {})
+            host.setdefault("window", {})["named"] = named_size()
+            record(app/file, manifest)
         else:
+            if case in ("NoNamedLink", "UnusedSetting") and file == "app.contract":
+                target = b' target="settings"'
+                assert raw.count(target) == 1
+                raw = raw.replace(target, b"")
             (app/file).write_bytes(raw)
 
 
@@ -113,15 +136,11 @@ def main(arm):
     exact = ROOT / "target/debug/exact"
     logged(arm, folder, "cli", ROOT, "cargo", "build", "--locked", "-p", "exact-cli", "--bin", "exact")
     errors = {}
-    cases = [("Shelf", arm), ("Hello", arm)]
-    if arm not in ("stock", "common"):
-        cases.append(("Shelf", "stock"))
-    for name, options in cases:
-        case = name if options == arm else "Unchanged"
+    for case, name, options in cases(arm):
         dest = folder / case
         dest.mkdir()
         app = TEMP / ("issue-" + name)
-        stage(app, name, options)
+        stage(case, app, name, options)
         before = {f.name: digest(f) for f in app.iterdir()}
         manifest = json.loads((app/"app.json").read_bytes())
         record(dest/"inputs.json", dict(files=before, manifest=manifest, cli=digest(exact)))
