@@ -1,4 +1,4 @@
-check = "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact live_and_cold_tab_urls_match_the_hostless_engine tab_selection_touches_only_the_departed_and_entered_tabs auto_chrome_matches_at_each_tab_root viewport_work::system_bars_follow_the_visible_route_and_presentation viewport_work::duo_scroll_policies_follow_the_controller_guide viewport_work::moving_edge_applies_bar_settings_and_moves_the_first_row_once"
+check = "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 live_and_cold_tab_urls_match_the_hostless_engine tab_selection_touches_only_the_departed_and_entered_tabs auto_chrome_matches_at_each_tab_root viewport_work::system_bars_follow_the_visible_route_and_presentation viewport_work::duo_ viewport_work::moving_edge_applies_bar_settings_and_moves_the_first_row_once"
 
 exclusive = ["simulator"]
 
@@ -13,4 +13,4 @@ paths = ["apple", "scene", "engine", "apps/apple-navigation", "apps/apple-tabs",
 
 requires = ["xcrun --find simctl"]
 
-reason = "Compare tab selection and visible bars with the hostless engine. In Duo Lab, check scroll insets and the first row as the navigation bar moves."
+reason = "Compare tab selection and visible bars with the hostless engine. Check Duo Lab insets, the first row under a moving bar, and sheet and full-screen presentations."
