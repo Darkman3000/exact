@@ -17,6 +17,7 @@ mod file;
 type Table = file::Document;
 
 const ROOT_GRID: Option<&str> = Some("selection");
+const INPUTS: usize = 2;
 const INPUT: &str = "tableText";
 const EXPORT: &str = "calculate";
 const SOURCES: &[&str] = &[EXPORT, "sortRows", INPUT];

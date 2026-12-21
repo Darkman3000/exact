@@ -114,7 +114,8 @@ func includeMacOwners(
       if view.alphaValue != 1 { view.alphaValue = 1 }
       if view.isHidden { view.isHidden = false }
       if view.bounds.origin != .zero { view.setBoundsOrigin(.zero) }
-      if view.frame != .zero { view.frame = .zero }
+      // A static label clears its image on retirement and gets its next frame before attachment.
+      if !(view is SceneTextView), view.frame != .zero { view.frame = .zero }
       if layer.animationKeys() != nil { layer.removeAllAnimations() }
       if !CATransform3DIsIdentity(layer.transform) { layer.transform = CATransform3DIdentity }
       if layer.contents != nil { layer.contents = nil }
@@ -957,6 +958,7 @@ extension SessionView {
       retireView(id)
       if !wantGlyph, let pooled = reusePooled(2) { return pooled }
       if let saved = wantGlyph ? retiredViews.glyphs.popLast() : retiredViews.labels.popLast() {
+        if !wantGlyph, macScaleCollapsed(snapshot, id) { saved.frame = .zero }
         return install(saved, reused: true)
       }
       return install(wantGlyph ? makeMacGlyphTextView() : SceneTextView(frame: .zero))

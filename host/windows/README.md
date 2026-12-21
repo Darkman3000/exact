@@ -189,6 +189,12 @@ Escape or choose **Show queue** to return to the playing row.
 Changing tracks also brings the queue back. The picture scales
 from a frame of at most 960 by 540 pixels.
 
+Choose **Mark** or press Ctrl+B to remember the position on the
+timeline. **Go to** shows the saved time. Press Ctrl+J or choose
+that time to jump back while playing or paused. **Replace mark**
+moves it to the current position. Each track keeps one mark in
+this window, even after Shuffle. Marks stay out of saved playlists.
+
 Use the shorter slider to set the volume for this window. The arrows
 move one percentage point at a time. Choose **Mute** or press Ctrl+M
 to silence playback. While muted, adjust the slider to choose how loud
@@ -630,6 +636,21 @@ and Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its
 contents to type another. An empty input offers to clear the cell.
 
+To find a formula, start with the grid in [Market.tsv](../../apps/sheet/Market.tsv).
+Press F5 to show formulas. Press Ctrl+F, type `b2*` and press Enter.
+D2 should be selected. Find searches the text shown in cells, including
+columns off screen. It ignores case. Press F3 or Shift+F3 in the grid
+to move between matches. Both directions wrap.
+
+Ctrl+F also works in **New value or formula**. Escape leaves Find
+after a miss. F3 and Shift+F3 also work in either editor. While an
+input method is composing text, finish the composition first.
+
+Escape in the grid restores the selection you had before searching.
+If you had a draft, **Back to** also takes you there. Click a cell or
+move with the arrows to choose a new destination. Only applying the
+draft changes the table.
+
 To try sorting, open [Stock.tsv](../../apps/sheet/Stock.tsv).
 Select B2 and hold Shift while pressing Down four times. Choose
 **Sort rows**. Check that the panel says **Sort A2:G6 by B**. Leave
@@ -966,8 +987,10 @@ While editing the filter, Ctrl+A and Ctrl+C act on its text.
 
 Select a file and choose **Preview** to read UTF-8 text up to 12 KiB
 or see a still PNG, JPEG or WebP. Choose an image up to 8 MiB,
-8,192 pixels per side and 4,194,304 pixels in total. The dimensions
-above the preview include rotation and describe the original image.
+8,192 pixels per side and 4,194,304 pixels in total. Files also
+accepts sequential JPEGs up to 16,777,216 pixels in grayscale or
+RGB. The dimensions above the preview include rotation and describe
+the original image.
 Select the file with the arrows and press Enter. Press Enter again
 or Escape to close the preview. Choose **Clear** to deselect the file.
 Changing the selection or filter closes it too. A preview shows the
@@ -977,7 +1000,8 @@ In an image preview, choose **Expand** or press Ctrl+Enter. Left and
 Right move through pictures on the filtered page. Home and End jump
 to the first and last picture on that page. You can move past an
 unreadable file. Press Escape to return to the list or the matching
-group in Photos. Press it again to hide the preview.
+group in Photos. Files reloads that group's thumbnails when you
+return. Press Escape again to hide the preview.
 
 In a text preview, choose **Expand** or press Ctrl+Enter. Page Down,
 Page Up, Home, End and the vertical arrows now scroll the text.
@@ -1030,6 +1054,12 @@ when reopening the preview. When you resize the window, the painter
 uses bilinear filtering for scaled stills, including thumbnails.
 It weights colours by alpha so transparent pixels leave no fringe.
 At the original size it copies pixels directly.
+
+For user-selected local files, enable `local-photos` and construct
+the preview with `PicturePreview::local_files()`. Large sequential
+JPEGs can then decode at a reduced size for the preview and each
+thumbnail. Keep reads on the directory worker. Embedded images
+and `PicturePreview::default()` keep the ordinary pixel limit.
 
 For groups of up to four thumbnails, call `begin_thumbnails` with
 `Answer::key()` before dispatch. On the serial worker, call
@@ -1102,6 +1132,14 @@ must assign the argument directly to the bound state, before any reset.
       input value=query input=filterPage inputmode="search" aria-label="Filter this page" maxlength=128 height=34
 ```
 
+For two independent editors, enable `paired-fields` and set
+`const INPUTS: usize = 2;` in the display's `Sources` implementation.
+Give each field its own string and input action. Place both in fixed,
+separate areas outside any scrolling or conditional content. Each
+keeps its own text selection and undo history. In
+[Sheet](../../apps/sheet/app.contract), Enter in the single-line
+Find field runs a search without editing the multiline draft.
+
 Derive the matching rows in Contract. Track selection with a stable
 row key to keep the same item across filters. To start at the first
 match instead, follow `query = value` with `cursor = 0` in the same
@@ -1145,8 +1183,8 @@ initial string. Enter inserts a line break. Tab leaves the field.
 
 ### Load text into a live editor
 
-Enable `range-text` for a display with one editable field. Give the
-field a unique `id`. [Sheet](../../apps/sheet/app.contract) uses
+Enable `range-text` and give the target field a unique `id`.
+[Sheet](../../apps/sheet/app.contract) uses
 `setRangeText("draft", active.source, 0, 4096, "end")` to replace
 the entire draft. The last offset is the field's maximum length.
 Windows clamps both UTF-16 offsets to the current text. An offset
@@ -1177,11 +1215,19 @@ two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
 
 ### Search several notes
 
-Press Ctrl+Shift+F in the editor or choose **Search → Find in notes**.
-You can also run `.\Notes.exe --find-notes`. Select up to 32 existing
-Markdown files in one local folder. Search reads their saved contents
-once. It skips unreadable files and files over 16 KiB. Close the search
-window and repeat to pick up changes on disk.
+Press Ctrl+Shift+O in the editor or choose **File → Open notes folder**.
+Pick a local folder of Markdown notes. Notes reads only the top level.
+It lists names in order and accepts up to 32 entries with a `.md`
+extension, including `.MD`. If there are more entries or no readable
+notes, use **Choose files** to pick individual notes. You can also
+start with individual files by pressing Ctrl+Shift+F in the editor
+or choosing **Search → Find in notes**.
+
+To start with a picker, run `.\Notes.exe --notes-folder` for a folder
+or `.\Notes.exe --find-notes` for individual files. Either way, search
+reads saved copies once. It skips unreadable files, invalid UTF-8
+and files over 16 KiB. Close the search window and repeat to pick up
+changes on disk.
 
 Press Ctrl+F and type part of a name or a phrase on one line. Press
 Enter in the search field to move to the results. Use Up, Down, Home

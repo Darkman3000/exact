@@ -735,9 +735,27 @@ pub fn compile_seeds(
             "page ran ahead of a pending display resize",
         ),
         (
+            "late_back",
+            "!postedPops.isEmpty,",
+            "false,",
+            "Back committed the previous page width",
+        ),
+        (
+            "early_sidebar",
+            "guard idle else { return }",
+            "if layout, resizingWindow { return report.deliver(content) }\n    guard idle else { return }",
+            "returning sidebar published before column placement",
+        ),
+        (
+            "old_columns",
+            "host.layoutEntries(containersOnly: true)",
+            "",
+            "detail used its old column at transition completion",
+        ),
+        (
             "late_owner",
-            "OwnerReport.forContent(content).deliver(content)",
-            "host.scheduleOwnerReport(content)",
+            "  OwnerReport.forContent(content).deliver(content)\n}",
+            "  host.scheduleOwnerReport(content)\n}",
             "rotation waited for the next turn",
         ),
         (
@@ -820,15 +838,51 @@ pub fn compile_seeds(
         ),
         (
             "late_sheet_presenter",
-            "host.scheduleOwnerReport(content, withViewport: true)",
+            "host.scheduleOwnerReport(content, withParent: true)",
             "host.scheduleOwnerReport(content)",
             "viewport missed the front sheet sample",
         ),
         (
             "repeat_sheet_publication",
-            "if withViewport { return }",
+            "if withParent { return }",
             "",
             "viewport and sheet did not publish together",
+        ),
+        (
+            "late_presenting_page",
+            "sampleSheetPresenter(self)",
+            "()",
+            "presenter published before its child",
+        ),
+        (
+            "unrelated_presenting_page",
+            "presenter === controller || presenter === controller.navigationController",
+            "presenter === controller || controller.navigationController == nil",
+            "unrelated owner resampled the sheet",
+        ),
+        (
+            "unchanged_held_sheet",
+            "else if resizedSheet, frontSheet(self) === content",
+            "else if frontSheet(self) === content",
+            "unchanged sheet requested another update",
+        ),
+        (
+            "missed_held_sheet",
+            "modals.heldSheetLayout = content",
+            "modals.heldSheetLayout = nil",
+            "acknowledgement postponed the measured sheet",
+        ),
+        (
+            "duplicate_held_sheet",
+            "host.modals.heldSheetLayout = nil",
+            "()",
+            "sheet reused the same measurement twice",
+        ),
+        (
+            "detached_held_sheet",
+            "return frontSheet(host) === content",
+            "return true",
+            "acknowledgement accepted a detached sheet",
         ),
         (
             "window_depth",

@@ -104,6 +104,7 @@ impl Face {
 pub(crate) enum Event {
     Edit(Edit),
     Submit(Field, u64, u64),
+    Route(Field, Input),
 }
 
 pub(crate) struct Entry {
@@ -111,17 +112,29 @@ pub(crate) struct Entry {
     pub(super) accepted: u64,
 }
 
-impl Entry {
-    pub(crate) fn mount<C: Sources>(host: &Host<C>) -> Result<Self, String> {
+pub(crate) const LIMIT: usize = 1 + cfg!(feature = "paired-fields") as usize;
+
+pub(crate) fn mount<C: Sources>(host: &Host<C>) -> Result<[Option<Entry>; LIMIT], String> {
+    let mut entries: [Option<Entry>; LIMIT] = Default::default();
+    if C::INPUTS > 0 {
         let snap = host.snapshot();
-        let node = snap
-            .reading_order()
-            .into_iter()
-            .find(|&id| {
-                snap.item(id)
-                    .is_some_and(|i| Kind::of(i.node.kind) == Some(Kind::Field))
-            })
-            .ok_or("the input must be present at startup")?;
+        let mut fields = snap.reading_order().into_iter().filter(|&id| {
+            snap.item(id)
+                .is_some_and(|i| Kind::of(i.node.kind) == Some(Kind::Field))
+        });
+        for slot in &mut entries[..C::INPUTS] {
+            let node = fields
+                .next()
+                .ok_or("the input must be present at startup")?;
+            *slot = Some(Entry::mount(host, node)?);
+        }
+    }
+    Ok(entries)
+}
+
+impl Entry {
+    fn mount<C: Sources>(host: &Host<C>, node: u32) -> Result<Self, String> {
+        let snap = host.snapshot();
         let meta = &host.companion().nodes[&node];
         let mode = meta
             .preferences
@@ -173,25 +186,35 @@ impl Entry {
         host.focus() == Some(self.face.field.node)
     }
 
-    pub(crate) fn deliver<C: Sources>(
-        &mut self,
-        host: &mut Host<C>,
-        event: Event,
-        shown: u64,
-    ) -> Result<(), String> {
-        let (field, displayed) = match &event {
-            Event::Edit(edit) => (edit.field, edit.displayed),
-            Event::Submit(field, displayed, _) => (*field, *displayed),
-        };
-        if field != self.face.field
-            || displayed == 0
-            || displayed > shown
-            || !self.matches(host, field.node)
-        {
-            return Ok(());
+    pub(crate) fn route<C: Sources>(&self, host: &mut Host<C>, input: Input) -> Result<(), String> {
+        match input {
+            Input::FieldFocus(focused) if self.focused(host) != focused => {
+                host.set_focus(focused.then_some(self.node()));
+            }
+            #[cfg(feature = "paired-fields")]
+            Input::Stroke(key, held, false) if C::INPUTS == 2 && self.focused(host) => {
+                host.stroke(key, held, false)?;
+            }
+            Input::FieldTab(shift) if self.focused(host) => {
+                host.stroke(
+                    "Tab",
+                    crate::Held {
+                        shift,
+                        ..Default::default()
+                    },
+                    false,
+                )?;
+            }
+            _ => (),
         }
+        Ok(())
+    }
+
+    fn deliver<C: Sources>(&mut self, host: &mut Host<C>, event: Event) -> Result<(), String> {
+        let field = self.face.field;
         let edit = match event {
             Event::Edit(edit) => edit,
+            Event::Route(_, input) => return self.route(host, input),
             Event::Submit(_, _, revision) => {
                 if self.face.submit && self.focused(host) && revision == self.accepted {
                     host.submit(field.node)?;
@@ -223,6 +246,40 @@ impl Entry {
 }
 
 impl Targets {
+    fn route(&self, field: Field, input: Input) -> Message {
+        let mut message = self.capture(Input::Tick);
+        message.field = Some(Event::Route(field, input));
+        message
+    }
+
+    pub fn field_focus(&self, field: Field, focused: bool) -> Message {
+        self.route(field, Input::FieldFocus(focused))
+    }
+
+    pub fn field_tab(&self, field: Field, shift: bool) -> Message {
+        self.route(field, Input::FieldTab(shift))
+    }
+
+    /// Forward search and dismissal only after the focused editor and text service decline.
+    #[cfg(feature = "paired-fields")]
+    pub fn field_shortcut(
+        &self,
+        field: Field,
+        key: &'static str,
+        held: crate::Held,
+        repeat: bool,
+    ) -> Option<Message> {
+        if repeat || held.alt || held.meta {
+            return None;
+        }
+        match (key, held.control, held.shift) {
+            ("f", true, false) | ("F3", false, _) | ("Escape", false, false) => {
+                Some(self.route(field, Input::Stroke(key, held, false)))
+            }
+            _ => None,
+        }
+    }
+
     /// Capture an edit on its owning window. The live field supplies the frame it saw.
     pub fn edit(&self, edit: Edit) -> Message {
         let mut message = self.capture(Input::Tick);
@@ -239,17 +296,41 @@ impl Targets {
 }
 
 impl<C: Sources> Display<C> {
-    fn plain_edit(&self, message: &Message) -> Option<(u64, u64)> {
+    pub(crate) fn deliver_field(&mut self, event: Event, shown: u64) -> Result<(), String> {
+        let (field, displayed) = match &event {
+            Event::Edit(edit) => (edit.field, edit.displayed),
+            Event::Submit(field, displayed, _) => (*field, *displayed),
+            Event::Route(field, _) => (*field, shown),
+        };
+        if displayed > 0 && displayed <= shown {
+            if let Some(entry) = self
+                .view
+                .entries
+                .iter_mut()
+                .flatten()
+                .find(|e| e.face.field == field && e.matches(&self.host, field.node))
+            {
+                entry.deliver(&mut self.host, event)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn plain_edit(&self, message: &Message) -> Option<(Field, u64, u64)> {
         let Event::Edit(edit) = message.field.as_ref()? else {
             return None;
         };
-        let entry = self.view.entry.as_ref()?;
         (!edit.composing
-            && edit.field == entry.face.field
+            && self
+                .view
+                .entries
+                .iter()
+                .flatten()
+                .any(|e| edit.field == e.face.field)
             && edit.displayed != 0
             && edit.displayed <= message.version
             && self.view.accept(message).is_some())
-        .then_some((edit.displayed, edit.revision))
+        .then_some((edit.field, edit.displayed, edit.revision))
     }
 
     pub(crate) fn sample_edits(
@@ -260,7 +341,7 @@ impl<C: Sources> Display<C> {
     ) -> Result<Message, String> {
         // Keep each Contract turn. The engine can hold changes behind its
         // first unshown revision until the presenter acknowledges it.
-        let Some((shown, mut revision)) = self.plain_edit(&event) else {
+        let Some((field, shown, mut revision)) = self.plain_edit(&event) else {
             return Ok(event);
         };
         for _ in 1..8 {
@@ -271,7 +352,9 @@ impl<C: Sources> Display<C> {
                 break;
             };
             let Some(next) = poll() else { break };
-            if next.version != event.version || self.plain_edit(&next) != Some((shown, after)) {
+            if next.version != event.version
+                || self.plain_edit(&next) != Some((field, shown, after))
+            {
                 *pending = Some(next);
                 break;
             }
@@ -282,19 +365,35 @@ impl<C: Sources> Display<C> {
         Ok(event)
     }
 
-    /// Take the request once, with the last draft revision accepted by this window.
+    /// Take a request for the first editor only. Paired presenters use take_field_replacement.
     #[cfg(feature = "range-text")]
     pub fn take_replacement(&mut self) -> Option<(u64, Box<display::TextReplacement>)> {
-        let (node, edit) = self.host.take_replacement()?;
-        let entry = self.view.entry.as_ref()?;
-        entry
-            .matches(&self.host, node)
-            .then_some((entry.accepted, edit))
+        let (field, revision, edit) = self.take_field_replacement()?;
+        (self.view.entries[0].as_ref()?.face.field == field).then_some((revision, edit))
     }
 
-    /// Get the input's initial draft and current bounds after presentation.
+    /// Pair the request with its target and that editor's accepted revision.
+    #[cfg(feature = "range-text")]
+    pub fn take_field_replacement(
+        &mut self,
+    ) -> Option<(Field, u64, Box<display::TextReplacement>)> {
+        let (node, edit) = self.host.take_replacement()?;
+        let entry = self
+            .view
+            .entries
+            .iter()
+            .flatten()
+            .find(|e| e.matches(&self.host, node))?;
+        Some((entry.face.field, entry.accepted, edit))
+    }
+
     pub fn input_face(&self) -> Option<(Face, u64)> {
-        let mut face = self.view.entry.as_ref()?.face.clone();
+        self.input_face_at(0)
+    }
+
+    /// Read an editor's initial text and current bounds in startup reading order.
+    pub fn input_face_at(&self, index: usize) -> Option<(Face, u64)> {
+        let mut face = self.view.entries.get(index)?.as_ref()?.face.clone();
         let painted = self.host.presented()?;
         let target = painted
             .controls

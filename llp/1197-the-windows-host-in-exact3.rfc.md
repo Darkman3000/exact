@@ -53,9 +53,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   for that request. Keep clipboard and save operations available after
   a veto. An explicit `close()` from a button or key skips the handler.
   Leave `close(id)` outside this window operation.
-  Before exiting, require the native draft revision to match the one
-  the app saw. Only the worker waits for this decision. A committed
-  session end bypasses the handler and invalidates pending picker results.
+  Before exiting, compare each editor's native revision with the one
+  the app saw for that field. Only the worker waits for this decision.
+  A committed session end bypasses the handler and invalidates pending picker results.
   This preview offers no recovery guarantee on shutdown.
   [Sheet](../host/windows/tests/sheet/app.rs) asks before discarding
   applied changes or a nonempty draft that differs from its loaded
@@ -325,11 +325,19 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   [picture preview](../host/windows/src/picture.rs). Files chooses the
   image resource for PNG, JPEG and WebP extensions. Read up to 8 MiB
   on the directory worker. Use the [static decoder](../host/linux/api/src/images.rs)
-  with its dimension, pixel and format limits. Scale to a maximum
-  edge of 1,024 pixels. Give Contract the oriented dimensions and
-  a fresh opaque key. Serialize publications on that worker. Keep at
-  most one pending and one mounted full preview, each at most
-  4 MiB of RGBA. A reply mounts the key through the ordinary resource
+  with its dimension, pixel and format limits. For local pictures
+  above 4,194,304 pixels, Files can also request a reduced JPEG
+  from the same bytes. Keep the 8,192-pixel side limit and allow
+  up to 16,777,216 source pixels. Accept only sequential DCT in
+  grayscale or RGB. Progressive scans can retain coefficients for
+  the entire source. Use the smallest supported decode size that
+  covers the requested long edge. Check the reduced pixel count
+  before decoding. Keep embedded pictures on the ordinary path.
+  [Check orientation, admission and thumbnails](../host/windows/tests/files/selection.rs).
+  Scale to a maximum edge of 1,024 pixels. Give Contract the original
+  oriented dimensions and a fresh opaque key. Serialize publications
+  on that worker. Keep at most one pending and one mounted preview.
+  Limit each to 4 MiB of RGBA. A reply mounts the key through the ordinary resource
   ticket. Only the matching source can take the pixels. Reuse them
   across repaints and discard them on unmount. A missing key cannot
   start I/O. [Check](../host/windows/tests/files/folder.rs) foreign
@@ -346,6 +354,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 - **Thumbnails.** A press on **Photos** requests up to four matching
   pictures in filtered page order, starting with the group containing
   the selected picture. Changing groups issues a fresh request.
+  Retire the group when the expanded viewer replaces the thumbnails.
+  Returning to Photos requests the visible group again, even when
+  the selection stayed in the group. Unmounting a thumbnail releases
+  its pixels, so its previous key cannot restore it.
   Selecting a tile, scrolling and resizing read no files.
   Left and Right step through pictures on the filtered page across
   group boundaries. With a preview open, request the adjacent preview
@@ -638,6 +650,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Until then suppress earlier position samples. Player holds only
     the most recent additional timeline target for that load. Fail the load on
     overflow, refusal or five seconds without acknowledgment.
+  - In Player, **Mark** or Ctrl+B remembers one whole second per
+    track ID in the window. Use the displayed timeline target during
+    a seek. Bound it below the duration. **Go to** or Ctrl+J uses
+    the same seek path as the timeline and keeps playback paused
+    or playing. Require a seekable load for both commands. Exclude
+    marks from exported playlists. [Check](../host/windows/tests/player/app.rs)
+    repeated titles, replacement during a seek, order changes and a
+    paused jump in expanded video at double scale.
   - With audio sources and `Sources::MEDIA_KEYS`, convert
     [WM_APPCOMMAND](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-appcommand)
     play, pause, play/pause, previous and next into unmodified desktop
@@ -861,6 +881,17 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Intervening pastes supply their own text. A fill in the other
     direction can read the earlier result along its starting edge.
     [Check both directions and undo at 128 edits](../host/windows/tests/sheet/history.rs).
+  - Ctrl+F focuses Find from the grid or draft. Enter searches in row
+    order. Compare lowercase substrings of the displayed value or, in
+    formula view, the source. Keep the matching offsets for F3 and
+    Shift+F3. Invalidate them on query edits, recalculation or a mode
+    change. Only a successful search moves the selection. Reveal the
+    row and column and return focus to the grid. Escape there restores
+    the original range. Protect a pending draft from applying to a
+    match until the user selects a destination.
+    [Check](../host/windows/tests/sheet/find.rs) wrapping and draft
+    recovery on 6,144 cells. Repeat a search after an edit changes
+    the result of a formula.
   - In a settled sheet, **Edit** or F2 loads the active cell's source
     into the draft and puts the caret at the end. Require a single
     cell and room for another revision. Preserve a different nonempty
@@ -1033,15 +1064,33 @@ focus, state and the task's trigger unchanged. [Check](../host/windows/tests/fil
 the visible row after a sibling disappears, the next arrow, a filter
 edit during loading and the rejected actions.
 
-Take the field and frame number from `Display::input_face` after
-presentation. Capture splices with that window's `Targets::edit`.
+With `paired-fields`, a packaged display may set `Sources::INPUTS` to
+two. Apply the same admission rules to both fields. Reject a shared
+slot, a third editor or overlapping rectangles. Keep startup reading
+order stable. Publish both placements together and apply focus only
+after positioning both children. Match the sending child on focus and
+Tab. Compare the field identity before the revision on edits, submits
+and range replacements. Flush both editors before closing.
+[Check](../host/windows/tests/window/fields.rs) interleaved edits,
+equal revisions, rejected placements and stale input.
+
+Take each field and frame number from `Display::input_face_at` after
+presentation. `input_face` returns the first. Capture splices with
+that window's `Targets::edit`.
 An edit can cross a frame that changes the list. Require the same
 window, field generation and next draft revision. Reject a split
 surrogate, null character, carriage return or overflow before changing
 the value. Admit LF only in a textarea. Normalize pasted line endings
 in the native control. [Check row breaks and tabs](../host/windows/tests/window.rs)
-across edits from the same frame. While the
-field has focus, send only Tab traversal through desktop key handling.
+across edits from the same frame. Tab traverses the display.
+
+With two editors, offer Ctrl+F, F3, Shift+F3 and Escape to desktop
+key handling after the text service and editor decline them. Require
+the original field to remain focused. Refuse repeats and composition,
+including a key that ends composition. Flush pending text before
+posting the command. Keep other editing keys in the field.
+[Check](../host/windows/tests/sheet/find.rs) a selected draft, a
+miss, forward and backward search and a late Escape.
 
 Use [one ordered queue](../host/windows/src/win32/input.rs) per display
 with fields. Reserve 4,096 places for edits outside composition that
@@ -1073,7 +1122,7 @@ pending read or an unchanged name search.
 [Filter a virtual list](../host/windows/tests/window.rs) with two edits
 from the same displayed frame and check the results after each.
 
-For a single editable field, `range-text` opts into `setRangeText`
+For an editable field, `range-text` opts into `setRangeText`
 (LLP 1258.001 D3). Resolve one unique ID in
 the projected scene. The action can request one replacement and
 cannot also request focus. Pass the last accepted draft revision
@@ -1084,15 +1133,15 @@ surrogates, unsupported line breaks and overlong results before
 changing selection. Focus on success. Publish changed text once
 through the input action. The command and its selection form
 [one undo step](../host/windows/editor/tests/history.rs).
-Outside the editor, send Ctrl+F through desktop key handling. Files
-and Chat request focus in Contract. Reserve space beside Chat's field
+Outside the editor, send Ctrl+F through desktop key handling. Files,
+Chat and Sheet request focus in Contract. Reserve space beside Chat's field
 for the match count. [Check its bounds](../host/windows/tests/chat/app.rs)
 with no query and with zero, one and multiple matches. This keeps
 the old child rectangle from covering text in a new frame.
 
 The [Windows presenter](../host/windows/src/win32/entry.rs) publishes
 the latest field bounds and focus after a successful frame. Drop the
-mailbox lock before any window call. Mount one child control, resize
+mailbox lock before any window call. Mount one child per field, resize
 it in physical pixels and retain its draft. Offer keys to the text
 service first. Tab leaves the editor in display order. A pointer
 press in the parent returns focus to the display. The field can
@@ -5993,10 +6042,23 @@ another editor holding the same sidecar lock. Load the field before
 its first frame and retain its mount across saves.
 
 With `note-search`, start a separate process for **Find in notes**
-or `--find-notes`. Keep the native multi-select dialog, results and
-editor in one apartment. Accept up to 32 chosen files in one local
-folder. Follow the selected-document walk in D1. Read each regular
-UTF-8 Markdown file once on a worker, up to 16 KiB with its signature.
+(`--find-notes`) or **Open notes folder** (`--notes-folder`).
+Keep the native picker, results and editor in one apartment.
+Read nothing if the user cancels the picker. Follow the selected-document walk in D1.
+
+Accept up to 32 chosen files in one local folder, or let the user
+choose a single folder. For a folder, list direct names in order
+from the pinned directory. Fail the whole selection if the listing
+is incomplete. Count names ending in the Markdown extension `.md`
+regardless of ASCII case. Above 32, read no bodies. Otherwise open
+the names from the same directory handle. Never descend into a
+subfolder or keep a grant for another visit. If a folder yields no
+selectable notes, **Choose files** can close the results and start
+a fresh individual picker. Require an explicit choice. Cancellation
+must not start another picker.
+
+Read each regular UTF-8 Markdown file once on a worker, up to
+16 KiB with its signature.
 Count unreadable, invalid and oversized files as skipped. Hold the
 open files for identity checks. Leave the parent folder and paths
 out of the [embedded plan](../apps/notes/document/search.contract).
@@ -6010,9 +6072,11 @@ the query or selection changes. Retire a pending press when the
 view, note, occurrence or search term changes.
 
 On **Open note**, resolve the key in this selection.
-Take the normal editing lease. Reopen the chosen path and require
-the same file identity and contents, including the signature. Never
-create a missing note from a search. Place the caret at the start of
+Reopen the chosen path and require the same file identity and
+contents, including the signature. Check before creating a lock
+file and again under the editing lease. An already stale result
+must leave the replacement folder untouched. Never create a
+missing note from a search. Place the caret at the start of
 the matching line. [Check a changed result during a press and the
 last match in a full batch](../host/windows/form/tests/desktop/collection.rs)
 and [refuse a replacement with identical text](../host/windows/form/tests/document.rs).

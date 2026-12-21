@@ -4,6 +4,8 @@ use std::{sync::mpsc, time::Duration};
 
 #[path = "conditions.rs"]
 mod conditions;
+#[path = "find.rs"]
+mod find;
 #[path = "history.rs"]
 mod history;
 #[path = "../document/retry.rs"]
@@ -986,15 +988,17 @@ fn seeded_enter_after_moving_keeps_the_new_cell() {
         "toggle",
         "draft",
         "apply",
+        "find",
         "selection",
     ] {
         assert_eq!(display.host.focus(), Some(display.host.find(stop).unwrap()));
-        let input = if stop == "draft" {
-            Input::FieldTab(false)
-        } else {
-            Input::Stroke("Tab", Held::default(), false)
+        let targets = display.targets();
+        let message = match stop {
+            "draft" => targets.field_tab(display.input_face().unwrap().0.field, false),
+            "find" => targets.field_tab(display.input_face_at(1).unwrap().0.field, false),
+            _ => targets.capture(Input::Stroke("Tab", Held::default(), false)),
         };
-        display.dispatch(input, |f, _| Ok(f)).unwrap();
+        display.deliver(message, |f, _| Ok(f)).unwrap();
     }
 }
 

@@ -146,6 +146,78 @@ fn seeded_volume_survives_mute_and_track_changes_without_seeking() {
 }
 
 #[test]
+fn seeded_mark_tracks_the_requested_second_and_the_original_track() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["Pier.mp4", "Pier.wav", "Bay.wav"].map(|name| {
+        let path = root.path().join(name);
+        std::fs::write(&path, [0; 8]).unwrap();
+        path
+    });
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    let key = |app: &mut Display<Playlist>, key| {
+        let held = Held {
+            control: true,
+            ..Held::default()
+        };
+        app.dispatch(Input::Stroke(key, held, false), show).unwrap();
+    };
+    let current =
+        |app: &Display<Playlist>| app.host.companion().audio.values().next().unwrap().clone();
+    let update = |app: &mut Display<Playlist>, event| {
+        app.host.audio_event(&current(app), event).unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.host
+        .on_media_seek(move |track, seconds| tx.send((track.node, seconds)).unwrap());
+    app.dispatch(Input::Expose, show).unwrap();
+    key(&mut app, "b");
+    key(&mut app, "j");
+    assert!(rx.try_recv().is_err());
+    click(&mut app, "toggle");
+    update(&mut app, AudioEvent::DurationChange(64.));
+    update(&mut app, AudioEvent::TimeUpdate(9.));
+    let video = current(&app);
+    key(&mut app, "j");
+    assert!(rx.try_recv().is_err());
+    click(&mut app, "mark");
+    update(&mut app, AudioEvent::TimeUpdate(18.));
+    key(&mut app, "h");
+    key(&mut app, "j");
+    assert_eq!(rx.try_recv().unwrap(), (video.node, 9.));
+    assert!(!current(&app).paused);
+    click(&mut app, "ahead10");
+    key(&mut app, "b");
+    assert_eq!(app.host.text("time").as_deref(), Some("0:19 / 1:04"));
+    update(&mut app, AudioEvent::TimeUpdate(8.));
+    assert_eq!(rx.try_recv().unwrap(), (video.node, 19.));
+    update(&mut app, AudioEvent::TimeUpdate(19.));
+    click(&mut app, "restore-order");
+    click(&mut app, "next");
+    update(&mut app, AudioEvent::DurationChange(60.));
+    key(&mut app, "j");
+    assert!(rx.try_recv().is_err(), "same title on another track");
+    app.dispatch(Input::Stroke("MediaPause", Held::default(), false), show)
+        .unwrap();
+    key(&mut app, "b");
+    key(&mut app, "j");
+    assert_eq!(rx.try_recv().unwrap(), (current(&app).node, 0.));
+    click(&mut app, "previous");
+    update(&mut app, AudioEvent::DurationChange(64.));
+    app.dispatch(Input::Resize((1280, 960), 192), show).unwrap();
+    click_at_scale(&mut app, "expand", 2);
+    assert!(app.host.find("tracks").is_none());
+    click_at_scale(&mut app, "go-to-mark", 2);
+    assert_eq!(rx.try_recv().unwrap(), (current(&app).node, 19.));
+    assert!(current(&app).paused);
+    update(&mut app, AudioEvent::Error);
+    key(&mut app, "j");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn seeded_video_frames_belong_to_the_active_clip() {
     use display::Picture;
     let root = tempfile::tempdir().unwrap();
@@ -484,7 +556,12 @@ fn center(app: &Display<Playlist>, name: &str) -> (i32, i32) {
 }
 
 fn click(app: &mut Display<Playlist>, name: &str) {
+    click_at_scale(app, name, 1);
+}
+
+fn click_at_scale(app: &mut Display<Playlist>, name: &str, scale: i32) {
     let (x, y) = center(app, name);
+    let (x, y) = (x * scale, y * scale);
     for event in [Input::Down(x, y), Input::Up(x, y)] {
         app.dispatch(event, |frame, _| Ok(frame)).unwrap();
     }
