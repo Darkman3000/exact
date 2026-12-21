@@ -161,12 +161,19 @@ pub fn key_listeners(plan: &Plan) -> KeyListeners {
     keys
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static RECTANGLE_LOOKUPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// An SVG rectangle can resize without changing any layout box.
 pub fn rectangle_dimension(plan: &Plan, binding: &BindingsRow) -> bool {
     use exact_schema::StyleId::{self, Height, Width};
     let Some(id @ (Width | Height)) = StyleId::from_bit(binding.id.into()) else {
         return false;
     };
+    #[cfg(test)]
+    RECTANGLE_LOOKUPS.set(RECTANGLE_LOOKUPS.get() + 1);
     cfg!(any(not(exact_core_product), exact_vectors))
         && plan.nodes.iter().any(|node| {
             node.node_type == NodeType::SvgRect as u8

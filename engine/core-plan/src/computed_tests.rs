@@ -158,6 +158,8 @@ fn open_line_height_rejects_unitless_text_without_publishing() {
 
 #[test]
 fn dimension_checks_agree_with_mounted_readers_and_respect_the_link() {
+    use crate::native_tables::RECTANGLE_LOOKUPS;
+
     let source = r#"component App
   state wide = true
   state side = 8
@@ -166,9 +168,24 @@ fn dimension_checks_agree_with_mounted_readers_and_respect_the_link() {
       svg viewBox="0 0 48 48"
         rect width=(side) height=(wide ? 16 : 8)
       text "Hint" line-height=(wide ? 22 : 18)
+      if wide
+        view width=(side + 1) height=(side + 2)
 "#;
     let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    RECTANGLE_LOOKUPS.set(0);
+    let report = DYNAMIC.admit(&plan).unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    #[cfg(not(exact_core_product))]
+    assert_eq!(
+        RECTANGLE_LOOKUPS.get(),
+        0,
+        "admission searched the node table"
+    );
     let unit = *DYNAMIC.styles.unwrap();
+    let refused = StyleUnit {
+        bind: Some(|_, _, _| None),
+        ..unit
+    };
     let mut checked = 0;
     for b in plan.bindings.iter().filter(|b| {
         matches!(
@@ -176,14 +193,15 @@ fn dimension_checks_agree_with_mounted_readers_and_respect_the_link() {
             Some(vocab::StyleId::Width | vocab::StyleId::Height | vocab::StyleId::LineHeight)
         )
     }) {
-        let mounted = unit.prepare(&plan, &b, false);
-        assert_eq!(unit.accepts(&plan, &b, false), mounted.is_some());
-        let refused = StyleUnit {
-            bind: Some(|_, _, _| None),
-            ..unit
-        };
+        assert!(
+            unit.prepare(&plan, &b, false).is_some(),
+            "{}",
+            binding_name(&b)
+        );
+        assert!(unit.accepts(&plan, &b, false), "{}", binding_name(&b));
         assert!(!refused.accepts(&plan, &b, false));
         checked += 1;
     }
-    assert!(checked >= 5);
+    assert!(checked >= 7);
+    assert!(RECTANGLE_LOOKUPS.get() > 0, "mounting skipped the lookup");
 }
