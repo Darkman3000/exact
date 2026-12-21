@@ -419,6 +419,7 @@ describe('web inactive-route paint-through refusal', () => {
       await wait("get('allocations').textContent.includes(',')");
       const widths = await evaluate("['home-pane','detail-pane'].map(id => String(get(id).getBoundingClientRect().width))");
       expect(await read()).toEqual([[home, 'true', widths[0]], [detail, 'true', widths[1]]]);
+      expect(await evaluate("get('current')?.textContent")).toBe('detail');
       await resize(393);
       await wait("!get('allocations').textContent.includes(',')");
       await evaluate("get('open-sheet').click()");

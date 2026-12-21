@@ -393,7 +393,6 @@ final class MacMenuHost: NSObject {
       }
       if shared == nil {
         submenu.autoenablesItems = false
-        submenu.delegate = self
       } else {
         // While the library owns File, only its authored command owns ⌘S.
         if title == "File" {

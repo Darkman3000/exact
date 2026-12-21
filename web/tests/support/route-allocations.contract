@@ -1,7 +1,7 @@
 type Placement = { id: string, interactive: bool, width: number }
 type Allocation = { entries: Placement[] }
 routes nav:
-  tab home "/" render=client:
+  tab home "/" split width=280 minWidth=900 render=client:
     detail "/detail" render=client
     settings "/settings" modal
   notfound render=client
@@ -22,8 +22,9 @@ component App:
         text "Missing"
       for visit in stack(nav) key=visit.id:
         if visit.name == "home":
-          column navigationKey=`${visit.id}` navigationSplit=280 position="absolute" inset=0 testId="home-pane":
+          column navigationKey=`${visit.id}` position="absolute" inset=0 testId="home-pane":
             head title="Home"
+            text top(nav).name testId="current"
             button press=openDetail testId="open-detail":
               text "Open Detail"
         if visit.name == "detail":
