@@ -203,7 +203,7 @@ fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
     assert!(crate::check_stage(stage).is_err());
     fs::write(stage.join("dex/classes.dex"), b"prebuilt").unwrap();
     crate::check_stage(stage).unwrap();
-    assert!(!crate::use_host_jars(stage).unwrap());
+    assert!(!crate::use_host_jars(stage));
     fs::remove_file(&app).unwrap();
     fs::remove_file(&runtime).unwrap();
     crate::check_stage(stage).unwrap();

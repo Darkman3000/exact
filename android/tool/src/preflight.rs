@@ -14,14 +14,15 @@ const STAGED_HOST: &str = "unstripped/libexact_android.so";
 
 const HOST_JARS: [&str; 2] = ["app-classes.jar", "kotlin-stdlib.jar"];
 
-fn use_host_jars(dir: &Path) -> Result<bool> {
-    // An incomplete prebuilt DEX directory must never fall back to stale classes.
-    Ok(cfg!(windows) && !dir.join("dex").try_exists().map_err(|e| e.to_string())?)
+fn use_host_jars(dir: &Path) -> bool {
+    // A broken link or unreadable directory must block fallback to stale classes.
+    let absent = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    cfg!(windows) && dir.join("dex").symlink_metadata().is_err_and(absent)
 }
 
 /// Inspect a trusted stage without invoking any tools or opening an output.
 pub fn check_stage(dir: &Path) -> Result<()> {
-    let code = if use_host_jars(dir)? {
+    let code = if use_host_jars(dir) {
         &HOST_JARS[..]
     } else {
         &["dex/classes.dex"]

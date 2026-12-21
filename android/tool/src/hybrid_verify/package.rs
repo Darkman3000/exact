@@ -44,8 +44,9 @@ pub fn package_hybrid_to(
     Ok(sizes)
 }
 
+/// Return whether D8 compiled the payload so verification can check unshrunk classes.
 fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Result<bool> {
-    let from_host_jars = crate::use_host_jars(stage)?;
+    let from_host_jars = crate::use_host_jars(stage);
     let payload = dir.join("payload");
     io(fs::create_dir(&payload), "create APK payload")?;
     let host = stage.join(crate::STAGED_HOST);
