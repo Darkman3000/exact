@@ -1,4 +1,4 @@
-name: Return to Shelf on its first launch
+name: Open two books, resize Settings and come back from the Dock
 'on':
   push:
     branches:
@@ -50,7 +50,7 @@ jobs:
 
         git log -1 --format='%H %T' "$GITHUB_SHA" > "$root/recipe"
         cd "$root/kit"
-        echo '4d3761bff8df784aa7fb6c69c5fd5afb761934183467ec2dab937d766bff88fb  kit.sha256' | sha256sum -c --quiet
+        echo 'be54496ec98e0bcdb46ccf16686599b47a1c827f6a7569f346c157008a9bea65  kit.sha256' | sha256sum -c --quiet
         sha256sum -c --quiet kit.sha256
     - name: Get the signed apps
       env:
@@ -98,7 +98,7 @@ jobs:
       run: |
         set -euo pipefail
         cd "$RUNNER_TEMP/sealed/kit"
-        echo '4d3761bff8df784aa7fb6c69c5fd5afb761934183467ec2dab937d766bff88fb  kit.sha256' | shasum -a 256 -c
+        echo 'be54496ec98e0bcdb46ccf16686599b47a1c827f6a7569f346c157008a9bea65  kit.sha256' | shasum -a 256 -c
         shasum -a 256 -c kit.sha256
         python3 -I - <<'PY'
         from pathlib import Path

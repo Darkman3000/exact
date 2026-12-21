@@ -1,22 +1,26 @@
 {
-  "stock": [
-    "ea9c27cd9065211b549f6c9c33010b979d7185de",
-    "d52fa434e5302595dbff028d36bac0a24df820a5"
+  "both": [
+    "03135ccd0c50379563f0e0d7f48045044618fb09",
+    "ece2d195b77f8bdba4af26404a9c8a172a8ec143"
   ],
-  "common": [
-    "29ac18d455357dedab13d623ddb6d7b2511c125a",
-    "322c9340cd277a789185ff2a2f5888e6db80da70"
+  "stock": [
+    "f27feaa267b252418154f6a81ccfdd8c662aeef0",
+    "a2c95c3a9ba4ba4c4236065ef90c2093528d6504"
   ],
   "settings": [
-    "ce2da00f45ba6b28107c41417520029b1d8a307a",
-    "5118024ee329d2030585a09f0f3fa08cc2425f17"
+    "1a50a1c2b0470606b08f20d25114fb6a1a1177b0",
+    "f30a44b49beb69da439f027b1576eefb5b639bbf"
   ],
   "dock": [
-    "0833b3c0c054080247c5548e4ebce7e644fe4db2",
-    "3235d0977898bf25098c860f08d69af9af1116b6"
+    "fce9b51d6e007949fa27d66ddad0bb6196234624",
+    "b749dced9bcff27237741b5087c778fd1de3f652"
   ],
-  "both": [
-    "7724d24f9f7a0cb6933f2a93d0a4a7effac610d1",
-    "d5ccdae2ed147c9cd6cdb3264df12c7436c6db3e"
+  "common": [
+    "6f58f4d52a593c4a5b1e3c744aa3af327ad8cd0a",
+    "b9e46732ba1b477073e5838c615444178c42f1ef"
+  ],
+  "sdk": [
+    "d1615800e1dc3c74c436a22751b93c530a9d439a",
+    "eaeeff5b6c1319d6505418baa3beb0040f680b1f"
   ]
 }
