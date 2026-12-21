@@ -5,14 +5,10 @@
 //! Purely syntactic, so both type inference (which needs to see a handler's
 //! real call site through a prop) and lowering run on the same expansion.
 //!
-//! LLP 1017 P4a/P4b live here too: an `inject` is filled from the nearest
-//! enclosing component's `provide` section on the way down (the compiler's
-//! context — no runtime lookup, a missing provider a refusal; LLP
-//! 1035.005.000 D9), and a `slot` component's
-//! `children` node is replaced by the nodes indented under its use, inlined
-//! in the *use site's* scope — afresh at each `children` node, under the
-//! region arms around it, so each place a fill renders is its own instance
-//! with its own state (see [`Owner`]).
+//! Resolve each `inject` at compile time from the closest `provide`,
+//! refusing a missing provider (LLP 1017 P4a/P4b, LLP 1035.005.000 D9).
+//! Each `children` site expands the caller's slot fill in the caller's
+//! scope. The arms around the site own that instance's state ([`Owner`]).
 
 use crate::ast::{
     Action, Attr, Binding, Component, Expr, File, MutationDecl, Node, Param, ResourceDecl, Stmt,
@@ -239,12 +235,9 @@ pub fn expand_for_verification(file: &File) -> Result<Expanded, SyntaxError> {
     first(expand_hygienic(file, (false, Expansion::Full)))
 }
 
-/// Expand, recording every use that cannot be expanded and going on: a use
-/// of an unknown component (or one nested too deeply) is left out, and a
-/// prop, provider, or derive it lacks reads as `?`, so what depends on it is
-/// a consequence the checker does not repeat. The expansion is complete only
-/// when no error is returned; a file without a component returns an empty
-/// expansion and a refusal. Instance ownership is preserved for lowering.
+/// Expand all uses, preserving owners for lowering. Skip unknown or too
+/// deeply nested uses and substitute `?` for missing values to avoid
+/// cascading diagnostics. The expansion is complete only without errors.
 pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
     expand_hygienic(file, (true, Expansion::Full))
 }
@@ -544,6 +537,7 @@ fn expand_prepared(
         instance: 0,
         capture_callers,
         mode,
+        scanned: BTreeSet::new(),
         decided_arms: false,
         compiled,
         compiled_sites,
@@ -689,6 +683,7 @@ struct Ctx<'a> {
     instance: u32,
     capture_callers: bool,
     mode: Expansion,
+    scanned: BTreeSet<&'a str>,
     decided_arms: bool,
     /// Components kept as `Node::Use` for compiled-once lowering.
     compiled: Option<&'a BTreeSet<String>>,

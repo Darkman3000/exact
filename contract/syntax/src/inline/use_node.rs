@@ -333,6 +333,15 @@ fn prepare_use<'a>(
         ctx.refuse("syntax-unknown-component", message, *span);
         return None;
     };
+    // Once a row or panel blocks a timer, every descendant is blocked too.
+    // Revisit slot owners because each caller can supply a different view.
+    if matches!(ctx.mode, Expansion::Migration)
+        && !c.slot
+        && ctx.gates.iter().any(Option::is_none)
+        && !ctx.scanned.insert(&c.name)
+    {
+        return None;
+    }
     // A use of a component already being inlined above it never ends; with
     // two such uses, expansion doubled for 32 levels before the depth bound.
     if let Some(at) = ctx.path.iter().position(|c| c == name) {

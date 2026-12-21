@@ -744,6 +744,9 @@ component Screen:
         })
         .collect();
     assert_eq!(panels, [true, false, false]);
+    // Both tabs use Screen. One visit finds all its misplaced timers.
+    let (scan, _) = super::expand_with_sites(&file, (false, super::Expansion::Migration), None);
+    assert_eq!(scan.instances.len(), 2);
 }
 
 #[test]
