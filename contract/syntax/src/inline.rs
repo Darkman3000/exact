@@ -431,7 +431,7 @@ fn expand_prepared(
     (capture_callers, mode): (bool, Expansion),
     compiled: Option<&BTreeSet<String>>,
     compiled_sites: Option<&KeepSite<'_>>,
-    misplaced_tasks: Option<&mut BTreeSet<crate::Span>>,
+    misplaced_tasks: Option<&mut owned::TaskScan>,
 ) -> (Expanded, Vec<SyntaxError>) {
     let Some(source) = file.components.first() else {
         return (
@@ -678,7 +678,7 @@ struct Ctx<'a> {
     extra_mutations: Vec<MutationDecl>,
     /// Component-owned `task`s lifted into the root (`owned::lift_tasks`).
     extra_tasks: Vec<crate::ast::Task>,
-    misplaced_tasks: Option<&'a mut BTreeSet<crate::Span>>,
+    misplaced_tasks: Option<&'a mut owned::TaskScan>,
     /// The component-owned resources among `extra_resources`.
     owned: Vec<OwnedRow>,
     /// `Expanded::requests`.
