@@ -1288,3 +1288,67 @@ component App:
 mod card_inset;
 #[path = "grouped/route_scroll.rs"]
 mod route_scroll;
+
+#[test]
+fn moving_the_safe_edge_keeps_the_pinned_section_and_skips_its_rows() {
+    for count in [8, 512] {
+        let plan = compile(&format!(
+            r#"
+routes nav:
+  home "/"
+component App:
+  view:
+    main viewport-fit="cover" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}` width="100%" height="100%" testId="owner":
+          list listStyle="inset-grouped" flex=1 min-height=0 box-sizing="border-box" padding-top="var(--exact-safe-area-inset-top, 0px)":
+            section testId="section":
+              header position="sticky" top=0 testId="heading":
+                text "Landmarks"
+              for i in range({count}) key=i:
+                row min-height=44:
+                  text "Result"
+"#
+        ));
+        let mut engine = uikit(&plan, host(sample_at(466., 678.).viewport()));
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let id = mounted(&mut engine, &scene, "owner");
+        let heading = node_id(&mut engine, "heading");
+        let mut natural = None;
+        for top in [106., 98., 47., 106.] {
+            let report = OwnerSample {
+                width: 466.,
+                height: 678.,
+                cover: 1,
+                safe_area: SafeAreaInsets {
+                    top,
+                    ..Default::default()
+                },
+            };
+            assert_eq!(
+                engine.update_controller(id, report, None, [16., 16.]),
+                Verdict::Accepted
+            );
+            if natural.is_some() {
+                let work = engine.work().unwrap().1;
+                assert!(
+                    work.child_visits <= 6,
+                    "{count} rows, {} visits",
+                    work.child_visits
+                );
+                assert_eq!(work.host_measurements, 0);
+            }
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(node_id(&mut engine, "heading"), heading);
+            assert_ne!(
+                scene.item(heading).unwrap().node.flags & exact_scene::flag::STICKYTOPHEADER,
+                0
+            );
+            assert_eq!(node_frame(&mut engine, &scene, "section").1, top);
+            let frame = node_frame(&mut engine, &scene, "heading");
+            assert_eq!(frame, *natural.get_or_insert(frame));
+        }
+    }
+}

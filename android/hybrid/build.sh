@@ -497,6 +497,9 @@ fi
 if [ "$has_local_calls" = 1 ]; then
     rustflags="--cfg exact_local_calls $rustflags"
 fi
+if [ "$profile" = host-dev ]; then
+    rustflags="--cfg exact_android_diagnostics $rustflags"
+fi
 cargo_feature_flags=""
 if [ "$back_to_first_tab" = "1" ]; then
     cargo_feature_flags="--features back-to-first-tab"

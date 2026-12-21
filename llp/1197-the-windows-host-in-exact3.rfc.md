@@ -208,7 +208,11 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Home or End. Ctrl+A selects the current filtered page. Preserve
   native text selection in the filter. Resolve both ends by entry
   key in the same ordered page. Reveal the active end and show the
-  selected count and page scope before copying. Clear a range on
+  selected count and page scope before copying. For files, display
+  compact binary sizes and retain the byte count in the detail view.
+  If every selected row is a file, sum its page snapshot bytes before
+  rounding to tenths. Include offscreen rows. Omit the total for a
+  mixed range and never traverse folders to compute it. Clear a range on
   Escape, filter edit, reload, navigation, sorting or mode change.
   A plain arrow or context menu selects a single row again.
   With the packaged clipboard grant, one explicit copy sends only
@@ -491,8 +495,15 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   when a reply arrives. Offer reply actions only while reading it.
   Offer **New message** on the latest complete exchange only while
   the draft still holds the untouched sent question. Hide it during
-  review. Clear the native draft with one reversible replacement
+  review. Place the command with the reading controls so a reply
+  cannot change the width of the draft or wrap its text differently.
+  Clear the native draft with one reversible replacement
   (D2). Preserve the exchange and send nothing.
+  While reading a full question, allow **Use in draft** if the text
+  differs and the draft is empty or still holds the untouched question
+  from the latest complete exchange. Bind the press to that view.
+  Replace the draft in one reversible edit. Keep the original exchange
+  intact. Require a fresh review and send press.
   Offer separate presses to copy or save the displayed assistant
   text alone. Bind the buttons to the displayed pair so a held press
   cannot cross a change of reply. Exclude pending and incomplete
@@ -650,6 +661,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Until then suppress earlier position samples. Player holds only
     the most recent additional timeline target for that load. Fail the load on
     overflow, refusal or five seconds without acknowledgment.
+  - In Player, **Mark** or Ctrl+B remembers one whole second per
+    track ID in the window. Use the displayed timeline target during
+    a seek. Bound it below the duration. **Go to** or Ctrl+J uses
+    the same seek path as the timeline and keeps playback paused
+    or playing. Require a seekable load for both commands. Exclude
+    marks from exported playlists. [Check](../host/windows/tests/player/app.rs)
+    repeated titles, replacement during a seek, order changes and a
+    paused jump in expanded video at double scale.
   - With audio sources and `Sources::MEDIA_KEYS`, convert
     [WM_APPCOMMAND](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-appcommand)
     play, pause, play/pause, previous and next into unmodified desktop
@@ -721,8 +740,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   native names to the declaration generator and the exported names
   to the bytecode builder. The document worker dispatches only the
   declared snapshot and picture bindings to native code. Limit the
-  grid to 512 rows, 26 columns and
-  6,144 cells including padding to the widest row.
+  grid to 1,024 rows, 26 columns and 6,144 cells including padding to
+  the widest row. A complete row order at this height takes 4,009
+  UTF-16 units including commas, within the 4,096-unit edit limit.
+  [Find and export a total in F1024](../host/windows/tests/sheet/find.rs).
+  Check a [full-height sort](../host/windows/tests/sheet/sort.rs) and
+  [expansion with undo](../host/windows/tests/sheet/history.rs).
   A formula can read numbers and cell references, never executable
   code or host services. Selection and formula display stay in Contract.
   - Carry a literal's text once. Only a formula adds a result string,
@@ -6042,10 +6065,12 @@ Accept up to 32 chosen files in one local folder, or let the user
 choose a single folder. For a folder, list direct names in order
 from the pinned directory. Fail the whole selection if the listing
 is incomplete. Count names ending in the Markdown extension `.md`
-regardless of ASCII case. Above 32, offer the individual picker
-shortcut without reading a body. Otherwise open those names from
-the same directory handle. Never descend into a subfolder or keep
-a grant for another visit.
+regardless of ASCII case. Above 32, read no bodies. Otherwise open
+the names from the same directory handle. Never descend into a
+subfolder or keep a grant for another visit. If a folder yields no
+selectable notes, **Choose files** can close the results and start
+a fresh individual picker. Require an explicit choice. Cancellation
+must not start another picker.
 
 Read each regular UTF-8 Markdown file once on a worker, up to
 16 KiB with its signature.

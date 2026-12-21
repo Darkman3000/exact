@@ -73,6 +73,10 @@ component SearchNotes:
     if id != "" && current.id == id:
       accepted = `${id}:${line}`
       close()
+  action chooseFiles:
+    if batch.folder && batch.notes.length == 0:
+      accepted = "files"
+      close()
   action cancel:
     close()
   action navigate(key: string, event: KeyboardEvent):
@@ -98,7 +102,7 @@ component SearchNotes:
       elif failed(batch):
         text "Could not read the full selection. Choose local files or a smaller folder." testId="failure" font-size=16 color="light-dark(#a24022, #ffc4a6)"
       elif batch.tooMany:
-        text "More than 32 Markdown entries. Close this window and press Ctrl+Shift+F in Notes to choose individual files." testId="too-many" font-size=16 color="light-dark(#38544a, #cfdbd6)"
+        text "This folder has more than 32 Markdown entries. Choose up to 32 files here or press Ctrl+Shift+F in the editor." testId="too-many" font-size=16 color="light-dark(#38544a, #cfdbd6)"
       elif reading:
         row height=30 gap=12 align-items="center":
           text current.name testId="filename" flex=1 min-width=0 font-size=18 font-weight=600 color="light-dark(#263e36, #f2f4eb)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -134,7 +138,9 @@ component SearchNotes:
                       text (i == cursor && count > 0 ? passage : preview(hit.body, term)) testId=`snippet-${i}` font-size=14 color="light-dark(#455c55, #cedbd4)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                     if term != "" && i == cursor:
                       text (line > 0 ? `Line ${line}` : "File name") testId=`line-${i}` font-size=14 color="light-dark(#415b53, #d7e6dd)"
-      if !pending(batch) && !failed(batch) && !batch.tooMany:
+      if batch.folder && batch.notes.length == 0:
+        button "Choose files…" press=chooseFiles testId="choose-files" width=146 height=36 font-size=15 font-weight=600 border-radius=6 appearance="none" display="flex" align-items="center" justify-content="center" background-color="light-dark(#285b49, #abdbc7)" color="light-dark(#ffffff, #162d26)"
+      elif !pending(batch) && !failed(batch):
         row height=38 align-items="center" gap=14:
           if reading:
             text (count > 1 ? "← →  Matches · PgUp PgDn  Read · Esc  Back" : "PgUp PgDn  Read · Esc  Back") font-size=14 color="light-dark(#455c55, #cedbd4)" flex=1

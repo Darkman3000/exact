@@ -75,11 +75,16 @@ fn seeded_notebook_counts_candidates_before_reading_only_direct_markdown_notes()
     fs::create_dir(root.join("Archive")).unwrap();
     fs::write(root.join("Archive/Other.md"), "Nested").unwrap();
     fs::write(root.join("Other.txt"), "Unrelated").unwrap();
-    let (empty, notes) = open();
+    let (mut empty, notes) = open();
     assert!(notes.is_empty());
     assert_eq!(empty.host.text("scope").as_deref(), Some("Notes folder"));
     assert_eq!(empty.host.text("count").as_deref(), Some("0 notes on disk"));
     assert!(empty.host.find("skipped").is_none());
+    let [down, up] = pointer(&empty, "choose-files");
+    let show = |f, _| Ok(f);
+    assert!(empty.dispatch(down, show).unwrap());
+    assert!(!empty.dispatch(up, show).unwrap());
+    assert_eq!(empty.host.root_string("accepted"), Some("files"));
 
     for i in (1..=30).rev() {
         fs::write(
@@ -92,6 +97,7 @@ fn seeded_notebook_counts_candidates_before_reading_only_direct_markdown_notes()
     fs::write(root.join("Invalid.MD"), [0xff]).unwrap();
     let (mut view, notes) = open();
     assert_eq!(notes.len(), 30);
+    assert!(view.host.find("choose-files").is_none());
     assert_eq!(view.host.text("skipped").as_deref(), Some("2 skipped"));
     assert_eq!(view.host.text("name-0").as_deref(), Some("Río 01.Md"));
     key(&mut view, "End");
@@ -102,12 +108,25 @@ fn seeded_notebook_counts_candidates_before_reading_only_direct_markdown_notes()
     assert_eq!(note.path(), root.join("Río 30.Md"));
 
     fs::write(root.join("Another.md"), "Oversubscribed").unwrap();
-    let (full, notes) = open();
+    let (mut full, notes) = open();
     assert!(notes.is_empty());
     assert!(full.host.text("too-many").unwrap().contains("Ctrl+Shift+F"));
     assert!(full.host.find("open").is_none());
+    let choose = full.host.find("choose-files").unwrap();
+    for _ in 0..3 {
+        key(&mut full, "Tab");
+        if full.host.focus() == Some(choose) {
+            break;
+        }
+    }
+    assert_eq!(full.host.focus(), Some(choose));
+    assert!(!full
+        .dispatch(Input::Stroke("Enter", Held::default(), false), show)
+        .unwrap());
+    assert_eq!(full.host.root_string("accepted"), Some("files"));
     let (batch, notes) = search(vec![root.join("Río 30.Md")]);
     assert_eq!(batch.host.text("scope").as_deref(), Some("Find in notes"));
+    assert!(batch.host.find("choose-files").is_none());
     assert_eq!(notes.len(), 1);
 }
 

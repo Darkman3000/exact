@@ -24,12 +24,9 @@ private final class OwnerReport {
       current.route == mount.route, acceptsOwner(host, current.route),
       host.snapshot?.node(mount.node)?.generation == mount.generation
     else { return }
-    var resizedSheet = false
-    if current.modal_group != 0 {
-      let layout = (content.bounds.size, content.safeAreaInsets)
-      resizedSheet = lastLayout.map { $0 != layout } ?? false
-      lastLayout = layout
-    }
+    let layout = (content.bounds.size, content.safeAreaInsets)
+    let resizedSheet = current.modal_group != 0 && (lastLayout.map { $0 != layout } ?? false)
+    lastLayout = layout
     host.reportContentOwner(
       content, rect: host.entryContent(current), node: mount.node, generation: mount.generation,
       session: session, withParent: withParent, resizedSheet: resizedSheet, publish: publish)
@@ -152,6 +149,16 @@ extension SessionView {
     report.host = self
     report.pending = (node, generation, entry.visit, entry.route)
     if withParent { return report.deliver(content, withParent: true) }
+    // UIKit lays out the returning page after willShow posts Back but before
+    // the scene removes the departing visit. Take both changes in this layout.
+    if layout, !postedPops.isEmpty, entry.modal_group == 0,
+      let last = report.lastLayout, last.0 != content.bounds.size,
+      acknowledgement == nil, !installing,
+      let page = content.next as? UIViewController, let nav = page.navigationController,
+      nav.topViewController === page, postedPops[ObjectIdentifier(nav)] != nil
+    {
+      return report.deliver(content)
+    }
     // UIKit can change a sheet’s insets before or after its bounds.
     if layout, entry.modal_group != 0, let old = report.lastLayout,
       old != (content.bounds.size, content.safeAreaInsets),

@@ -4276,6 +4276,8 @@ dependencies = [
 name = "exact-toolchain-api"
 version = "0.1.0"
 dependencies = [
+ "core-foundation",
+ "icu_normalizer",
  "serde",
 ]
 

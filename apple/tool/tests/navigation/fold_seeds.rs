@@ -735,6 +735,12 @@ pub fn compile_seeds(
             "page ran ahead of a pending display resize",
         ),
         (
+            "late_back",
+            "!postedPops.isEmpty,",
+            "false,",
+            "Back committed the previous page width",
+        ),
+        (
             "early_sidebar",
             "guard idle else { return }",
             "if layout, resizingWindow { return report.deliver(content) }\n    guard idle else { return }",

@@ -139,6 +139,20 @@ extension ExactMacAppDelegate {
     let end = snapshot.node(snapshot.parent(header("first")))!.frame.maxY
     move(end - 5)
     check("first", end - first.height)
+    let inset = list.contentInsets
+    list.contentInsets.top = second.minY - end + first.height + 8
+    window.layoutIfNeeded()
+    for from in [end - 5, slot("third").minY + 45] {
+      move(from)
+      move(second.minY + 1)
+      precondition(clip.bounds.minY < end - first.height)
+      check("first", end - first.height)
+      check("second", second.minY + 1)
+      host.refreshAllAppearances()
+      check("first", end - first.height)
+    }
+    list.contentInsets = inset
+    window.layoutIfNeeded()
     move(second.minY + 55)
     check("second", clip.scrollPosition.y)
     expectFront("second", 0xffee_ddff)

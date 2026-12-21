@@ -190,6 +190,7 @@ pub(crate) fn compile_rust(
     let script = format!("-Clink-arg=--version-script={}", map.display());
     flags.extend([
         "--cfg=exact_core_product",
+        "--cfg=exact_android_diagnostics",
         "-Cforce-unwind-tables=no",
         "-Clink-arg=-Wl,--gc-sections,--icf=all,--no-eh-frame-hdr",
         "-Clink-arg=-Wl,--pack-dyn-relocs=android+relr,--use-android-relr-tags",

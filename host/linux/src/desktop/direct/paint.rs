@@ -89,37 +89,26 @@ fn committed_hit(
     })
 }
 
+type TextRuns = [(accesskit::NodeId, accesskit::Node)];
+
 // Walk the shaped line once in visual order. A single accessible run
 // can describe either direction, but cannot describe a direction change.
-fn locate(run: &mut accesskit::Node, value: &str, layout: &pango::Layout, x: i32, y: i32) {
-    use accesskit::TextDirection;
+fn locate(runs: &mut TextRuns, value: &str, layout: &pango::Layout, x: i32, y: i32) {
+    use accesskit::TextDirection::{LeftToRight, RightToLeft};
     if value.is_empty() || layout.text().as_str() != value {
         return;
     }
     let rtl = layout.direction(0) == pango::Direction::Rtl;
-    let (_, r) = layout.extents();
-    let px = |i: i32| f64::from(i) / f64::from(pango::SCALE);
-    let x0 = f64::from(x) + px(r.x());
-    let y0 = f64::from(y) + px(r.y());
-    let mut positions = Vec::with_capacity(run.character_lengths().len());
-    let mut widths = Vec::with_capacity(run.character_lengths().len());
     let mut bytes = value.char_indices();
     let mut iter = layout.iter();
+    let mut boxes = Vec::with_capacity(value.chars().count());
     loop {
         let next = if rtl { bytes.next_back() } else { bytes.next() };
         if next.map(|(i, _)| i) != Some(iter.index() as usize) {
             return;
         }
         let b = iter.char_extents();
-        let left = px(b.x()) - px(r.x());
-        let width = px(b.width());
-        let offset = if rtl {
-            px(r.width()) - left - width
-        } else {
-            left
-        };
-        positions.push(offset as f32);
-        widths.push(width as f32);
+        boxes.push((b.x(), b.width()));
         if !iter.next_char() {
             break;
         }
@@ -128,28 +117,41 @@ fn locate(run: &mut accesskit::Node, value: &str, layout: &pango::Layout, x: i32
         return;
     }
     if rtl {
-        positions.reverse();
-        widths.reverse();
+        boxes.reverse();
     }
-    run.set_bounds(accesskit::Rect::new(
-        x0,
-        y0,
-        x0 + px(r.width()),
-        y0 + px(r.height()),
-    ));
-    run.set_text_direction(if rtl {
-        TextDirection::RightToLeft
-    } else {
-        TextDirection::LeftToRight
-    });
-    run.set_character_positions(positions);
-    run.set_character_widths(widths);
+    let (_, r) = layout.extents();
+    let px = |i: i32| f64::from(i) / f64::from(pango::SCALE);
+    let top = f64::from(y) + px(r.y());
+    let bottom = top + px(r.height());
+    let screen = |i| f64::from(x) + px(i);
+    for ((_, run), chars) in runs.iter_mut().zip(boxes.chunks(access::RUN)) {
+        let last = chars.len() - 1;
+        let (a, b) = if rtl { (last, 0) } else { (0, last) };
+        let left = chars[a].0;
+        let right = chars[b].0 + chars[b].1;
+        let mut positions = Vec::with_capacity(chars.len());
+        let mut widths = Vec::with_capacity(chars.len());
+        for &(start, width) in chars {
+            let offset = if rtl {
+                right - start - width
+            } else {
+                start - left
+            };
+            positions.push(px(offset) as f32);
+            widths.push(px(width) as f32);
+        }
+        let bounds = accesskit::Rect::new(screen(left), top, screen(right), bottom);
+        run.set_bounds(bounds);
+        run.set_text_direction(if rtl { RightToLeft } else { LeftToRight });
+        run.set_character_positions(positions);
+        run.set_character_widths(widths);
+    }
 }
 
 impl Model {
-    pub(super) fn locate_text(&self, target: Target, value: &str, run: &mut accesskit::Node) {
+    pub(super) fn locate_text(&self, target: Target, value: &str, runs: &mut TextRuns) {
         if let Some(field) = self.fields.borrow().get(&target) {
-            locate(run, value, &field.layout, field.x, field.y);
+            locate(runs, value, &field.layout, field.x, field.y);
         }
     }
 }

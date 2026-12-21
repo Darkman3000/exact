@@ -1036,6 +1036,50 @@ fn absolute_inset_reaches_the_containing_block_across_static_wrappers() {
 }
 
 #[test]
+fn sticky_items_keep_their_natural_height_in_flex_and_grid() {
+    for (display, solver) in [(Display::Flex, Solver::Flex), (Display::Grid, Solver::Grid)] {
+        let layout = |top: LengthValue| {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, BoxStyle { display, ..block() });
+            let mut heading = block();
+            heading.position = Position::Sticky;
+            heading.inset[0] = top;
+            let item = tree.insert(Some(root), heading);
+            tree.insert(Some(item), common::sized(80., 32.));
+            let mut job = new_session(tree);
+            let style = job.tree().style(item);
+            let reuse = match solver {
+                Solver::Grid => natural_grid_item(job.tree(), item, style),
+                _ => natural_height_item(job.tree(), job.arena(), item, style),
+            };
+            assert_eq!(reuse, top == lpx(0.));
+            let (id, _) = run_solver(&mut job, root, 320, solver);
+            let parent = job.arena().get(id);
+            let row = job.arena().get(parent.children.get(0).unwrap().fragment);
+            assert_eq!(
+                row.proof,
+                if reuse {
+                    HeightProof::Measured
+                } else {
+                    HeightProof::Definite
+                }
+            );
+            let viewport = LayoutSize {
+                width: u(320),
+                height: u(480),
+            };
+            let pinned = job
+                .sticky_constraints(viewport, LayoutPoint::default())
+                .unwrap()[&item];
+            assert_eq!(pinned.natural[3] - pinned.natural[1], u(32));
+            (parent.size, parent.baselines, row.overflow, pinned)
+        };
+        // Zero percent pins to the same edge but reads the block basis.
+        assert_eq!(layout(lpx(0.)), layout(lpct(0.)));
+    }
+}
+
+#[test]
 fn scrolling_block_reuses_fixed_rows_and_rebuilds_the_native_range() {
     check_scroll_rows(LengthValue::Auto);
     check_scroll_rows(lpct(1.));
@@ -1084,19 +1128,16 @@ fn check_scroll_rows(port_height: LengthValue) {
             } else {
                 lpx(12.)
             };
-            tree.insert(
-                Some(port),
-                BoxStyle {
-                    position: if i == 80 {
-                        Position::Relative
-                    } else {
-                        Position::Static
-                    },
-                    size: [LengthValue::Auto, height],
-                    margin: [lpx(1.), lpx(0.), lpx(2.), lpx(0.)],
-                    ..block()
-                },
-            );
+            let mut row = block();
+            row.size[1] = height;
+            row.margin = [lpx(1.), lpx(0.), lpx(2.), lpx(0.)];
+            if i == 0 {
+                row.position = Position::Sticky;
+                row.inset[0] = lpx(0.);
+            } else if i == 80 {
+                row.position = Position::Relative;
+            }
+            tree.insert(Some(port), row);
         }
         (new_session(tree), root, leaf)
     };
@@ -1207,6 +1248,24 @@ fn check_scroll_rows(port_height: LengthValue) {
                 while job.rollback_txn(&mut Budget::new(1)).is_none() {}
             } else {
                 while !job.commit_txn(&mut Budget::new(1)) {}
+                while !fresh.commit_txn(&mut Budget::new(1)) {}
+                let header = job.tree().children(port)[1];
+                let project = |job: &LayoutJob| {
+                    job.sticky_constraints(LayoutSize::default(), LayoutPoint::default())
+                        .unwrap()[&header]
+                };
+                let pinned = project(&job);
+                let reference = project(&fresh);
+                assert_eq!(pinned.scroller, Some(port));
+                assert_eq!(pinned.natural, reference.natural);
+                assert_eq!(pinned.limits, reference.limits);
+                assert_eq!(pinned.port, reference.port);
+                assert_eq!(pinned.port[1], u(top as i32));
+                let scroll = LayoutPoint { x: u(0), y: u(200) };
+                assert_eq!(
+                    pinned.natural[1] + pinned.offset(scroll).y - scroll.y,
+                    pinned.port[1]
+                );
             }
         }
     }

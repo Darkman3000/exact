@@ -49,6 +49,18 @@ fn entryAt(entries: Entry[], index: number) -> Entry:
 fn moveTo(key: string, index: number, count: number) -> number:
   key == "Home" ? 0 : key == "End" ? count - 1 : key == "ArrowDown" ? min(index + 1, count - 1) : max(index - 1, 0)
 
+fn scaledSize(value: number, unit: string, next: string) -> string:
+  round(value * 10) == 10240 ? `1 ${next}` : `${round(value * 10) / 10} ${unit}`
+
+fn fileSize(bytes: number) -> string:
+  (bytes < 1024 ? `${bytes} B` :
+  bytes < 1048576 ? scaledSize(bytes / 1024, "KiB", "MiB") :
+  bytes < 1073741824 ? scaledSize(bytes / 1048576, "MiB", "GiB") :
+  bytes < 1099511627776 ? scaledSize(bytes / 1073741824, "GiB", "TiB") :
+  bytes < 1125899906842624 ? scaledSize(bytes / 1099511627776, "TiB", "PiB") :
+  bytes < 1152921504606846976 ? scaledSize(bytes / 1125899906842624, "PiB", "EiB") :
+  scaledSize(bytes / 1152921504606846976, "EiB", "ZiB"))
+
 fn isPicture(name: string) -> bool =
   name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp")
 
@@ -94,7 +106,10 @@ component Files:
   derive first = multiple ? min(anchor, cursor) : cursor
   derive last = multiple ? max(anchor, cursor) : cursor
   derive rangeSize = last - first + 1
-  derive copiedNames = multiple ? entries.slice(first, last + 1).map(item => item.name).join("\n") : ""
+  derive selection = multiple ? entries.slice(first, last + 1) : entries.slice(0, 0)
+  derive totalSize = multiple && selection.filter(item => !item.file).length == 0 ? fileSize(sum(selection.map(item => item.size))) : ""
+  derive countLabel = `${rangeSize} selected on this page`
+  derive copiedNames = selection.map(item => item.name).join("\n")
   derive namesFit = copiedNames.length <= 21845
   derive selected = entryAt(entries, cursor)
   derive ahead = firstVisit(future)
@@ -471,11 +486,13 @@ component Files:
                         text item.name min-width=0 color="light-dark(#19313e, #e5f4fc)" font-size=15 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`entry-${item.index}`
                         if inText:
                           text `${item.line} · ${item.excerpt}` color="light-dark(#425765, #c0cdd4)" font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`line-${item.index}`
-                      text (item.folder ? "Folder   ›" : item.file ? `${item.size} B` : "Unavailable") font-size=13 color="light-dark(#49616b, #adc7d3)" white-space="nowrap"
+                      text (item.folder ? "Folder   ›" : item.file ? fileSize(item.size) : "Unavailable") testId=`size-${item.index}` font-size=13 color="light-dark(#49616b, #adc7d3)" white-space="nowrap"
           if multiple:
             row height=32 flex-shrink=0 align-items="center" gap=8:
-              box id="range" tabindex=0 flex=1 min-width=0 height=32 display="flex" align-items="center" padding-left=6 aria-label=`${rangeSize} selected on this page`:
-                text `${rangeSize} selected on this page` font-weight=600 font-size=14 color="light-dark(#1a594f, #97e4d9)" testId="range-count"
+              box id="range" tabindex=0 flex=1 min-width=0 height=32 display="flex" align-items="center" padding-left=6 gap=10 aria-label=(totalSize == "" ? countLabel : `${countLabel}, ${totalSize}`):
+                text countLabel font-weight=600 font-size=14 color="light-dark(#1a594f, #97e4d9)" testId="range-count"
+                if totalSize != "":
+                  text totalSize font-size=14 color="light-dark(#425765, #c0cdd4)" testId="range-size"
               button "Clear" press=clearRange height=32 width=72 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="clear-range"
               for span in [`${revision}-${first}-${last}`] key=span:
                 button (namesFit ? `Copy ${rangeSize} names` : "Select fewer names") disabled=(!namesFit) press=copyRange aria-keyshortcuts="Control+C" width=160 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="copy-range"

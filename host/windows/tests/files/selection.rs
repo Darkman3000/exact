@@ -232,6 +232,56 @@ fn seeded_expanded_photo_keeps_the_snapshot_and_returns_to_the_right_view() {
 }
 
 #[test]
+fn seeded_sizes_round_once_after_summing_only_a_complete_file_range() {
+    let (root, mut app, _, wait) = listing(&[]);
+    fs::create_dir(root.path().join("a")).unwrap();
+    for (name, size) in [
+        ("b", 1023),
+        ("c", 1536),
+        ("d", 1_048_575),
+        ("e", 1470),
+        ("f", 1470),
+    ] {
+        fs::File::create(root.path().join(name))
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+    }
+    press(&mut app, "refresh");
+    settle(&mut app, &wait);
+    for (index, label) in ["Folder   ›", "1023 B", "1.5 KiB", "1 MiB"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            app.host.text(&format!("size-{index}")).as_deref(),
+            Some(*label)
+        );
+    }
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    key(&mut app, "Home", Held::default());
+    key(&mut app, "ArrowDown", Held::default());
+    assert_eq!(
+        app.host.text("detail").as_deref(),
+        Some("b    /    1023 bytes")
+    );
+    key(&mut app, "ArrowDown", shift);
+    assert_eq!(app.host.text("range-size").as_deref(), Some("2.5 KiB"));
+    key(&mut app, "Home", shift);
+    assert!(app.host.find("range-size").is_none());
+    assert_eq!(
+        app.host.text("range-count").as_deref(),
+        Some("2 selected on this page")
+    );
+    key(&mut app, "End", Held::default());
+    key(&mut app, "ArrowUp", shift);
+    assert_eq!(app.host.text("range-size").as_deref(), Some("2.9 KiB"));
+}
+
+#[test]
 fn seeded_range_copy_refuses_an_oversize_selection_without_truncating() {
     let names: Vec<_> = (0..PAGE)
         .map(|i| format!("{i:03}-{}", "x".repeat(166)))
@@ -299,6 +349,7 @@ fn seeded_range_copy_tracks_the_filtered_page_and_rejects_a_stale_selection() {
         app.host.text("range-count").as_deref(),
         Some("128 selected on this page")
     );
+    assert_eq!(app.host.text("range-size").as_deref(), Some("0 B"));
     key(&mut app, "c", ctrl);
     assert_eq!(receive.try_recv().unwrap(), names[..PAGE].join("\n"));
     key(&mut app, "Escape", Held::default());

@@ -410,6 +410,20 @@ final class AppearanceChecks {
       return
     }
     let start = middleSection.minY + middleSlot.minY
+    if pins {
+      let inset = scroll.contentInset
+      scroll.contentInset.top += start - bottom + 8
+      for from in [bottom + 5, middleSection.maxY + 90] {
+        scroll.contentOffset.y = from - scroll.adjustedContentInset.top
+        sample(start + 1, bottom, "outgoing header under the bar")
+        check(scroll.bounds.minY < bottom, "outgoing header outside the clip")
+        let pinned = box.convert(box.bounds, to: scroll).minY
+        check(abs(pinned - start - 1) < 0.5, "incoming header missed the edge")
+        host.refreshAppearance()
+        sample(start + 1, bottom, "outgoing header after refresh")
+      }
+      scroll.contentInset = inset
+    }
     let hover = box.gestureRecognizers?.contains { $0 is UIHoverGestureRecognizer && $0.isEnabled }
     check(hover == true, "native header hover")
     scroll.contentOffset.y = start + 60 - scroll.adjustedContentInset.top

@@ -45,7 +45,13 @@ pub(super) fn choose(folder: bool) -> Result<Option<(SelectedNote, usize)>, Stri
     let Some(choice) = exact_windows::run_picker(plan, files, "accepted")? else {
         return Ok(None);
     };
-    let picked = rx.try_recv().ok().and_then(|notes| resolve(notes, &choice));
+    let Ok(notes) = rx.try_recv() else {
+        return Err("The selection is no longer available.".into());
+    };
+    if folder && notes.is_empty() && choice == "files" {
+        return choose(false);
+    }
+    let picked = resolve(notes, &choice);
     picked
         .map(Some)
         .ok_or_else(|| "Choose a note from this search.".into())

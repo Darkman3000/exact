@@ -3706,6 +3706,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [6, "Let an empty folder selection start a fresh file picker on explicit request (LLP 1197 D2)."],
   [78, "Choose a local notes folder and load direct Markdown children from the pinned directory on the selection worker (LLP 1197 D2)."],
   [4, "Reject stale search results before creating an editing lock and verify again under the lease (LLP 1197 D2)."],
   [36, "Apply the Windows app colour scheme to forms and reject stale frames during a switch (LLP 1197 D5)."],

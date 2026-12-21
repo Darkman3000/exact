@@ -451,8 +451,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             (key, rule, 0, [0u16; 4])
         });
         rules.by_index_mut(rule_idx).2 += 1;
-        let (key, rule, _, _) = rules.by_index(rule_idx);
-        let rule = *rule;
+        let &(ref key, rule, _, _) = rules.by_index(rule_idx);
         if styled
             && b.is_style(StyleId::SafeArea)
             && code::binding_values::<SELECT>(p, &b, None, true, false, |value| {
@@ -703,16 +702,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && !(matches!(rule, Lower::ControlType) && theme::contextual(links))
                         && exact_core_eval::supported_opcode(op)
                     {
-                        if matches!(rule, Lower::ControlType) {
-                            emit(&format!("value.{key}"));
-                        } else {
-                            emit(if edge_missing {
+                        match rule {
+                            Lower::ControlType => emit(&format!("value.{key}")),
+                            #[cfg(any(test, exact_android_diagnostics))]
+                            _ if b.is_style(StyleId::Animation) => emit("animation.unreadable"),
+                            _ => emit(if edge_missing {
                                 "style.border-binding-unlinked"
                             } else if paint || style.is_some() {
                                 binding_gap(paint, closed)
                             } else {
                                 "style-binding.computed"
-                            });
+                            }),
                         }
                     }
                 }

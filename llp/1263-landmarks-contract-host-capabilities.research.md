@@ -862,6 +862,12 @@ On the iOS 27.2 Duo simulator, scroll the Asia row left by 105 points. Mount Fuj
 
 Change posture while the menu is open. UIKit dismissed it. The card started at x = 243 with the 320-point sidebar and x = −77 without it. Tap the visible part, check the Mount Fuji title and go back. The card returned to the same frame in both directions. Repeat without scrolling. The corresponding origins were 348 and 28. These checks cover the menu and the settled frame after transfer. They do not measure every frame of the display switch.
 
+### R113. Where does a heading go as the next section pins?
+
+On the expanded Duo simulator with iOS 27.2, place a plain UIKit table under a navigation bar. Give each section a 36-point header, five 50-point rows and zero header top padding. The adjusted top inset is 82 points. Compare both headings in document coordinates with a scroll view carrying the same section frames and adjustment.
+
+At an adjusted edge of 285 the headings start at 250 and 286. At 286 they stay there. At 287 the second moves to 287 while the first stays at 250. At 341 the first still occupies the last 36 points of its section under the bar. Jump forward to 596 and back to 290. The visible headings return to 250 and 290. Returning the first to zero when the second takes over would expose a row through the bar. Use the physical clip top as well as the adjusted edge to preserve the outgoing heading (LLP 1263.004 D2).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

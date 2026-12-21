@@ -92,6 +92,12 @@ pub(super) fn current_back(current: Option<u64>, visit: u64) -> bool {
     current == Some(visit)
 }
 
+impl Control {
+    pub(super) fn interactive(&self) -> bool {
+        matches!(self.kind, Kind::Button | Kind::Field | Kind::Pressable)
+    }
+}
+
 impl Model {
     pub fn accept(&mut self, mut frame: Frame) {
         // The only template the plan reader admits is a root list. Refuse
@@ -245,7 +251,7 @@ impl Model {
                     return Some(Hit::Row(c.target, i as usize));
                 }
             }
-            if matches!(c.kind, Kind::Field | Kind::Button | Kind::Pressable) {
+            if c.interactive() {
                 return Some(Hit::Control(c.target));
             }
         }
@@ -565,10 +571,7 @@ impl Model {
             .iter()
             .filter_map(|p| {
                 let c = &self.frame.controls[p.index];
-                (c.enabled
-                    && !c.passive
-                    && matches!(c.kind, Kind::Button | Kind::Field | Kind::Pressable))
-                .then_some(Hit::Control(c.target))
+                (c.enabled && !c.passive && c.interactive()).then_some(Hit::Control(c.target))
             })
             .chain(self.back_button().map(|(hit, _)| hit))
             .collect();
@@ -686,15 +689,10 @@ impl Model {
             _ if k.control || k.text.is_none() => return,
             _ => {}
         }
-        let left = e.anchor.min(e.cursor);
-        e.value.replace_range(left..e.anchor.max(e.cursor), "");
-        e.cursor = left;
-        if let Some(ch) = k.text {
-            e.value.insert(left, ch);
-            e.cursor += ch.len_utf8();
-        }
-        e.anchor = e.cursor;
-        self.send_edit();
+        // A deletion commits an empty replacement for the selected range.
+        let mut utf8 = [0; 4];
+        let text = k.text.map_or("", |ch| &*ch.encode_utf8(&mut utf8));
+        self.commit_text((0, 0), Some(text));
     }
     pub fn send_edit(&mut self) {
         let Some(e) = &mut self.editor else { return };
@@ -732,22 +730,19 @@ fn advance(value: &str, point: &mut GraphemeCursor, left: bool, word: bool) -> u
     }
 }
 
-pub(super) fn word_starts(value: &str, mut chars: usize) -> Vec<u8> {
+// Keep the original string intact for grapheme and word boundaries.
+pub(super) fn word_starts(value: &str, mut chars: usize) -> Vec<usize> {
     let mut starts = Vec::new();
-    // The reader narrows both start and query offsets to a byte.
-    if chars <= u8::MAX as usize {
-        let mut end = value.len();
-        while end != 0 {
-            let mut point = GraphemeCursor::new(end, value.len(), true);
-            let start = advance(value, &mut point, true, true);
-            if start == 0 {
-                break;
-            }
-            chars -= value[start..end].chars().count();
-            starts.push(chars as u8);
-            end = start;
+    let mut end = value.len();
+    while end != 0 {
+        let mut point = GraphemeCursor::new(end, value.len(), true);
+        let start = advance(value, &mut point, true, true);
+        if start == 0 {
+            break;
         }
-        starts.reverse();
+        chars -= value[start..end].chars().count();
+        starts.push(chars);
+        end = start;
     }
     starts
 }

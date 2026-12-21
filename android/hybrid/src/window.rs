@@ -311,6 +311,8 @@ impl Session {
             None => engine.open(url),
         };
         open_res.map_err(|r| {
+            #[cfg(exact_android_diagnostics)]
+            crate::warn_animation("launch", &r.detail);
             format!(
                 "the window refused to open {}: {:?} ({})",
                 url_named(url),
