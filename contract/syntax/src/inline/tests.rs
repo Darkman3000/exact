@@ -52,6 +52,16 @@ fn sharing_past_the_placement_budget_is_refused_not_dropped() {
         "a refused prop must not expand into unshared copies"
     );
 
+    // One refused call must not hide a nested timer at the next call.
+    let calls = source(3_000)
+        .replace("    Counted(values=range(n))", "    for i in [1, 2] key=i\n      Counted(values=range(n))\n      Counted(values=items)")
+        .replace("  state n = 3", "  state n = 3\n  state items = [1, 2]")
+        .replace("    text", "    column\n      Clock()\n      text");
+    let clock = "component Clock\n  task pulse mount\n    every(10, step)\n  action step\n    let done = true\n  view\n    text \"Tick\"\n";
+    let file = crate::parse(&(calls + clock)).unwrap();
+    let warnings = super::migration_task_warnings(file);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+
     // An unrelated large expression that never reads the computed prop is not
     // subject to the prop-sharing placement budget.
     let literals = vec!["1"; 4_096].join(", ");
