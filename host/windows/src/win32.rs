@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::{
-    core::w,
+    core::{w, PCWSTR},
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
@@ -73,18 +73,15 @@ pub fn run(plan: Plan) -> Result<(), String> {
 }
 
 pub fn run_program(program: Program) -> Result<(), String> {
-    #[cfg(feature = "directwrite")]
-    let program = program.with_directwrite();
-    launch(App {
-        program,
-        calls: (),
-        animation: None,
-    })
+    run_product(program, ())
 }
 
 /// Launch the plan built into a product with the provider for this window.
 pub fn run_with_calls<C: crate::Sources>(plan: Plan, calls: C) -> Result<(), String> {
-    let program = Program::checked(plan, "/", &calls)?;
+    run_product(Program::checked(plan, "/", &calls)?, calls)
+}
+
+fn run_product<C: crate::Sources>(program: Program, calls: C) -> Result<(), String> {
     #[cfg(feature = "directwrite")]
     let program = program.with_directwrite();
     launch(App {
@@ -144,10 +141,29 @@ unsafe fn window(
     if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_null() {
         return Err(error("SetThreadDpiAwarenessContext"));
     }
+    let sized = |hwnd| initial_size(hwnd).and_then(|()| pump(hwnd));
+    with_window_class(proc, w!("ExactWindow"), w!("Exact"), style, INITIAL, sized)
+}
+
+/// Own the hidden top-level window for a custom message pump. The caller
+/// chooses the thread's DPI and apartment policy before the window is created.
+///
+/// # Safety
+/// Keep the NUL-terminated UTF-16 name and caption valid until this returns.
+/// The procedure must handle creation through destruction without unwinding.
+/// The pump must return with no live callbacks borrowing its state.
+pub unsafe fn with_window_class(
+    proc: WNDPROC,
+    name: PCWSTR,
+    caption: PCWSTR,
+    style: WINDOW_EX_STYLE,
+    size: (i32, i32),
+    pump: impl FnOnce(HWND) -> Result<(), String>,
+) -> Result<(), String> {
     let class = WNDCLASSW {
         hInstance: GetModuleHandleW(null()),
         hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-        lpszClassName: w!("ExactWindow"),
+        lpszClassName: name,
         lpfnWndProc: proc,
         ..Default::default()
     };
@@ -157,27 +173,40 @@ unsafe fn window(
     let hwnd = CreateWindowExW(
         style,
         class.lpszClassName,
-        w!("Exact"),
+        caption,
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        INITIAL.0,
-        INITIAL.1,
+        size.0,
+        size.1,
         null_mut(),
         null_mut(),
         class.hInstance,
         null(),
     );
+    struct Window(HWND, WNDCLASSW);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            unsafe {
+                if IsWindow(self.0) != 0 {
+                    DestroyWindow(self.0);
+                }
+                UnregisterClassW(self.1.lpszClassName, self.1.hInstance);
+            }
+        }
+    }
+    let _window = Window(hwnd, class);
     if hwnd.is_null() {
         return Err(error("CreateWindowExW"));
     }
-    let result = initial_size(hwnd).and_then(|()| pump(hwnd));
-    DestroyWindow(hwnd);
-    UnregisterClassW(class.lpszClassName, class.hInstance);
-    result
+    pump(hwnd)
 }
 
-unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
+/// Read the client extent in the calling thread's coordinate system.
+///
+/// # Safety
+/// Pass the live window on the owning thread.
+pub unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
     let mut rect = RECT::default();
     if GetClientRect(hwnd, &mut rect) == 0 {
         return Err(error("GetClientRect"));
@@ -225,16 +254,13 @@ unsafe fn initial_size(hwnd: HWND) -> Result<(), String> {
     if AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi) == 0 {
         return Err(error("AdjustWindowRectExForDpi"));
     }
-    if SetWindowPos(
-        hwnd,
-        null_mut(),
-        0,
-        0,
-        rect.right - rect.left,
-        rect.bottom - rect.top,
-        SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
-    ) == 0
-    {
+    position(hwnd, rect, SWP_NOMOVE)
+}
+
+unsafe fn position(hwnd: HWND, r: RECT, flags: SET_WINDOW_POS_FLAGS) -> Result<(), String> {
+    let size = (r.right - r.left, r.bottom - r.top);
+    let flags = flags | SWP_NOZORDER | SWP_NOACTIVATE;
+    if SetWindowPos(hwnd, null_mut(), r.left, r.top, size.0, size.1, flags) == 0 {
         return Err(error("SetWindowPos"));
     }
     Ok(())
@@ -450,21 +476,9 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         }
         WM_SIZE if wparam == SIZE_MINIMIZED as usize => post(Input::Size(0, 0)),
         WM_SIZE | WM_DPICHANGED => {
-            if message == WM_DPICHANGED {
-                let r = *(lparam as *const RECT);
-                if SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                ) == 0
-                {
-                    PostQuitMessage(1);
-                    return 0;
-                }
+            if message == WM_DPICHANGED && position(hwnd, *(lparam as *const RECT), 0).is_err() {
+                PostQuitMessage(1);
+                return 0;
             }
             // A DPI change need not resize the client. A nested WM_SIZE
             // may report the same extent and DPI, which dispatch ignores.
