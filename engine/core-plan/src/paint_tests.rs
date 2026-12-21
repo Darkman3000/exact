@@ -551,3 +551,73 @@ fn dynamic_colour_hits_borrow_the_lookup_text() {
     });
     assert_eq!(hits, 0);
 }
+
+#[test]
+fn native_rotation_checks_derived_field_reads() {
+    use exact_plan::{bytecode::instructions, CodeError, PlanError};
+    use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
+    let p = plan(
+        r#"type Card = {
+  id: string,
+  distance: number,
+}
+component App:
+  state cards = [Card(id="a", distance=-1), Card(id="b", distance=1)]
+  view:
+    row:
+      for card in cards key=card.id:
+        column:
+          text "Card" rotate=(card.distance < 0 && card.distance > -10 ? "-5deg" : "5deg")
+          Photo(turned=(card.distance < 0 && card.distance > -10))
+component Photo(turned: bool):
+  state visible = true
+  view:
+    if visible:
+      text "Photo" rotate=(turned ? "-5deg" : "5deg")
+"#,
+    );
+    let wire = p.encode();
+    let direct = p
+        .bindings
+        .iter()
+        .find(|b| b.is_style(StyleId::Rotate) && p.code(b.expr)[0] == Opcode::LoadItem as u8)
+        .unwrap();
+    for expr in [direct.expr, p.derives[0].body] {
+        let body = p.code(expr);
+        let start = wire.windows(body.len()).position(|w| w == body).unwrap();
+        let positions = |op| {
+            instructions(body)
+                .map(Result::unwrap)
+                .filter(move |s| s.op == op)
+                .map(|s| s.pc)
+        };
+        let jump = positions(Opcode::JumpIfFalse).next().unwrap();
+        let field = positions(Opcode::Field).last().unwrap();
+        let change = |pc: usize, operand: &[u8]| {
+            let mut bytes = wire.clone();
+            let at = start + pc + 1;
+            bytes[at..at + operand.len()].copy_from_slice(operand);
+            Plan::decode(&bytes)
+        };
+        // The short circuit may skip the second projection but cannot bypass its item.
+        let bad_index = change(field, &2u16.to_le_bytes()).unwrap();
+        let bypass = change(jump, &(field as u32).to_le_bytes()).unwrap();
+        for host in [AppKit, UIKit, AndroidCanvas] {
+            let gaps = |p| DYNAMIC.admit_on(host, p, |_, _| {}).unwrap().missing;
+            assert!(gaps(&p).is_empty());
+            for invalid in [&bad_index, &bypass] {
+                let missing = gaps(invalid);
+                for key in ["value.style.rotate", "value.style.rotate_axis"] {
+                    assert_eq!(missing.get(key), Some(&1), "{key} {missing:?}");
+                }
+            }
+        }
+        assert!(matches!(
+            change(jump, &(field as u32 + 1).to_le_bytes()),
+            Err(PlanError::BadCode {
+                error: CodeError::BadJump { .. },
+                ..
+            })
+        ));
+    }
+}

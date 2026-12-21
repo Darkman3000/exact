@@ -98,19 +98,47 @@ impl crate::paint::PaintUnit {
     }
 }
 
-/// After admission, select the checker for the inputs each host inspects.
-/// AppKit can take a settled Boolean directly. The other presenters also
-/// check its body at the mount, including any calls inside it.
+// AppKit checks the angles at the binding. It can use a Boolean prop or
+// settled value directly. Field and frame indices still need the type at
+// this mount, including reads hidden behind a derive.
+fn rotation_guard<const SELECT: u32>(
+    p: &Plan,
+    node: &NodesRow,
+    b: &BindingsRow,
+    host: AdmissionHost,
+    calls: bool,
+) -> bool {
+    use crate::code::Scan;
+    use Opcode::*;
+    let scoped = |op| {
+        matches!(
+            op,
+            Field | LoadParam | LoadItem | LoadBound | LoadIndex | LoadLocal
+        )
+    };
+    let independent = |i: exact_plan::bytecode::Instruction| match i.op {
+        LoadDerive => {
+            let id = i.args[0] as u32;
+            let row = &p.derives[id as usize];
+            if p.type_(row.ty).kind != exact_plan::TypeKind::Bool {
+                return false;
+            }
+            if row.unsettled {
+                return p.component_prop(id).is_some();
+            }
+            Scan::instructions(&p.code_at(row.body)).all(|s| s.op != LoadDerive && !scoped(s.op))
+        }
+        op => op != Call && !scoped(op),
+    };
+    host == AdmissionHost::AppKit && Scan::instructions(&p.code_at(b.expr)).all(independent)
+        || crate::code::scalar_choice::<SELECT>(p, node.arm, b, calls)
+}
+
+/// An admitted rotation needs the call reader only if its guard fails without it.
 pub fn uses_rotation_calls(p: &Plan, host: AdmissionHost) -> bool {
     p.nodes.iter().any(|node| {
-        node_bindings(p, &node).any(|b| {
-            b.is_style(StyleId::Rotate)
-                && if host == AdmissionHost::AppKit {
-                    crate::computed::needs_guard_calls(p, &b)
-                } else {
-                    !crate::code::scalar_choice::<0>(p, node.arm, &b, false)
-                }
-        })
+        node_bindings(p, &node)
+            .any(|b| b.is_style(StyleId::Rotate) && !rotation_guard::<0>(p, &node, &b, host, false))
     })
 }
 
@@ -155,14 +183,10 @@ fn rotation_on_node_with<const SELECT: u32>(
     let mut axes = fields(StyleId::RotateAxis);
     let mut computed = false;
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
-        computed |= SELECT & BOUND_STYLE != 0
-            && crate::literal_value(p, &angle).is_none()
-            && (host != AdmissionHost::AppKit
-                || SELECT & GUARD_CALLS != 0 && crate::computed::needs_guard_calls(p, &angle));
+        computed |= SELECT & BOUND_STYLE != 0 && crate::literal_value(p, &angle).is_none();
         axes.next()
             .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
-            && (!computed
-                || (index == 0 && crate::code::scalar_choice::<SELECT>(p, node.arm, &angle, calls)))
+            && (!computed || (index == 0 && rotation_guard::<SELECT>(p, node, &angle, host, calls)))
             && (!planar || rotation_choices::<SELECT>(p, &angle, true).is_some())
     }) && axes.next().is_none()
 }
