@@ -273,7 +273,7 @@ fn only_an_inspector_plan_links_the_native_split() {
                 inspector && scroll
             );
             assert_eq!(
-                links.contains("exact_worker_attach_inspector"),
+                links.contains("exact_worker_place_inspector"),
                 inspector && worker
             );
             assert_eq!(

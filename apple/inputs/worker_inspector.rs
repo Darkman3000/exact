@@ -25,15 +25,16 @@ pub unsafe extern "C" fn exact_worker_inspector_column(raw: *mut c_void) -> Colu
 /// # Safety
 /// The caller owns the live AppKit worker session.
 #[no_mangle]
-pub unsafe extern "C" fn exact_worker_attach_inspector(
+pub unsafe extern "C" fn exact_worker_place_inspector(
     raw: *mut c_void,
     visit: u64,
     owner: ContentOwnerId,
     attached: bool,
+    leading_columns: u32,
 ) -> i32 {
     let session = &mut *raw.cast::<WorkerSession>();
     session.post_window("inspector", (-1, -2), |worker| {
-        worker.attach_inspector(visit, owner, attached)
+        worker.place_inspector(visit, owner, attached.then_some(leading_columns))
     })
 }
 

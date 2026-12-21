@@ -686,6 +686,8 @@ macro_rules! window_entries {
                 => "set_modal_bounds", 0, set_modal_container_bounds(modal_group, width, height);
             exact_session_attach_inspector(visit: u64, owner: $crate::ContentOwnerId, attached: bool)
                 => "attach_inspector", -1, attach_inspector(visit, owner, attached);
+            exact_session_place_inspector(visit: u64, owner: $crate::ContentOwnerId, attached: bool, leading_columns: u32)
+                => "place_inspector", -1, place_inspector(visit, owner, attached.then_some(leading_columns));
             exact_session_set_sheet_interaction(visit: u64, owner: $crate::ContentOwnerId, live: bool)
                 => "set_sheet_interaction", -1, set_sheet_interaction(visit, owner, live);
             exact_session_update_owner(owner: $crate::ContentOwnerId, sample: *const $crate::OwnerSample)

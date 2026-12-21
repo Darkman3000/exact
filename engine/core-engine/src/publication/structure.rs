@@ -312,7 +312,7 @@ impl Built {
     pub(crate) fn stage_nav(
         &mut self,
         last: &Projection,
-        pushed: &BTreeSet<u64>,
+        presentation: &crate::routing::PresentedNavigation,
         plan: &exact_plan::Plan,
         scene: &exact_scene::Snapshot,
     ) -> bool {
@@ -329,7 +329,7 @@ impl Built {
             &self.removed,
             &rebuilt,
             &self.nav_updates,
-            pushed,
+            presentation,
             has_tab_routes,
             &last.tables.sides,
             scene,
@@ -422,7 +422,7 @@ impl Built {
         core: &exact_core::CoreSession,
         numbers: &mut NodeNumbers,
         last: &mut Projection,
-        #[cfg(exact_native)] pushed: &BTreeSet<u64>,
+        #[cfg(exact_native)] presentation: &crate::routing::PresentedNavigation,
         #[cfg(exact_native)] plan: &exact_plan::Plan,
     ) -> Result<(), String> {
         numbers.install(self.numbers).map_err(fault)?;
@@ -509,7 +509,7 @@ impl Built {
                         &core.reader(),
                         numbers,
                         &mut last.tables.sides,
-                        pushed,
+                        presentation,
                         plan,
                     )?;
                 }

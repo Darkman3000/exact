@@ -2,15 +2,19 @@ type Placement = { id: string, interactive: bool, width: number }
 type Allocation = { entries: Placement[] }
 routes nav:
   tab home "/" split width=280 minWidth=900 render=client:
-    detail "/detail" render=client
+    detail "/detail" split width=520 minWidth=960 render=client:
+      reply "/detail/reply" render=client
+    info "/info" inspector
+    child "/child" render=client
     settings "/settings" modal
   notfound render=client
 component App:
   resource allocation = exactSurface("exact.navigation") as shape Allocation
-  action openSheet:
-    nav = push(nav, "/settings")
-  action openDetail:
-    nav = push(nav, "/detail")
+  state locked = false
+  action lock:
+    locked = !locked
+  action open(url: string):
+    nav = push(nav, url)
   action back:
     nav = back(nav)
   action follow(url: string):
@@ -25,14 +29,27 @@ component App:
           column navigationKey=`${visit.id}` position="absolute" inset=0 testId="home-pane":
             head title="Home"
             text top(nav).name testId="current"
-            button press=openDetail testId="open-detail":
+            button press=open("/detail") testId="open-detail":
               text "Open Detail"
         if visit.name == "detail":
-          column navigationKey=`${visit.id}` position="absolute" inset=0 testId="detail-pane":
+          column navigationKey=`${visit.id}` position="absolute" inset=0 testId="detail-pane" inert=locked:
             head title="Detail"
-            button "Settings" press=openSheet testId="open-sheet"
+            button "Reply" press=open("/detail/reply") testId="open-reply"
+            button "Settings" press=open("/settings") testId="open-sheet"
             button press=back testId="go-back":
               text "Back"
+        if visit.name == "reply":
+          column navigationKey=`${visit.id}` position="absolute" inset=0 testId="reply":
+            button "Info" press=open("/info") testId="open-info"
+            button "Back" press=back testId="reply-back"
+        if visit.name == "info":
+          column navigationKey=`${visit.id}` position="absolute" inset=0 testId="info":
+            button "Child" press=open("/child") testId="open-child"
+            button "Done" press=back testId="done"
+        if visit.name == "child":
+          column navigationKey=`${visit.id}` position="absolute" inset=0 testId="child":
+            button "Lock" press=lock testId="lock"
+            button "Back" press=back testId="child-back"
         if visit.name == "settings":
           column navigationKey=`${visit.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0:
             button "Close" press=back

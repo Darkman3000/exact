@@ -597,6 +597,17 @@ pub(crate) fn runtime_for(
     let fold_enabled = decl_split && !embed;
     let mut js = format!("const routeSplitMedia=matchMedia('{}');", min_query(plan));
     if decl_split {
+        if !plan.route_inspectors.is_empty() {
+            let names: Vec<_> = plan
+                .route_inspectors
+                .iter()
+                .map(|r| plan.str(plan.routes[r.route.0 as usize].name))
+                .collect();
+            js.push_str(&format!(
+                "const routeInfoNames={};",
+                serde_json::json!(names)
+            ));
+        }
         let mut splits = serde_json::Map::new();
         for s in &plan.route_splits {
             if let Some(row) = plan.routes.get(s.route.0 as usize) {
@@ -633,6 +644,8 @@ pub(crate) fn runtime_for(
     let mut source = include_str!("route-split.js").to_owned();
     // Inner markers (`split-fold`, `split-resize`) MUST expand before enclosing `split-decl`.
     for (choice, selected) in [
+        ("split-info", !plan.route_inspectors.is_empty()),
+        ("split-size", resizable || !plan.route_inspectors.is_empty()),
         ("split-bound", bound(plan)),
         ("split-fold", fold_enabled),
         ("split-resize", resizable),

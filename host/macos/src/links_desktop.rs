@@ -52,11 +52,12 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
     bindings! { header, swift, selected.session_prefix();
         selected.route_inspectors && selected.captured.is_some(), "ExactColumnRect", "inspector_column",
             "void *" => "private let macInspectorColumn";
+        selected.route_inspectors && selected.captured.is_some(), "int32_t", "place_inspector",
+            "void *, uint64_t, ExactContentOwnerId, bool, uint32_t" => "let exact_session_place_inspector";
     }
     let worker = selected.worker_engine && selected.route_inspectors;
     bindings! { header, swift, "exact_worker_";
         worker, "bool", "owners_released", "void *" => "private let macOwnersReleased";
-        worker, "int32_t", "attach_inspector", "void *, uint64_t, ExactContentOwnerId, bool" => "let exact_session_attach_inspector";
     }
     swift_sources!(swift; !worker => ["private func macOwnersReleased(_ session: UnsafeMutableRawPointer) -> Bool { true }\n"]);
     swift_sources!(swift; selected.route_inspectors && !selected.scroll => ["@MainActor func saveMacInspectorReader(_ host: SessionView, _ id: ExactContentOwnerId) {}\n"]);

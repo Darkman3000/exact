@@ -38,13 +38,13 @@ impl crate::native::Navigation {
         removed: &[(usize, u32, u64)],
         rebuilt: &[u32],
         nav_updates: &[(u32, crate::native::NavUpdate)],
-        pushed: &BTreeSet<u64>,
+        presentation: &crate::routing::PresentedNavigation,
         has_tab_routes: bool,
         sides: &exact_scene::Sides,
         scene: &exact_scene::Snapshot,
     ) -> bool {
         let watched = |name: Option<&str>| name.is_some_and(|n| self.watched_names.contains(n));
-        if self.last_pushed != *pushed
+        if self.last_presentation != *presentation
             || removed.iter().any(|&(_, node, _)| {
                 self.routes.contains_key(&node)
                     || watched(self.nodes.get(&node).and_then(|n| n.props.name.as_deref()))

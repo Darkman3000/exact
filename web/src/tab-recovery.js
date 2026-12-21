@@ -21,7 +21,8 @@ function update(p){
     const all=members(p),live=new Set(all.filter(eligible)),active=doc.activeElement;
     const prev=state.get(p),old=prev?.stop;
     const lost=old&&old===focused&&!live.has(old);
-    const take=lost&&(!active||active===doc.body||active===old);
+    const enter=active===p&&p.role==='menu'&&p.autofocus&&p.matches(':popover-open');
+    const take=enter||lost&&(!active||active===doc.body||active===old);
     let stop=live.has(active)?active:null;
     if(!stop&&p.role==='toolbar')stop=all.find(n=>live.has(n)&&n.tabIndex===0);
     if(!stop&&old){

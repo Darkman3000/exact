@@ -12,6 +12,15 @@ pub(super) struct Presented {
 
 impl Presented {
     pub fn observe(&mut self, revision: &Revision) {
+        #[cfg(all(exact_native, exact_host_appkit))]
+        if !revision.covered.is_empty()
+            || revision
+                .removals
+                .iter()
+                .any(|r| r.table == Table::Covered as u32)
+        {
+            self.dirty = true;
+        }
         self.dirty |= revision.header.whole != 0
             || !revision.entries.is_empty()
             || revision.removals.iter().any(|r| {
@@ -46,6 +55,14 @@ impl Presented {
         for (_, layer) in layers.range(first..) {
             let hidden = Snapshot::covered_entry_roots(layer.iter().copied());
             for e in layer.iter().filter(|e| !hidden.contains(&e.node)) {
+                #[cfg(all(exact_native, exact_host_appkit))]
+                if scene
+                    .rows::<exact_scene::Covered>()
+                    .get(&u64::from(e.node))
+                    .is_some_and(|(row, _)| row.whole != 0)
+                {
+                    continue;
+                }
                 if let Some(item) = scene.item(e.node) {
                     self.widths.insert(e.node, item.node.width);
                     result.push(RouteAllocation {

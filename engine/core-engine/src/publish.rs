@@ -238,7 +238,7 @@ where
                                 && (!self.view.sites.navigation
                                     || built.stage_nav(
                                         last,
-                                        &self.view.entries.pushed,
+                                        &self.view.entries.navigation,
                                         &self.view.sites.plan,
                                         scene,
                                     ))
@@ -255,7 +255,7 @@ where
                                 None
                             };
                             let sites = &self.view.sites;
-                            let pushed = &self.view.entries.pushed;
+                            let presentation = &self.view.entries.navigation;
                             // Move `numbers` without cloning so `Arc::make_mut` updates in place
                             // inside the post-validation commit closure, restoring on refusal.
                             let numbers_cell =
@@ -290,7 +290,7 @@ where
                                         core,
                                         &mut numbers_cell.borrow_mut(),
                                         last_mut,
-                                        pushed,
+                                        presentation,
                                         &sites.plan,
                                     )?;
                                     sites.update_stacking_inputs(last_mut, &removed_slots, fresh);
@@ -308,7 +308,7 @@ where
                             core,
                             &mut numbers,
                             &mut next,
-                            &self.view.entries.pushed,
+                            &self.view.entries.navigation,
                             &self.view.sites.plan,
                         )?;
                         if self.view.sites.navigation {

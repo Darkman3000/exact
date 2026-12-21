@@ -56,7 +56,7 @@ pub(super) struct Navigation {
     pub(super) nodes: BTreeMap<u32, NavNode>,
     pub(super) routes: BTreeMap<u32, NavRoute>,
     names: NamedNodes,
-    pub(super) last_pushed: BTreeSet<u64>,
+    pub(super) last_presentation: crate::routing::PresentedNavigation,
     pub(super) watched_names: BTreeSet<String>,
     drawn_bars: bool,
 }
@@ -240,13 +240,15 @@ impl Navigation {
         reader: &ReaderProjection,
         numbers: &NodeNumbers,
         sides: &mut Sides,
-        pushed: &BTreeSet<u64>,
+        presentation: &crate::routing::PresentedNavigation,
         plan: &exact_plan::Plan,
     ) -> Result<(), String> {
         sides.chrome.clear();
         sides.chrome_items.clear();
         sides.covered.clear();
-        self.last_pushed.clone_from(pushed);
+        self.last_presentation.clone_from(presentation);
+        #[cfg(exact_host_appkit)]
+        presentation.cover_columns(sides);
         self.watched_names.clear();
         let mut extra_watched = Vec::new();
         for r in self.routes.values() {
@@ -318,7 +320,7 @@ impl Navigation {
                 extra_watched.push(back_name.to_owned());
             }
             let tree = RouteTree(&self.nodes, route_back);
-            let pushed = r.key.is_some_and(|k| pushed.contains(&k));
+            let pushed = r.key.is_some_and(|k| presentation.pushed.contains(&k));
             let shape = header_bar(&tree, r.node, pushed);
             let bar = Bar::of(r.mode == 1, shape.is_some(), pushed, true) as u32;
             let header = shape.as_ref().map_or(0, |s| s.header);

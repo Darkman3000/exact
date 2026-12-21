@@ -420,7 +420,27 @@ describe('web inactive-route paint-through refusal', () => {
       const widths = await evaluate("['home-pane','detail-pane'].map(id => String(get(id).getBoundingClientRect().width))");
       expect(await read()).toEqual([[home, 'true', widths[0]], [detail, 'true', widths[1]]]);
       expect(await evaluate("get('current')?.textContent")).toBe('detail');
+      await evaluate("get('open-reply').click()");
+      await wait("!!get('open-info')");
+      await evaluate("get('open-info').click()");
+      await wait("!!get('open-child')");
+      await evaluate("get('open-child').click()");
+      await wait("get('child') && get('allocations').textContent.split(',').length === 3");
+      expect(await evaluate("get('reply').inert")).toBe(false);
+      expect(await evaluate("['home-pane','detail-pane','info','child'].map(id => get(id).inert)"))
+        .toEqual([true, false, true, false]);
+      await evaluate("get('lock').click()");
+      await wait("get('detail-pane').inert && !get('child').inert");
+      await evaluate("get('lock').click()");
+      await wait("!get('detail-pane').inert");
       await resize(393);
+      await wait("get('detail-pane').inert && !get('child').inert");
+      await evaluate("get('child-back').click()");
+      await wait("!get('info').inert && get('detail-pane').inert");
+      await evaluate("get('done').click()");
+      await wait("!get('reply').inert");
+      await evaluate("get('reply-back').click()");
+      await wait("!get('detail-pane').inert");
       await wait("!get('allocations').textContent.includes(',')");
       await evaluate("get('open-sheet').click()");
       await wait("get('allocations').textContent.includes(':false:')");

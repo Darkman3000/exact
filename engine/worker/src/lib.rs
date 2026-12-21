@@ -65,7 +65,7 @@ pub enum WindowEvent {
     #[cfg(any(exact_host_appkit, test))]
     Sheet(ContentOwnerId, OwnerSample, Box<SheetGeometry>),
     #[cfg(any(exact_host_appkit, test))]
-    Inspector(u64, ContentOwnerId, bool),
+    Inspector(u64, ContentOwnerId, Option<u32>),
     #[cfg(any(exact_host_appkit, test))]
     Column(
         ContentOwnerId,
@@ -972,7 +972,12 @@ where
     }
 
     #[cfg(any(exact_host_appkit, test))]
-    pub fn attach_inspector(&self, visit: u64, owner: ContentOwnerId, attached: bool) -> Enqueued {
+    pub fn place_inspector(
+        &self,
+        visit: u64,
+        owner: ContentOwnerId,
+        attached: Option<u32>,
+    ) -> Enqueued {
         let event = WindowEvent::Inspector(visit, owner, attached);
         self.window(event, Admission::ReserveOrWake)
     }

@@ -151,6 +151,28 @@ fn keyed_info_attaches_only_to_its_live_detail_and_back_commits_once() {
         assert!(!scene.inert(detail) && !scene.inert(id));
         assert_eq!(engine.attach_inspector(visit, owner, true), Verdict::Idle);
         assert!(engine.take_revision().unwrap().is_none());
+        #[cfg(exact_host_appkit)]
+        if action == "reopen" {
+            let sidebar = node_id(&mut engine, "sidebar");
+            assert_eq!(engine.place_inspector(visit, stale, Some(1)), Verdict::Idle);
+            assert_eq!(
+                engine.place_inspector(visit, owner, Some(2)),
+                Verdict::AppRefused
+            );
+            for folded in [1, 0] {
+                assert_eq!(
+                    engine.place_inspector(visit, owner, Some(folded)),
+                    Verdict::Accepted
+                );
+                sync_snapshot(&mut engine, &mut scene);
+                assert_eq!(scene.inert(sidebar), folded != 0);
+                assert!(!scene.inert(detail) && !scene.inert(id));
+                assert_eq!(
+                    engine.place_inspector(visit, owner, Some(folded)),
+                    Verdict::Idle
+                );
+            }
+        }
         if matches!(action, "fold" | "reopen") {
             assert_eq!(
                 engine.resize_with_sample(sample_at(390., 810.)),

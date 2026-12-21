@@ -7,10 +7,15 @@ pub(super) struct Entries {
     pub expanded: Option<alloc::rc::Rc<[exact_route::SplitSpec]>>,
     #[cfg(all(exact_native, exact_host_appkit))]
     pub history: Option<Box<crate::input::wheel::History>>,
-    inspector: Option<Inspector>,
+    pub navigation: PresentedNavigation,
     undimmed: Vec<(u64, exact_core::SlotId)>,
     #[cfg(exact_host_appkit)]
     inspector_column: Option<exact_route::ColumnRect>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct PresentedNavigation {
+    inspector: Option<Inspector>,
     #[cfg(exact_native)]
     pub pushed: alloc::collections::BTreeSet<u64>,
 }
@@ -19,7 +24,33 @@ pub(super) struct Entries {
 struct Inspector {
     visit: u64,
     detail: u64,
+    leading_columns: u32,
     slot: exact_core::SlotId,
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+impl PresentedNavigation {
+    pub(super) fn cover_columns(&self, sides: &mut exact_scene::Sides) {
+        let Some(info) = self.inspector.filter(|i| i.leading_columns > 0) else {
+            return;
+        };
+        let Some((detail, _)) = sides.entries.get(&info.detail) else {
+            return;
+        };
+        for (entry, _) in sides.entries.values() {
+            if entry.node != 0
+                && entry.outlet == detail.outlet
+                && entry.presented_stack == detail.presented_stack
+                && entry.modal_group == 0
+                && entry.column < info.leading_columns.min(detail.column)
+            {
+                sides.covered.insert(
+                    u64::from(entry.node),
+                    (exact_scene::Covered::new(entry.node, 1), String::new()),
+                );
+            }
+        }
+    }
 }
 
 impl Entries {
@@ -38,17 +69,29 @@ impl Entries {
 
     fn attach(&mut self, inspector: Inspector) {
         // The first three partitions belong to the route's split columns.
-        let row = &mut self.rows.get_mut(&inspector.visit).unwrap().0;
-        row.column = 3;
-        row.modal_group = 0;
-        self.inspector = Some(inspector);
+        let root = self.rows[&inspector.visit].0;
+        for (row, _) in self.rows.values_mut() {
+            if root.modal_group != 0
+                && row.modal_group == root.modal_group
+                && row.outlet == root.outlet
+            {
+                row.column = 3;
+                row.modal_group = 0;
+            }
+        }
+        self.navigation.inspector = Some(inspector);
     }
 
     fn detach(&mut self, visit: u64) {
-        self.inspector = None;
-        let row = &mut self.rows.get_mut(&visit).unwrap().0;
-        row.column = 0;
-        row.modal_group = u32::try_from(visit.saturating_add(1)).unwrap_or(u32::MAX);
+        self.navigation.inspector = None;
+        let group = u32::try_from(visit.saturating_add(1)).unwrap_or(u32::MAX);
+        let root = self.rows[&visit].0;
+        for (row, _) in self.rows.values_mut() {
+            if row.column == 3 && row.modal_group == 0 && row.outlet == root.outlet {
+                row.column = 0;
+                row.modal_group = group;
+            }
+        }
     }
 }
 
@@ -58,7 +101,19 @@ fn inspected_pair(
     plan: &Plan,
 ) -> Option<(u64, u64)> {
     let tab = router.tabs.iter().find(|t| t.name == router.tab)?;
-    let [.., detail, info] = tab.stack.as_slice() else {
+    // Ordinary pushes stay in Info. Never cross a second modal boundary.
+    let mut stack = tab.stack.as_slice();
+    while let [rest @ .., top] = stack {
+        let row = entries.rows.get(&top.id)?.0;
+        if !cfg!(exact_host_appkit)
+            || row.presentation != Presentation::Push as u32
+            || (row.modal_group == 0 && row.column != 3)
+        {
+            break;
+        }
+        stack = rest;
+    }
+    let [.., detail, info] = stack else {
         return None;
     };
     let base = entries.rows.get(&detail.id)?.0;
@@ -285,12 +340,12 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
             }
             if modal_group == 0 {
                 if selected.map_or(order > 0, |_| item.order > 0) {
-                    entries.pushed.insert(item.visit_id);
+                    entries.navigation.pushed.insert(item.visit_id);
                 }
             } else {
                 let count = modal_group_counts.entry(modal_group).or_insert(0);
                 if *count > 0 {
-                    entries.pushed.insert(item.visit_id);
+                    entries.navigation.pushed.insert(item.visit_id);
                 }
                 *count += 1;
             }
@@ -460,7 +515,7 @@ where
                     next.interaction(visit, slot, true);
                 }
             }
-            if let Some(held) = entries.inspector {
+            if let Some(held) = entries.navigation.inspector {
                 let pair = session
                     .route()
                     .and_then(|(routes, value)| routes.router(value))
@@ -575,7 +630,8 @@ where
                 self.view.status.changed(true);
             }
         }
-        let (Some(held), Some(session)) = (self.view.entries.inspector, &self.session) else {
+        let (Some(held), Some(session)) = (self.view.entries.navigation.inspector, &self.session)
+        else {
             return;
         };
         if session.reader().get(held.slot).is_none() {
@@ -637,6 +693,16 @@ where
         owner: exact_engine_api::ContentOwnerId,
         attached: bool,
     ) -> Verdict {
+        self.place_inspector(visit, owner, attached.then_some(0))
+    }
+
+    /// A native split reports attachment and folded leading columns in the same frame.
+    pub fn place_inspector(
+        &mut self,
+        visit: u64,
+        owner: exact_engine_api::ContentOwnerId,
+        attached: Option<u32>,
+    ) -> Verdict {
         self.drain();
         let Some((session, slot)) = self.shown_node(owner.node, owner.generation) else {
             return Verdict::Idle;
@@ -659,18 +725,23 @@ where
         {
             return Verdict::Idle;
         }
-        let report = Inspector {
+        let entries = &mut self.view.entries;
+        if attached.is_some_and(|n| {
+            n > entries.rows[&detail].0.column || (n > 0 && !cfg!(exact_host_appkit))
+        }) {
+            return Verdict::AppRefused;
+        }
+        let report = attached.map(|leading_columns| Inspector {
             visit,
             detail,
+            leading_columns,
             slot,
-        };
-        let entries = &mut self.view.entries;
-        let was_attached = entries.inspector == Some(report);
-        if attached == was_attached {
+        });
+        if entries.navigation.inspector == report {
             return Verdict::Idle;
         }
-        if attached {
-            entries.attach(report);
+        if let Some(info) = report {
+            entries.attach(info);
         } else {
             entries.detach(visit);
         }
@@ -680,7 +751,7 @@ where
     }
 
     fn live_inspector(&self) -> Option<Inspector> {
-        let held = self.view.entries.inspector?;
+        let held = self.view.entries.navigation.inspector?;
         self.session.as_ref()?.reader().get(held.slot)?;
         Some(held)
     }

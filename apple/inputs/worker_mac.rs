@@ -218,7 +218,7 @@ pub(super) fn apply_window(
         }
         #[cfg(exact_native)]
         WindowEvent::Inspector(visit, id, attached) => {
-            core.loaded.engine.attach_inspector(visit, id, attached)
+            core.loaded.engine.place_inspector(visit, id, attached)
         }
         #[cfg(exact_native)]
         WindowEvent::Column(id, sample, geometry) => core

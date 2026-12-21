@@ -448,7 +448,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 &reader,
                 numbers,
                 &mut tables.sides,
-                &entries.pushed,
+                &entries.navigation,
                 &self.plan,
             )?;
             self.publish_tab_bars(&reader, numbers, &mut tables);
@@ -632,7 +632,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 &reader,
                 numbers,
                 &mut next.tables.sides,
-                &entries.pushed,
+                &entries.navigation,
                 &self.plan,
             )?;
             self.publish_tab_bars(&reader, numbers, &mut next.tables);

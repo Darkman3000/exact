@@ -17,18 +17,14 @@ private final class MacInspector {
     guard let from = page.window, let to = parent.window,
       let responder = from.firstResponder as? NSView, responder.isDescendant(of: page),
       from === to || scene.entries.contains(where: { $0.node == id && $0.visit == sheet?.visit })
-    else {
-      parent.addSubview(page)
-      return
-    }
+    else { return parent.addSubview(page) }
     let editor = responder as? NSTextView
     let field = editor?.isFieldEditor == true ? editor?.delegate as? NSTextField : nil
     let selection = field == nil ? nil : editor?.selectedRange()
     let target = (field as NSView?) ?? responder
     parent.addSubview(page)
     if to.firstResponder === responder { return }
-    guard target.window === to, !target.isHiddenOrHasHiddenAncestor,
-      to.makeFirstResponder(target)
+    guard target.window === to, !target.isHiddenOrHasHiddenAncestor, to.makeFirstResponder(target)
     else { return }
     sheet?.previous = nil
     if let selection, let current = field?.currentEditor() as? NSTextView,
@@ -38,16 +34,12 @@ private final class MacInspector {
     }
   }
 
-  private struct Column {
-    let owner: ExactContentOwnerId
-    let route: UInt32
-    let inspector: Bool
-  }
+  private typealias Column = (owner: ExactContentOwnerId, route: UInt32, inspector: Bool)
 
   private var container: UInt32?
   private var hasInspector = false
 
-  private func attachment(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> (NSView, CGRect) {
+  private func placement(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> (NSView, CGRect) {
     if let parent = host.views[id] { return (parent, parent.bounds) }
     let (ancestor, frame, origin, grid) = host.placement(id, in: scene)
     return (ancestor, grid.snapRect(frame, origin: origin, in: ancestor))
@@ -58,7 +50,7 @@ private final class MacInspector {
     guard let split, let session = host.session else { return false }
     if let container {
       guard let scene = host.snapshot else { return true }
-      let (parent, frame) = attachment(host, scene, container)
+      let (parent, frame) = placement(host, scene, container)
       return parent !== split.view.superview || frame != split.view.frame
     }
     let row = macInspectorColumn(session)
@@ -67,56 +59,48 @@ private final class MacInspector {
   }
 
   func reconcile(_ host: SessionView, _ snapshot: Snapshot, changed: Bool) -> Bool {
-    guard changed || resized(host), let session = host.session, let window = host.window else {
-      return false
-    }
+    guard changed || resized(host), let session = host.session, let window = host.window
+    else { return false }
     let entries = snapshot.entries
     let base = entries.filter {
       $0.modal_group == 0 && $0.column < 3 && host.routeRoots.visible.contains($0.node)
     }
-    guard let detail = base.last else {
-      retire()
-      return false
-    }
+    guard let detail = base.last else { return retire() }
     let info = entries.first {
       $0.outlet == detail.outlet && $0.presentation == ScenePresentation.inspector.rawValue
     }
     func owner(_ entry: ExactSceneEntry) -> ExactContentOwnerId? {
-      snapshot.node(entry.node).map { ExactContentOwnerId(node: entry.node, generation: $0.generation) }
+      snapshot.node(entry.node).map { .init(node: entry.node, generation: $0.generation) }
     }
     var columns: [Column] = []
-    for entry in base where entry.outlet == detail.outlet {
-      guard let id = owner(entry) else {
-        retire()
-        return false
-      }
+    let rows = base.filter { $0.outlet == detail.outlet }
+    for entry in rows {
+      guard let id = owner(entry) else { return retire() }
       let source = entries.last {
         $0.outlet == entry.outlet && $0.column == entry.column && $0.modal_group == 0
-          && macColumnWidths[$0.route] != nil && entryPresentedStack($0) == entryPresentedStack(entry)
+          && macColumnWidths[$0.route] != nil
+          && entryPresentedStack($0) == entryPresentedStack(entry)
       }
-      columns.append(Column(owner: id, route: source?.route ?? entry.route, inspector: false))
+      columns.append((id, source?.route ?? entry.route, false))
     }
     let bounded = columns.dropLast().contains { macColumnWidths[$0.route] != nil }
     let row = macInspectorColumn(session)
-    var frame = CGRect(
-      x: CGFloat(row.x_px), y: 0, width: CGFloat(row.width_px), height: host.bounds.height)
-    var parent: NSView = host
-    var root: UInt32?
-    if bounded {
-      // The entries’ containing block stays in document coordinates after attachment.
-      guard let block = UInt32(exactly: snapshot.parent(detail.node)), snapshot.node(block) != nil
-      else {
-        retire()
-        return false
-      }
-      (parent, frame) = attachment(host, snapshot, block)
-      root = block
-    } else {
-      columns = Array(columns.suffix(1))
-    }
+    let root = bounded ? UInt32(exactly: snapshot.parent(detail.node)) : nil
+    guard !bounded || root.flatMap({ snapshot.node($0) }) != nil else { return retire() }
+    if !bounded { columns = Array(columns.suffix(1)) }
+    let (parent, frame) =
+      root.map { placement(host, snapshot, $0) } ?? (
+        host,
+        CGRect(x: CGFloat(row.x_px), y: 0, width: CGFloat(row.width_px), height: host.bounds.height)
+      )
     let panel = info.flatMap(owner)
+    // The Info root owns attachment. Its visible page owns the native bounds.
     if row.visible && detail.column > 0 && row.column == detail.column, let info, let panel {
-      columns.append(Column(owner: panel, route: info.route, inspector: true))
+      let page = entries.last {
+        $0.outlet == info.outlet && $0.column == 3 && host.routeRoots.visible.contains($0.node)
+          && entryPresentedStack($0) == entryPresentedStack(info)
+      }
+      columns.append((page.flatMap(owner) ?? panel, info.route, true))
     }
     let inspecting = columns.last?.inspector == true
     if container != root || hasInspector != inspecting || columns.count != panes.count
@@ -125,25 +109,27 @@ private final class MacInspector {
       retire()
     }
     let mounted = columns.count > 1 && layout(host, parent, columns, frame, bounded: bounded)
-    if mounted {
-      container = root
-      hasInspector = inspecting
-    } else {
-      retire()
-    }
+    if !mounted { retire() }
+    container = mounted ? root : nil
+    hasInspector = mounted && inspecting
     size = host.bounds.size
-    let attach = mounted && inspecting
-    if let info, let panel, attach != (info.column == 3) {
-      let result = exact_session_attach_inspector(session, info.visit, panel, attach)
-      if result > 0 { return true }
-      if result == -2 {
-        host.routeSheets.retryAttachment()
-        return false
+    var leadingColumns: UInt32 = 0
+    var coverageChanged = false
+    if hasInspector, let split {
+      for (entry, item) in zip(rows, split.splitViewItems.dropLast(2)) {
+        if item.isCollapsed { leadingColumns = entry.column + 1 }
+        let cover: ExactSceneCovered? = snapshot.row(entry.node, .covered)
+        if item.isCollapsed != (cover?.whole == 1) { coverageChanged = true }
       }
-      retire()
+    }
+    if let info, let panel, hasInspector != (info.column == 3) || coverageChanged {
+      let result = exact_session_place_inspector(
+        session, info.visit, panel, hasInspector, leadingColumns)
+      if result > 0 { return true }
+      if result != -2 { return retire() }
+      host.routeSheets.retryAttachment()
       return false
     }
-    guard mounted else { return false }
     for pane in panes {
       if pane === panes.last && inspecting && host.routeSheets.front != nil { continue }
       if let id = pane.splitOwner, host.routeOwners.pane(id.node, id.generation) !== pane {
@@ -189,10 +175,7 @@ private final class MacInspector {
         controller.addSplitViewItem(item)
         panes.append(pane)
         observations.append(pane.observe(\.safeAreaInsets) { view, _ in view.needsLayout = true })
-        pane.onLayout = { [weak self] in
-          guard let self, self.host?.routeSheets.transitioning == false else { return }
-          self.measure()
-        }
+        pane.onLayout = { [weak self] in self?.measure() }
       }
       if bounded {
         let key = columns.map { String($0.route) }.joined(separator: ".")
@@ -202,18 +185,36 @@ private final class MacInspector {
     }
     guard let split else { return false }
     if split.view.superview !== parent {
-      let sibling = columns.compactMap { host.views[$0.owner.node] }.first { $0.superview === parent }
+      let sibling = columns.compactMap { host.views[$0.owner.node] }.first {
+        $0.superview === parent
+      }
       parent.addSubview(split.view, positioned: .below, relativeTo: sibling)
     }
     if split.view.frame != frame { split.view.frame = frame }
+    let items = split.splitViewItems
+    var collapsed = 0
+    if bounded, items.count >= 3, columns.last?.inspector == true, let inspector = items.last {
+      let detail = items[items.count - 2]
+      if detail.minimumThickness < 0 { detail.minimumThickness = inspector.minimumThickness }
+      // Only dividers between ordinary columns consume space. Keep the panes mounted
+      // so AppKit can restore their divider positions when the columns fit.
+      var available = frame.width - CGFloat(items.count - 3) * split.splitView.dividerThickness
+      for item in items.reversed() {
+        available -= max(0, item.minimumThickness)
+        let hide = available < 0
+        if hide && (item === detail || item === inspector) { return false }
+        if hide { collapsed += 1 }
+        if item.isCollapsed != hide { item.isCollapsed = hide }
+      }
+    }
     split.view.layoutSubtreeIfNeeded()
-    return split.splitViewItems.allSatisfy {
+    return items.dropFirst(collapsed).allSatisfy {
       !$0.isCollapsed && $0.viewController.view.bounds.width > 0
     }
   }
 
   func measure() {
-    guard !measuring, split != nil else { return }
+    guard !measuring, split != nil, host?.routeSheets.transitioning == false else { return }
     measuring = true
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
@@ -223,16 +224,15 @@ private final class MacInspector {
   }
 
   private func sample() {
-    guard let host, !host.retired else { return }
-    for pane in panes {
-      guard let id = pane.splitOwner,
-        host.routeOwners.pane(id.node, id.generation) === pane
+    guard let host, !host.retired, let split else { return }
+    for (pane, item) in zip(panes, split.splitViewItems) {
+      guard let id = pane.splitOwner, host.routeOwners.pane(id.node, id.generation) === pane
       else { continue }
-      host.reportRoute(id, content: pane)
+      host.reportRoute(id, content: item.isCollapsed ? nil : pane)
     }
   }
 
-  func retire() {
+  @discardableResult func retire() -> Bool {
     size = nil
     observations.removeAll()
     if hasInspector, let host, let pane = panes.last, let panel = pane.splitOwner,
@@ -252,5 +252,6 @@ private final class MacInspector {
     split?.view.removeFromSuperview()
     split = nil
     host = nil
+    return false
   }
 }

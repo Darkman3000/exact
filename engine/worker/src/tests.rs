@@ -168,7 +168,7 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
             #[cfg(exact_host_appkit)]
             WindowEvent::TextScale(scale) => probe.record(format!("scale {scale}")),
             WindowEvent::Inspector(visit, id, attached) => probe.record(format!(
-                "inspector {visit} {} {} {attached}",
+                "inspector {visit} {} {} {attached:?}",
                 id.node, id.generation
             )),
             WindowEvent::Column(id, sample, geometry) => probe.record(format!(
