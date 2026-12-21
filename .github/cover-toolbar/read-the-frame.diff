@@ -1,0 +1,32 @@
+--- a/host/apple/tests/ExactKitTests/RouteAllocationIOSTests.swift
++++ b/host/apple/tests/ExactKitTests/RouteAllocationIOSTests.swift
+@@ -55,6 +55,29 @@
+             let frame = try XCTUnwrap(item.frame(in: window))
+             let hit = try XCTUnwrap(window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil))
+             XCTAssertTrue(hit.isDescendant(of: nav.navigationBar), "Toggle starts in the navigation bar before any interaction")
++
++            func rect(_ r: CGRect) -> [CGFloat] { [r.minX, r.minY, r.width, r.height] }
++            let env = ProcessInfo.processInfo.environment
++            let facts: [String: Any] = [
++                "when": "Before touching Toggle",
++                "device": env["SIMULATOR_UDID"] ?? "",
++                "model": env["SIMULATOR_MODEL_IDENTIFIER"] ?? "",
++                "portrait": scene.interfaceOrientation == .portrait,
++                "placesVerticalBar": nav.traitCollection.placesVerticalBar,
++                "points": rect(window.bounds),
++                "pixels": rect(scene.screen.nativeBounds),
++                "bar": rect(nav.navigationBar.convert(nav.navigationBar.bounds, to: window)),
++                "button": rect(frame),
++                "hitNavigationBar": hit.isDescendant(of: nav.navigationBar),
++            ]
++            let data = try JSONSerialization.data(withJSONObject: facts, options: .sortedKeys)
++            for attachment in [XCTAttachment(data: data, uniformTypeIdentifier: "public.json"),
++                               XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation,
++                                             uniformTypeIdentifier: "public.png")] {
++                attachment.name = "Before touching Toggle"
++                attachment.lifetime = .keepAlways
++                add(attachment)
++            }
+         }
+         let toggle = try XCTUnwrap(session.presenter.views.values.first { $0.props["testId"] == "toggle" })
+         session.presenter.press(toggle.id)
