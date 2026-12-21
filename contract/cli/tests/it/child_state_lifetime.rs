@@ -109,11 +109,12 @@ component App
   resource items = items() as shape P[]
   derive total = items.length * 10
   view
+    let next = total + 1
     column
       Counter(start=items.length, id="top-resource")
       Counter(start=total, id="top-derive")
       if total > 0
-        Counter(start=total + 1, id="when-derive")
+        Counter(start=next, id="when-derive")
         Counter(start=items.length + 1, id="when-resource")
       match picked
         case some(p)
@@ -673,17 +674,16 @@ component Clock(active: bool, step: number):
 
 #[test]
 fn a_childs_task_and_resource_share_its_root_state() {
-    let src = r#"type P = {
-  n: number,
-}
+    let src = r#"type P = { n: number }
 component App:
   view:
+    let start = 1
     column:
       if true:
-        Clock()
-component Clock:
-  state n = 0
-  resource rows = items() when n > 0 as shape P[]
+        Clock(seed=start)
+component Clock(seed: number):
+  state n = seed
+  resource rows = items() when n == 2 as shape P[]
   action tick:
     n = n + 1
   task refresh mount:
@@ -711,8 +711,9 @@ fn a_childs_task_cannot_use_an_enclosing_arms_state() {
 component Outer:
   state s = 10
   view:
-    Clock(step=s)
-component Clock(step: number):
+    let initial = s
+    Clock(step=s, seed=initial)
+component Clock(step: number, seed: number):
   state n = 0
   action tick:
     n = n + 1
@@ -727,6 +728,7 @@ component Clock(step: number):
         ("mount", "key=step"),
         ("mount:\n    every(1000", "when true:\n    after(step"),
         ("state n = 0", "state n = step"),
+        ("state n = 0", "state n = seed"),
     ] {
         let err = contract::compile(&src.replace(from, to)).err().expect(to);
         assert_eq!(err.id, "syntax-child-request-state", "{to}: {err}");

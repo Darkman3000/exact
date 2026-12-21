@@ -236,8 +236,8 @@ fn callback(
     name
 }
 
-/// A root timer runs outside the view. Bind only the locals it needs,
-/// taking dependencies in reverse order so each value is evaluated once.
+/// Timers and state initializers run outside the view. Bind their locals
+/// in reverse dependency order so each value is evaluated once.
 pub(super) fn capture(mut body: Expr, ctx: &mut Ctx<'_>) -> Expr {
     use subst::SubstitutionValue;
     if ctx.view_lets.is_empty() {
@@ -262,7 +262,7 @@ pub(super) fn capture(mut body: Expr, ctx: &mut Ctx<'_>) -> Expr {
     if captured && !body.fits_depth() {
         ctx.refuse(
             "syntax-expression-depth",
-            "This timer expression is too deep after binding view locals. Move the calculation to a parent derive.",
+            "This expression is too deep after binding view locals. Move the calculation to a parent derive.",
             span,
         );
         return Expr::None(span);
