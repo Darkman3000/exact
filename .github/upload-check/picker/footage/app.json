@@ -18,5 +18,10 @@
       }
     },
     "web": {}
+  },
+  "deploy": {
+    "store": {
+      "windows": "0"
+    }
   }
 }

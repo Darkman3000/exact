@@ -7,7 +7,12 @@ jobs:
   visit:
     name: Quit and send part two again
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_GPU_DEV_DEBUG: "0"
     defaults:
       run:
         shell: bash
@@ -34,14 +39,12 @@ jobs:
         with:
           bun-version: 1.4.2
           no-cache: true
-      - name: Build and drive Footage
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_TERM_COLOR: never
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_PROFILE_GPU_DEV_DEBUG: "0"
-          CARGO_TARGET_DIR: ${{ runner.temp }}/build
-        run: python -I "$RUNNER_TEMP/picker/visit.py"
+      - name: Get the Windows build tools
+        run: python -I "$RUNNER_TEMP/picker/visit.py" prepare
+      - name: Build Footage
+        run: python -I "$RUNNER_TEMP/picker/visit.py" build
+      - name: Send parts from the app
+        run: python -I "$RUNNER_TEMP/picker/visit.py" drive
       - name: Keep the screen and server receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

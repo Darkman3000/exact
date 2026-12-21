@@ -30,23 +30,68 @@ def record(path, value):
         json.dump(value, file, indent=2)
 
 
+def family(pid):
+    query = (
+        "ConvertTo-Json -Compress @(Get-CimInstance Win32_Process | "
+        "Select-Object ProcessId,ParentProcessId,Name,UserModeTime,WriteTransferCount)"
+    )
+    try:
+        data = subprocess.check_output(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+            stderr=subprocess.DEVNULL, timeout=15, encoding="ascii", errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = json.loads(data)
+    ids = {pid}
+    while children := {r["ProcessId"] for r in rows if r["ParentProcessId"] in ids} - ids:
+        ids |= children
+    return [r for r in rows if r["ProcessId"] in ids]
+
+
+def snapshot(pid, log, start):
+    size = log.stat().st_size
+    with log.open("rb") as file:
+        file.seek(max(0, size - 65536))
+        errors = re.findall(rb"^error(?:\[.*\])?: (.{1,120})", file.read(), flags=re.M)
+    return {
+        "seconds": time.monotonic() - start, "logLength": size, "hasError": bool(errors),
+        "processes": family(pid), "observedPid": pid,
+    }
+
+
+def wait(child, log, start, limit, progress):
+    while True:
+        try:
+            return child.wait(timeout=max(0, min(60, start + limit - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            point = snapshot(child.pid, log, start)
+            progress.append(point)
+            print(round(point["seconds"]), "s", point["logLength"], "log bytes", flush=True)
+            if time.monotonic() >= start + limit:
+                if child.poll() is not None:
+                    return child.returncode
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], timeout=15)
+                child.wait(timeout=15)
+                return "timeout"
+
+
 def run(name, *args, limit=600):
     start = time.monotonic()
     args = list(map(str, args))
+    progress = []
     print(name, flush=True)
-    with (HOME / (name + ".txt")).open("x+b") as log:
-        try:
-            r = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, timeout=limit)
-            status = r.returncode
-        except subprocess.TimeoutExpired:
-            status = "timeout"
+    raw = HOME / (name + ".txt")
+    with raw.open("x+b") as log:
+        child = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
+        status = wait(child, raw, start, limit, progress)
         log.seek(0)
         with (OUT / (name + ".log")).open("xb") as receipt:
             for line in log:
                 receipt.write(re.sub(rb"/put/[^\s'\x22]*", b"/put/[cut]", line))
     record(OUT / (name + ".json"), {
         "command": args, "exit": status, "seconds": time.monotonic() - start,
-        "bytesFree": shutil.disk_usage(HOME).free,
+        "progress": progress, "bytesFree": shutil.disk_usage(HOME).free,
     })
     if status != 0:
         raise RuntimeError(f"{name} exited with {status}. See {name}.log")
@@ -115,18 +160,21 @@ def verify(mode, movie, parts, out):
     })
 
 
-def drive():
+def build():
     app = HOME / "footage"
     shutil.copytree(KIT / "footage", app)
     run("types", "bun", "scripts/exact.mjs", "contract", "types", app / "app.contract",
         "-o", app / "app.contract.d.ts")
-    run("windows-app", "bun", "host/windows/build.mjs", app, limit=1500)
+    run("windows-app", "bun", "host/windows/build.mjs", app, limit=2700)
     build = app / "dist-windows"
     assert list(build.glob("*.exe"))
     record(OUT / "build.json", {
         p.relative_to(build).as_posix(): digest(p) for p in build.rglob("*") if p.is_file()
     })
 
+
+def drive():
+    app = HOME / "footage"
     films = HOME / "clips"
     films.mkdir()
     sample = runpy.run_path(str(KIT / "sample.py"))
@@ -143,5 +191,7 @@ def drive():
 
 
 if __name__ == "__main__":
-    prepare()
-    drive()
+    step, = sys.argv[1:]
+    if step != "prepare":
+        assert git("rev-parse", "HEAD", "HEAD^{tree}").splitlines() == [PRODUCT, TREE]
+    {"prepare": prepare, "build": build, "drive": drive}[step]()

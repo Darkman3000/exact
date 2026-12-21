@@ -43,6 +43,16 @@ try {
   note('finished');
 } catch (e) {
   failed(e);
+  if (s) {
+    try {
+      const { nodes } = await s.tree();
+      note('last-screen', { nodes: nodes.filter(n => !n.inactive).map(({ type, props: p }) => [
+        type, p.testId, p.text, p.value, p.checked, p.disabled,
+      ]) });
+    } catch (e) {
+      failed(e);
+    }
+  }
 } finally {
   await quit().catch(failed);
   await box.finish().catch(failed);
