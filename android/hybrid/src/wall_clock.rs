@@ -149,11 +149,7 @@ impl Session {
             return false;
         }
         #[cfg(any(not(exact_core_product), exact_clock))]
-        let elapsed_ms = if self.deadline.live_installed {
-            self.deadline.clock.now_ms()
-        } else {
-            0.0
-        };
+        let elapsed_ms = self.deadline.live_ms().unwrap_or(0.0);
         #[cfg(not(any(not(exact_core_product), exact_clock)))]
         let elapsed_ms = 0.0;
         let mut candidate = self.wall_clock.clone();

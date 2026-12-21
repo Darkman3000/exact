@@ -1447,7 +1447,6 @@ grow = [
   [224, "Load matching account plan and bytecode, retire script workers per login and deliver image sizes to the mounted view (LLP 1172.026.006 §8)."],
   [1, "Resolve the default pane arrangement before comparing UIKit updates (LLP 1245.000)."],
   [21, "Select the APNs delegate and dispatch local reminders and push operations independently (LLP 1209.003 D1)."],
-  [103, "Sample ordered languages in standalone Apple clock archives and refresh sessions and workers on a language change (LLP 1060 §2)."],
 ]
 
 [[piece]]
@@ -3558,7 +3557,6 @@ grow = [
   [37, "Release URL commands after a successful frame acknowledgement or a command-only turn (LLP 1247.000 D2)."],
   [92, "Send the active gradient ramp to Android when the gradient or its colour scheme changes (LLP 1066)."],
   [109, "Project Table::ButtonFace wire tag 7, glass/corner fallbacks, RTL alignment/placement, and stacked/padded button captions on Android (LLP 1069.011.001)."],
-  [15, "Read ordered languages without moving the Android clock origin when only preferences change (LLP 1060 §2)."],
 ]
 
 [[piece]]

@@ -84,6 +84,12 @@ impl Default for DeadlineState {
     }
 }
 
+impl DeadlineState {
+    pub(crate) fn live_ms(&self) -> Option<f64> {
+        self.live_installed.then(|| self.clock.now_ms())
+    }
+}
+
 /// Snapshot returned to the host after arming a deadline.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScheduledDeadline {
@@ -142,11 +148,10 @@ impl Session {
             self.deadline.arm = None;
             return None;
         };
-        let now_ms = if self.deadline.live_installed {
-            self.deadline.clock.now_ms().max(arm.time.now_ms)
-        } else {
-            arm.time.now_ms
-        };
+        let now_ms = self
+            .deadline
+            .live_ms()
+            .map_or(arm.time.now_ms, |ms| ms.max(arm.time.now_ms));
         let at_ms = arm.time.at_ms;
         let delay_ms = (at_ms - now_ms).max(0.0);
         let token = arm.owner;
@@ -156,6 +161,23 @@ impl Session {
             delay_ms,
             token,
         })
+    }
+
+    fn drain_for_wake(&mut self, phase: &str) -> bool {
+        loop {
+            match self.engine.run() {
+                Verdict::Idle => return true,
+                Verdict::Accepted
+                | Verdict::Dropped
+                | Verdict::WrongSession
+                | Verdict::StaleGeneration
+                | Verdict::OwnerGone => {}
+                other => {
+                    self.error = format!("{phase} refused: {other:?}");
+                    return false;
+                }
+            }
+        }
     }
 
     /// Fire the currently armed deadline, advancing the live session clock and pumping the loader.
@@ -172,37 +194,15 @@ impl Session {
             return WakeOutcome::Ignored;
         }
         let before_turns = self.engine.next_turn_index();
-        let mut refused = false;
         // Drain any pre-existing queued inputs first (matching Apple's `exact_canvas_wake`).
-        loop {
-            match self.engine.run() {
-                Verdict::Idle => break,
-                Verdict::Accepted
-                | Verdict::Dropped
-                | Verdict::WrongSession
-                | Verdict::StaleGeneration
-                | Verdict::OwnerGone => {}
-                other => {
-                    self.error = format!("pre-wake turn refused: {other:?}");
-                    refused = true;
-                    break;
-                }
-            }
-        }
+        let mut drained = self.drain_for_wake("pre-wake turn");
         let current_now = self.engine.deadline().map_or(arm.time.now_ms, |d| d.now_ms);
-        let sample_ms = if self.deadline.live_installed {
-            self.deadline.clock.now_ms()
-        } else {
-            arm.time.at_ms
-        };
-        let target_ms = if sample_ms.is_finite() {
-            sample_ms.max(current_now).min(exact_core_plan::MAX_CLOCK)
-        } else {
-            arm.time
-                .at_ms
-                .max(current_now)
-                .min(exact_core_plan::MAX_CLOCK)
-        };
+        let sample_ms = self
+            .deadline
+            .live_ms()
+            .filter(|ms| ms.is_finite())
+            .unwrap_or(arm.time.at_ms);
+        let target_ms = sample_ms.max(current_now).min(exact_core_plan::MAX_CLOCK);
         if target_ms < arm.time.at_ms {
             // Woke slightly before the engine's due timestamp (e.g. looper jitter): restore the
             // arm so Kotlin re-arms for the remaining milliseconds instead of losing the timer or
@@ -210,28 +210,13 @@ impl Session {
             self.deadline.arm = Some(arm);
             return WakeOutcome::Ignored;
         }
-        if !refused {
-            let verdict = self.engine.post_deadline(arm, target_ms);
-            match verdict {
-                Verdict::Queued => loop {
-                    match self.engine.run() {
-                        Verdict::Idle => break,
-                        Verdict::Accepted
-                        | Verdict::Dropped
-                        | Verdict::WrongSession
-                        | Verdict::StaleGeneration
-                        | Verdict::OwnerGone => {}
-                        other => {
-                            self.error = format!("deadline wake refused: {other:?}");
-                            refused = true;
-                            break;
-                        }
-                    }
-                },
+        if drained {
+            match self.engine.post_deadline(arm, target_ms) {
+                Verdict::Queued => drained = self.drain_for_wake("deadline wake"),
                 Verdict::WrongSession | Verdict::StaleGeneration | Verdict::OwnerGone => {}
                 other => {
                     self.error = format!("deadline post refused: {other:?}");
-                    refused = true;
+                    drained = false;
                 }
             }
         }
@@ -239,10 +224,10 @@ impl Session {
         self.pump_loader(loader_now_ms);
         if recorded {
             WakeOutcome::Ran
-        } else if refused {
-            WakeOutcome::Refused
-        } else {
+        } else if drained {
             WakeOutcome::Ignored
+        } else {
+            WakeOutcome::Refused
         }
     }
 
