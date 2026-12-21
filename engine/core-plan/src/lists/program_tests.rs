@@ -11,6 +11,26 @@ const LIST: &str = r##"component Board
           text `Seat ${i} • open` color="#fff" font-size=14 text-align="center"
 "##;
 
+#[test]
+fn seeded_opening_uses_the_literal_caption_and_declines_unresolved_ink() {
+    let open = |ink: &str| {
+        let source = LIST.replace("#fff", ink);
+        Opening::lower(&contract::compile(&source).unwrap())
+    };
+    for (ink, rgba) in [
+        ("#fff", 0xffffffff),
+        ("#7EF", 0x77eeffff),
+        ("#12aBcD", 0x12abcdff),
+    ] {
+        let opening = open(ink).unwrap();
+        assert_eq!(opening.ink, rgba);
+        assert_eq!(opening.size, 14);
+        assert_eq!(opening.table.rows[1].caption, "Seat 1 • open");
+    }
+    assert!(open("#ffda3780").is_none());
+    assert!(open("light-dark(#fff, #000)").is_none());
+}
+
 fn build(s: &str) -> Option<Program> {
     Program::compile(&contract::compile(s).unwrap())
 }

@@ -740,6 +740,16 @@ Press Ctrl+F to find text in the active note. Select a short phrase
 first to put it in the Find box. F3 repeats the search and Shift+F3
 searches backward. Both wrap at the end of the note.
 
+Choose **Search → Replace** or press Ctrl+H. If the selection matches,
+**Replace** changes it and selects the next original match. Otherwise
+the first press finds a match. Leave the replacement empty to delete
+the match.
+
+**Replace All** counts matches across the whole note. Check the file
+name and count before confirming. Press Ctrl+Z once to undo the whole
+change while the note is open. The note must fit in 131,072 UTF-16
+units before and after Replace All. Use **Replace** for larger notes.
+
 If a save fails, automatic saving pauses. Choose **Yes** to save
 under a new name. Pick an unused Markdown path. After saving, the
 window shows the new name and automatic saving continues there.

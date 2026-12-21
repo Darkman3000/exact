@@ -3745,6 +3745,7 @@ grow = [
   [80, "Give document windows a native File menu and open notes without interrupting saves in the current window (LLP 1197 D6)."],
   [49, "Offer Format for Markdown documents and bind the choice to the focused selection (LLP 1197 D6)."],
   [71, "Offer Save As without losing a pending autosave or opening a second picker during recovery (LLP 1197 D6)."],
+  [214, "Share native Find with Replace, confirm bounded whole-note edits and flush the change for autosave (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3825,6 +3826,7 @@ grow = [
   [4, "Expose task list and completion edits in the Windows Markdown field (LLP 1197 D2)."],
   [40, "Continue one short Markdown list item with a bounded parse and an atomic text store edit (LLP 1197 D2)."],
   [66, "Apply one UTF-16 replacement to the accepted Windows draft and restore its selection on undo and redo (LLP 1197 D2)."],
+  [46, "Check a Windows edit target and byte limit and select the next original match in the same undo group (LLP 1197 D2)."],
 ]
 
 [[piece]]

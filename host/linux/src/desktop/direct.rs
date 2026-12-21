@@ -9,8 +9,7 @@ use std::{
 mod access;
 mod composition;
 mod display;
-mod first;
-pub(super) use first::First;
+pub(super) use exact_core_plan::lists::program::Opening as First;
 mod interaction;
 mod keyboard;
 mod paint;

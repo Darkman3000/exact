@@ -30,6 +30,15 @@ pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
         AppendMenuW(*bar, MF_POPUP, format.0 as usize, w!("F&ormat"))?;
         std::mem::forget(format);
     }
+    let search = Owned::new(CreatePopupMenu()?);
+    for (key, label) in [
+        (VK_F, w!("&Find…\tCtrl+F")),
+        (VK_H, w!("&Replace…\tCtrl+H")),
+    ] {
+        AppendMenuW(*search, MF_STRING, key.0.into(), label)?;
+    }
+    AppendMenuW(*bar, MF_POPUP, search.0 as usize, w!("&Search"))?;
+    std::mem::forget(search);
     SetMenu(hwnd, Some(*bar))?;
     std::mem::forget(bar); // The window destroys the bar.
     Ok(())
@@ -66,7 +75,7 @@ impl Window {
         }
         let key = VIRTUAL_KEY(msg.wParam.0 as u16);
         let key = match (key, GetKeyState(VK_SHIFT.0.into()) < 0) {
-            (VK_O | VK_W, false) => key,
+            (VK_O | VK_W | VK_H, false) => key,
             (VK_S, true) => SAVE_AS,
             _ => return Ok(false),
         };
@@ -92,6 +101,16 @@ impl Window {
             self.save(&field, false)?;
         } else if key == SAVE_AS {
             self.picker.choose(self, Some(&field))?;
+        } else if key == VK_F {
+            self.find(&field, true, false, false)?;
+        } else if key == VK_H {
+            if field.prepare_command(self)? && !self.closing() {
+                self.find.get_or_init(Default::default).start(
+                    self,
+                    &field,
+                    find::Action::Replace,
+                )?;
+            }
         } else if key == VK_O && field.prepare_command(self)? && !self.closing() {
             // An independent picker leaves the current window's save and recovery loop live.
             let open =

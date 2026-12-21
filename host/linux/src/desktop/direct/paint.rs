@@ -308,11 +308,7 @@ impl Model {
             let w = self.viewport.0 as i32;
             let h = first.table.height;
             let label = layout(ctx);
-            let attrs = pango::AttrList::new();
-            attrs.insert(pango::AttrSize::new_size_absolute(
-                first.size as i32 * pango::SCALE,
-            ));
-            attrs.insert(pango::AttrColor::new_foreground(65535, 65535, 65535));
+            let attrs = text::Run::opening(first.size, first.ink).attributes();
             label.set_width(w.saturating_mul(pango::SCALE));
             label.set_attributes(Some(&attrs));
             for (i, item) in first.table.rows.iter().enumerate() {

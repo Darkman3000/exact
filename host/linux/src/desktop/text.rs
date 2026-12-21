@@ -21,6 +21,16 @@ pub(super) struct Run {
 }
 
 impl Run {
+    #[cfg(feature = "wayland-desktop")]
+    pub(super) fn opening(size: u32, ink: u32) -> Self {
+        let mut run = Self {
+            ink: Some(ink),
+            ..Self::default()
+        };
+        run.face.size = size as f32;
+        run.whole()
+    }
+
     pub(super) fn whole(mut self) -> Self {
         self.end = u32::MAX;
         self

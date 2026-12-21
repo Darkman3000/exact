@@ -3923,6 +3923,21 @@ dismissal against the picker window itself.
     and wrap through the starting caret. Change only the selection.
     Each window owns the dialog and the query. Discard a result if the
     field has been replaced.
+  - For a file-backed document, offer Find and Replace on the Search
+    menu. Ctrl+H opens the native [Replace dialog](https://learn.microsoft.com/en-us/windows/win32/dlgbox/find-and-replace-dialog-boxes).
+    Share the window's ordinal search, case option and query. Replace
+    a matching selection and select the next original match, wrapping
+    past the insertion. Otherwise find the next match without editing.
+    Treat an empty replacement as deletion.
+  - Count non-overlapping matches in the original note for Replace All.
+    Bound both input and output to 131,072 UTF-16 units to limit work
+    on the window thread and keep the edit within one undo group.
+    Confirm the whole-note scope, file and count with No as the default.
+    [Refuse partial results](../host/windows/form/tests/desktop/actions.rs).
+    Recheck the dialog, field, selection, text service and revision
+    after confirmation. Require the file's UTF-8 limit and a writable
+    draft outside composition. [Commit the replacement and selection](../host/windows/editor/tests/history.rs)
+    together and flush through the normal document save path.
   - Use the [same worker](../host/windows/editor/src/tsf/prepare.rs)
     and length thresholds as plain fields. Parse styles on the window
     thread. For each decorated range create a brush on the software
