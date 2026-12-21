@@ -40,7 +40,7 @@ extension ExactMacAppDelegate {
       initial.items[1].isSeparatorItem, initial.items[0].state == .off, initial.items[2].isEnabled
     else {
       fatalError(
-        "status menu \(String(describing:tools.menu?.items)) rows \(collectAppContextMenuItems(scene,find("tools")))"
+        "status menu \(String(describing:tools.menu?.items))"
       )
     }
     window.performClose(nil)
@@ -94,7 +94,7 @@ extension ExactMacAppDelegate {
     let content = host.views[popover]!
     let priorSubviews = host.subviews.count
     dialogs.showDialog(popover, invoker: source)
-    precondition(dialogs.openDialogIds == [popover] && !content.isHidden)
+    precondition(dialogs.openDialogIds == [popover] && content.window == nil && menus.activeContextMenu != nil)
     dialogs.popoverClosedByPlatform(popover)
     let count = dialogs.presentedCount
     precondition(dialogs.openDialogIds.isEmpty && content.isHidden)

@@ -417,7 +417,8 @@ struct MacSectionHeaders {
 }
 @inline(__always) func applyMacSectionHeaders(_ host: SessionView, _ snapshot: Snapshot, _ ids: [UInt32], changed: Set<UInt32>?) {}
 "#);
-    swift_sources!(swift; selected.scroll && selected.reveal => [include_str!("../swift/Reveal.swift")]
+    swift_sources!(swift; selected.scroll && selected.reveal => [include_str!("../../../apple/swift/RevealAxis.swift"),
+        include_str!("../swift/Reveal.swift")]
         else "struct MacReveal { @inline(__always) func apply(_ host: SessionView, _ id: UInt32, _ kind: UInt32) {} }
 ");
     hooks! { swift, selected.scroll;
@@ -697,12 +698,7 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     swift_sources!(swift; selected.menus => [include_str!("../swift/ApplicationMenu.swift")]
         else "@inline(__always) func addMacApplicationItems(_ menu: NSMenu) -> String { ProcessInfo.processInfo.processName }\n");
     swift_sources!(swift; selected.status_items => [
-        include_str!("../swift/StatusItems.swift"),
-        if selected.archive_plan.images {
-            include_str!("../swift/StatusImages.swift")
-        } else {
-            "@inline(__always) func macStatusImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> NSImage? { nil }\n"
-        }
+        include_str!("../swift/StatusItems.swift")
     ] else r#"@inline(__always) func hasMacStatusItems(_ host: SessionView) -> Bool { false }
 @inline(__always) func macStatusButton(_ host: SessionView, _ id: UInt32) -> NSStatusBarButton? { nil }
 @inline(__always) func retireMacStatusItems(_ host: SessionView) {}
@@ -797,10 +793,12 @@ func isAppMenuOnlyNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
         enabled: enabled, checked: false, startsSection: true,
         toolTip: macAdvisoryTitle(snapshot, id), isDefaultSettings: true)
     }
-    return MacMenuHost.Command(nodeId: id, item: item, chords: enabled ? chords : [])
+    return MacMenuHost.Command(nodeId: id, item: item, chords: enabled ? chords : [],
+      escapeGeneration: chords.contains(.escape) ? node.generation : nil)
   }
   if updated { menuHost.publishCommands() }
 "#,
+        optional(selected.command_popovers, "  menuHost.openMenu?.sync(snapshot, changed, removed, whole || reordered)\n"),
         optional(selected.status_items, "  syncMacStatusItems(menuHost, host, snapshot, updated || whole || reordered || refresh, changed, removed)\n"),
         "}\n"
     ] else r#"@inline(__always) func activateAppWindowMenus(_ host: SessionView) {}

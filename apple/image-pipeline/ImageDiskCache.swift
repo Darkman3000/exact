@@ -2,7 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import ImageIO
-import UIKit
+import CoreGraphics
 
 /// Multi-session-safe persistent encoded image disk cache (`LLP 1240.003` D2, `P12`, `P13`).
 ///
@@ -93,7 +93,9 @@ final class ImageDiskCache: @unchecked Sendable {
   private var lookupHead = 0
   private let maxConcurrentLookups = 4
 
-  init(
+  private let freshOnly: Bool
+
+  convenience init(
     partition: String = "public",
     maxBytes: Int64 = 128 * 1024 * 1024,
     baseDirectory: URL? = nil
@@ -103,10 +105,15 @@ final class ImageDiskCache: @unchecked Sendable {
       baseDirectory
       ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
       ?? FileManager.default.temporaryDirectory
-    self.dir = caches.appendingPathComponent("exact-image-cache", isDirectory: true)
+    let directory = caches.appendingPathComponent("exact-image-cache", isDirectory: true)
       .appendingPathComponent(safePart, isDirectory: true)
+    self.init(directory: directory, maxBytes: maxBytes)
+  }
+
+  init(directory: URL, maxBytes: Int64 = 128 * 1024 * 1024, freshOnly: Bool = false) {
+    self.dir = directory
     self.maxBytes = max(1, maxBytes)
-    let directory = self.dir
+    self.freshOnly = freshOnly
     io.async {
       try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
@@ -236,6 +243,9 @@ final class ImageDiskCache: @unchecked Sendable {
       let meta = Self.parseMeta(
         url: url.absoluteString, headers: headers, byteLen: data.count, nowWallMs: nowWallMs)
     else { return }
+    if freshOnly && freshness(meta, nowWallMs: nowWallMs, inSessionDelivered: false) != .fresh {
+      return
+    }
     enqueueWrite(meta, data)
   }
 
@@ -574,6 +584,7 @@ final class ImageDiskCache: @unchecked Sendable {
     try ImagePixels.decode(source, limit: limit)
   }
 
+  #if canImport(UIKit)
   // Only a bundle lookup can fall back to a named UIKit asset.
   static func decodeAsset(_ name: String, appFile: Bool, bucket: Int) throws -> LoadedImage? {
     func decode(_ source: CGImageSource?, scale: CGFloat = 1) throws -> LoadedImage {
@@ -636,6 +647,8 @@ final class ImageDiskCache: @unchecked Sendable {
     return LoadedImage(cg, natural: natural, mode: .alwaysOriginal)
   }
 
+  #endif
+
   static func makeRequest(_ url: URL, revalidating: CachedEntry? = nil) -> URLRequest {
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
     request.setValue(
@@ -660,7 +673,11 @@ final class ImageDiskCache: @unchecked Sendable {
     guard length > 0, length <= raw.count - 10,
       let text = String(data: raw.dropFirst(10).prefix(length), encoding: .utf8)
     else { return nil }
-    let lines = text.split(separator: "\n", maxSplits: 10, omittingEmptySubsequences: false)
+    var lines = text.split(separator: "\n", maxSplits: 10, omittingEmptySubsequences: false)
+    // Mac v1 stored URL, receipt time, TTL and flags without validators or a stale window.
+    if lines.count == 4 {
+      lines = [lines[0], "", "", lines[1], lines[2], "0", lines[3]]
+    }
     guard lines.count >= 7, lines[6].utf8.count == 3,
       let storedAt = Int64(lines[3]), let maxAge = Int64(lines[4]), let swr = Int64(lines[5])
     else { return nil }

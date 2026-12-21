@@ -1035,7 +1035,13 @@ fn open(
                     let decl_info = key
                         .filter(|_| *split && !plan.route_splits.is_empty())
                         .and_then(|k| {
-                            split::cold_decl_split_info(plan, runner, k, census.embed.is_some())
+                            split::cold_decl_split_info(
+                                plan,
+                                runner,
+                                &node,
+                                k,
+                                census.embed.is_some(),
+                            )
                         });
                     let decl_list = decl_info.and_then(|(spec, _, _)| spec);
                     if *split && split::pane(plan, site.0 as usize) {

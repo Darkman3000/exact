@@ -312,3 +312,22 @@ internal fun SceneState.takePendingScroll(pending: MutableMap<Int, Pair<Int, Boo
     }
     return null
 }
+
+// Updating layout preserves insertion order. A control that becomes Cancel
+// joins at that point, even when the control itself was mounted much earlier.
+internal fun SceneState.readKind(node: SceneNode, kind: Byte, replaced: Boolean) {
+    node.kind = kind.toInt() and 0x7F
+    if (kind >= 0 || replaced) escapeIds.remove(node.id)
+    if (kind < 0) escapeIds.add(node.id)
+}
+
+internal fun SceneState.rootEscape(): SceneNode? {
+    var target: SceneNode? = null
+    for (id in escapeIds) {
+        val node = nodes[id] ?: continue
+        if (node.isPressable && !node.isDisabled && !isHiddenByCoverOrInert(id) && !isEffectivelyAxHidden(id)) {
+            target = node
+        }
+    }
+    return target
+}

@@ -150,6 +150,8 @@ final class AppRoutePane: NSView {
   fileprivate let source = SheetSource()
   var onLayout: (() -> Void)?
 
+  var anchorsTrailing = false
+  var originalMask: NSView.AutoresizingMaskOptions?
   var dialog = false
   var splitOwner: ExactContentOwnerId?
   weak var split: NSSplitView?

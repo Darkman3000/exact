@@ -5,6 +5,16 @@ component App:
   state rows = range(30)
   state mounted = true
   state focusPair = ""
+  state owner = "Initial"
+  state selections = 0
+  state hasCommands = true
+  action aim(name: string):
+    owner = name
+  action selectCommand:
+    selections = selections + 1
+    showModal("sheet")
+  action retireCommands:
+    hasCommands = false
   action show:
     showPopover("options", source="source")
     showPopover("options")
@@ -73,3 +83,19 @@ component App:
         for i in rows key=`r${i}`:
           row height=40:
             text `Entry ${i}`
+      if hasCommands:
+        button testId="commands" popovertarget="commands" contextPopover="commands" press=aim("Click") contextmenu=aim("Context"):
+          text "Commands"
+      button press=retireCommands testId="retire":
+        text "Retire owner"
+      text `${owner}/${selections}` testId="selection"
+      column id="commands" testId="command-panel" popover="auto" role="menu":
+        column:
+          button role="menuitem" testId="more-branch" popovertarget="more" press=aim("Wrong ancestor"):
+            text owner
+      column id="more" popover="auto" role="menu":
+        button role="menuitem" testId="timer-branch" popovertarget="timer" press=aim("Wrong timer"):
+          text "Timer"
+      column id="timer" popover="auto" role="menu":
+        button role="menuitemcheckbox" testId="discard" press=selectCommand aria-label="Discard" title="Local copy" destructive=true aria-checked=true:
+          image "symbol:sf/trash"

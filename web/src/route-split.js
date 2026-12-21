@@ -229,32 +229,32 @@ routeSplitMedia.addEventListener('change',({matches})=>{
   const host=routeSplitHost();
   const stack=nav.stack,w=routeSplitWidth(),fold=/*split-fold{*/routeFoldMedia.matches/*}else{*/false/*}split-fold*/;
   const modal=typeof routeSplitModal==='function'&&routeSplitModal();
+  const byVisit=new Map();
+  for(const [node,row]of routeSplitNodes){
+    if(row.allocation!==undefined){byVisit.set(Number(row.allocation),node);continue;}
+    const m=/,"(\d+):0"\]\]$/.exec(node.dataset.k||'');
+    if(m)byVisit.set(Number(m[1]),node);
+  }
+  const expanded=i=>byVisit.get(stack[i][0])?.dataset.routeCollapsed===undefined&&routeSplits[stack[i][1]];
   const cols=new Array(stack.length).fill(0);
   if(!modal){
     let col=0,prevBase=-1;
-    const colOwner=[-1,-1,-1];
     for(let i=0;i<stack.length;i++){
       const rIdx=routeRows.findIndex(x=>x.name===stack[i][1]);
       if(i>0&&rIdx>=0&&prevBase>=0&&col<2){
-        const rRow=routeRows[rIdx],prevSpec=routeSplits[routeRows[prevBase]?.name];
+        const rRow=routeRows[rIdx],prevSpec=expanded(i-1);
         const isDesc=Array.isArray(rRow.anc)&&rRow.anc.includes(prevBase);
-        if(prevSpec&&isDesc&&(fold||w>=prevSpec[1])&&colOwner[col]===prevBase)col++;
+        if(prevSpec&&isDesc&&(fold||w>=prevSpec[1]))col++;
       }
       cols[i]=col;
-      if(colOwner[col]<0)colOwner[col]=rIdx;
       prevBase=rIdx;
     }
   }
   const maxCol=cols.length?Math.max(...cols):0;
-  const byVisit=new Map();
-  for(const [node]of routeSplitNodes){
-    const m=/,"(\d+):0"\]\]$/.exec(node.dataset.k||'');
-    if(m)byVisit.set(Number(m[1]),node);
-  }
   const hasEmpty=!!(host&&host.querySelector(':scope>[data-route-split-empty]'));
   const activeSpecIndices=[];
   for(let i=0;i<stack.length;i++){
-    const isTop=i===stack.length-1,c=cols[i],spec=routeSplits[stack[i][1]];
+    const isTop=i===stack.length-1,c=cols[i],spec=expanded(i);
     const activeSplit=!isTop&&spec&&c<maxCol&&!modal&&(fold||w>=spec[1]);
     const topWithEmpty=isTop&&spec&&hasEmpty&&!modal&&(fold||w>=spec[1]);
     if(activeSplit||topWithEmpty)activeSpecIndices.push(i);
@@ -286,7 +286,7 @@ routeSplitMedia.addEventListener('change',({matches})=>{
   for(let i=0;i<stack.length;i++){
     const node=byVisit.get(stack[i][0]);
     if(!node)continue;
-    const isTop=i===stack.length-1,c=cols[i],name=stack[i][1],spec=routeSplits[name];
+    const isTop=i===stack.length-1,c=cols[i],name=stack[i][1],spec=expanded(i);
     node.dataset.routeCol=String(c);
     const activeSplit=!isTop&&spec&&c<maxCol&&!modal&&(fold||w>=spec[1]);
     const topWithEmpty=isTop&&spec&&hasEmpty&&!modal&&(fold||w>=spec[1]);

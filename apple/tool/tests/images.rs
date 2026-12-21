@@ -175,6 +175,8 @@ fn loader_product(
     for file in [
         "apple/image-pipeline/ImageDecodeScheduler.swift",
         "apple/image-pipeline/ImageDiskCache.swift",
+        "apple/image-pipeline/DecodedImageCache.swift",
+        "apple/image-pipeline/ImageSessionDelegate.swift",
         "apple/image-pipeline/ImagePixels.swift",
     ] {
         args.push(root().join(file).display().to_string());

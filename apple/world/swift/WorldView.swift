@@ -17,43 +17,6 @@ struct WorldAnchor: Equatable {
   let visible: Bool
 }
 
-/// Main-thread coalescing wake source owned by a mounted world. The Rust world
-/// calls `source.add(data: 1)` from its frame thread; GCD coalesces bursts into
-/// one main-thread drain and holds only a weak reference to the view.
-private final class WorldWake {
-  let source: DispatchSourceUserDataAdd
-
-  init(_ view: WorldView) {
-    let s = DispatchSource.makeUserDataAddSource(queue: .main)
-    s.setEventHandler { [weak view] in
-      MainActor.assumeIsolated {
-        view?.drainWorldOutputs()
-      }
-    }
-    s.resume()
-    self.source = s
-  }
-
-  deinit {
-    source.cancel()
-  }
-}
-
-/// Removes its notification observers when replaced or when the view deinitializes.
-private final class LifecycleObservers {
-  let tokens: [NSObjectProtocol]
-
-  init(_ tokens: [NSObjectProtocol]) {
-    self.tokens = tokens
-  }
-
-  deinit {
-    for token in tokens {
-      NotificationCenter.default.removeObserver(token)
-    }
-  }
-}
-
 /// Native UIKit view hosting a 3D/2D `exact-game` world on a `CAMetalLayer`.
 @MainActor
 class WorldView: UIView, WorldGamepadHost {
@@ -76,7 +39,8 @@ class WorldView: UIView, WorldGamepadHost {
 
   /// Set when the mount failed or the world ended; the view does not silently
   /// retry a failed mount.
-  private(set) var failure: String?
+  private let outputs = WorldOutputs()
+  var failure: String? { outputs.failure }
 
   /// Cumulative frames presented while visible, answered by `exact-game-mount`.
   var frameCount: UInt64 {
@@ -86,23 +50,19 @@ class WorldView: UIView, WorldGamepadHost {
 
   private(set) var handle: OpaquePointer?
   private let audio = WorldAudioController()
-  private var lifecycleObservers: LifecycleObservers?
+  private var lifecycleObservers: WorldObservers<WorldView>?
   private var gamepads = WorldGamepadMount()
-  private var gamepadFocus: LifecycleObservers?
+  private var gamepadFocus: WorldObservers<WorldView>?
   private var gamepadVisibility: [NSKeyValueObservation] = []
   private var sceneFocused = true
   private var suspended = false
   var acceptsInput: Bool { window != nil && sceneFocused && !suspended }
-  private var lastRefusal: String?
-  private var terminalFailureReported: Bool = false
   private weak var activeTouch: UITouch?
   private var lastSafeArea: UIEdgeInsets = .zero
   private var sentSafeArea: Bool = false
   private var memoryPressure: UInt8 = 0
   private var thermalPressure: UInt8 = 0
   private var sentPressure: Bool = false
-  private var recordBuffer = [UInt8](repeating: 0, count: 65_536)
-  private var refusalBuffer = [UInt8](repeating: 0, count: 4_096)
   private var anchorBuffer = [ExactWorldAnchor](
     repeating: ExactWorldAnchor(id: 0, screen_x: 0, screen_y: 0, depth: 0, visible: false),
     count: 128
@@ -140,19 +100,6 @@ class WorldView: UIView, WorldGamepadHost {
     }
   }
 
-  /// The directory a world keeps its saves in across launches (A14): the
-  /// app's Application Support, which the system neither shares nor purges.
-  private static func saveDirectory() -> [UInt8]? {
-    guard
-      let base = try? FileManager.default.url(
-        for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-    else {
-      NSLog("Exact refused: no Application Support directory; world saves are not kept")
-      return nil
-    }
-    return Array(base.appendingPathComponent("exact-worlds", isDirectory: true).path.utf8)
-  }
-
   /// Mounts the underlying Rust world frame thread onto this view's `CAMetalLayer`.
   func mountIfNeeded() {
     guard !surfaceName.isEmpty else { return }
@@ -160,53 +107,16 @@ class WorldView: UIView, WorldGamepadHost {
     let scale = max(window?.screen.scale ?? traitCollection.displayScale, 1.0)
     let widthPx = max(UInt32((bounds.width * scale).rounded()), 1)
     let heightPx = max(UInt32((bounds.height * scale).rounded()), 1)
-    let wake = Unmanaged.passRetained(WorldWake(self)).toOpaque()
-    let layerPtr = Unmanaged.passUnretained(metalLayer).toOpaque()
-    let nameBytes = Array(surfaceName.utf8)
-    let dirBytes = Self.saveDirectory()
-    let mounted = nameBytes.withUnsafeBufferPointer { name in
-      (dirBytes ?? []).withUnsafeBufferPointer { dir in
-        exact_world_mount(
-          name.baseAddress,
-          name.count,
-          dirBytes == nil ? nil : dir.baseAddress,
-          dir.count,
-          layerPtr,
-          widthPx,
-          heightPx,
-          Float(scale),
-          UInt(bitPattern: wake),
-          { token in
-            guard let raw = UnsafeRawPointer(bitPattern: token) else { return }
-            Unmanaged<WorldWake>.fromOpaque(raw).takeUnretainedValue().source.add(data: 1)
-          },
-          { token in
-            guard let raw = UnsafeRawPointer(bitPattern: token) else { return }
-            Unmanaged<WorldWake>.fromOpaque(raw).release()
-          }
-        )
-      }
+    let mounted = mountWorld(
+      surfaceName, metalLayer, width: widthPx, height: heightPx, scale: scale, saves: .container
+    ) { [weak self] in self?.drainWorldOutputs() }
+    handle = mounted
+    if !exact_world_ended(mounted) {
+      thermalPressure = Self.currentThermalLevel()
+      pushSafeArea(force: true)
+      pushPressure(force: true)
     }
-    if let mounted {
-      handle = mounted
-      if !exact_world_ended(mounted) {
-        thermalPressure = Self.currentThermalLevel()
-        pushSafeArea(force: true)
-        pushPressure(force: true)
-      }
-      drainWorldOutputs()
-    } else {
-      fail("world mount failed with null handle for \(surfaceName)")
-    }
-  }
-
-  private func fail(_ reason: String) {
-    failure = reason
-    NSLog("Exact refused: world %@: %@", surfaceName, reason)
-    if !terminalFailureReported {
-      terminalFailureReported = true
-      onRefusal?(reason)
-    }
+    drainWorldOutputs()
   }
 
   private func pushSafeArea(force: Bool = false) {
@@ -258,24 +168,9 @@ class WorldView: UIView, WorldGamepadHost {
   /// its last refusal is the failure the view keeps (reported at most once on terminal end).
   func drainRefusals() {
     guard let handle else { return }
-    var reasons: [String] = []
-    func collectRefusals() {
-      while true {
-        let count = refusalBuffer.withUnsafeMutableBufferPointer { buf in
-          exact_world_take_refusal(handle, buf.baseAddress, buf.count)
-        }
-        guard count > 0 else { break }
-        let reason = String(decoding: refusalBuffer.prefix(count), as: UTF8.self)
-        NSLog("Exact refused: world %@: %@", surfaceName, reason)
-        reasons.append(reason)
-        lastRefusal = reason
-      }
-    }
-    let endedBefore = exact_world_ended(handle)
-    collectRefusals()
-    let ended = endedBefore || exact_world_ended(handle)
-    if ended {
-      collectRefusals()
+    let reasons = outputs.takeRefusals(handle) { reason in
+      NSLog("Exact refused: world %@: %@", surfaceName, reason)
+    } retire: {
       audio.stop()
       feedback?.stop()
       self.handle = nil
@@ -284,32 +179,12 @@ class WorldView: UIView, WorldGamepadHost {
       gamepadVisibility.removeAll()
       gamepads = WorldGamepadMount()
       forgetTouches()
-      exact_world_close(handle)
-      let terminalReason = lastRefusal ?? "the world ended"
-      failure = terminalReason
-      if !terminalFailureReported {
-        terminalFailureReported = true
-        if reasons.isEmpty {
-          onRefusal?(terminalReason)
-        } else {
-          for reason in reasons {
-            onRefusal?(reason)
-          }
-        }
-      }
-      return
     }
-    for reason in reasons {
-      onRefusal?(reason)
-    }
+    for reason in reasons { onRefusal?(reason) }
   }
 
   func drainSurfaceRecord() {
-    guard let handle else { return }
-    let count = recordBuffer.withUnsafeMutableBufferPointer { buf in
-      exact_world_take_record(handle, buf.baseAddress, buf.count)
-    }
-    if count > 0, let json = String(bytes: recordBuffer.prefix(count), encoding: .utf8) {
+    if let handle, let json = outputs.takeRecord(handle) {
       onRecord?(json)
     }
   }
@@ -396,13 +271,13 @@ class WorldView: UIView, WorldGamepadHost {
   }
 
   private func installLifecycleObservers(for window: UIWindow) {
-    let center = NotificationCenter.default
+    let observers = WorldObservers(self)
     let scene = window.windowScene
     if let scene {
       setSuspended(scene.activationState == .background)
       setFocused(scene.activationState == .foregroundActive)
     }
-    let entries: [(Notification.Name, Notification.Name, (WorldView) -> Void)] = [
+    let entries: [(Notification.Name, Notification.Name, @MainActor (WorldView) -> Void)] = [
       (
         UIScene.willDeactivateNotification, UIApplication.willResignActiveNotification,
         { $0.setFocused(false) }
@@ -420,35 +295,15 @@ class WorldView: UIView, WorldGamepadHost {
         { $0.setFocused(true) }
       ),
     ]
-    var tokens = entries.map { sceneName, appName, apply in
-      center.addObserver(forName: scene == nil ? appName : sceneName, object: scene, queue: .main) {
-        [weak self] _ in
-        MainActor.assumeIsolated {
-          if let self { apply(self) }
-        }
-      }
+    for (sceneName, appName, apply) in entries {
+      observers.observe(scene == nil ? appName : sceneName, scene, apply: apply)
     }
-    tokens.append(
-      center.addObserver(
-        forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
-      ) { [weak self] _ in
-        MainActor.assumeIsolated {
-          self?.pushPressure(force: true)
-        }
-      }
-    )
-    tokens.append(
-      center.addObserver(
-        forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
-      ) { [weak self] _ in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          self.memoryPressure = 2
-          self.pushPressure(force: true)
-        }
-      }
-    )
-    lifecycleObservers = LifecycleObservers(tokens)
+    observers.observe(ProcessInfo.thermalStateDidChangeNotification) { $0.pushPressure(force: true) }
+    observers.observe(UIApplication.didReceiveMemoryWarningNotification) {
+      $0.memoryPressure = 2
+      $0.pushPressure(force: true)
+    }
+    lifecycleObservers = observers
   }
 
   override func didMoveToWindow() {
@@ -561,13 +416,9 @@ class WorldView: UIView, WorldGamepadHost {
           })
       }
       let names = [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification]
-      gamepadFocus = LifecycleObservers(
-        names.map { name in
-          NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
-            [weak self] _ in
-            MainActor.assumeIsolated { self?.syncGamepads() }
-          }
-        })
+      let observers = WorldObservers(self)
+      for name in names { observers.observe(name, window) { $0.syncGamepads() } }
+      gamepadFocus = observers
     }
     let active =
       acceptsInput && window?.isKeyWindow == true

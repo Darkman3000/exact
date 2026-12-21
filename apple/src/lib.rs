@@ -4,6 +4,8 @@
 compile_error!("exact_core_product does not admit exact_apple_canvas");
 extern crate alloc;
 mod boot_bytes;
+#[cfg(feature = "linked-rust-sources")]
+mod sources;
 #[doc(hidden)]
 pub use boot_bytes::BootBytes;
 #[cfg(feature = "clipboard-writer")]
@@ -101,6 +103,8 @@ impl Platform for PlatformMeasure {
 pub mod app_modules;
 
 pub struct SessionState<E: Engine> {
+    #[cfg(feature = "linked-rust-sources")]
+    issued_sources: exact_core_engine::sources::IssuedSources,
     #[cfg(feature = "app-modules")]
     modules: Option<app_modules::Pending<E::Capability>>,
     engine: Option<SessionLoader<E>>,
@@ -171,6 +175,8 @@ impl<E: Engine> SessionState<E> {
             error,
             #[cfg(not(exact_core_no_std))]
             carried: BTreeMap::new(),
+            #[cfg(feature = "linked-rust-sources")]
+            issued_sources: Default::default(),
             #[cfg(feature = "app-modules")]
             modules: None,
             #[cfg(not(exact_core_no_std))]
@@ -306,13 +312,17 @@ impl<E: Engine> SessionState<E> {
 
     /// Borrow the session engine exclusively for one platform turn.
     pub fn engine(&mut self) -> Result<&mut SessionLoader<E>, String> {
-        self.engine.as_mut().ok_or_else(|| {
-            if self.error.is_empty() {
-                "session did not boot; recreate it with a valid plan".into()
-            } else {
-                self.error.clone()
-            }
-        })
+        self.engine
+            .as_mut()
+            .ok_or_else(|| Self::boot_error(&self.error))
+    }
+
+    fn boot_error(error: &str) -> String {
+        if error.is_empty() {
+            "session did not boot; recreate it with a valid plan".into()
+        } else {
+            error.into()
+        }
     }
 
     #[cfg(any(exact_mac_store, feature = "ibex-carrier"))]

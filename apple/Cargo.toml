@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [features]
+linked-rust-sources = []
 app-module-views = ["exact-core-engine/app-modules"]
 app-modules = ["dep:exact-js-value","app-module-views"]
 clipboard-writer = ["dep:exact-pkg-clipboard"]

@@ -5,6 +5,7 @@ const NON_APPLIER: &[&str] = &[
     "Observation.swift",
     "LaunchMark.swift",
     "OriginStartup.swift",
+    "OriginWake.swift",
     "Reference.swift",
     "ImageView.swift",
     "ImageLoader.swift",

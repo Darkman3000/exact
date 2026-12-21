@@ -281,12 +281,28 @@ final class MacDialogHost {
     let inv: ExactSceneInvocation? = snapshot.row(buttonId, .invocation)
     let part: ExactSceneDialogPart? = snapshot.row(buttonId, .dialogpart)
     let partOwner = part?.part == 4 ? part?.owner : nil
-    guard partOwner != nil || inv != nil,
+    guard partOwner != nil || inv != nil || mouseValue.hasPrefix("menu:"),
       let host, let session = host.session, let target = snapshot.dialogTarget(buttonId)
     else { return false }
 
     let opening = partOwner.flatMap { id in stack.first { $0.node == id } }
     let targetGeneration = inv.flatMap { snapshot.node($0.target)?.generation }
+    if macosHasCommandPopovers,
+      mouseValue.hasPrefix("menu:") || inv.map({ snapshot.role($0.target) == .menu }) == true,
+      let menus = host.menuHostStorage as? MacMenuHost
+    {
+      _ = menus.postMenuEvent(snapshot, target, 0, mouseValue) { [weak self] _, current in
+        guard let self, let inv,
+          let live: ExactSceneInvocation = current.row(buttonId, .invocation),
+          live.target == inv.target, live.command == inv.command,
+          current.node(inv.target)?.generation == targetGeneration
+        else { return }
+        // Menu tracking dismisses the exact opening that held the choice.
+        if inv.target == partOwner && mouseValue.hasPrefix("menu:") { return }
+        self.invoke(inv.command, inv.target, buttonId)
+      }
+      return true
+    }
     // Native event wire: activate = 0.
     if postAppNativeEvent(session, target, 0, mouseValue, snapshot) { host.take() }
     if let owner = partOwner {
@@ -298,14 +314,19 @@ final class MacDialogHost {
         return true
       }
     }
-    guard let tgt = inv?.target, var cmd = inv?.command, !host.retired, let current = host.snapshot,
+    guard let tgt = inv?.target, let cmd = inv?.command, !host.retired, let current = host.snapshot,
       current.node(buttonId)?.generation == target.generation,
       let targetGeneration, current.node(tgt)?.generation == targetGeneration
     else { return true }
+    invoke(cmd, tgt, buttonId)
+    return true
+  }
+
+  private func invoke(_ command: UInt32, _ tgt: UInt32, _ buttonId: UInt32) {
     // Resolve toggle-popover against the stack left by the action.
+    var cmd = command
     if cmd == 6 { cmd = isOpenDialog(tgt) ? 5 : 4 }
     runCommand(cmd, tgt, buttonId, explicit: false)
-    return true
   }
 
   private func runCommand(_ cmd: UInt32, _ id: UInt32, _ source: UInt32?, explicit: Bool) {
@@ -355,7 +376,19 @@ final class MacDialogHost {
     if ownsAlert(presentation) { dismissDialog(id, notifyClose: true) }
   }
 
-  func showDialog(_ dialogId: UInt32, invoker: UInt32?, explicit: Bool = false) {
+  func showDialog(
+    _ dialogId: UInt32, invoker: UInt32?, explicit: Bool = false, contextPoint: NSPoint? = nil
+  ) {
+    if macosHasCommandPopovers, !isOpenDialog(dialogId),
+      let menu = (host?.menuHostStorage as? MacMenuHost)?.openMenu
+    {
+      let generation = host?.snapshot?.node(dialogId)?.generation
+      let source = invoker.flatMap { host?.snapshot?.node($0)?.generation }
+      menu.close()
+      guard host?.snapshot?.node(dialogId)?.generation == generation,
+        invoker.flatMap({ host?.snapshot?.node($0)?.generation }) == source
+      else { return }
+    }
     guard let host, !host.retired, let snapshot = host.snapshot,
       let spec = snapshotDialogSpec(snapshot, dialogId),
       !isExternallyHostedDialog(dialogId), openAlerts[dialogId] == nil,
@@ -408,13 +441,15 @@ final class MacDialogHost {
         invokerGeneration: invoker.flatMap { snapshot.node($0)?.generation })
       // A transient dismissal can pass the click on to the same invoker.
       // Decline that reopen before exposing the content or publishing the stack.
-      if !explicit, invoker != nil, let lastDismissal, popover == lastDismissal.popover,
+      if contextPoint == nil, !explicit, invoker != nil, let lastDismissal, popover == lastDismissal.popover,
         ProcessInfo.processInfo.systemUptime - lastDismissal.time < 0.25
       {
         return
       }
       var anchor: MacPopoverHost.Anchor = (surface, surface.bounds)
-      if let id = invoker {
+      if let contextPoint {
+        anchor = (host, NSRect(origin: contextPoint, size: .zero))
+      } else if let id = invoker {
         let status = background && !explicit ? nil : macStatusButton(host, id)
         if let view = status ?? host.views[id] {
           anchor = (view, view.bounds)
@@ -428,6 +463,17 @@ final class MacDialogHost {
       }
       lastDismissal = nil
       openPopovers[dialogId] = popover
+      let shown = showMacCommandMenu(host, opening, invoker, explicit, anchor, contextPoint) {
+        [weak self, weak opening] in
+        guard let self, let opening, self.stack.contains(where: { $0 === opening }) else { return }
+        self.popoverClosedByPlatform(dialogId)
+      }
+      if shown {
+        content.removeFromSuperview()
+        present(opening)
+        notifyToggle(opening, open: true)
+        return
+      }
       host.prepareDialogGlass(dialogId)
       content.isHidden = false
       if background {

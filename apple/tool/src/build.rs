@@ -143,7 +143,7 @@ pub use publication::{build_app_with_launch_audit, outcome};
 use publication::{launch_link, worlds};
 pub use scene_headers::scene_headers;
 pub(crate) use swift_hooks::is_gesture_commit;
-pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
+pub use swift_hooks::window_hooks::{emit_fold_hooks, route_split_specs, SCROLL_EDGE_HOOKS};
 pub use swift_hooks::{
     emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, standalone_search_hooks,
     TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION, TEXT_INPUT_HINTS, TIER2_TEXT_C_HEADER,

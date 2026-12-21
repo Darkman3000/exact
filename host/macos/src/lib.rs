@@ -9,6 +9,7 @@ mod admit_tests;
 pub mod build;
 mod bundle_plan;
 pub mod calls;
+mod inset_cells;
 mod launch;
 pub mod links;
 mod links_desktop;

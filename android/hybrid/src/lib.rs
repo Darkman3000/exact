@@ -16,8 +16,11 @@ use exact_scene::{Snapshot, Target};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(exact_rust_sources)]
 use {
-    exact_core_engine::{Capability, DataPath},
-    exact_engine_api::{Call, CallFailure, Calls, Ticket},
+    exact_core_engine::{
+        sources::{IssuedSources, SourceResult, SourceSession, SourceTurn},
+        Capability,
+    },
+    exact_engine_api::{Call, Ticket},
 };
 
 mod core_engine;
@@ -156,7 +159,7 @@ pub struct Session {
     loader: Loader<<ActiveEngine as Engine>::Capability>,
     transport: QueueTransport,
     #[cfg(exact_rust_sources)]
-    issued_sources: BTreeMap<Ticket, Capability>,
+    issued_sources: IssuedSources,
     #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
     clipboard: clipboard::Writes,
     #[cfg(exact_android_open_url)]
@@ -267,47 +270,34 @@ macro_rules! register_rust_sources {
 
 #[cfg(exact_rust_sources)]
 impl Session {
-    /// Take released calls for the provider's worker in issue order.
-    pub fn take_source_calls(&mut self, now_ms: u64) -> Vec<Call<Capability>> {
+    fn sources(&mut self) -> SourceTurn<'_, ActiveEngine> {
+        self.issued_sources.turn(&mut self.engine, None)
+    }
+}
+
+#[cfg(exact_rust_sources)]
+impl SourceSession for Session {
+    fn take_source_calls(&mut self, now_ms: u64) -> Vec<Call<Capability>> {
         self.drain_engine();
         self.pump_loader(now_ms);
-        let mut calls = self.engine.take_calls();
-        calls.retain(|call| self.engine.check_reply_admitted(&call.capability).is_ok());
-        for call in &calls {
-            self.issued_sources
-                .insert(call.capability.ticket(), call.capability.clone());
-        }
-        calls
+        self.sources().take_source_calls(now_ms)
     }
-
-    /// Take each revoked worker ticket once. The HTTP loader owns the engine's
-    /// mixed cancellation queue, so check only capabilities issued to this provider.
-    pub fn take_source_cancels(&mut self) -> Vec<Ticket> {
+    fn take_source_cancels(&mut self) -> Vec<Ticket> {
         self.drain_engine();
-        self.issued_sources
-            .extract_if(.., |_, cap| self.engine.check_reply_admitted(cap).is_err())
-            .map(|(ticket, _)| ticket)
-            .collect()
+        self.sources().take_source_cancels()
     }
-
-    /// Deliver a worker result on the owner and release dependent HTTP work.
-    pub fn complete_source(
-        &mut self,
-        cap: &Capability,
-        result: Result<Vec<u8>, CallFailure>,
-        now_ms: u64,
-    ) -> Verdict {
+    fn complete_source(&mut self, cap: &Capability, result: SourceResult, now_ms: u64) -> Verdict {
         self.drain_engine();
-        if let Err(verdict) = self.engine.check_reply_admitted(cap) {
-            return verdict;
-        }
-        let verdict = self.engine.deliver(cap, Reply::Called(result));
-        if self.engine.check_reply_admitted(cap).is_err() {
-            self.issued_sources.remove(&cap.ticket());
-        }
+        let verdict = self.sources().complete_source(cap, result, now_ms);
         self.drain_engine();
         self.pump_loader(now_ms);
         verdict
+    }
+    fn publish_surface(&mut self, name: &str, json: &str) -> Verdict {
+        self.engine.publish_surface(name, json)
+    }
+    fn source_slot(&self, name: &str) -> Option<&exact_plan::Value> {
+        self.engine.source_slot(name)
     }
 }
 
@@ -490,7 +480,7 @@ impl Session {
             loader: Loader::new(BODY_CEILING),
             transport: QueueTransport::new(),
             #[cfg(exact_rust_sources)]
-            issued_sources: BTreeMap::new(),
+            issued_sources: IssuedSources::default(),
             #[cfg(all(target_os = "android", feature = "clipboard-writer"))]
             clipboard: Default::default(),
             #[cfg(exact_android_open_url)]
@@ -1000,6 +990,18 @@ impl Session {
             .pop_surface_message()
             .map(|msg| (msg.target, msg.text))
     }
+}
+
+// The high bit of the Android kind byte marks a root Back action.
+#[cfg(exact_native)]
+fn escape_bit(scene: &exact_scene::Snapshot, id: u32) -> u8 {
+    let escape = scene
+        .row::<exact_scene::Shortcut>(id)
+        .is_some_and(|(_, keys)| {
+            keys.split_ascii_whitespace()
+                .any(|key| key.eq_ignore_ascii_case("Escape"))
+        });
+    u8::from(escape) << 7
 }
 
 #[cfg(test)]

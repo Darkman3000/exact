@@ -7,7 +7,7 @@ use crate::links::{bindings, hooks, optional};
 use exact_apple_tool::swift_sources;
 use std::fmt::Write;
 
-pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
+const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
 
 pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
     swift.push_str("@MainActor struct MacEditorData {\n");
@@ -37,6 +37,16 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
     if !selected.route_sheets {
         return;
+    }
+    if selected.route_inspectors {
+        swift.push_str("\nprivate let macColumnWidths: [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] = [");
+        if selected.bounded_columns.is_empty() {
+            swift.push(':');
+        }
+        for (route, width, min, max) in &selected.bounded_columns {
+            let _ = write!(swift, "{route}: ({width}, {min}, {max}),");
+        }
+        swift.push_str("]\n");
     }
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
     bindings! { header, swift, selected.session_prefix();
@@ -482,30 +492,43 @@ fn emit_shortcut_and_context_menu_links(selected: &SelectedPlan, swift: &mut Str
         "requestAppContextMenu(_ host: SessionView, _ id: UInt32, _ point: NSPoint) -> Bool" =>
             "(host.menuHostStorage as? MacMenuHost)?.requestMenu(for: id, at: point) ?? false", "false";
     }
-    hooks! { swift, selected.collects_menu_rows();
-        r#"collectAppContextMenuItems(
-  _ snapshot: Snapshot, _ menuId: UInt32
-) -> [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)]"# => [r#"{
-  var items: [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)] = []
-  for sub in snapshot.subtree([menuId]) where sub != menuId {
-    guard let sn = snapshot.node(sub) else { continue }
-    let role = snapshot.role(sub)
-    let part: ExactSceneDialogPart? = snapshot.row(sub, .dialogpart)
-    if role == .separator {
-      items.append((title: "-", nodeId: 0, enabled: false, destructive: false, checked: false))
-      continue
+    if selected.has_menu_host() {
+        hooks! { swift, selected.command_popovers && selected.native_hints;
+            "openMacContextPopover(_ host: SessionView, _ owner: UInt32, _ panel: UInt32, _ point: NSPoint)" =>
+                "(host.dialogHostStorage as? MacDialogHost)?.showDialog(panel, invoker: owner, contextPoint: point)";
+        }
     }
-    guard part?.part == 4 || role == .menuitem || role == .menuitemcheckbox || role == .menuitemradio else { continue }
-    let label = snapshot.name(sub).isEmpty ? snapshot.text(sub) : snapshot.name(sub)
-    let authored: ExactSceneAuthored? = snapshot.row(sub, .authored)
-    items.append((
-      title: label.isEmpty ? "Action" : label, nodeId: sub,
-      enabled: (sn.flags & SceneFlag.disabled) == 0 && !snapshot.inert(sub),
-      destructive: (part?.style ?? 0) == 2,
-      checked: ((authored?.state ?? 0) & macChoiceMask) != 0))
-  }
-  return items
-}"#], "[]";
+    if selected.dialogs {
+        writeln!(
+            swift,
+            "let macosHasCommandPopovers = {}",
+            selected.command_popovers && selected.native_hints
+        )
+        .unwrap();
+        swift_sources!(swift; selected.command_popovers && selected.native_hints => [
+            include_str!("../swift/CommandPopovers.swift")
+        ] else "@inline(__always) func showMacCommandMenu(_ host: SessionView, _ opening: MacDialogOpening, _ invoker: UInt32?, _ explicit: Bool, _ anchor: MacPopoverHost.Anchor, _ point: NSPoint?, close: @escaping () -> Void) -> Bool { false }\n");
+    }
+    swift_sources!(swift; selected.collects_menu_rows() => [include_str!("../swift/MenuRows.swift")]);
+    if selected.status_items && !selected.archive_plan.images {
+        swift.push_str("@inline(__always) func macStatusImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> NSImage? { nil }\n");
+    }
+    if selected.collects_menu_rows() && selected.archive_plan.images {
+        hooks! { swift, selected.status_items;
+            "macStatusMenuIcon(_ host: SessionView, _ child: UInt32) -> NSMenuItem?" =>
+                "((host.menuHostStorage as? MacMenuHost)?.statusStorage as? MacStatusItems)?.icons[child]", "nil";
+        }
+    }
+    if selected.collects_menu_rows() {
+        hooks! { swift, selected.status_items;
+            "macStatusProjection(_ host: SessionView, _ menu: NSMenu) -> MacCommandMenu?" =>
+                "((host.menuHostStorage as? MacMenuHost)?.statusStorage as? MacStatusItems)?.projections[ObjectIdentifier(menu)]", "nil";
+        }
+        swift.push_str(if selected.archive_plan.images {
+            include_str!("../swift/StatusImages.swift")
+        } else {
+            "@inline(__always) func macMenuImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> NSImage? { nil }\n"
+        });
     }
 }
 
@@ -1009,7 +1032,7 @@ struct MacPointerInput {
         swift.push_str("@MainActor func applyWorkerHostCommand(_ host: SessionView, _ update: AppWindowUpdates.Update, _ reveal: inout MacReveal) {\n");
         swift_sources! { swift;
             selected.ordered_keys => ["  if update.kind == 9 { return host.shortcutInput.finish(host, update.request) }\n"];
-            selected.context_menus && selected.dialogs => [r#"  if update.kind == 4 {
+            selected.command_popovers => [r#"  if update.kind == 4 {
     (host.menuHostStorage as? MacMenuHost)?.resolveMenu(update.request)
     return
   }

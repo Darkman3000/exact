@@ -51,7 +51,7 @@ extension MacImageLoader {
       precondition(image.natural == CGSize(width: 40, height: 20) && !image.decodedOnMain)
       precondition(image.cgImage.width == 10 && image.cgImage.height == 5)
     }
-    precondition(!loader.hasPendingLoads && loader.decoded.isEmpty && loader.session == nil)
+    precondition(!loader.hasPendingLoads && loader.decoded.entries.isEmpty && loader.session == nil)
 
     let name = "app:/data/d/a b.png"
     let path = support.appendingPathComponent("a b.png")

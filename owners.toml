@@ -32,6 +32,10 @@ path = "android/shell"
 owner = "android"
 
 [[owner]]
+path = "android/symbols"
+owner = "android"
+
+[[owner]]
 path = "android/tool"
 owner = "android"
 

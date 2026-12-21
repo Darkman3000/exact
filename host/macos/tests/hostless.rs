@@ -10,6 +10,10 @@ use std::{collections::BTreeMap, fs, path::Path};
 #[path = "tabs/selection.rs"]
 mod tab_selection;
 
+fn read(rel: &str) -> String {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
+}
+
 fn parse_swift_enum(swift: &str, enum_name: &str) -> BTreeMap<String, u32> {
     let marker = format!("enum {enum_name}: UInt32 {{");
     let (_, after) = swift
@@ -691,11 +695,9 @@ fn macos_p1_incremental_hit_testing_field_ime_and_subsystem_regressions_hold() {
     assert!(row_recycle.contains("view.setAccessibilityIdentifier(\"\")"));
     assert!(row_recycle.contains("view.appearance = nil"));
     assert!(scroll.contains("host?.clearMacScrollReports(for: oldId)"));
-    assert!(text.contains("setAccessibilityIdentifier(\"\")"));
-    assert!(glyph.contains("setAccessibilityIdentifier(\"\")"));
-    assert!(images.contains("setAccessibilityIdentifier(\"\")"));
-    assert!(vectors.contains("setAccessibilityIdentifier(\"\")"));
-    assert!(video.contains("setAccessibilityIdentifier(\"\")"));
+    for source in [text, glyph, images, vectors, video] {
+        assert!(source.contains("setAccessibilityIdentifier(\"\")"));
+    }
 
     let full_plan = contract::compile(
         r##"routes nav:
@@ -729,6 +731,7 @@ component Detail:
     .unwrap();
     let mut sel_full = select_for_plan(&full_plan, &cfg, false);
     sel_full.nav_chrome = true;
+    sel_full.archive_plan.images = true;
     let (_, links_full) = emit_links(&sel_full);
     assert!(
         links_full.contains("field.applyPlaceholder(hints?.placeholder ?? \"\", colour: phColor"),
@@ -820,8 +823,10 @@ component Detail:
     assert!(!control_srv.contains("makeReadSource(fileDescriptor: fd, queue: .main)"));
     assert!(images.contains("self.flights[url] === flight"));
     assert!(images.contains("decodeNextWaiterGroup"));
-    assert!(images.contains("evictDiskCacheIfNeeded"));
-    assert!(images.contains("parseDiskMeta"));
+    let cache = include_str!("../../../apple/image-pipeline/ImageDiskCache.swift");
+    assert!(links_full.contains(cache));
+    assert!(cache.contains("guard bytesUntilSweep == 0"));
+    assert!(cache.contains("let meta = Self.parseMeta("));
     assert!(links_full.contains("#if DEVELOPMENT\n    let args = ProcessInfo.processInfo.arguments\n    if let idx = args.firstIndex(of: \"--transport-origin\")"));
     assert!(wake.contains("self.timer === source"));
     assert!(wake.contains("sameAppDeadlineArm(armedToken, token)"));
@@ -833,9 +838,11 @@ component Detail:
     assert!(!world.contains("layer = CAMetalLayer()"));
     assert!(world.contains("exact_world_set_visible"));
     assert!(world.contains("exact_world_set_suspended"));
-    assert!(world.contains("exact_world_ended"));
+    let mount = include_str!("../../../apple/world/swift/WorldMount.swift");
+    assert!(world.contains("outputs.takeRefusals(handle)"));
+    assert!(mount.contains("if endedBefore || exact_world_ended(handle)"));
     assert!(world.contains("viewDidChangeBackingProperties"));
-    assert!(world.contains("Unmanaged<MacWorldWake>.fromOpaque(wakePtr).release()"));
+    assert!(mount.contains("Unmanaged<WorldWake>.fromOpaque(raw).release()"));
     assert!(video.contains("scheme == \"https\" || scheme == \"http\""));
     assert!(video.contains("$0 == \"..\""));
     assert!(video.contains("queuePlayer.observe(\\.currentItem"));
@@ -865,8 +872,6 @@ component Detail:
 
 #[test]
 fn macos_wave4_dogfood_regressions_hold() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |rel: &str| fs::read_to_string(manifest_dir.join(rel)).unwrap();
     let app = read("swift/App.swift");
     let applier = read("swift/Applier.swift");
     let materials = read("swift/Materials.swift");
@@ -994,11 +999,8 @@ fn macos_wave4_dogfood_regressions_hold() {
 
 #[test]
 fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |rel: &str| fs::read_to_string(manifest_dir.join(rel)).unwrap();
     let applier = read("swift/Applier.swift");
     let input = read("swift/Input.swift");
-    let field = read("swift/Field.swift");
     let session = read("swift/SessionView.swift");
     let links = read("src/links.rs");
 
@@ -1037,8 +1039,7 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(input.contains("override func resignKey()"));
     assert!(input.contains("sessionView?.isWindowKey = false"));
 
-    // 4. Both editors take their writing settings from the field row.
-    assert!(field.contains("MacWritingSettings(field.fieldHints).apply(to: view)"));
+    // 4. The text area takes its writing settings from the field row.
     assert!(links.contains("areaScroll.writingSettings = MacWritingSettings(hints)"));
     assert!(links.contains("substitutionsOff: row.substitutions_off"));
     assert!(links.contains("correctionOff: row.correction_off, spellingOff: row.spelling_off"));
@@ -1055,7 +1056,8 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(menus.contains("NSApplication.willResignActiveNotification"));
 
     // 6. WebView package AppKit slice, async policy decider, and isolated WKContentWorld height (`LLP 1253.002`).
-    let webview = manifest_dir.join("../../modules/packages/webview/swift");
+    let webview =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/packages/webview/swift");
     let webview_swift = fs::read_to_string(webview.join("ExactWebView.swift")).unwrap();
     let embed = fs::read_to_string(webview.join("ExactWebViewEmbed.swift")).unwrap();
     assert!(webview_swift.contains("#elseif canImport(AppKit)"));
@@ -1105,8 +1107,6 @@ fn menus_project_only_authored_commands() {
 
 #[test]
 fn macos_wave5_dogfood_regressions_hold() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |rel: &str| fs::read_to_string(manifest_dir.join(rel)).unwrap();
     let app = read("swift/App.swift");
     let applier = read("swift/Applier.swift");
     let control = read("swift/ControlServer.swift");
@@ -1188,8 +1188,6 @@ fn macos_wave5_dogfood_regressions_hold() {
 
 #[test]
 fn macos_wave6_dogfood_regressions_hold() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |rel: &str| fs::read_to_string(manifest_dir.join(rel)).unwrap();
     let control = read("swift/ControlServer.swift");
     let dialogs = read("swift/Dialogs.swift");
     let field = read("swift/Field.swift");
@@ -1254,7 +1252,9 @@ fn macos_wave6_dogfood_regressions_hold() {
 
     // 4. `Images.swift`: post-decode EXIC persistence, `object-fit: none` full-res decode,
     //    broken-URL clear on failure, raster tinting, and SF Symbol layout crispness (`Wave 6b`).
-    assert!(images.contains("var pendingMeta: DiskMeta?"));
+    let success = images.split_once("if case .success = result {").unwrap().1;
+    let (body, _) = success.split_once("\n      }").unwrap();
+    assert!(body.contains("self.diskCache.store("));
     assert!(images.contains("try ImagePixels.decode("));
     assert!(include_str!("../../../apple/image-pipeline/ImagePixels.swift").contains("fit == 4"));
     assert!(images.contains("if self.currentImage == nil { self.onNatural?(nil) }"));
@@ -1301,7 +1301,9 @@ fn macos_wave6_dogfood_regressions_hold() {
     );
     assert!(session.contains("closeMacWorldViews(self)"));
     assert!(world.contains("func closeHandle()"));
-    assert!(world.contains(".appendingPathComponent(String(bundleId), isDirectory: true)"));
+    assert!(world.contains("saves: .bundle"));
+    assert!(include_str!("../../../apple/world/swift/WorldMount.swift")
+        .contains(".appendingPathComponent(String(bundleId), isDirectory: true)"));
     assert!(world.contains("private static func w3cCodeForKeyEvent(_ event: NSEvent) -> String"));
     assert!(links_all.contains("func closeMacWorldViews(_ host: SessionView)"));
     assert!(links_all.contains(
@@ -1311,9 +1313,8 @@ fn macos_wave6_dogfood_regressions_hold() {
 
 #[test]
 fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let build_rs = fs::read_to_string(manifest_dir.join("src/build.rs")).unwrap();
-    let package_rs = fs::read_to_string(manifest_dir.join("src/package.rs")).unwrap();
+    let build_rs = read("src/build.rs");
+    let package_rs = read("src/package.rs");
 
     // Preserve symbols until dsymutil has extracted the release archive.
     let hello = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
@@ -1377,9 +1378,8 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
 
 #[test]
 fn llp_1258_000_macos_world_lifecycle_and_snapshot_links_hold() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let world_swift = fs::read_to_string(manifest_dir.join("swift/WorldView.swift")).unwrap();
-    let session_swift = fs::read_to_string(manifest_dir.join("swift/SessionView.swift")).unwrap();
+    let world_swift = read("swift/WorldView.swift");
+    let session_swift = read("swift/SessionView.swift");
 
     // D1: No resign-active suspension; occlusion + focus + display-wake observers present.
     assert!(
@@ -1424,8 +1424,7 @@ fn llp_1258_000_macos_world_lifecycle_and_snapshot_links_hold() {
 
 #[test]
 fn llp_1258_003_frame_timer_display_link_selection_and_p9_hold() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let wake_swift = fs::read_to_string(manifest_dir.join("swift/Wake.swift")).unwrap();
+    let wake_swift = read("swift/Wake.swift");
     assert!(wake_swift.contains("guard displayLink === link else { return }"));
     assert!(wake_swift.contains("host.displayLink("));
     assert!(wake_swift.contains("displayLink?.invalidate()"));

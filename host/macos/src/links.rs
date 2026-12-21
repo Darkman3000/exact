@@ -330,13 +330,17 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
 @inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
 "#);
         if captured.shown && selected.native_hints {
+            let menu = optional(
+                selected.command_popovers && !selected.worker_engine,
+                ", requireRun: request != 0 && (kind == 0 || kind == 18)",
+            );
             let accept = optional(
                 selected.archive_plan.geometry_observers && !selected.worker_engine,
                 ", acceptRun: kind == EXACT_GEOMETRY_RESIZE || kind == EXACT_GEOMETRY_INTERSECT",
             );
             swift.push_str(&format!(
                 r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {{
-  postShownInput(session, target, snapshot{accept}) {{ t, authority, queued in
+  postShownInput(session, target, snapshot{menu}{accept}) {{ t, authority, queued in
     Array(value.utf8).withUnsafeBufferPointer {{
       exact_session_native(session, &t, authority, kind, request, $0.baseAddress, $0.count, &queued)
     }}
@@ -649,6 +653,9 @@ fn emit_dialog_and_origin_links(selected: &SelectedPlan, swift: &mut String) {
 }
 
 fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
+    if selected.field {
+        crate::inset_cells::emit(swift, selected.recipient_fields);
+    }
     swift.push_str(
         r#"struct MacFieldHints {
   let placeholder: String
@@ -794,15 +801,12 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
     }
 }
 
+const DECODED_CACHE: &str = include_str!("../../../apple/image-pipeline/DecodedImageCache.swift");
+const IMAGE_DISK_CACHE: &str = include_str!("../../../apple/image-pipeline/ImageDiskCache.swift");
+const IMAGE_SESSION: &str =
+    include_str!("../../../apple/image-pipeline/ImageSessionDelegate.swift");
 const IMAGE_PIXELS: &str = include_str!("../../../apple/image-pipeline/ImagePixels.swift");
 const IMAGE_LOAD: &str = include_str!("../../../apple/swift/ImageLoad.swift");
-
-pub(crate) fn hash_shared_images(hash: &mut sha2::Sha256) {
-    use sha2::Digest;
-    hash.update(IMAGE_PIXELS);
-    hash.update(image_data_swift(true));
-    hash.update(IMAGE_LOAD);
-}
 
 fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     let events = selected.image_events;
@@ -838,16 +842,23 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
     }
     if selected.archive_plan.images {
         swift_sources!(swift; selected.image_edges => [include_str!("../../../apple/image-pipeline/ImageEdges.swift")]);
+        swift.push_str(DECODED_CACHE);
+        swift.push_str(IMAGE_DISK_CACHE);
+        swift.push_str(IMAGE_SESSION);
         swift.push_str(IMAGE_PIXELS);
         swift.push_str(&image_data_swift(selected.image_data));
         swift.push_str(include_str!("../swift/ImageReports.swift"));
 
         let status_image = optional(
-            selected.status_items,
-            "if let host { refreshMacStatusImage(host, id) }",
+            selected.collects_menu_rows(),
+            "if let host { refreshMacMenuImage(host, id) }",
         );
         let (pending, sync, capture) = if events.any() {
-            ("MacImageResults.pending(host) || ", "MacImageResults.syncSource(host, id: id, generation: gen, kind: row?.kind ?? 0, source: source)", ", weak imgView")
+            (
+                "MacImageResults.pending(host) || ",
+                "MacImageResults.syncSource(host, id: id, generation: gen, kind: row?.kind ?? 0, source: source)",
+                ", weak imgView",
+            )
         } else {
             ("", "", "")
         };

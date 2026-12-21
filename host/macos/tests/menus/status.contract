@@ -68,6 +68,6 @@ component App:
           text "Reopen"
         button commandfor="editor" command="close":
           text "Close"
-      column id="options" popover="auto" role=(warning ? "alertdialog" : "menu") testId="options":
+      column id="options" popover="auto" role=(warning ? "alertdialog" : "group") testId="options":
         button popovertarget="options" popovertargetaction="hide":
           text "Hide"

@@ -3,6 +3,7 @@ import Foundation
 
 /// Menu key equivalents and event dispatch use the same logical key and modifiers (LLP 1253.001).
 struct MacKeyChord: Hashable {
+  static let escape = MacKeyChord(key: "\u{1B}", modifiers: [])
   static let settings = MacKeyChord(key: ",", modifiers: .command)
   let key: String
   let modifiers: NSEvent.ModifierFlags
@@ -293,14 +294,23 @@ private final class MacStandardMenus {
   ]
 }
 
-final class MacMenuHost: NSObject, NSMenuDelegate {
+protocol MacTrackingMenu: AnyObject {
+  var menu: NSMenu { get }
+  var icons: [UInt32: NSMenuItem] { get }
+  func close()
+  func sync(_ snapshot: Snapshot, _ changed: Set<UInt32>, _ removed: [UInt32], _ refresh: Bool)
+}
+
+final class MacMenuHost: NSObject {
   let allowsBack = !MacStandardMenus.omissions.contains("back")
   weak var host: SessionView?
   struct Command: Equatable {
     let nodeId: UInt32
     let item: MacProjectedMenuItem?
     let chords: [MacKeyChord]
+    let escapeGeneration: UInt32?
   }
+  private var escapes: [(id: UInt32, generation: UInt32)] = []
 
   // Apply already includes every descendant affected by inertness or a cover.
   var commands = MacProjectionIndex<Command>(inheritedChangesIncluded: true)
@@ -320,10 +330,13 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   private var editorKeys: [MacKeyChord] = []
   private var editorOwnsKeys = true
   private var markdownOwnsKeys = true
-  private(set) var activeContextMenu: NSMenu?
+  var openMenu: MacTrackingMenu? {
+    didSet { if openMenu != nil { pendingMenu = nil } }
+  }
+  var activeContextMenu: NSMenu? { openMenu?.menu }
   var locatingOwner = false
   private var menuRequest: UInt64 = 0
-  private var context: (owner: UInt32, generation: UInt32, menu: UInt32, point: NSPoint)?
+  private var pendingMenu: ((SessionView, Snapshot) -> Void)?
 
   @MainActor
   func setProjectedMenuItems(_ items: [MacProjectedMenuItem]) {
@@ -487,8 +500,6 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     documentCommands.removeAll(keepingCapacity: true)
   }
 
-  func menuDidClose(_ menu: NSMenu) { if activeContextMenu === menu { activeContextMenu = nil } }
-
   /// Each owner contributes at most once to each chord, even if both side tables
   /// describe it. Publish the empty index too when the final command disappears.
   @MainActor
@@ -500,6 +511,21 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       for chord in command.chords where next[chord]?.last != command.nodeId {
         next[chord, default: []].append(command.nodeId)
       }
+    }
+    // Preserve activation order across reflow and temporary covers. A button
+    // that becomes Cancel or remounts gets the next Escape.
+    var active: [UInt32: UInt32] = [:]
+    for command in ordered { active[command.nodeId] = command.escapeGeneration }
+    escapes.removeAll { active[$0.id] != $0.generation }
+    for owner in escapes { active.removeValue(forKey: owner.id) }
+    for command in ordered where !active.isEmpty {
+      if let generation = active.removeValue(forKey: command.nodeId) {
+        escapes.append((command.nodeId, generation))
+      }
+    }
+    if let enabled = next[.escape] {
+      let ids = Set(enabled)
+      next[.escape] = escapes.reversed().compactMap { ids.contains($0.id) ? $0.id : nil }
     }
     if next != shortcutIndex {
       let previous = shortcutIndex
@@ -534,18 +560,19 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     return dispatchShortcut(chord)
   }
 
-  func dispatchShortcut(_ chord: MacKeyChord) -> Bool {
+  func dispatchShortcut(_ chord: MacKeyChord, afterEditor: Bool = false) -> Bool {
     guard let nodes = shortcutIndex[chord], let host, let snapshot = host.snapshot else {
       return false
     }
-    if let editor = macInputWindow(host)?.firstResponder as? NSTextView,
+    if !afterEditor, let editor = macInputWindow(host)?.firstResponder as? NSTextView,
       chord.belongsToEditor || (chord.formatsMarkdown && macEditsMarkdown(editor))
     {
       return false
     }
     for id in nodes {
       guard let node = snapshot.node(id), !snapshot.inert(id),
-        (node.flags & SceneFlag.disabled) == 0
+        (node.flags & SceneFlag.disabled) == 0,
+        appOpenDialogsCount(host) == 0 || isInsideOpenAppDialog(host, id, snapshot)
       else { continue }
       if host.performAccessiblePress(id, shortcut: host.isWindowKey) { return true }
     }
@@ -553,37 +580,55 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   }
 
   func requestMenu(for id: UInt32, at point: NSPoint) -> Bool {
-    guard let host, let session = host.session, let snapshot = host.snapshot else { return false }
-    menuRequest += 1
-    let request = menuRequest
-    context = nil
+    guard let host, let generation = host.snapshot?.node(id)?.generation else { return false }
+    pendingMenu = nil
+    openMenu?.close()
     host.lastContextMenuItems.removeAll()
-    activeContextMenu?.cancelTracking()
-    activeContextMenu = nil
-
-    var at = Int64(id)
-    var listener: UInt32?
-    while at >= 0 {
-      let owner = UInt32(at)
-      if let node = snapshot.node(owner), !snapshot.inert(owner),
-        node.flags & SceneFlag.disabled == 0
-      {
-        if listener == nil && node.flags & SceneFlag.nativeContextMenu != 0 { listener = owner }
-        if let menu = snapshotContextMenuTarget(snapshot, owner) {
-          context = (owner, node.generation, menu, point)
-          break
-        }
-      }
-      at = snapshot.parent(owner)
-    }
-    guard let target = context?.owner ?? listener, let node = snapshot.node(target) else {
+    guard let snapshot = host.snapshot, snapshot.node(id)?.generation == generation else {
       return false
     }
-    let shown = ExactSceneTarget(
-      revision: snapshot.header.revision, node: target, generation: node.generation)
-    let ticket = macCoreOffMain && context != nil ? request : 0
-    guard postAppNativeEventWithRequest(session, shown, 18, ticket, "", snapshot) else {
-      context = nil
+    var at = Int64(id)
+    var listener: ExactSceneTarget?
+    while at >= 0 {
+      let owner = UInt32(at)
+      at = snapshot.parent(owner)
+      guard let node = snapshot.node(owner), !snapshot.inert(owner),
+        node.flags & SceneFlag.disabled == 0
+      else { continue }
+      let target = ExactSceneTarget(
+        revision: snapshot.header.revision, node: owner, generation: node.generation)
+      if listener == nil && node.flags & SceneFlag.nativeContextMenu != 0 { listener = target }
+      if let menu = snapshotContextMenuTarget(snapshot, owner), let panel = snapshot.node(menu) {
+        return postMenuEvent(snapshot, target, 18, "") { host, current in
+          guard current.node(menu)?.generation == panel.generation,
+            snapshotContextMenuTarget(current, owner) == menu
+          else { return }
+          openMacContextPopover(host, owner, menu, point)
+        }
+      }
+    }
+    guard let listener else { return false }
+    return postMenuEvent(snapshot, listener, 18, "", then: nil)
+  }
+
+  func postMenuEvent(
+    _ snapshot: Snapshot, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String,
+    then: ((SessionView, Snapshot) -> Void)?
+  ) -> Bool {
+    guard let host, let session = host.session else { return false }
+    menuRequest += 1
+    let request = menuRequest
+    pendingMenu = then.map { complete in
+      { host, current in
+        guard let node = current.node(target.node), node.generation == target.generation,
+          node.flags & SceneFlag.disabled == 0, !current.inert(target.node)
+        else { return }
+        complete(host, current)
+      }
+    }
+    let ticket = then != nil ? request : 0
+    guard postAppNativeEventWithRequest(session, target, kind, ticket, value, snapshot) else {
+      pendingMenu = nil
       return false
     }
     host.take()
@@ -591,49 +636,10 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     return true
   }
 
-  private func liveContext(_ request: UInt64) -> Snapshot? {
-    guard request == menuRequest, let context, let host, !host.retired,
-      let snapshot = host.snapshot, let owner = snapshot.node(context.owner),
-      owner.generation == context.generation, owner.flags & SceneFlag.disabled == 0,
-      !snapshot.inert(context.owner),
-      snapshotContextMenuTarget(snapshot, context.owner) == context.menu
-    else { return nil }
-    return snapshot
-  }
-
   func resolveMenu(_ request: UInt64) {
-    guard let snapshot = liveContext(request), let context, let host else { return }
-    let items = collectAppContextMenuItems(snapshot, context.menu)
-    host.lastContextMenuItems = items
-    guard !items.isEmpty else { return }
-    let menu = NSMenu(title: "")
-    menu.autoenablesItems = false
-    menu.delegate = self
-    for entry in items {
-      if entry.title == "-" && entry.nodeId == 0 {
-        menu.addItem(.separator())
-        continue
-      }
-      guard let node = snapshot.node(entry.nodeId) else { continue }
-      let item = NSMenuItem(
-        title: entry.title, action: #selector(handleContextMenuItem(_:)), keyEquivalent: "")
-      item.target = self
-      item.tag = Int(entry.nodeId)
-      item.representedObject = (request, node.generation)
-      item.isEnabled = entry.enabled
-      if entry.checked { item.state = .on }
-      menu.addItem(item)
-    }
-    activeContextMenu = menu
-    guard !ProcessInfo.processInfo.arguments.contains("--exact-background") else { return }
-    // Menu tracking can start before the main dispatch queue runs again.
-    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { [weak self] in
-      guard let self, self.liveContext(request) != nil, let view = self.host,
-        view.window != nil, view.isWindowKey
-      else { return }
-      menu.popUp(positioning: nil, at: context.point, in: view)
-    }
-    CFRunLoopWakeUp(CFRunLoopGetMain())
+    guard request == menuRequest, let finish = pendingMenu else { return }
+    pendingMenu = nil
+    if let host, !host.retired, let snapshot = host.snapshot { finish(host, snapshot) }
   }
 
   @objc private func handleProjectedMenuItem(_ sender: NSMenuItem) {
@@ -652,19 +658,6 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
       else { return false }
     }
     return (node.flags & SceneFlag.disabled) == 0 && !snapshot.inert(id)
-  }
-
-  @objc private func handleContextMenuItem(_ sender: NSMenuItem) {
-    guard let (request, generation) = sender.representedObject as? (UInt64, UInt32),
-      let snapshot = liveContext(request), let context, let id = UInt32(exactly: sender.tag),
-      let node = snapshot.node(id), node.generation == generation, sender.isEnabled,
-      node.flags & SceneFlag.disabled == 0, !snapshot.inert(id)
-    else { return }
-    var at = Int64(id)
-    while at >= 0 && UInt32(at) != context.menu { at = snapshot.parent(UInt32(at)) }
-    guard at >= 0 else { return }
-    self.context = nil
-    _ = host?.performAccessiblePress(id)
   }
 }
 

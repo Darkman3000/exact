@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Insets
 import android.os.Build
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -21,11 +22,7 @@ internal class ExactWindowInsets(
     val density: Float,
     private val onResize: (WindowSample) -> Unit,
 ) {
-    private var top = 0f
-    private var right = 0f
-    private var bottom = 0f
-    private var left = 0f
-    private var keyboard = 0f
+    private var pending = false
     private val safeTypes: Int
         get() = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
 
@@ -38,58 +35,63 @@ internal class ExactWindowInsets(
         if (Build.VERSION.SDK_INT >= 30) {
             val metrics = activity.windowManager.currentWindowMetrics
             val bounds = metrics.bounds
-            readSafeArea(metrics.windowInsets.getInsetsIgnoringVisibility(safeTypes))
-            return sample(bounds.width() / density, bounds.height() / density)
+            return sample(bounds.width(), bounds.height(), metrics.windowInsets)
         }
         val dm = activity.resources.displayMetrics
-        return sample(dm.widthPixels / density, dm.heightPixels / density)
-    }
-
-    private fun readSafeArea(safe: Insets) {
-        top = safe.top / density
-        right = safe.right / density
-        bottom = safe.bottom / density
-        left = safe.left / density
-    }
-
-    @Suppress("DEPRECATION")
-    private fun readLegacyInsets(insets: WindowInsets) {
-        // API 29 combines system bars and the keyboard. Include any larger cutout on each edge.
-        val cutout = insets.displayCutout
-        top = maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0) / density
-        right = maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0) / density
-        bottom = maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0) / density
-        left = maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0) / density
+        return sample(dm.widthPixels, dm.heightPixels, null)
     }
 
     fun attach(root: View) {
         root.setOnApplyWindowInsetsListener { view, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                readSafeArea(insets.getInsets(safeTypes))
-                keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom / density
-            } else {
-                readLegacyInsets(insets)
-            }
-            updateSize(view)
+            resample(view)
             insets
         }
-        root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ -> updateSize(view) }
+        root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ -> resample(view) }
     }
 
-    private fun updateSize(view: View) {
-        if (view.width > 0 && view.height > 0) resample(view.width / density, view.height / density)
+    // Bounds and IME changes arrive in either order during a resize. Read both
+    // after layout so the owner never combines two different traversals.
+    fun resample(root: View) {
+        if (pending) return
+        pending = true
+        root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                root.viewTreeObserver.removeOnPreDrawListener(this)
+                pending = false
+                val insets = root.rootWindowInsets ?: return true
+                if (root.width <= 0 || root.height <= 0) return true
+                val next = sample(root.width, root.height, insets, current)
+                if (next != current) {
+                    current = next
+                    onResize(next)
+                }
+                return true
+            }
+        })
     }
 
-    fun resample(width: Float = current.width, height: Float = current.height) {
-        val next = sample(width, height, current)
-        if (next == current) return
-        current = next
-        onResize(next)
-    }
-
-    private fun sample(width: Float, height: Float, previous: WindowSample? = null): WindowSample {
-        val font = windowFont(activity.resources.displayMetrics, previous)
-        return WindowSample(width, height, font, top, right, bottom, left, keyboard)
+    @Suppress("DEPRECATION")
+    private fun sample(width: Int, height: Int, insets: WindowInsets?, previous: WindowSample? = null): WindowSample {
+        val safe = when {
+            insets == null -> Insets.NONE
+            Build.VERSION.SDK_INT >= 30 -> if (previous == null) insets.getInsetsIgnoringVisibility(safeTypes)
+                else insets.getInsets(safeTypes)
+            // API 29 includes the keyboard in system window insets.
+            else -> {
+                val cutout = insets.displayCutout
+                Insets.of(
+                    maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
+                    maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
+                    maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
+                    maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0),
+                )
+            }
+        }
+        val keyboard = if (Build.VERSION.SDK_INT >= 30 && insets != null) insets.getInsets(WindowInsets.Type.ime()).bottom else 0
+        return WindowSample(
+            width / density, height / density, windowFont(activity.resources.displayMetrics, previous),
+            safe.top / density, safe.right / density, safe.bottom / density, safe.left / density, keyboard / density,
+        )
     }
 
     fun pad(root: View, sample: WindowSample, background: Int) {

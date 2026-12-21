@@ -1,0 +1,37 @@
+type Placement = { id: string, interactive: bool, width: number }
+type Allocation = { entries: Placement[] }
+routes nav:
+  tab home "/" render=client:
+    detail "/detail" render=client
+    settings "/settings" modal
+  notfound render=client
+component App:
+  resource allocation = exactSurface("exact.navigation") as shape Allocation
+  action openSheet:
+    nav = push(nav, "/settings")
+  action openDetail:
+    nav = push(nav, "/detail")
+  action back:
+    nav = back(nav)
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow position="relative" width="100%" height=600:
+      text allocation.entries.map(e => `${e.id}:${e.interactive}:${e.width}`).join(",") testId="allocations"
+      if top(nav).name == "notfound":
+        text "Missing"
+      for visit in stack(nav) key=visit.id:
+        if visit.name == "home":
+          column navigationKey=`${visit.id}` navigationSplit=280 position="absolute" inset=0 testId="home-pane":
+            head title="Home"
+            button press=openDetail testId="open-detail":
+              text "Open Detail"
+        if visit.name == "detail":
+          column navigationKey=`${visit.id}` position="absolute" inset=0 testId="detail-pane":
+            head title="Detail"
+            button "Settings" press=openSheet testId="open-sheet"
+            button press=back testId="go-back":
+              text "Back"
+        if visit.name == "settings":
+          column navigationKey=`${visit.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0:
+            button "Close" press=back

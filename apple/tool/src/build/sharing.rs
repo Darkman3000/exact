@@ -170,6 +170,7 @@ pub(super) fn emit(
         sources.push(crate::root().join("apple/swift/ShareRequest.swift"));
         sources.push(crate::root().join("apple/swift/Share.swift"));
     }
+    sources.swift(commands.reveal, "swift/RevealAxis");
     sources.swift(commands.reveal, "swift/Reveal");
 }
 

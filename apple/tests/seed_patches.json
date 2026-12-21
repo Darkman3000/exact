@@ -1632,15 +1632,22 @@
         "image-cache-over-budget"
       ],
       "infrastructure": false,
-      "find": "  private(set) var decodedLimit: Int\n  private func remember(_ image: LoadedImage, _ key: NSString) {\n",
-      "replace": "  private(set) var decodedLimit: Int\n  private var unboundedSeed: Bool {\n    #if DEVELOPMENT\n      return seed == \"image-cache-over-budget\"\n    #else\n      return false\n    #endif\n  }\n  private func remember(_ image: LoadedImage, _ key: NSString) {\n"
+      "find": "self.decoded.insert(loaded, key)",
+      "replace": "self.insertForSeed(loaded, key)"
     },
     {
       "file": "ImageLoader.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "    }\n    guard image.bytes <= decodedLimit else { return }\n    while decodedBytes + image.bytes > decodedLimit, !decodedOrder.isEmpty {\n      if let old = decoded.removeValue(forKey: decodedOrder.removeFirst()) {\n",
-      "replace": "    }\n    guard image.bytes <= decodedLimit || unboundedSeed else { return }\n    while !unboundedSeed, decodedBytes + image.bytes > decodedLimit, !decodedOrder.isEmpty {\n      if let old = decoded.removeValue(forKey: decodedOrder.removeFirst()) {\n"
+      "find": "self.decoded.insert(loaded, cacheKey)",
+      "replace": "self.insertForSeed(loaded, cacheKey)"
+    },
+    {
+      "file": "ImageLoader.swift",
+      "seeds": [],
+      "infrastructure": true,
+      "find": "  func lookupDecoded(",
+      "replace": "  private func insertForSeed(_ image: LoadedImage, _ key: NSString) {\n    let limit = decoded.limit\n    defer { decoded.limit = limit }\n    #if DEVELOPMENT\n      if seed == \"image-cache-over-budget\" { decoded.limit = Int.max }\n    #endif\n    decoded.insert(image, key)\n  }\n  func lookupDecoded("
     },
     {
       "file": "ImageLoader.swift",
@@ -1648,8 +1655,8 @@
         "image-key-without-scale"
       ],
       "infrastructure": false,
-      "find": "  private func key(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {\n    return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit):\\(scale)\" as NSString\n",
-      "replace": "  private func key(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {\n    #if DEVELOPMENT\n      if seed == \"image-key-without-scale\" {\n        return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit)\" as NSString\n      }\n    #endif\n    return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit):\\(scale)\" as NSString\n"
+      "find": "  func remoteCacheKey(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {\n    return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit):\\(scale)\" as NSString\n",
+      "replace": "  func remoteCacheKey(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {\n    #if DEVELOPMENT\n      if seed == \"image-key-without-scale\" {\n        return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit)\" as NSString\n      }\n    #endif\n    return \"\\(url.absoluteString):\\(pixels.width)x\\(pixels.height):\\(fit):\\(scale)\" as NSString\n"
     },
     {
       "file": "ImageLoader.swift",

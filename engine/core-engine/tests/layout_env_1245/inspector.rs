@@ -992,3 +992,53 @@ component App:
         assert_eq!(chrome.sheet_grabber, grabber, "{id}");
     }
 }
+
+#[test]
+fn hiding_a_declared_column_keeps_the_detail_and_its_visit() {
+    let plan = compile(
+        r#"
+routes nav:
+  home "/" split width=320 minWidth=600:
+    detail "/detail"
+component App:
+  state hidden = false
+  action toggle:
+    hidden = !hidden
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationSplit=(hidden && e.name=="home" ? "collapsed" : "none") position="absolute" inset=0:
+          if e.name=="detail":
+            button "Sidebar" testId="toggle" press=toggle
+          else:
+            text "Library"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(1024., 810.).viewport())).unwrap();
+    engine.open("/detail").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let button = node_id(&mut engine, "toggle");
+    let detail = scene
+        .entries()
+        .into_iter()
+        .find(|(e, _)| e.column == 1)
+        .unwrap()
+        .0;
+    for column in [0, 1] {
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node: button }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        let entry = scene
+            .entries()
+            .into_iter()
+            .find(|(e, _)| e.visit == detail.visit)
+            .unwrap()
+            .0;
+        assert_eq!((entry.node, entry.column), (detail.node, column));
+        assert_eq!(node_id(&mut engine, "toggle"), button);
+    }
+}

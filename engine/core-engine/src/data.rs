@@ -30,6 +30,7 @@ impl Capability {
 
 /// Products without sources link no delivery, release or replay handlers.
 pub trait DataPath {
+    fn publish_route_allocations(&mut self) {}
     #[cfg(not(exact_core_no_std))]
     fn deliver_record(
         &mut self,
@@ -147,6 +148,26 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
+    fn publish_route_allocations(&mut self) {
+        let Some(sample) = self.view.presented.as_mut().filter(|p| p.dirty) else {
+            return;
+        };
+        let entries = sample.sample(&self.view.scene.snapshot());
+        if self
+            .session
+            .as_ref()
+            .and_then(|s| s.host_facts())
+            .and_then(|f| f.navigation.as_deref())
+            == Some(entries.as_slice())
+        {
+            sample.dirty = false;
+        } else if self.update_host_facts(|f| f.navigation = Some(entries.into()))
+            == Verdict::Accepted
+        {
+            self.view.presented.as_mut().unwrap().dirty = false;
+        }
+    }
+
     #[cfg(not(exact_core_no_std))]
     fn deliver_record(
         &mut self,

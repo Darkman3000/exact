@@ -23,6 +23,7 @@ pub(super) fn requirements(
         false,
         app.packages.local_views(),
         app.packages.calls,
+        false,
     )
     .capabilities();
     for (selected, binding) in [

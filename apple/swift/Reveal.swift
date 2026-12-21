@@ -97,11 +97,13 @@ extension SessionView {
         let next = moveScroll(scroll, id: key, animated: animated) { current, port, inset in
           let x = revealOffset(
             current.x, port.width,
-            inset.left, inset.right, credit.left, credit.right, padding.left, padding.right,
+            low: inset.left + credit.left, high: inset.right, trailingCredit: credit.right,
+            padding.left, padding.right,
             rect.minX, rect.maxX, (kind >> 2) & 3)
           let y = revealOffset(
             current.y, port.height,
-            inset.top, inset.bottom, credit.top, credit.bottom, padding.top, padding.bottom,
+            low: inset.top + credit.top, high: inset.bottom, trailingCredit: credit.bottom,
+            padding.top, padding.bottom,
             rect.minY, rect.maxY, kind & 3)
           return (x, y)
         }
@@ -110,28 +112,5 @@ extension SessionView {
       rect = rect.offsetBy(dx: CGFloat(ancestor.x), dy: CGFloat(ancestor.y))
       parent = snapshot.parent(key)
     }
-  }
-}
-
-private func revealOffset(
-  _ current: CGFloat, _ size: CGFloat, _ low: CGFloat, _ high: CGFloat,
-  _ leadingCredit: CGFloat, _ trailingCredit: CGFloat, _ start: CGFloat, _ end: CGFloat,
-  _ minEdge: CGFloat, _ maxEdge: CGFloat, _ alignment: UInt32
-) -> CGFloat? {
-  let inset = low + leadingCredit
-  let port = max(0, size - inset - high - trailingCredit)
-  let spare = max(0, port - (maxEdge - minEdge))
-  let scale = start + end > spare ? spare / (start + end) : 1
-  let lo = minEdge - start * scale - inset
-  let hi = maxEdge + end * scale - inset
-  switch alignment {
-  case 0: return lo
-  case 1: return (lo + hi - port) / 2
-  case 2: return hi - port
-  default:
-    let before = lo < current
-    let after = hi > current + port
-    if before == after { return nil }
-    return before == (hi - lo <= port) ? lo : hi - port
   }
 }

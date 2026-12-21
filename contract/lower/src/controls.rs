@@ -1482,6 +1482,7 @@ pub(crate) fn check_zero_size(
     ];
     if matches!(tag, "button" | "link")
         && children.is_empty()
+        && !crate::menus::menu_only(attrs)
         && !crate::scroll_bounds::insets_bound(attrs, true)
         && !attrs.iter().any(|a| SIZES.contains(&a.name.as_str()))
     {

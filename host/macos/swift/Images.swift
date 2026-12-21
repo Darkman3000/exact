@@ -1,91 +1,10 @@
 import AppKit
 import CoreGraphics
-import CryptoKit
 import Foundation
 import ImageIO
 import QuartzCore
 
-// Each loader owns one session. Its delegate limits encoded bytes before decode (LLP 1240.003).
-final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-  private let lock = NSLock()
-  private var buffers: [Int: Data] = [:]
-  private var responses: [Int: HTTPURLResponse] = [:]
-  private var refusals: [Int: Error] = [:]
-  private var handlers: [Int: (Data?, HTTPURLResponse?, Error?) -> Void] = [:]
-
-  func register(
-    _ task: URLSessionDataTask, done: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
-  ) {
-    lock.withLock {
-      handlers[task.taskIdentifier] = done
-      buffers[task.taskIdentifier] = Data()
-    }
-  }
-
-  func urlSession(
-    _ session: URLSession, task: URLSessionTask,
-    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-    completionHandler: @escaping (URLRequest?) -> Void
-  ) {
-    lock.withLock {
-      refusals[task.taskIdentifier] = NSError(
-        domain: "redirect-admission: image redirect refused", code: response.statusCode)
-    }
-    completionHandler(nil)
-  }
-
-  func urlSession(
-    _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
-  ) {
-    let (id, expected) = (dataTask.taskIdentifier, response.expectedContentLength)
-    lock.withLock {
-      responses[id] = response as? HTTPURLResponse
-      if expected > 0 { buffers[id]?.reserveCapacity(min(Int(expected), 512 << 10)) }
-    }
-    completionHandler(.allow)
-  }
-
-  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-    let id = dataTask.taskIdentifier
-    let cancel = lock.withLock { () -> Bool in
-      if refusals[id] != nil { return false }
-      let next = (buffers[id]?.count ?? 0) + data.count
-      if next > ImagePixels.encodedLimit {
-        refusals[id] = NSError(
-          domain: "body-ceiling: image response \(next) exceeds \(ImagePixels.encodedLimit)",
-          code: 413)
-        buffers.removeValue(forKey: id)
-        return true
-      }
-      buffers[id, default: Data()].append(data)
-      return false
-    }
-    if cancel { dataTask.cancel() }
-  }
-
-  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-    let id = task.taskIdentifier
-    let (done, buf, resp, refusal) = lock.withLock {
-      let result = (
-        handlers.removeValue(forKey: id), buffers.removeValue(forKey: id),
-        responses.removeValue(forKey: id), refusals.removeValue(forKey: id)
-      )
-      if handlers.isEmpty && buffers.isEmpty { compactLocked() }
-      return result
-    }
-    done?(refusal == nil && error == nil ? buf : nil, resp, refusal ?? error)
-  }
-
-  private func compactLocked() {
-    compactMacDict(&buffers, floor: 32)
-    compactMacDict(&responses, floor: 32)
-    compactMacDict(&refusals, floor: 32)
-    compactMacDict(&handlers, floor: 32)
-  }
-}
-
-final class MacLoadedImage {
+final class MacLoadedImage: DecodedBitmap {
   let cgImage: CGImage
   let natural: CGSize
   let decodedOnMain = Thread.isMainThread
@@ -120,8 +39,8 @@ final class MacImageLoader {
       pixels: CGSize, key: CacheKey, done: (Result<MacLoadedImage, Error>) -> Void
     )
     let lock = NSLock()
-    var task: URLSessionDataTask?, data: Data?, diskFile: URL?
-    var pendingMeta: DiskMeta?
+    var task: URLSessionDataTask?, data: Data?
+    var receipt: (response: HTTPURLResponse, wallMs: Int64)?
     var cancelled = false, decoding = false
     var waiters: [UUID: Waiter] = [:]
 
@@ -144,53 +63,29 @@ final class MacImageLoader {
     }
   }
 
-  private struct DiskMeta {
-    let url: String
-    let storedAtWallMs, maxAgeMs: Int64
-    let noCache, mustRevalidate, immutable: Bool
-  }
-
   private let decodeQueue = DispatchQueue(
     label: "exact.macos.image.decode", qos: .userInitiated, attributes: .concurrent)
   private let diskQueue = DispatchQueue(label: "exact.macos.image.disk", qos: .utility)
   // Only the serial disk queue resolves the cache path or starts HTTP.
-  private lazy var cacheDir: URL = {
+  private lazy var diskCache: ImageDiskCache = {
     let caches =
       FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
       ?? FileManager.default.temporaryDirectory
     let bundlePart = MacImageLoader.sanitizeCachePart(Bundle.main.bundleIdentifier ?? "exact-macos")
-    return
-      caches
+    let directory = caches
       .appendingPathComponent("exact-macos-image-cache", isDirectory: true)
       .appendingPathComponent(bundlePart, isDirectory: true)
+    return ImageDiskCache(directory: directory, freshOnly: true)
   }()
-  private lazy var delegate = MacImageSessionDelegate()
+  private lazy var delegate = ImageSessionDelegate(maxBytes: ImagePixels.encodedLimit)
   private var session: URLSession?
-  private let diskLimitBytes: Int64 = 128 * 1024 * 1024
-  private var diskWriteCount = 0
   private var flights: [URL: Flight] = [:]
-  // The dictionary owns the entries. Reordering a hit never scans other images.
-  private final class Entry {
-    let key: CacheKey
-    let image: MacLoadedImage
-    unowned var older: Entry?
-    unowned var newer: Entry?
-
-    init(_ key: CacheKey, _ image: MacLoadedImage) {
-      self.key = key
-      self.image = image
-    }
-  }
-
-  private var decoded: [CacheKey: Entry] = [:]
-  private var oldest, newest: Entry?
-  private var decodedBytes = 0
-  private let decodedLimit: Int
+  private let decoded: DecodedImageCache<CacheKey, MacLoadedImage>
   private let pressure: DispatchSourceMemoryPressure
   var originOverride = ""
 
   init(decodedLimit: Int = 48 * 1024 * 1024) {
-    self.decodedLimit = max(1, decodedLimit)
+    decoded = DecodedImageCache(limit: max(1, decodedLimit))
     pressure = DispatchSource.makeMemoryPressureSource(
       eventMask: [.warning, .critical], queue: .main)
     pressure.setEventHandler { [weak self] in
@@ -202,7 +97,7 @@ final class MacImageLoader {
 
   func trimForPressure(_ event: DispatchSource.MemoryPressureEvent) {
     let critical = event.contains(.critical)
-    trimDecoded(to: critical ? 0 : decodedLimit / 4)
+    decoded.trim(to: critical ? 0 : decoded.limit / 4)
     if critical { releaseMacAllocatorPages() }
   }
 
@@ -232,187 +127,10 @@ final class MacImageLoader {
     return clean.isEmpty ? "exact-macos" : String(clean.prefix(64))
   }
 
-  private func unlink(_ entry: Entry) {
-    let (older, newer) = (entry.older, entry.newer)
-    if let older { older.newer = newer } else { oldest = newer }
-    if let newer { newer.older = older } else { newest = older }
-    (entry.older, entry.newer) = (nil, nil)
-  }
-
-  private func append(_ entry: Entry) {
-    (entry.older, entry.newer) = (newest, nil)
-    newest?.newer = entry
-    newest = entry
-    if oldest == nil { oldest = entry }
-  }
-
-  private func cachedImage(_ key: CacheKey) -> MacLoadedImage? {
-    guard let entry = decoded[key] else { return nil }
-    if entry !== newest {
-      unlink(entry)
-      append(entry)
-    }
-    return entry.image
-  }
-
-  private func evict(_ entry: Entry) {
-    unlink(entry)
-    decoded.removeValue(forKey: entry.key)
-    decodedBytes -= entry.image.bytes
-  }
-
-  private func remember(_ img: MacLoadedImage, _ key: CacheKey) {
-    if let old = decoded[key] { evict(old) }
-    let bytes = img.bytes
-    guard bytes <= decodedLimit else { return }
-    while decodedBytes > decodedLimit - bytes, let oldest { evict(oldest) }
-    let entry = Entry(key, img)
-    decoded[key] = entry
-    append(entry)
-    decodedBytes += bytes
-  }
-
-  private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
-
-  private func diskFile(for url: URL) -> URL {
-    var raw = url.absoluteString
-    let digest = raw.withUTF8 { SHA256.hash(data: UnsafeRawBufferPointer($0)) }
-    let file = String(unsafeUninitializedCapacity: 69) { dst in
-      let hex = Self.hexDigits
-      var i = 0
-      for b in digest {
-        (dst[i], dst[i + 1]) = (hex[Int(b >> 4)], hex[Int(b & 0xF)])
-        i += 2
-      }
-      for byte in ".exic".utf8 {
-        dst[i] = byte
-        i += 1
-      }
-      return i
-    }
-    return cacheDir.appendingPathComponent(file)
-  }
-
-  private func trimDecoded(to cap: Int) {
-    while decodedBytes > cap, let oldest { evict(oldest) }
-    compactMacDict(&decoded, floor: 64)
-  }
-
   func trimForIdle() {
-    trimDecoded(to: min(decodedLimit, 4 << 20))
+    decoded.trim(to: min(decoded.limit, 4 << 20))
     compactMacDict(&flights, floor: 32)
     compactMacDict(&assetWaiters, floor: 32)
-  }
-
-  private static func parseDiskMeta(
-    url: String, response: HTTPURLResponse?, nowWallMs: Int64
-  ) -> DiskMeta? {
-    guard let response else { return nil }
-    func trim(_ token: Substring, quotes: Bool = false) -> Substring {
-      var text = token
-      func skip(_ c: Character) -> Bool { c.isWhitespace || (quotes && c == "\"") }
-      while let c = text.first, skip(c) { text.removeFirst() }
-      while let c = text.last, skip(c) { text.removeLast() }
-      return text
-    }
-    func milliseconds(_ seconds: UInt64) -> Int64 {
-      let (ms, overflow) = seconds.multipliedReportingOverflow(by: 1000)
-      return overflow ? Int64.max : Int64(clamping: ms)
-    }
-    func field(_ name: String) -> String {
-      response.value(forHTTPHeaderField: name)?.lowercased() ?? ""
-    }
-    for token in field("Vary").split(separator: ",") {
-      let key = trim(token)
-      if key == "*" || key == "authorization" || key == "cookie" { return nil }
-    }
-    var noCache = false
-    var mustRevalidate = false
-    var immutable = false
-    var maxAgeMs: Int64 = 0
-    for part in field("Cache-Control").split(separator: ",") {
-      let directive = trim(part)
-      switch directive {
-      case "no-store": return nil
-      case "no-cache": noCache = true
-      case "must-revalidate": mustRevalidate = true
-      case "immutable": immutable = true
-      default:
-        guard let eq = directive.firstIndex(of: "=") else { continue }
-        let key = trim(directive[..<eq])
-        if key == "no-cache" { noCache = true }
-        if key == "max-age", let seconds = UInt64(trim(directive[eq...].dropFirst(), quotes: true))
-        {
-          maxAgeMs = milliseconds(seconds)
-        }
-      }
-    }
-    let ageMs = milliseconds(UInt64(trim(field("Age")[...])) ?? 0)
-    let effectiveMaxAge = maxAgeMs > ageMs ? (maxAgeMs - ageMs) : 0
-    if !immutable && (noCache || effectiveMaxAge <= 0) { return nil }
-    return DiskMeta(
-      url: url, storedAtWallMs: nowWallMs, maxAgeMs: effectiveMaxAge,
-      noCache: noCache, mustRevalidate: mustRevalidate, immutable: immutable)
-  }
-
-  private static func encodeExic(meta: DiskMeta, body: Data) -> Data {
-    let flags =
-      "\(meta.mustRevalidate ? "1" : "0")\(meta.noCache ? "1" : "0")\(meta.immutable ? "1" : "0")"
-    let metaBytes = Data("\(meta.url)\n\(meta.storedAtWallMs)\n\(meta.maxAgeMs)\n\(flags)".utf8)
-    var out = Data(capacity: 10 + metaBytes.count + body.count)
-    out.append(contentsOf: [0x45, 0x58, 0x49, 0x43])
-    var (ver, mlen): (UInt16, UInt32) = (1, UInt32(metaBytes.count).littleEndian)
-    withUnsafeBytes(of: &ver) { out.append(contentsOf: $0) }
-    withUnsafeBytes(of: &mlen) { out.append(contentsOf: $0) }
-    out.append(metaBytes)
-    out.append(body)
-    return out
-  }
-
-  private static func decodeFreshExic(_ raw: Data, expectedURL: String, nowWallMs: Int64) -> Data? {
-    guard raw.count >= 10, raw.starts(with: [0x45, 0x58, 0x49, 0x43, 1, 0]) else { return nil }
-    let length = raw.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 6, as: UInt32.self) }
-    let start = raw.startIndex + 10
-    let end = start + Int(UInt32(littleEndian: length))
-    guard end < raw.endIndex, let meta = String(data: raw[start..<end], encoding: .utf8) else {
-      return nil
-    }
-    let lines = meta.split(separator: "\n", omittingEmptySubsequences: false)
-    guard lines.count >= 4, lines[0] == expectedURL, lines[3].count >= 3,
-      let storedAt = Int64(lines[1]), let maxAge = Int64(lines[2])
-    else { return nil }
-    let flags = lines[3].dropFirst()
-    if flags.dropFirst().first != "1" {
-      if flags.first == "1" || maxAge <= 0 { return nil }
-      let (delta, overflow) = nowWallMs.subtractingReportingOverflow(storedAt)
-      if overflow || delta < 0 || delta >= maxAge { return nil }
-    }
-    return raw[end...]
-  }
-
-  private func evictDiskCacheIfNeeded() {
-    guard
-      let urls = try? FileManager.default.contentsOfDirectory(
-        at: cacheDir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])
-    else { return }
-    var items: [(URL, Int64, Date)] = []
-    var total: Int64 = 0
-    for u in urls where u.pathExtension == "exic" {
-      autoreleasepool {
-        let rv = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        let sz = max(0, Int64(rv?.fileSize ?? 0))
-        items.append((u, sz, rv?.contentModificationDate ?? .distantPast))
-        let (next, ov) = total.addingReportingOverflow(sz)
-        total = ov ? Int64.max : next
-      }
-    }
-    guard total > diskLimitBytes else { return }
-    let target = (diskLimitBytes / 5) * 4
-    items.sort { $0.2 != $1.2 ? $0.2 < $1.2 : $0.0.lastPathComponent < $1.0.lastPathComponent }
-    for (u, sz, _) in items {
-      guard total > target else { break }
-      if (try? FileManager.default.removeItem(at: u)) != nil { total = max(0, total - sz) }
-    }
   }
 
   private func rewriteURL(_ url: URL) -> URL {
@@ -441,7 +159,7 @@ final class MacImageLoader {
     let url = rewriteURL(rawURL)
     let key = CacheKey(url.absoluteString, pixels, fit)
     let ticket = UUID()
-    if let cached = cachedImage(key) {
+    if let cached = decoded.cachedImage(key) {
       done(.success(cached))
       return ticket
     }
@@ -458,33 +176,22 @@ final class MacImageLoader {
     flights[url] = flight
     diskQueue.async { [weak self, weak flight] in
       guard let self, let flight else { return }
-      let file = self.diskFile(for: url)
-      let nowWallMs = Int64(Date().timeIntervalSince1970 * 1000)
-      if let raw = try? Data(contentsOf: file, options: .mappedIfSafe),
-        let diskBytes = Self.decodeFreshExic(
-          raw, expectedURL: url.absoluteString, nowWallMs: nowWallMs),
-        !diskBytes.isEmpty
-      {
-        self.decodeAndFinish(url: url, flight: flight, data: diskBytes, fromDisk: true)
-        return
+      let cache = self.diskCache
+      if let entry = cache.lookup(url), !entry.data.isEmpty {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        if cache.freshness(entry.meta, nowWallMs: now, inSessionDelivered: false) == .fresh {
+          self.decodeAndFinish(url: url, flight: flight, data: entry.data)
+          return
+        }
       }
-      var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-      req.setValue(
-        "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8", forHTTPHeaderField: "Accept")
-      let task = self.remoteSession().dataTask(with: req)
+      let task = self.remoteSession().dataTask(with: ImageDiskCache.makeRequest(url))
       self.delegate.register(task) { [weak self, weak flight] data, resp, err in
         guard let self, let flight else { return }
         let code = resp?.statusCode ?? 0
-        if err == nil, let data, !data.isEmpty, (200..<300).contains(code) {
-          // Defer EXIC disk persistence until `decodeCGImage` succeeds so corrupt HTTP 200 bytes
-          // can never poison `ImageDiskCache` across relaunches (`LLP 1240.003`, `Wave 6b Bug #1`).
-          let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-          if let meta = Self.parseDiskMeta(
-            url: url.absoluteString, response: resp, nowWallMs: nowMs)
-          {
-            flight.lock.withLock { (flight.pendingMeta, flight.diskFile) = (meta, file) }
-          }
-          self.decodeAndFinish(url: url, flight: flight, data: data, fromDisk: false)
+        if err == nil, let resp, let data, !data.isEmpty, (200..<300).contains(code) {
+          let now = Int64(Date().timeIntervalSince1970 * 1000)
+          flight.lock.withLock { flight.receipt = (resp, now) }
+          self.decodeAndFinish(url: url, flight: flight, data: data)
         } else {
           let failure = err ?? NSError(domain: "image HTTP \(code)", code: code)
           DispatchQueue.main.async {
@@ -502,7 +209,7 @@ final class MacImageLoader {
     return ticket
   }
 
-  private func decodeAndFinish(url: URL, flight: Flight, data: Data, fromDisk _: Bool) {
+  private func decodeAndFinish(url: URL, flight: Flight, data: Data) {
     flight.lock.withLock { flight.data = data }
     DispatchQueue.main.async { [weak self, weak flight] in
       guard let self, let flight else { return }
@@ -526,7 +233,7 @@ final class MacImageLoader {
       return
     }
     let targetKey = first.key
-    if let cached = cachedImage(targetKey) {
+    if let cached = decoded.cachedImage(targetKey) {
       for w in flight.finishGroup(matching: targetKey) { w.done(.success(cached)) }
       decodeNextWaiterGroup(url: url, flight: flight)
       return
@@ -537,29 +244,21 @@ final class MacImageLoader {
         try Self.decodeCGImage(ImagePixels.source(data), pixels: first.pixels, fit: targetKey.fit)
       }
       if case .success = result {
-        let (meta, file) = flight.lock.withLock { () -> (DiskMeta?, URL?) in
-          defer { (flight.pendingMeta, flight.diskFile) = (nil, nil) }
-          return (flight.pendingMeta, flight.diskFile)
+        // Cache bytes only after the first successful decode.
+        let receipt = flight.lock.withLock {
+          defer { flight.receipt = nil }
+          return flight.receipt
         }
-        if let meta, let file {
-          let encoded = Self.encodeExic(meta: meta, body: data)
-          let tmp = file.appendingPathExtension("tmp.\(UUID().uuidString)")
+        if let receipt {
           self.diskQueue.async {
-            try? FileManager.default.createDirectory(
-              at: self.cacheDir, withIntermediateDirectories: true)
-            try? encoded.write(to: tmp, options: [])
-            _ = try? FileManager.default.replaceItemAt(file, withItemAt: tmp)
-            self.diskWriteCount += 1
-            if self.diskWriteCount == 1 || self.diskWriteCount % 32 == 0 {
-              self.evictDiskCacheIfNeeded()
-            }
+            self.diskCache.store(url, response: receipt.response, data: data, nowWallMs: receipt.wallMs)
           }
         }
       }
       DispatchQueue.main.async {
         let callbacks = flight.finishGroup(matching: targetKey)
         if !callbacks.isEmpty, case .success(let loaded) = result {
-          self.remember(loaded, targetKey)
+          self.decoded.insert(loaded, targetKey)
         }
         for w in callbacks { w.done(result) }
         self.decodeNextWaiterGroup(url: url, flight: flight)
@@ -595,7 +294,7 @@ final class MacImageLoader {
     let appFile = relPath.utf8.starts(with: "app:/".utf8)
     // A file can change while another request for the same path is in flight.
     let key = CacheKey(appFile ? "app:/\(UUID())" : relPath, pixels, fit, bundled: true)
-    if !appFile, let cached = cachedImage(key) {
+    if !appFile, let cached = decoded.cachedImage(key) {
       done(.success(cached))
       return
     }
@@ -619,7 +318,7 @@ final class MacImageLoader {
       }
       DispatchQueue.main.async {
         let waiters = self.assetWaiters.removeValue(forKey: key) ?? []
-        if !appFile, case .success(let img) = result { self.remember(img, key) }
+        if !appFile, case .success(let img) = result { self.decoded.insert(img, key) }
         for waiter in waiters { waiter(result) }
       }
     }

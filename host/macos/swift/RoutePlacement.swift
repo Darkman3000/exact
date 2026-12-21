@@ -6,12 +6,17 @@ extension SessionView {
       snapshot.node(id.node)?.generation == id.generation,
       snapshot.entries.contains(where: {
         $0.node == id.node
-          && (pane.splitOwner == nil ? $0.modal_group != 0 : $0.modal_group == 0 && $0.column > 0)
+          && (pane.splitOwner == nil ? $0.modal_group != 0 : $0.modal_group == 0)
       })
     else { return false }
     if let current = routeOwners.pane(id.node, id.generation), current !== pane { return false }
     guard pane.belongs(to: window, owner: id) else { return false }
     let old = placement(id.node, in: snapshot)
+    if pane.anchorsTrailing && pane.originalMask == nil {
+      // Preserve the trailing edge until the new allocation reaches the scene.
+      pane.originalMask = page.autoresizingMask
+      page.autoresizingMask = [.minXMargin]
+    }
     routeOwners.mounts[id.node] = .init(generation: id.generation, pane: pane)
     placeRoute(page, id.node, snapshot, from: old)
     return true
@@ -23,6 +28,10 @@ extension SessionView {
       routeOwners.pane(id.node, id.generation) === pane
     else { return false }
     let old = placement(id.node, in: snapshot)
+    if let mask = pane.originalMask {
+      page.autoresizingMask = mask
+      pane.originalMask = nil
+    }
     routeOwners.mounts[id.node] = nil
     placeRoute(page, id.node, snapshot, from: old)
     return true

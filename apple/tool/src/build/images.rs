@@ -57,7 +57,13 @@ pub(super) fn attach_sources(sources: &mut Vec<PathBuf>, image_load: bool) {
     sources.group("swift", &["ImageLoader", "ImageView", "ImageHost"]);
     sources.group(
         "image-pipeline",
-        &["ImageDecodeScheduler", "ImageDiskCache", "ImagePixels"],
+        &[
+            "DecodedImageCache",
+            "ImageSessionDelegate",
+            "ImageDecodeScheduler",
+            "ImageDiskCache",
+            "ImagePixels",
+        ],
     );
     sources.swift(image_load, "swift/ImageLoad");
 }

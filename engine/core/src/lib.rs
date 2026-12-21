@@ -61,6 +61,7 @@ pub struct SplitSites {
     pub presentations: alloc::collections::BTreeMap<SlotId, Text>,
     /// Every mounted or staged node carrying `navigationSplit="placeholder"`.
     pub placeholders: Vec<SlotId>,
+    pub collapsed: alloc::collections::BTreeSet<SlotId>,
     /// Every mounted or staged node carrying `NavigationBack`.
     pub outlets: Vec<SlotId>,
 }

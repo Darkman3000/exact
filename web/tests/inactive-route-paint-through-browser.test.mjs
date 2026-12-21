@@ -1,5 +1,5 @@
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, test} from 'bun:test';
-import {copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
@@ -118,7 +118,7 @@ describe('web inactive-route paint-through refusal', () => {
   let temp, publisher, browser;
 
   beforeAll(() => {
-    publisher = webPublisher();
+    publisher = webPublisher(process.env.EXACT_WEB_PUBLISHER);
     temp = mkdtempSync(resolve(tmpdir(), 'exact-inactive-paint-through-'));
   }, 120000);
 
@@ -135,10 +135,11 @@ describe('web inactive-route paint-through refusal', () => {
     if (temp) rmSync(temp, {recursive: true, force: true});
   });
 
-  async function publish(name, mode, source) {
+  async function publish(name, mode, source, manifest = {}) {
     const dir = mkdtempSync(join(temp, `${name}-${mode}-`));
     const out = join(dir, 'site');
-    copyFileSync('apps/hello/app.json', join(dir, 'app.json'));
+    const catalog = JSON.parse(readFileSync('apps/hello/app.json', 'utf8'));
+    writeFileSync(join(dir, 'app.json'), JSON.stringify({...catalog, ...manifest}));
     writeFileSync(join(dir, 'app.contract'), source);
     const args = ['--static-web', 'build', dir, '--out', out, '--json'];
     if (mode === 'development') args.push('--dev');
@@ -254,7 +255,9 @@ describe('web inactive-route paint-through refusal', () => {
         `location.origin === ${targetOrigin} && typeof get === 'function' && document.readyState === 'complete' && (${readySignal})`,
       );
       await evaluate(frames);
-      const result = await run({evaluate, clickPoint, boxOf, captureClip});
+      const result = await run({evaluate, clickPoint, boxOf, captureClip,
+        resize: width => send('Emulation.setDeviceMetricsOverride', {...viewport, width, deviceScaleFactor: 1, mobile: false}),
+      });
       await assertCleanPage();
       return result;
     } finally {
@@ -396,6 +399,37 @@ describe('web inactive-route paint-through refusal', () => {
     }
     return releaseRefusal;
   }
+
+  test('navigation allocations exclude a clipped visit and update when its column returns', async () => {
+    const viewport = {width: 393, height: 700};
+    const product = await publish('allocations', 'release',
+      readFileSync(new URL("./support/route-allocations.contract", import.meta.url), "utf8"),
+      {web_surface_records: ['exact.navigation'], web_routes: {client_shell: true}});
+    await withPage(product, async ({evaluate, resize}) => {
+      const read = () => evaluate("get('allocations').textContent.split(',').map(entry => entry.split(':'))");
+      const [[home, interactive]] = await read();
+      expect(home).toMatch(/^\d+$/);
+      expect(interactive).toBe('true');
+      await evaluate("get('open-detail').click()");
+      const wait = condition => fixtureReady({evaluate}, 'route allocations', condition);
+      await wait(`get('detail-pane') && !get('allocations').textContent.startsWith('${home}:')`);
+      const [[detail]] = await read();
+      expect(detail).toMatch(/^\d+$/);
+      await resize(1220);
+      await wait("get('allocations').textContent.includes(',')");
+      const widths = await evaluate("['home-pane','detail-pane'].map(id => String(get(id).getBoundingClientRect().width))");
+      expect(await read()).toEqual([[home, 'true', widths[0]], [detail, 'true', widths[1]]]);
+      await resize(393);
+      await wait("!get('allocations').textContent.includes(',')");
+      await evaluate("get('open-sheet').click()");
+      await wait("get('allocations').textContent.includes(':false:')");
+      const [backdrop, sheet] = await read();
+      expect(backdrop.slice(0, 2)).toEqual([detail, 'false']);
+      expect(sheet[0]).toMatch(/^\d+$/);
+      expect([home, detail]).not.toContain(sheet[0]);
+      expect(sheet[1]).toBe('true');
+    }, {viewport, readySignal: "get('allocations')?.textContent"});
+  });
 
   test('pushed route hides inactive stack pane in presented Chrome screenshot and refuses paint-through seed', async () => {
     const releaseRefusal = await runPaintThroughScenario({

@@ -35,6 +35,14 @@ pub(crate) fn app_index(name: &str) -> String {
     publish(&app, &dir.path().join("site"))
 }
 
+pub(crate) fn app_files(app: &Path, files: &[(&str, &str)]) {
+    for (name, contents) in files {
+        let path = app.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+}
+
 pub(crate) fn build_app(
     manifest: &str,
     source: &str,
@@ -43,8 +51,10 @@ pub(crate) fn build_app(
     let dir = tempfile::tempdir().unwrap();
     let mut request = options(dir.path(), &dir.path().join("out"));
     request.development = development;
-    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
-    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    app_files(
+        dir.path(),
+        &[("app.json", manifest), ("app.contract", source)],
+    );
     let result = build_unmeasured(&request);
     (dir, result)
 }

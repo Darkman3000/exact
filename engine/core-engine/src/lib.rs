@@ -23,6 +23,8 @@ mod clock_arm;
 mod covered;
 mod data;
 #[cfg(not(exact_core_no_std))]
+pub mod sources;
+#[cfg(not(exact_core_no_std))]
 pub use data::stream;
 pub use data::{Capability, DataPath};
 
@@ -114,6 +116,7 @@ mod native;
 pub mod orientation;
 #[cfg(not(exact_core_no_std))]
 mod origin_hooks;
+mod presented;
 mod publication;
 mod publish;
 #[cfg(not(exact_native))]
@@ -484,6 +487,16 @@ where
         let window = make_window(used);
         let reply_epoch = (DATA && exact_core_plan::uses_data(plan, used)).then_some(epoch.clone());
         let sites = publication::Sites::new(shared.clone(), used, links)?;
+        let mut view = PublicationState::new(scene, generation, sites);
+        if DATA
+            && ROUTES
+            && exact_core_plan::host_facts::plan_reads_surface(
+                plan,
+                exact_core_plan::host_facts::NAVIGATION_SURFACE,
+            )
+        {
+            view.presented = Some(Box::default());
+        }
         Ok(Self {
             plan: shared.clone(),
             links,
@@ -509,7 +522,7 @@ where
             host,
             log: TurnLog::default(),
             timing: ClockState::default(),
-            view: PublicationState::new(scene, generation, sites),
+            view,
             kept: None,
             #[cfg(any(exact_wakelock, feature = "development"))]
             wake: wake::Holders::of(plan),
@@ -807,7 +820,7 @@ where
                     reason: Reason::UnknownRoute,
                     detail: url.into(),
                     fix: "open / for a plan without routes",
-                })
+                });
             }
         };
         if self.session.is_some() {

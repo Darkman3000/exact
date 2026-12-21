@@ -770,6 +770,7 @@ component NotFound
             [3, 'note', '/folders/1/notes/2'],
           ],
         }};
+        globalThis.routeSettleInput = () => {{}};
         const fNode = makeEl('div'); fNode.dataset.k = '[[0,"1:0"]]'; fNode.dataset.routeTop = 'false'; host.appendChild(fNode);
         const nNode = makeEl('div'); nNode.dataset.k = '[[0,"2:0"]]'; nNode.dataset.routeTop = 'false'; host.appendChild(nNode);
         const dNode = makeEl('div'); dNode.dataset.k = '[[0,"3:0"]]'; dNode.dataset.routeTop = 'true'; host.appendChild(dNode);
@@ -801,6 +802,14 @@ component NotFound
         const max1 = Number(sepFor('notes').getAttribute('aria-valuemax'));
         if (max0 !== Math.min(600, 1000 - w1 - 240)) throw Error(`sep0 aria-valuemax=${{max0}}, expected ${{Math.min(600, 1000 - w1 - 240)}}`);
         if (max1 !== Math.min(600, 1000 - w0 - 240)) throw Error(`sep1 aria-valuemax=${{max1}}, expected ${{Math.min(600, 1000 - w0 - 240)}}`);
+
+        fNode.dataset.routeCollapsed = '';
+        api.routeSplitDeclCommit();
+        if (!fNode.inert || nNode.inert || nNode.dataset.routeCol !== '0') throw Error('collapse must preserve the nested split');
+        if (px(dNode, '--exact-detail-offset') !== px(nNode, '--exact-col-width')) throw Error('collapsed list reserved space');
+        delete fNode.dataset.routeCollapsed;
+        api.routeSplitDeclCommit();
+        if (fNode.inert || px(dNode, '--exact-detail-offset') !== detailOffset) throw Error('expand lost column preferences');
 
         // 2. Container shrinks to 920 px: detail retains 240 px without overwriting saved preferences.
         host.clientWidth = 920;

@@ -456,7 +456,7 @@ impl<'a> NodeContext<'a> {
         if scope.instances && plan.router.is_some() && crate::routes::entry_frame(plan, &node) {
             attrs.push("'data-route-frame':k".into());
         }
-        let mut scroll_frame = String::new();
+        let mut route_frame = String::new();
         let default_css = crate::projection::nodes::default_css(
             NodeType::from_wire(node.node_type).ok_or("node kind beyond the schema")?,
             mode::style(plan, &node, StyleId::OverflowY).is_some(),
@@ -551,7 +551,14 @@ impl<'a> NodeContext<'a> {
                         && crate::routes::split::bound_width(plan, node_site)
                     {
                         let raw = read(census);
-                        split_width = Some(keep(census, raw)?);
+                        let value = keep(census, raw)?;
+                        if plan.route_splits.is_empty() {
+                            split_width = Some(value);
+                        } else {
+                            attrs.push(format!(
+                                "'data-route-collapsed':({value})==='collapsed'?'':null"
+                            ));
+                        }
                     }
                     crate::routes::split::push_placeholder_attr(
                         split, plan, node_site, prop, &mut attrs,
@@ -644,9 +651,12 @@ impl<'a> NodeContext<'a> {
                         attrs.push(format!("'data-head-{field}':{}", keep(census, value)?));
                     } else if inert_key {
                         if let Some(index) = crate::route_scroll::frame(plan, b.expr, scope) {
-                            scroll_frame = format!(",scrollFrame:items[{index}][0]");
+                            route_frame = format!(",scrollFrame:items[{index}][0]");
                         }
                         let value = keep(census, value)?;
+                        if plan.facts.worlds.navigation() {
+                            route_frame.push_str(&format!(",allocation:{value}"));
+                        }
                         inert = format!(",inert:{value}!=={outlet}");
                         always_shown = outlet_literal.is_some_and(|key| {
                             crate::routes::split::literal_value(plan, b.expr) == Some(key)
@@ -1129,7 +1139,7 @@ impl<'a> NodeContext<'a> {
             let media = crate::media::row_field(plan, &node, inner_scope)?;
             let native_view = crate::modules::view_row_field(plan, &node, inner_scope)?;
             let row = format!(
-                "{{tag:'{tag}'{}{},{fields},{content}{interaction}{event}{inert}{split_row}{scroll_frame}{choice}{pins}{pin}{window}{focus}{media}{native_view}}}",
+                "{{tag:'{tag}'{}{},{fields},{content}{interaction}{event}{inert}{split_row}{route_frame}{choice}{pins}{pin}{window}{focus}{media}{native_view}}}",
                 if namespace == crate::projection::nodes::SVG {
                     props::artwork::namespace(namespace, &node, census.defer_art)
                 } else {

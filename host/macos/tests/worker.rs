@@ -128,12 +128,20 @@ fn focus_observers_receive_captured_input_without_keyboard_handlers() {
 #[test]
 fn editor_accessibility_commits_only_without_a_shared_editor() {
     let field = include_str!("../swift/Field.swift");
+    let plan =
+        contract::compile("component App:\n  view:\n    input aria-label=\"Name\"\n").unwrap();
+    let (_, swift) = emit_links(&select_for_plan(
+        &plan,
+        &MacosAppConfig::defaults_for("Fields"),
+        true,
+    ));
     assert_eq!(
-        field
+        swift
             .matches("setAccessibleText(value, using: super.setAccessibilityValue)")
             .count(),
         2
     );
+    assert!(swift.contains("MacWritingSettings(field.fieldHints).apply(to: view)"));
     assert!(field.contains("!macSameUTF8(text, field.draftText)"));
     assert!(field.contains("if !editing, let host = field.host"));
 }
@@ -502,7 +510,7 @@ fn element_reveal_only_links_with_a_scroll_command() {
         assert_eq!(selected.host_commands, enabled);
         assert_eq!(selected.reveal, enabled);
         let (_, swift) = emit_links(&selected);
-        assert_eq!(swift.contains("macRevealOrigin("), enabled);
+        assert_eq!(swift.contains("func revealOffset("), enabled);
         let product =
             exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission)
                 .unwrap();

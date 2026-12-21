@@ -3,7 +3,17 @@
 //! declare none pay zero bytes.
 use super::{viewport::project_record, *};
 use alloc::borrow::Cow;
+use alloc::string::ToString;
 use exact_plan::{page::Page, Opcode, ResourcesRow, StrId};
+
+pub const NAVIGATION_SURFACE: &str = "exact.navigation";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteAllocation {
+    pub visit: u64,
+    pub interactive: bool,
+    pub width: f32,
+}
 
 const MAX_JSON_DEPTH: usize = 32;
 
@@ -107,6 +117,7 @@ pub struct HostFacts {
     #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     pub window_name: Option<String>,
     pub activities_json: Option<String>,
+    pub navigation: Option<alloc::sync::Arc<[RouteAllocation]>>,
     pub surfaces: BTreeMap<String, String>,
 }
 
@@ -126,6 +137,7 @@ impl Default for HostFacts {
             #[cfg(any(exact_host_appkit, not(exact_core_product)))]
             window_name: None,
             activities_json: None,
+            navigation: None,
             surfaces: BTreeMap::new(),
         }
     }
@@ -167,6 +179,27 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
         "exactActivities" if row.args.len == 0 => project_activities(plan, row.ty, facts),
         "exactSurface" => {
             let name = surface_name(plan, row)?;
+            if name == NAVIGATION_SURFACE {
+                if let Some(entries) = &facts.navigation {
+                    return project_record::<1>(plan, row.ty, |key, ty| {
+                        let elem = (key == "entries").then_some(plan.type_(ty).elem)??;
+                        let rows = entries
+                            .iter()
+                            .map(|e| {
+                                project_record::<3>(plan, elem, |field, _| {
+                                    Some(match field {
+                                        "id" => Value::str(&e.visit.to_string()),
+                                        "interactive" => Value::Bool(e.interactive),
+                                        "width" => Value::Number(f64::from(e.width)),
+                                        _ => return None,
+                                    })
+                                })
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        Some(Value::list(rows))
+                    });
+                }
+            }
             project_surface(plan, row.ty, facts.surfaces.get(name).map(String::as_str))
         }
         _ => None,

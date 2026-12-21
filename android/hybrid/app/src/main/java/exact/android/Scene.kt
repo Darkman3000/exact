@@ -324,6 +324,7 @@ class SceneState : PlacementOwner() {
     internal var scrollRequests: HashMap<Int, ScrollRequest>? = null
     val scrollAncestors = HashSet<Int>(32)
     internal val motionIds = HashSet<Int>()
+    internal val escapeIds = linkedSetOf<Int>()
     val gestureNodeIds = HashSet<Int>(8)
     val gestureAncestors = HashSet<Int>(32)
     internal var overflowState: Any? = null
@@ -409,6 +410,7 @@ class SceneState : PlacementOwner() {
     private fun clearNodes(hardReset: Boolean) {
         autofocusRequests = null
         for (old in nodes.values) recycleNode(old)
+        escapeIds.clear()
         nodes.clear()
         if (SCROLL_SNAP) clearSnap()
         if (DATE_PICKERS) {
@@ -510,6 +512,7 @@ class SceneState : PlacementOwner() {
         } else {
             for (id in removedIds) {
                 scrollRequests?.remove(id)
+                escapeIds.remove(id)
                 val old = nodes.remove(id)
                 if (DATE_PICKERS) removePicker(id)
                 if (SCROLL_SNAP) removeSnap(id)
@@ -636,7 +639,7 @@ class SceneState : PlacementOwner() {
                 if (node.generation != nextGeneration && id in gestureNodeIds) gesturesChanged = true
                 if (LIST_PLACEMENT && node.generation != nextGeneration && placements.owns(node)) node.scrollY = 0f
                 node.generation = nextGeneration
-                node.kind = buf.get().toInt() and 0xFF
+                readKind(node, buf.get(), oldGen != nextGeneration)
                 node.role = buf.get().toInt() and 0xFF
                 node.flags = buf.int
                 check((node.flags and (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) != (FLAG_AX_EXPANDED or FLAG_AX_COLLAPSED)) {

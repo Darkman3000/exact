@@ -242,7 +242,7 @@ extension SessionView {
 
   func performAccessiblePress(
     _ id: UInt32, shortcut: Bool = false, queuedGeneration: UInt32? = nil, mouse: NSEvent? = nil,
-    stillEligible: () -> Bool = { true }
+    menuActivation: String = "", stillEligible: () -> Bool = { true }
   ) -> Bool {
     flushPendingFocusOut()
     guard let session, let snapshot else { return false }
@@ -270,7 +270,7 @@ extension SessionView {
     }
     guard ready else { return shortcut }
     guard stillEligible() else { return false }
-    var mouseValue = ""
+    var mouseValue = menuActivation
     if macMouseActivation != nil, let mouse {
       let p = pointerRoot.convert(mouse.locationInWindow, from: nil)
       mouseValue = "\(p.x),\(p.y),\(macMouseModifiers(mouse)),\(mouse.clickCount)"

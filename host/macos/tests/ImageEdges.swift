@@ -1,3 +1,5 @@
+import CryptoKit
+
 extension MacImageLoader {
   static func checkCancelledStart() {
     let session = URLSession(configuration: .ephemeral)
@@ -236,8 +238,8 @@ extension MacImageLoader {
       context.setFillColor(CGColor(gray: 1, alpha: 1))
       context.fill(CGRect(x: 0, y: 0, width: width, height: width / 2))
       let bitmap = MacLoadedImage(cgImage: context.makeImage()!, natural: natural)
-      loader.remember(bitmap, CacheKey(source, pixels, fit, bundled: true))
-      loader.remember(bitmap, CacheKey(url, pixels, fit))
+      loader.decoded.insert(bitmap, CacheKey(source, pixels, fit, bundled: true))
+      loader.decoded.insert(bitmap, CacheKey(url, pixels, fit))
     }
     stage(64, 2, 64)
     stage(64, 3, 128)
@@ -245,8 +247,8 @@ extension MacImageLoader {
     stage(192, 3, 384)
     stage(64, 4, 512)
     let size = CGSize(width: 64, height: 64)
-    let first = loader.cachedImage(CacheKey(url, size, 2))!
-    let second = loader.cachedImage(CacheKey(url, size, 3))!
+    let first = loader.decoded.cachedImage(CacheKey(url, size, 2))!
+    let second = loader.decoded.cachedImage(CacheKey(url, size, 3))!
     let missing = "assets/retry.png"
     let retry = CacheKey(missing, size, 2, bundled: true)
     loader.assetWaiters[retry] = [{ _ in }]
@@ -261,7 +263,7 @@ extension MacImageLoader {
     for reply in loader.assetWaiters.removeValue(forKey: retry)! {
       reply(.failure(CocoaError(.fileReadUnknown)))
     }
-    loader.remember(first, retry)
+    loader.decoded.insert(first, retry)
     request(1)
     precondition(results == [nil], "an unchanged image repeated a failed request")
     request(2)
@@ -276,7 +278,7 @@ extension MacImageLoader {
       let prefix = bundled ? "assets/" : "file:///"
       for (path, image) in [(prefix + a, first), (prefix + b, second)] {
         let name = bundled ? path : URL(string: path)!.absoluteString
-        loader.remember(image, CacheKey(name, size, 2, bundled: bundled))
+        loader.decoded.insert(image, CacheKey(name, size, 2, bundled: bundled))
       }
       for (path, image) in [(prefix + a, first), (prefix + b, second), (prefix + a, first)] {
         view.configure(
@@ -328,7 +330,7 @@ extension MacImageLoader {
     }
     precondition(view.currentImage === first.cgImage)
     view.resetForRecycle(newId: 13, bundledSource: path)
-    loader.remember(second, pending)
+    loader.decoded.insert(second, pending)
     view.configure(
       source: path, kind: 1, fit: 2, tint: nil, label: "Retry", hintSize: large, scale: 1,
       loader: loader, onNatural: nil)
@@ -512,23 +514,23 @@ extension MacImageLoader {
     let local = CacheKey("sender.png", size, 0, bundled: true)
     let remote = CacheKey(source.absoluteString, size, 0)
     let cropped = CacheKey(source.absoluteString, size, 3)
-    loader.remember(image, local)
-    loader.remember(image, remote)
+    loader.decoded.insert(image, local)
+    loader.decoded.insert(image, remote)
     loader.loadBundledAsset("sender.png", pixels: size) { result in
       precondition(try! result.get() === image)
     }
-    loader.remember(image, cropped)
-    precondition(loader.decoded[local] != nil, "A bundled image hit must keep it in memory")
-    precondition(loader.decoded[remote] == nil)
-    loader.remember(image, remote)
+    loader.decoded.insert(image, cropped)
+    precondition(loader.decoded.entries[local] != nil, "A bundled image hit must keep it in memory")
+    precondition(loader.decoded.entries[remote] == nil)
+    loader.decoded.insert(image, remote)
     loader.loadRemote(source, pixels: size, fit: 3) { result in
       precondition(try! result.get() === image)
     }
-    loader.remember(image, local)
-    precondition(loader.decoded[cropped] != nil, "A remote image hit must keep it in memory")
-    precondition(loader.decoded[remote] == nil && !loader.hasPendingLoads)
-    loader.remember(image, local)
-    precondition(loader.decoded.count == 2 && loader.decodedBytes == 2 * image.bytes)
+    loader.decoded.insert(image, local)
+    precondition(loader.decoded.entries[cropped] != nil, "A remote image hit must keep it in memory")
+    precondition(loader.decoded.entries[remote] == nil && !loader.hasPendingLoads)
+    loader.decoded.insert(image, local)
+    precondition(loader.decoded.entries.count == 2 && loader.decoded.bytes == 2 * image.bytes)
     loader.expectNoNetwork()
   }
 
@@ -539,17 +541,17 @@ extension MacImageLoader {
     precondition(image.bytes == 1 << 20)
     let loader = MacImageLoader(decodedLimit: 8 << 20)
     let keys = (0..<8).map { CacheKey("asset-\($0)", pixels, 0, bundled: true) }
-    for key in keys { loader.remember(image, key) }
-    precondition(loader.cachedImage(keys[0]) === image)
+    for key in keys { loader.decoded.insert(image, key) }
+    precondition(loader.decoded.cachedImage(keys[0]) === image)
     loader.trimForIdle()
-    precondition(loader.decodedBytes == 4 << 20, "idle budget")
-    precondition(Set(loader.decoded.keys) == Set([keys[0]] + keys.suffix(3)), "idle LRU")
+    precondition(loader.decoded.bytes == 4 << 20, "idle budget")
+    precondition(Set(loader.decoded.entries.keys) == Set([keys[0]] + keys.suffix(3)), "idle LRU")
     loader.trimForPressure(.warning)
-    precondition(loader.decodedBytes == 2 << 20 && loader.oldest?.key == keys[7])
+    precondition(loader.decoded.bytes == 2 << 20 && loader.decoded.oldest?.key == keys[7])
     loader.trimForPressure(.critical)
-    precondition(loader.decoded.isEmpty && loader.oldest == nil && loader.newest == nil)
-    loader.remember(image, keys[1])
-    precondition(loader.decodedBytes == image.bytes && loader.cachedImage(keys[1]) === image)
+    precondition(loader.decoded.entries.isEmpty && loader.decoded.oldest == nil && loader.decoded.newest == nil)
+    loader.decoded.insert(image, keys[1])
+    precondition(loader.decoded.bytes == image.bytes && loader.decoded.cachedImage(keys[1]) === image)
     loader.expectNoNetwork()
   }
 
@@ -559,11 +561,17 @@ extension MacImageLoader {
     defer { try? FileManager.default.removeItem(at: dir) }
     let source = dir.appendingPathComponent("original.png")
     let png = try Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
-    func metadata(_ control: String, vary: String = "Accept") -> DiskMeta? {
+    let cache = ImageDiskCache(directory: dir, freshOnly: true)
+    diskQueue.sync { diskCache = cache }
+    func metadata(_ control: String, vary: String = "Accept") -> ImageDiskCache.EntryMeta? {
+      cache.remove(source)
       let response = HTTPURLResponse(
         url: source, statusCode: 200, httpVersion: nil,
         headerFields: ["Cache-Control": control, "Vary": vary, "Age": "3"])
-      return Self.parseDiskMeta(url: source.absoluteString, response: response, nowWallMs: 0)
+      cache.storeSync(source, response: response, data: png, nowWallMs: 0)
+      let entry = cache.lookup(source)
+      if let entry { precondition(entry.data == png) }
+      return entry?.meta
     }
     let fresh = metadata("Max-Age = \"5\", Must-Revalidate")!
     precondition(fresh.maxAgeMs == 2000 && fresh.mustRevalidate)
@@ -573,27 +581,25 @@ extension MacImageLoader {
     for control in ["immutable, NO-STORE", "max-age=4, no-cache=\"Field\"", "max-age=3"] {
       precondition(metadata(control) == nil)
     }
-    let record = Self.encodeExic(meta: fresh, body: png)
     for now: Int64 in [-1, 0, 1999, 2000] {
-      let hit = Self.decodeFreshExic(record, expectedURL: source.absoluteString, nowWallMs: now)
-      precondition(hit == ((0..<2000).contains(now) ? png : nil))
+      let hit = cache.freshness(fresh, nowWallMs: now, inSessionDelivered: false) == .fresh
+      precondition(hit == (0..<2000).contains(now))
     }
-    try diskQueue.sync {
-      cacheDir = dir
-      let meta = DiskMeta(
-        url: source.absoluteString, storedAtWallMs: 0, maxAgeMs: 0,
-        noCache: false, mustRevalidate: false, immutable: true)
-      var entry = Self.encodeExic(meta: meta, body: png)
-      let file = diskFile(for: source)
-      let digest = SHA256.hash(data: Data(source.absoluteString.utf8))
-      precondition(
-        file.lastPathComponent == digest.map { String(format: "%02x", $0) }.joined() + ".exic")
-      try entry.write(to: file)
-      entry[entry.count - png.count - 3] = 0xff
-      precondition(
-        Self.decodeFreshExic(entry, expectedURL: source.absoluteString, nowWallMs: 1) == nil,
-        "Invalid UTF-8 in cache flags must invalidate the entry")
-    }
+
+    // Seed a pre-upgrade file at its old path. The real loader below must serve it offline.
+    let digest = SHA256.hash(data: Data(source.absoluteString.utf8))
+    let file = dir.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined() + ".exic")
+    let meta = Data("\(source.absoluteString)\n0\n0\n001".utf8)
+    var entry = Data("EXIC".utf8)
+    entry.append(contentsOf: [1, 0])
+    withUnsafeBytes(of: UInt32(meta.count).littleEndian) { entry.append(contentsOf: $0) }
+    entry.append(meta)
+    entry.append(png)
+    var corrupt = entry
+    corrupt[corrupt.count - png.count - 3] = 0xff
+    try corrupt.write(to: file)
+    precondition(cache.lookup(source) == nil, "Invalid UTF-8 in cache flags must invalidate the entry")
+    try entry.write(to: file)
     var received = false
     let natural = CGSize(width: 40, height: 20)
     loadRemote(source, pixels: CGSize(width: 10, height: 10), fit: 2) { result in

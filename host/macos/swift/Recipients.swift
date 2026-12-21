@@ -22,40 +22,6 @@ import AppKit
   }
 }
 
-private final class SceneRecipientCell: NSTokenFieldCell, MacInsetCell {
-  var edges = NSEdgeInsets()
-  var pendingAlignment: NSTextAlignment?
-  var placeholderCache: MacPlaceholderCache?
-
-  override func endEditing(_ textObj: NSText) {
-    super.endEditing(textObj)
-    finishAlignment()
-  }
-
-  override func drawingRect(forBounds rect: NSRect) -> NSRect {
-    let box = contentRect(rect)
-    return isBezeled || isBordered ? super.drawingRect(forBounds: box) : box
-  }
-
-  override func edit(
-    withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?,
-    event: NSEvent?
-  ) {
-    super.edit(
-      withFrame: contentRect(rect), in: controlView, editor: textObj, delegate: delegate,
-      event: event)
-  }
-
-  override func select(
-    withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?,
-    start selStart: Int, length selLength: Int
-  ) {
-    super.select(
-      withFrame: contentRect(rect), in: controlView, editor: textObj, delegate: delegate,
-      start: selStart, length: selLength)
-  }
-}
-
 final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate, MacDraftEditor,
   MacBorderSurface
 {

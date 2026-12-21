@@ -158,6 +158,29 @@ object PredictiveBackTest {
         }
         requireEquals(null, ExactPredictiveBack.resolveStackTarget(rootOnly), "depth-1 root returns null")
 
+        val root = rootOnly.nodes.getValue(1)
+        root.flags = FLAG_PRESSABLE
+        val prompt = SceneNode(2).apply { flags = FLAG_PRESSABLE }
+        rootOnly.nodes[2] = prompt
+        val cancel = (KIND_BUTTON or 0x80).toByte()
+        rootOnly.readKind(root, cancel, false)
+        rootOnly.readKind(prompt, cancel, false)
+        rootOnly.readKind(root, cancel, false)
+        requireEquals(KIND_BUTTON, prompt.kind, "shortcut preserves button kind")
+        requireEquals(prompt, rootOnly.rootEscape(), "reflow leaves the newer prompt on top")
+        prompt.inert = true
+        requireEquals(root, rootOnly.rootEscape(), "inert prompt")
+        prompt.inert = false
+        prompt.flags = FLAG_PRESSABLE or FLAG_DISABLED
+        requireEquals(root, rootOnly.rootEscape(), "disabled prompt")
+        prompt.flags = FLAG_PRESSABLE
+        rootOnly.readKind(root, KIND_BUTTON.toByte(), false)
+        requireEquals(prompt, rootOnly.rootEscape(), "shortcut retired")
+        rootOnly.readKind(root, cancel, false)
+        requireEquals(root, rootOnly.rootEscape(), "existing button became Cancel")
+        rootOnly.readKind(prompt, cancel, true)
+        requireEquals(prompt, rootOnly.rootEscape(), "new generation")
+
         // 2. Inactive tab depth 2 does not enable preview on selected depth-1 tab.
         val inactiveDeep = SceneState().apply {
             roots = intArrayOf(1, 2, 3)

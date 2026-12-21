@@ -653,21 +653,19 @@ fn apple_image_pipeline_concurrent_priority_lru_and_exic_invariants_hold_1240_00
     assert!(sched.contains("final class ImageDecodeScheduler"));
     assert!(sched.contains("attributes: .concurrent"));
     assert!(sched.contains("enum ImagePriority: Int"));
-    assert!(sched.contains("willPerformHTTPRedirection"));
-    assert!(sched.contains("completionHandler(nil)"));
-    assert!(sched.contains("body-ceiling"));
+    let transfer = include_str!("../image-pipeline/ImageSessionDelegate.swift");
+    assert!(transfer.contains("willPerformHTTPRedirection"));
+    assert!(transfer.contains("completionHandler(nil)"));
+    assert!(transfer.contains("body-ceiling"));
     assert!(host.contains("view.setImagePriority("));
     assert!(view.contains("func setImagePriority("));
 
     // D2: true LRU touch-on-hit, memory warning purge, RowRasterHost coordination, self-describing .exic disk cache.
-    let lookup = loader
-        .split_once("func lookupDecoded(")
-        .unwrap()
-        .1
-        .split_once("\n  }")
-        .unwrap()
-        .0;
-    assert!(lookup.contains("touch(key)"));
+    let (_, body) = loader.split_once("func lookupDecoded(").unwrap();
+    let (lookup, _) = body.split_once("\n  }").unwrap();
+    assert!(lookup.contains("decoded.cachedImage(key)"));
+    let cache = include_str!("../image-pipeline/DecodedImageCache.swift");
+    assert!(cache.contains("if entry !== newest {\n      unlink(entry)\n      append(entry)"));
     let hits = loader.matches("if let cached = lookupDecoded(cacheKey)");
     assert_eq!(hits.count(), 2);
     assert!(loader.contains("didReceiveMemoryWarningNotification"));

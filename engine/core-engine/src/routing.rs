@@ -4,6 +4,7 @@ use exact_scene::{Entry, Presentation, Rows};
 #[derive(Default)]
 pub(super) struct Entries {
     pub rows: Rows<Entry>,
+    pub expanded: Option<alloc::rc::Rc<[exact_route::SplitSpec]>>,
     #[cfg(all(exact_native, exact_host_appkit))]
     pub history: Option<Box<crate::input::wheel::History>>,
     inspector: Option<Inspector>,
@@ -225,7 +226,11 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
     };
     let router = routes.router(value).expect("validated router");
     let url = routes.spelled(value, |router| spelled(plan, router))??;
-    let mut entries = Entries::default();
+    let mut entries = Entries {
+        expanded: session.expanded_splits().cloned(),
+        ..Entries::default()
+    };
+    let splits = entries.expanded.as_deref().unwrap_or(routes.splits());
     #[cfg(all(exact_native, exact_host_appkit))]
     if plan
         .handlers
@@ -244,7 +249,7 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
         &routes.table,
         &router,
         routes.presentations(),
-        routes.splits(),
+        splits,
         geom,
         |visit| session.presentation_request(visit),
     );
@@ -307,7 +312,7 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
             let active = exact_route::active_split_layout(
                 &router,
                 &projected,
-                routes.splits(),
+                splits,
                 geom,
                 outlet_x,
                 outlet_w,

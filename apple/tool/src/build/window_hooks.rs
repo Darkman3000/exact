@@ -8,7 +8,7 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 /// Extracts `(route_one_based, width, min_pane, max_pane)` entries for `Links.swift`.
-pub(super) fn route_split_specs(plan: &exact_plan::Plan) -> Vec<(u32, u32, u32, u32)> {
+pub fn route_split_specs(plan: &exact_plan::Plan) -> Vec<(u32, u32, u32, u32)> {
     plan.route_splits
         .iter()
         .map(|s| (s.route.0 + 1, s.width, s.min_pane, s.max_pane))

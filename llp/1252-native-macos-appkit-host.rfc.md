@@ -3943,3 +3943,9 @@ returned to the top and posted no scroll reports in five idle seconds.
 The runs show that sorting moved out of the scrolling path. CPU varied
 between pairs and the runs exclude foreground compositing and physical
 input. They do not establish smoother scrolling or longer battery life.
+
+## Linked asynchronous providers
+
+A worker wakes the session owner when it has results or changed surface records. On Apple, select `linked-rust-sources` and drain through `SessionState::with_sources`. Its callback borrows a `SourceSession` for one turn. Android's session implements the same interface. Neither lends the session to the worker.
+
+Drain cancellations before applying results. Only an accepted completion authorizes the provider to display its associated content. After publishing records, take fresh calls and drain cancellations again before queueing work. If an immediate reply releases more calls, request another owner turn. The issue tracker reports revocation once and leaves the loader's cancellation queue intact.

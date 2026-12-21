@@ -265,3 +265,26 @@ fn markdown_label_publishes_the_lines_and_faces_measured_for_uikit() {
         assert!(!wire.is_null() && count > 0);
     }
 }
+
+#[cfg(feature = "linked-rust-sources")]
+#[test]
+fn linked_provider_completes_an_issued_call_once_across_owner_turns() {
+    use exact_core_engine::sources::SourceSession;
+    use exact_plan::Value;
+    let mut session = boot("type Out = { msg: string }\ncomponent App\n  resource r = greet(\"world\") as shape Out else empty()\n  view\n    text r.msg\n");
+    let calls = session
+        .with_sources(|turn| turn.take_source_calls(0))
+        .unwrap();
+    let [call] = calls.as_slice() else {
+        panic!("expected one greet call")
+    };
+    assert_eq!(call.source, "greet");
+    let answer = Value::record(vec![Value::str("hello")]);
+    let mut complete = || {
+        session
+            .with_sources(|turn| turn.complete_source(&call.capability, Ok(answer.to_bytes()), 0))
+            .unwrap()
+    };
+    assert_eq!(complete(), Verdict::Accepted);
+    assert_eq!(complete(), Verdict::Consumed);
+}

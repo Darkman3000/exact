@@ -863,6 +863,7 @@ impl crate::Turn<'_> {
         let mut keyed = BTreeMap::<SlotId, u64>::new();
         let mut presentations = BTreeMap::new();
         let mut placeholders = BTreeSet::<SlotId>::new();
+        let mut collapsed = BTreeSet::new();
         let mut outlets = BTreeSet::<SlotId>::new();
         self.session.scene.reader.for_each_node(|node| {
             if let Some(Ok(visit)) = node
@@ -877,6 +878,9 @@ impl crate::Turn<'_> {
             if let Some(set) = node.properties.carried() {
                 if matches!(set.get(split_prop), Some(ColValue::Str(t)) if *t == "placeholder") {
                     placeholders.insert(node.id);
+                } else if matches!(set.get(split_prop), Some(ColValue::Str(t)) if *t == "collapsed")
+                {
+                    collapsed.insert(node.id);
                 }
                 if let Some(ColValue::Str(text)) = set.get(presentation) {
                     presentations.insert(node.id, text.clone());
@@ -890,6 +894,7 @@ impl crate::Turn<'_> {
                     keyed.remove(id);
                     presentations.remove(id);
                     placeholders.remove(id);
+                    collapsed.remove(id);
                     outlets.remove(id);
                 }
                 Write::Property(id, PropertyWrite::String(StringProperty::NavigationKey, text)) => {
@@ -924,6 +929,11 @@ impl crate::Turn<'_> {
                                 presentations.remove(id);
                             }
                         } else if col == split_prop {
+                            if matches!(value, Some(ColValue::Str(t)) if *t == "collapsed") {
+                                collapsed.insert(*id);
+                            } else {
+                                collapsed.remove(id);
+                            }
                             if matches!(value, Some(ColValue::Str(t)) if *t == "placeholder") {
                                 placeholders.insert(*id);
                             } else {
@@ -939,6 +949,7 @@ impl crate::Turn<'_> {
             keyed: keyed.into_iter().collect(),
             presentations,
             placeholders: placeholders.into_iter().collect(),
+            collapsed,
             outlets: outlets.into_iter().collect(),
         }
     }

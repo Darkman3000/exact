@@ -24,7 +24,7 @@ component Commands:
         text "Export"
       button -exact-menu="dock" aria-label="Pin" title="Pin this message" aria-checked=flag press=toggle:
         text "Pin"
-      button "Menu action" -exact-menu="only help" testId="menu-only" press=toggle
+      button aria-label="Menu action" -exact-menu="only help" testId="menu-only" press=toggle
       column display="none":
         button "Hidden menu action" -exact-menu="only help" press=toggle
       button -exact-menu="help" aria-label="Commands" aria-keyshortcuts="Meta+Shift+K" press=toggle:

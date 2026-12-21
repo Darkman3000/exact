@@ -1,0 +1,16 @@
+check = "cargo test -p exact-android-symbols"
+measured_ms = 2806
+budget_ms = 5700
+readings_ms = [2806, 2078, 1971, 1599, 1409]
+
+gate = true
+
+package = "exact-android-symbols"
+
+paths = [
+  "android/symbols",
+  "android/hybrid/src/symbols.rs",
+  "kernel/tables/schema.json",
+]
+
+reason = "Android HWUI symbol encoding shared by the host and precompiled asset catalogues."

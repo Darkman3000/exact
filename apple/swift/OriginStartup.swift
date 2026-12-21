@@ -1,36 +1,4 @@
 import UIKit
-import os  // https://developer.apple.com/documentation/os/osallocatedunfairlock
-
-private final class OriginWake: Sendable {
-  private let pending = OSAllocatedUnfairLock(
-    initialState: (current: 0, queued: false, wanted: nil as Int?))
-  private let drain: @MainActor @Sendable (Int) -> Void
-  init(_ drain: @escaping @MainActor @Sendable (Int) -> Void) { self.drain = drain }
-  func advance() -> Int {
-    pending.withLock {
-      $0.current += 1
-      return $0.current
-    }
-  }
-  // https://developer.apple.com/documentation/dispatch/dispatchqueue/main
-  func signal(_ attempt: Int) {
-    let enqueue = pending.withLock {
-      guard $0.current == attempt else { return false }
-      $0.wanted = attempt
-      guard !$0.queued else { return false }
-      $0.queued = true
-      return true
-    }
-    guard enqueue else { return }
-    DispatchQueue.main.async {
-      let attempt = self.pending.withLock { state -> Int? in
-        state.queued = false
-        return state.wanted == state.current ? state.current : nil
-      }
-      if let attempt { self.drain(attempt) }
-    }
-  }
-}
 
 // The writer's thread calls OriginWake.signal and nothing else.
 @MainActor
@@ -45,7 +13,6 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
   private var openingViewport: (size: CGSize, font: Float)?
   private var hasPositiveLayout = false
   private var pendingReadySession: UnsafeMutableRawPointer?
-  private var pendingReadyViewport: (size: CGSize, font: Float)?
   private var refusal: UIStackView?
   private lazy var retryButton = UIButton(type: .system)
   private lazy var wake = OriginWake { [weak self] in self?.woke($0) }
@@ -92,14 +59,11 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
         ?? (layoutArea.width > 0 && layoutArea.height > 0
           ? (layoutArea.size, bodyFont)
           : window?.windowScene.flatMap(predictedViewport) ?? (layoutArea.size, bodyFont))
-      let width = Float(initial.size.width)
-      let height = Float(initial.size.height)
-      let font = initial.font
       openingViewport = initial
       let context = Unmanaged.passRetained(wake).toOpaque()
       start = exact_origin_begin(
-        plan, support.appendingPathComponent("Origin").path, width, height,
-        font, measureStyledText, attempt, context,
+        plan, support.appendingPathComponent("Origin").path,
+        Float(initial.size.width), Float(initial.size.height), initial.font, measureStyledText, attempt, context,
         { Unmanaged<OriginWake>.fromOpaque($0!).takeUnretainedValue().signal($1) },
         { Unmanaged<OriginWake>.fromOpaque($0!).release() })
       pump(attempt)
@@ -124,21 +88,15 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
     if let mounted, let raw = mounted.session {
       exact_origin_session_pump(raw)
       mounted.take()
-    } else if pendingReadySession != nil || start != nil {
+    } else {
       deadline?.cancel()
-      var session: UnsafeMutableRawPointer?
-      let fromParked = pendingReadySession != nil
+      var session = pendingReadySession
       let status: ExactOriginStatus
-      if let parked = pendingReadySession {
-        pendingReadySession = nil
-        openingViewport = pendingReadyViewport
-        pendingReadyViewport = nil
-        session = parked
+      if session != nil {
         status = ExactOriginReady
-      } else if let start {
-        status = exact_origin_pump(start, &session)
       } else {
-        return
+        guard let start else { return }
+        status = exact_origin_pump(start, &session)
       }
       switch status {
       case ExactOriginWaiting:
@@ -148,7 +106,8 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
         let clampedNs = Int(min(exact_origin_deadline_ns(start), UInt64(Int.max)))
         DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(clampedNs), execute: work)
       case ExactOriginReady:
-        if !fromParked {
+        defer { dropStart() }
+        if pendingReadySession == nil {
           originStartupWitness(self, "ready")
         }
         guard let session, let openingViewport else {
@@ -157,10 +116,9 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
         let area = view.safeAreaLayoutGuide.layoutFrame
         guard hasPositiveLayout && area.width > 0 && area.height > 0 else {
           pendingReadySession = session
-          pendingReadyViewport = openingViewport
-          dropStart()
           return
         }
+        pendingReadySession = nil
         let font = bodyFont
         let host = SessionView(frame: area, identity: 1, openAtCreation: false)
         transferOriginDelivery(self, to: host)
@@ -171,7 +129,6 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
         {
           let message = host.sessionError()
           host.dispose()
-          dropStart()
           show(message, retry: ExactOriginNever)
           return
         }
@@ -180,7 +137,6 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
         view.addSubview(host)
         host.open("exact3:///", launching: true)
         originStartupWitness(self, "mounted")
-        dropStart()
       default:
         guard let start else { return }
         let retry = exact_origin_retry(start)
@@ -254,7 +210,7 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
     deadline = nil
     if let start { exact_origin_drop(start) }
     start = nil
-    openingViewport = nil
+    if pendingReadySession == nil { openingViewport = nil }
   }
 
   // https://developer.apple.com/documentation/uikit/uiscenedelegate/scene(_:willconnectto:options:)
@@ -278,12 +234,9 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
     hasPositiveLayout = false
     _ = wake.advance()
     cancelAutomaticRetry()
+    if let pending = pendingReadySession { exact_session_free(pending) }
+    pendingReadySession = nil
     dropStart()
-    if let pending = pendingReadySession {
-      exact_session_free(pending)
-      pendingReadySession = nil
-      pendingReadyViewport = nil
-    }
     mounted?.dispose()
     mounted = nil
     closeOriginDelivery(self)

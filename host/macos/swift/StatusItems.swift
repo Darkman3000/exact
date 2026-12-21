@@ -52,6 +52,8 @@ final class MacStatusItems: NSObject {
     return "Quit \(name)"
   }()
   private(set) var items: [UInt32: NSStatusItem] = [:]
+  private(set) var projections = [ObjectIdentifier: MacCommandMenu]()
+  private(set) var icons = [UInt32: NSMenuItem]()
   private(set) var observed = Set<UInt32>()
   private var sources: [UInt32: NSView] = [:]
   private var generations: [UInt32: UInt32] = [:]
@@ -74,6 +76,8 @@ final class MacStatusItems: NSObject {
   func sync(_ host: SessionView, _ snapshot: Snapshot, _ commands: [MacProjectedMenuItem]) {
     self.host = host
     reachable = false
+    projections.removeAll(keepingCapacity: true)
+    icons.removeAll(keepingCapacity: true)
     observed.removeAll(keepingCapacity: true)
     var keep = Set<UInt32>()
     for command in commands {
@@ -118,24 +122,15 @@ final class MacStatusItems: NSObject {
     guard let inv: ExactSceneInvocation = snapshot.row(id, .invocation),
       inv.command == 4 || inv.command == 6, snapshot.role(inv.target) == .menu
     else { return nil }
-    observed.formUnion(snapshot.subtree([inv.target]))
-    let rows = collectAppContextMenuItems(snapshot, inv.target)
-    guard quitTitle != nil || !rows.isEmpty else { return nil }
-    let menu = NSMenu()
-    menu.autoenablesItems = false
-    for row in rows {
-      if row.nodeId == 0 {
-        menu.addItem(.separator())
-        continue
-      }
-      guard let node = snapshot.node(row.nodeId) else { continue }
-      let item = menu.addItem(
-        withTitle: row.title, action: #selector(selectRow(_:)), keyEquivalent: "")
-      item.target = self
-      item.representedObject = (id, row.nodeId, node.generation)
-      item.state = row.checked ? .on : .off
-      item.isEnabled = row.enabled
-    }
+    guard let host,
+      let projection = MacCommandMenu(host, panel: inv.target, source: .invocation, owner: id)
+    else { return nil }
+    let menu = projection.menu
+    guard quitTitle != nil || !menu.items.isEmpty else { return nil }
+    projections[ObjectIdentifier(menu)] = projection
+    observed.formUnion(projection.observed)
+    icons.merge(projection.icons) { _, new in new }
+    let count = menu.numberOfItems
     if let quitTitle {
       if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
       let item = menu.addItem(
@@ -143,6 +138,7 @@ final class MacStatusItems: NSObject {
         keyEquivalent: "q")
       item.target = NSApp
     }
+    projection.systemItems = menu.numberOfItems - count
     return menu
   }
 
@@ -154,17 +150,5 @@ final class MacStatusItems: NSObject {
       host.snapshot?.acceptsTarget(id, generation: generation) == true
     else { return }
     _ = host.performAccessiblePress(id)
-  }
-
-  @objc private func selectRow(_ sender: NSMenuItem) {
-    guard let host,
-      let (id, row, generation) = sender.representedObject as? (UInt32, UInt32, UInt32)
-    else { return }
-    host.flushPendingFocusOut()
-    guard !host.retired, let item = items[id], let menu = item.menu, sender.menu === menu,
-      item.button?.isEnabled == true, sender.isEnabled,
-      host.snapshot?.acceptsTarget(row, generation: generation) == true
-    else { return }
-    _ = host.performAccessiblePress(row)
   }
 }

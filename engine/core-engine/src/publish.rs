@@ -99,6 +99,9 @@ where
             .core()
             .table_work()
             .count(|c| c.acknowledgement_visits += released);
+        if present && DATA && ROUTES {
+            self.publish_route_allocations();
+        }
         Verdict::Accepted
     }
 
@@ -464,6 +467,9 @@ where
             .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
         if ROUTES || cfg!(exact_native) {
             self.view.covered.forget();
+        }
+        if let (Some(sample), Some(revision)) = (&mut self.view.presented, next) {
+            sample.observe(revision);
         }
         // Release bulk pending record pools and idle scratch pages while the take still pays for
         // the size of this revision.

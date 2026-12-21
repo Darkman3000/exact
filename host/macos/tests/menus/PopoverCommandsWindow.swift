@@ -127,6 +127,39 @@ extension ExactMacAppDelegate {
     until("removed") { scene.node(popover) == nil }
     dialogs.popoverClosedByPlatform(popover)
     precondition(dialogs.openDialogIds.isEmpty && scene.text(counts) == "6/5/1")
+
+    guard let menus = host.menuHostStorage as? MacMenuHost else { fatalError("missing menus") }
+    func submenu(_ title: String) -> NSMenu {
+      until(title) { menus.activeContextMenu?.items.first?.title == title }
+      precondition(dialogs.openDialogIds == [find("command-panel")])
+      precondition(host.views[find("command-panel")]?.window == nil)
+      let root = menus.activeContextMenu!.items[0]
+      precondition(root.action == nil && root.accessibilityIdentifier() == "more-branch")
+      let timer = root.submenu!.items[0]
+      precondition(timer.action == nil && timer.accessibilityIdentifier() == "timer-branch")
+      let menu = timer.submenu!
+      let row = menu.items[0]
+      precondition(row.accessibilityIdentifier() == "discard")
+      precondition(menu.items.count == 1 && row.title == "Discard" && row.state == .on)
+      precondition(row.image != nil && row.attributedTitle != nil)
+      if #available(macOS 14, *) { precondition(row.subtitle == "Local copy") }
+      return menu
+    }
+    press("commands")
+    submenu("Click").performActionForItem(at: 0)
+    until("leaf opened its sheet") {
+      scene.text(find("selection")) == "Click/1" && dialogs.openDialogIds == [sheet]
+    }
+    dialogs.dismissDialog(sheet, notifyClose: true)
+    precondition(host.triggerContextMenu(for: find("commands"), at: .zero))
+    let held = submenu("Context")
+    // Keep the old target alive to exercise its eligibility check after dismissal.
+    withExtendedLifetime(held.items[0].target) {
+      press("retire")
+      until("retired") { dialogs.openDialogIds.isEmpty && menus.activeContextMenu == nil }
+      held.performActionForItem(at: 0)
+    }
+    precondition(scene.text(find("selection")) == "Context/1")
     window.resignKey()
     precondition(menu() == nil)
   }

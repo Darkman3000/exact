@@ -1028,15 +1028,17 @@ fn an_even_odd_icon_carries_its_rule_in_the_row_and_the_form() {
         "component App\n  view\n    column\n      image \"symbol:icon.ring\"\n      image \"symbol:icon.reply\"\n",
     );
     let dir = path.parent().unwrap();
-    std::fs::write(
-        dir.join("assets/icons/ring.svg"),
-        r#"<svg viewBox="0 0 24 24"><g fill-rule="evenodd"><path d="M2 2H22V22H2Z M8 8H16V16H8Z"/><path d="M0 0h1v1H0Z"/></g></svg>"#,
-    )
-    .unwrap();
+    let svg = r#"<svg viewBox="0 0 24 24"><g fill="currentColor" fill-rule="evenodd"><path d="M2 2H22V22H2Z M8 8H16V16H8Z"/><path d="M0 0h1v1H0Z"/></g></svg>"#;
+    std::fs::write(dir.join("assets/icons/ring.svg"), svg).unwrap();
     let plan = contract::compile_path(&path).unwrap_or_else(|e| panic!("{e:?}"));
     let form =
         "symbol:icon||0 0 24 24|evenodd:M2 2H22V22H2Z M8 8H16V16H8Z;M0 0h1v1H0Z|icons/ring.svg";
     assert!(plan.strings.iter().any(|s| s == form), "{:?}", plan.strings);
+    use contract_lower::icons::current_color_symbol;
+    let template = current_color_symbol(svg).unwrap();
+    assert_eq!(form, format!("symbol:{template}icons/ring.svg"));
+    assert!(current_color_symbol(&svg.replace("currentColor", "#000")).is_err());
+    assert!(current_color_symbol(&svg.replace(r#" fill="currentColor""#, "")).is_err());
     let row = |name: &str| {
         plan.icons
             .iter()

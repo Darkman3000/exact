@@ -30,7 +30,9 @@ fn change(source: &mut String, at: &str, to: &str) -> Result<()> {
 
 pub fn source(case: &str) -> Result<String> {
     let file = root().join("apple/swift/OriginStartup.swift");
-    let mut source = fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let mut source =
+        fs::read_to_string(file.with_file_name("OriginWake.swift")).map_err(|e| e.to_string())?;
+    source.push_str(&fs::read_to_string(file).map_err(|e| e.to_string())?);
     let lost = case.starts_with("lost-wake");
     let early = case == "uncertified-ready";
     let edit = "        host.open(\"exact3:///\", launching: true)";

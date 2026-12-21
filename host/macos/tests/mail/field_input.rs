@@ -1,3 +1,6 @@
+#[path = "../../src/inset_cells.rs"]
+mod inset_cells;
+
 use std::process::Command;
 
 pub(super) fn text_comparison() -> &'static str {
@@ -9,6 +12,8 @@ pub(super) fn text_comparison() -> &'static str {
 fn accessibility_value_reaches_the_field_once_with_or_without_an_editor() {
     let fields = include_str!("../../swift/Field.swift");
     let part = |from: &str, to: &str| &fields[fields.find(from).unwrap()..fields.find(to).unwrap()];
+    let mut cells = String::new();
+    inset_cells::emit(&mut cells, false);
     let source = [
         part("import AppKit", "@MainActor func applyMacFieldBox"),
         part(
@@ -17,9 +22,10 @@ fn accessibility_value_reaches_the_field_once_with_or_without_an_editor() {
         ),
         part("extension NSTextView {", "final class SceneTextAreaScroll:"),
         part(
-            "private final class SceneSecureTextFieldCell:",
+            "final class SceneSecureTextField:",
             "extension SceneTextAreaView: MacTextDraft",
         ),
+        &cells,
         text_comparison(),
         include_str!("../../swift/ActualSize.swift"),
         include_str!("../FieldSelectionStub.swift"),

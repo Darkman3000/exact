@@ -158,3 +158,47 @@ fn quiet_turns_use_the_published_snapshot_even_in_flight() {
         assert_eq!(h.engine.table_work().unwrap().sites_projected, before);
     }
 }
+
+#[test]
+fn acknowledged_sheet_keeps_its_backdrop_without_granting_it_input() {
+    let src = TABBED.replace("item/:id\"", "item/:id\" modal").replace(
+        "component App\n",
+        r#"type Placement = { id: string, interactive: bool, width: number }
+type Displayed = { entries: Placement[] }
+component App
+  resource displayed = exactSurface("exact.navigation") as shape Displayed
+"#,
+    );
+    let plan = contract::compile(&src).unwrap();
+    let (mut h, _) = host(&plan);
+    let entries = |h: &Host| {
+        h.engine
+            .session
+            .as_ref()
+            .unwrap()
+            .host_facts()
+            .unwrap()
+            .navigation
+            .clone()
+            .unwrap()
+    };
+    let initial = entries(&h);
+    assert_eq!(initial.len(), 1);
+    assert!(initial[0].interactive && initial[0].width > 0.);
+    h.apply(&Op::Press("open"));
+    h.apply(&Op::Take);
+    assert_eq!(entries(&h), initial);
+    h.apply(&Op::Present);
+    let shown = entries(&h);
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[0].visit, initial[0].visit);
+    assert!(!shown[0].interactive && shown[1].interactive);
+    h.apply(&Op::Back);
+    h.apply(&Op::Present);
+    assert_eq!(entries(&h), initial);
+    h.apply(&Op::Press("away"));
+    h.apply(&Op::Present);
+    let other = entries(&h);
+    assert_eq!(other.len(), 1);
+    assert_ne!(other[0].visit, initial[0].visit);
+}

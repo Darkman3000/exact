@@ -337,7 +337,7 @@ impl WorkerCore {
                 use exact_scene::NativeEvent;
                 let request = (request != 0).then_some(request);
                 match kind {
-                    NativeEvent::Contextmenu => menu = request,
+                    NativeEvent::Activate | NativeEvent::Contextmenu => menu = request,
                     // Even a stale listener must release the following key.
                     NativeEvent::Key if request.is_some() => self.requests.shortcut = request,
                     _ => {}
@@ -525,7 +525,7 @@ worker_ffi! {
     /// Main owns the worker session. The receiver only copies updates during the call.
     /// A non-null, readable receipt selects just the instant reveals for that scene.
     /// Kind zero carries a dialog command (request zero) or a close decision.
-    /// Kind 4 releases a context menu request. Host commands include text commands 61 to 73.
+    /// Kind 4 completes an accepted menu event. Host commands include text commands 61 to 73.
     /// Kind 9 releases input following a keyboard shortcut.
     #[cfg(all(exact_native, exact_host_appkit))]
     unsafe fn exact_worker_take_window_updates(

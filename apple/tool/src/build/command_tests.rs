@@ -262,6 +262,7 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
                 "FieldCommands.swift",
                 "ShareRequest.swift",
                 "Share.swift",
+                "RevealAxis.swift",
                 "Reveal.swift",
                 "OpenURL.swift",
             ],
@@ -297,7 +298,10 @@ fn a_reveal_without_fields_or_sharing_selects_the_session_drain() {
         &mut registry,
     );
     assert!(!registry.contains("applyWindowScheme"));
-    assert_sources(&sources, &["Reveal.swift", "FieldCommands.swift"]);
+    assert_sources(
+        &sources,
+        &["RevealAxis.swift", "Reveal.swift", "FieldCommands.swift"],
+    );
     assert!(header.contains("exact_session_take_host_commands"));
     assert!(registry.contains("exact_session_acknowledge_host_commands"));
 }

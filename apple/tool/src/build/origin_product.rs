@@ -334,6 +334,7 @@ let exact_session_take_renewed = exact_origin_view_take_renewed
         *header += include_str!("../../tests/origin/Probe.h");
         sources.push(probe.source.to_owned());
     } else {
+        sources.push(root().join("apple/swift/OriginWake.swift"));
         sources.push(root().join("apple/swift/OriginStartup.swift"));
         if simulator {
             *swift += "@inline(__always) func originProbeControl(_ startup: OriginStartup, _ control: OriginProbeControl) {}\n";

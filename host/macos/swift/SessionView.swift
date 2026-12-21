@@ -834,6 +834,37 @@ final class SessionView: SessionViewBase {
     return anyWorldFound && allWorldsCaptured && macWorldSnapshotSupported()
   }
 
+  // nil means the command lacked a required view or argument.
+  func runNodeAction(
+    _ op: String, _ id: UInt32, _ value: String?, timed: (() -> Bool) -> Bool = { $0() }
+  ) -> Bool? {
+    switch op {
+    case "press": return timed { performAccessiblePress(id) }
+    case "submit": return timed { deliverAppFieldSubmit(self, id) }
+    case "type": return timed { postScriptText(id, value ?? "") }
+    case "focus": return focusMacNodeById(id, notifyEngine: true)
+    case "blur":
+      _ = window?.makeFirstResponder(self)
+      deliverMacNodeFocus(id, focused: false)
+    case "request-close": return requestCloseAppDialog(self, id)
+    case "select", "range":
+      guard let view = views[id], let value else { return nil }
+      return op == "select"
+        ? scriptMacSelectControl(view, value) : scriptMacRangeControl(view, value)
+    case "toggle": return views[id].map(scriptMacToggleControl)
+    case "scroll":
+      guard let value, let offset = Double(value), offset.isFinite else { return nil }
+      return timed { scriptAppScroll(self, id, offset) }
+    case "scroll-settle": return scriptAppScrollSettle(self, id)
+    case "contextmenu":
+      guard let view = views[id] else { return nil }
+      let mid = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+      return triggerContextMenu(for: id, at: view.convert(mid, to: self))
+    default: return nil
+    }
+    return true
+  }
+
   func nodeByTestId(_ tid: String) -> UInt32? {
     guard macosHasTestIdentifiers else { return nil }
     for (id, value) in testIds where value == tid {
@@ -898,31 +929,7 @@ final class SessionView: SessionViewBase {
         func performAction() -> Bool {
           if op == "shortcut" { return parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]) }
           guard let id = targetId() else { return false }
-          switch op {
-          case "press": return timed { performAccessiblePress(id) }
-          case "submit": return timed { deliverAppFieldSubmit(self, id) }
-          case "type": return timed { postScriptText(id, value ?? "") }
-          case "focus": return focusMacNodeById(id, notifyEngine: true)
-          case "blur":
-            _ = window?.makeFirstResponder(self)
-            deliverMacNodeFocus(id, focused: false)
-          case "request-close": return requestCloseAppDialog(self, id)
-          case "select", "range":
-            guard let view = views[id], let value else { return false }
-            return op == "select"
-              ? scriptMacSelectControl(view, value) : scriptMacRangeControl(view, value)
-          case "toggle": return views[id].map(scriptMacToggleControl) == true
-          case "scroll":
-            guard let value, let offset = Double(value), offset.isFinite else { return false }
-            return timed { scriptAppScroll(self, id, offset) }
-          case "scroll-settle": return scriptAppScrollSettle(self, id)
-          case "contextmenu":
-            guard let view = views[id] else { return false }
-            let mid = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
-            return triggerContextMenu(for: id, at: view.convert(mid, to: self))
-          default: return false
-          }
-          return true
+          return runNodeAction(op, id, value, timed: timed) == true
         }
         switch op {
         case "wait":

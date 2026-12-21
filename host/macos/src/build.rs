@@ -170,13 +170,18 @@ fn frameworks(s: &SelectedPlan) -> Vec<String> {
 
 /// Return the selected Swift compilation inputs, including the generated files under `work`.
 pub fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
+    swift_inputs(s, work, work, calls)
+}
+
+fn swift_inputs(s: &SelectedPlan, work: &Path, links: &Path, calls: bool) -> Vec<PathBuf> {
     let ws = root();
     let dir = ws.join("host/macos/swift");
     let mut sources: Vec<_> = HOST_SOURCES.iter().map(|f| dir.join(f)).collect();
     // Swift can ignore the AppKit version in DragLinks and TabStrip after an unversioned
     // canImport(AppKit) in Scene.swift or a package.
-    sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
+    sources.extend([links.join("Links.swift"), work.join("Scene.swift")]);
     let chrome = s.has_window_registry();
+    let local_origin = s.origin && s.account.is_none();
     let shadow = s.box_shadow && s.native_hints;
     let rules = chrome || s.has_menu_host() || s.field || s.field_keys;
     for (enabled, name) in [
@@ -194,7 +199,7 @@ pub fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> 
         (shadow, "BoxShadow"),
         (chrome, "Chrome"),
         (s.field, "DragDrop"),
-        (s.origin && s.account.is_none(), "OriginStartup"),
+        (local_origin, "OriginStartup"),
         (s.video, "VideoView"),
         (s.video_controls, "VideoControls"),
         (s.worlds, "WorldView"),
@@ -216,6 +221,7 @@ pub fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> 
         account.appkit_sources(&mut sources);
     }
     for (enabled, path) in [
+        (local_origin, "apple/swift/OriginWake.swift"),
         (s.native_views, "apple/native-views/NativeViewHost.swift"),
         (s.worker_engine, "apple/worker/CoreTextMeasure.swift"),
         (s.tier2, "apple/selection/GlyphLayout.swift"),
@@ -224,6 +230,8 @@ pub fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> 
             "modules/packages/webview/swift/ExactWebView.swift",
         ),
         (s.worlds, "apple/world/swift/WorldAudio.swift"),
+        (s.worlds, "apple/world/swift/WorldObservers.swift"),
+        (s.worlds, "apple/world/swift/WorldMount.swift"),
         (s.worlds, "apple/world/swift/WorldGamepads.swift"),
         (s.vectors, "apple/vectors/swift/VectorRecord.swift"),
         (s.transport, "apple/transport/Carrier.swift"),
@@ -432,6 +440,7 @@ impl PresentedApp {
             release,
             self.packages.local_views(),
             self.packages.calls,
+            false,
         );
         if self.origin_envelope.is_some() {
             selected.origin = true;
@@ -1061,8 +1070,12 @@ pub fn dev_host_cache_key(minimum_os: &str, swift_dir: &Path) -> Result<String, 
         hash.update(field);
         hash.update([0]);
     }
-    crate::links::hash_shared_images(&mut hash);
-    hash.update(crate::links_desktop::PICKER_VALUE);
+    // Hash what the template actually compiles, including generated native subclasses.
+    let (header, swift) = emit_links(&select::dynamic_dev_selection(minimum_os));
+    for source in [header, swift] {
+        hash.update((source.len() as u64).to_le_bytes());
+        hash.update(source);
+    }
     let apple = root().join("apple");
     for source in [
         "swift/Clock.c",
@@ -1316,4 +1329,52 @@ pub fn preview_recipe_args(
     let args = core_archive_recipe("out", &selected.archive_plan, Some("links.rs"))
         .map_err(|e| format!("{e:?}"))?;
     Ok((selected, args))
+}
+
+/// Select AppKit alongside UIKit's embedded Swift inputs. Both hosts link the
+/// same dynamic scene and session library. Each platform gets its own Links.
+pub fn embedded_swift(
+    app: &Path,
+    plan: &exact_plan::Plan,
+    scene: &Path,
+    links: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    use exact_apple_tool::build::native_views::local;
+
+    let config = MacosAppConfig::load(app)?;
+    config.validate_workspace(plan)?;
+    if config.worker_engine || config.store || !config.store_sources.is_empty() {
+        return Err(
+            "Linked Rust sources require host.macos.workerEngine=false and no host.macos.store."
+                .into(),
+        );
+    }
+    let selected = select::select_with_modules(
+        plan,
+        &config,
+        true,
+        local::has_views(plan),
+        local::has_calls(plan),
+        true,
+    );
+    if selected.tier2 {
+        return Err(format!(
+            "Embedded Apple sessions use the native text scene. {}",
+            exact_core_plan::format_tier2_promotion_diagnostic(
+                &exact_core_plan::tier2_text_promotions(plan, &Default::default())
+            )
+        ));
+    }
+    exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
+        .admit_appkit(plan)?
+        .require_supported()?;
+    let mut sources = swift_inputs(&selected, scene, links, false);
+    sources.extend(crate::launch::sources(app, &config.launch)?);
+    let (header, swift) = emit_links(&selected);
+    fs::create_dir_all(links).map_err(|e| format!("create {}: {e}", links.display()))?;
+    for (name, contents) in [("Links.h", header), ("Links.swift", swift)] {
+        let file = links.join(name);
+        fs::write(&file, contents).map_err(|e| format!("write {}: {e}", file.display()))?;
+    }
+    Ok(sources)
 }

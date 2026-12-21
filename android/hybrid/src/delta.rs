@@ -387,6 +387,10 @@ impl Session {
                     add_mask(row.node, MASK_GEOM);
                 }
             }
+            #[cfg(exact_native)]
+            for row in &rev.shortcuts {
+                add_mask(row.node, MASK_GEOM);
+            }
             for row in &rev.roles {
                 add_mask(row.node, MASK_GEOM);
             }
@@ -551,6 +555,8 @@ impl Session {
                 let id = r.key as u32;
                 let bit = match Table::of(r.table) {
                     Some(Table::Authored) => MASK_GEOM,
+                    #[cfg(exact_native)]
+                    Some(Table::Shortcut) => MASK_GEOM,
                     #[cfg(exact_native)]
                     Some(Table::TabBarItem) if crate::core_engine::TABS => MASK_PAINT,
                     #[cfg(exact_native)]
@@ -786,35 +792,30 @@ impl Session {
                 if ax & state::EXPANDED == 0 && ax & state::COLLAPSED != 0 {
                     wire_flags |= FLAG_AX_COLLAPSED;
                 }
-                let wire_kind = if n.kind == Kind::Video as u32 {
-                    KIND_VIDEO
-                } else {
-                    match n.kind {
-                        k if k == Kind::Box as u32 => 0,
-                        k if k == Kind::Text as u32 => 1,
-                        k if k == Kind::Pressable as u32 => 2,
-                        k if k == Kind::Button as u32 => 3,
-                        #[cfg(all(exact_native, exact_date_input))]
-                        k if k == Kind::Date as u32 => 3,
-                        k if k == Kind::Field as u32 => 4,
-                        k if k == Kind::Scroll as u32 => 5,
-                        #[cfg(exact_canvas_images)]
-                        k if k == Kind::Image as u32 => 6,
-                        #[cfg(exact_vectors)]
-                        k if k == Kind::Svg as u32 => KIND_SVG,
-                        #[cfg(all(exact_native, exact_native_views))]
-                        k if k == Kind::NativeView as u32
-                            && crate::native_views::live_native_view_payload(
-                                &self.snapshot,
-                                id,
-                            )
+                let wire_kind = match n.kind {
+                    k if k == Kind::Video as u32 => KIND_VIDEO,
+                    k if k == Kind::Text as u32 => 1,
+                    k if k == Kind::Pressable as u32 => 2,
+                    k if k == Kind::Button as u32 => 3,
+                    #[cfg(all(exact_native, exact_date_input))]
+                    k if k == Kind::Date as u32 => 3,
+                    k if k == Kind::Field as u32 => 4,
+                    k if k == Kind::Scroll as u32 => 5,
+                    #[cfg(exact_canvas_images)]
+                    k if k == Kind::Image as u32 => 6,
+                    #[cfg(exact_vectors)]
+                    k if k == Kind::Svg as u32 => KIND_SVG,
+                    #[cfg(all(exact_native, exact_native_views))]
+                    k if k == Kind::NativeView as u32
+                        && crate::native_views::live_native_view_payload(&self.snapshot, id)
                             .is_some() =>
-                        {
-                            KIND_NATIVE_VIEW
-                        }
-                        _ => 0,
+                    {
+                        KIND_NATIVE_VIEW
                     }
+                    _ => 0,
                 };
+                #[cfg(exact_native)]
+                let wire_kind = wire_kind | crate::escape_bit(&self.snapshot, id);
                 push_u32(&mut buf, n.generation);
                 buf.push(wire_kind);
                 buf.push(role);

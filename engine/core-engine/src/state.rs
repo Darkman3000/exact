@@ -485,6 +485,7 @@ pub(super) struct PublicationState<const SELECT: u32> {
     /// Live reader epoch used with the last publication and current scroll offsets.
     #[cfg(not(exact_core_no_std))]
     pub(super) frame_epoch: Option<u64>,
+    pub(super) presented: Option<Box<presented::Presented>>,
     pub(super) entries: routing::Entries,
     pub(super) covered: covered::Covered,
     #[cfg(exact_native)]
@@ -541,6 +542,7 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             last: None,
             #[cfg(not(exact_core_no_std))]
             frame_epoch: None,
+            presented: None,
             entries: Default::default(),
             covered: Default::default(),
             #[cfg(exact_native)]

@@ -13,8 +13,8 @@ use alloc::vec::Vec;
 use exact_core::style_ir::{Display, StyleOperand, StylePropId, StyleValue};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_eval::routes::{
-    active_split_layout, project_stacks_with_presentation_requests, ColumnRect, StackPresentation,
-    ViewportGeometry,
+    active_split_layout, project_stacks_with_presentation_requests, ColumnRect, SplitSpec,
+    StackPresentation, ViewportGeometry,
 };
 use exact_plan::{Plan, Value};
 
@@ -186,6 +186,7 @@ impl SavedPane {
 #[derive(Clone, Default)]
 pub(super) struct PaneStyleState {
     pub(super) saved: BTreeMap<SlotId, SavedPane>,
+    expanded: Option<alloc::rc::Rc<[SplitSpec]>>,
     pub(super) requests: Option<BTreeMap<u64, StackPresentation>>,
     pub(super) modal_bounds: BTreeMap<u32, (i32, i32)>,
 }
@@ -202,6 +203,12 @@ impl PaneStyleState {
 }
 
 impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
+    pub fn expanded_splits(&self) -> Option<&alloc::rc::Rc<[SplitSpec]>> {
+        self.state
+            .as_ref()
+            .and_then(|s| s.split_saved_styles.expanded.as_ref())
+    }
+
     pub fn presentation_request(&self, visit: u64) -> Option<StackPresentation> {
         self.state
             .as_ref()?
@@ -659,11 +666,37 @@ pub(super) fn route_columns(
             }
         }
     }
+    let expanded = &mut state.split_saved_styles.expanded;
+    let specs = routes.splits();
+    if sites.collapsed.is_empty() {
+        *expanded = None;
+    } else {
+        // Only the selected stack can collapse a split in this outlet.
+        let mut names = alloc::collections::BTreeSet::new();
+        if let Some(tab) = router.tabs.iter().find(|t| t.name == router.tab) {
+            for &(slot, visit) in &sites.keyed {
+                if sites.collapsed.contains(&slot) {
+                    if let Some(v) = tab.stack.iter().find(|v| v.id == visit) {
+                        names.insert(v.name.as_str());
+                    }
+                }
+            }
+        }
+        let visible = || {
+            specs.iter().copied().filter(|s| {
+                !names.contains(routes.table.routes[s.route].name.as_str())
+            })
+        };
+        if !visible().eq(expanded.as_deref().unwrap_or(specs).iter().copied()) {
+            *expanded = Some(visible().collect::<Vec<_>>().into());
+        }
+    }
+    let splits = expanded.as_deref().unwrap_or(specs);
     let projected = project_stacks_with_presentation_requests(
         &routes.table,
         &router,
         routes.presentations(),
-        routes.splits(),
+        splits,
         geom,
         |visit| requests.as_ref()?.get(&visit).copied(),
     );
@@ -760,7 +793,7 @@ pub(super) fn route_columns(
         let active = active_split_layout(
             &router,
             &projected,
-            routes.splits(),
+            splits,
             geom,
             outlet_x,
             outlet_w,

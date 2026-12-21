@@ -488,11 +488,14 @@ where
         let Some(router) = routes.router(value) else {
             return single();
         };
+        let splits = session
+            .expanded_splits()
+            .map_or(routes.splits(), |s| s.as_ref());
         let projected = exact_route::project_stacks_with_presentation_requests(
             &routes.table,
             &router,
             routes.presentations(),
-            routes.splits(),
+            splits,
             geom,
             |visit| session.presentation_request(visit),
         );
@@ -501,7 +504,7 @@ where
         exact_route::active_split_layout(
             &router,
             &projected,
-            routes.splits(),
+            splits,
             geom,
             outlet_x,
             outlet_w,

@@ -178,57 +178,45 @@ final class MacControlServer {
     switch op {
     case "ping":
       return ["ok": true, "host": "macos"]
-    case "open":
-      let url = (cmd["url"] as? String) ?? "/"
-      if let session = host.session {
-        let bytes = Array(url.utf8)
-        let ok = bytes.withUnsafeBufferPointer {
+    case "open", "url":
+      let url = (cmd["url"] as? String) ?? (op == "open" ? "/" : "")
+      if let session = host.session, op == "open" || !url.isEmpty {
+        let ok = Array(url.utf8).withUnsafeBufferPointer {
           exact_session_open(session, $0.baseAddress, $0.count)
         }
         if ok { host.take() }
         return showPayload(host, ok: ok)
       }
-      return ["ok": false, "error": "session not ready"]
+      if op == "open" { return ["ok": false, "error": "session not ready"] }
+      return ["ok": true, "url": host.session.map { queryAppSessionURL($0) } ?? "/"]
     case "show":
       return showPayload(host, ok: true)
-    case "press":
-      guard let testId = cmd["testId"] as? String,
-        let id = host.testIds.first(where: { $0.value == testId })?.key
+    case "press", "type", "submit", "scroll", "contextmenu", "select", "toggle", "range":
+      let testID = cmd["testId"] as? String
+      let id = testID.flatMap { name in
+        op == "type" || op == "submit"
+          ? host.nodeByTestId(name) : host.testIds.first(where: { $0.value == name })?.key
+      }
+      var value = cmd[op == "type" ? "text" : "value"] as? String
+      if op == "range", value == nil {
+        value = (cmd["value"] as? NSNumber).map { String($0.doubleValue) }
+      } else if op == "scroll" {
+        let offset = (cmd["offset"] as? NSNumber) ?? (cmd["y"] as? NSNumber)
+        value = String(offset?.doubleValue ?? 0)
+      }
+      guard let id, op != "type" || value != nil,
+        let ok = host.runNodeAction(op, id, value)
       else {
-        return ["ok": false, "error": "unknown testId"]
+        let kind = [
+          "type": "field ", "submit": "field ", "scroll": "scroll ",
+          "select": "select ", "toggle": "control ", "range": "range ",
+        ][op] ?? ""
+        return ["ok": false, "error": "unknown \(kind)testId"]
       }
-      let ok = host.performAccessiblePress(id)
-      return showPayload(host, ok: ok)
-    case "type":
-      guard let testId = cmd["testId"] as? String,
-        let value = cmd["text"] as? String,
-        let id = host.nodeByTestId(testId)
-      else {
-        return ["ok": false, "error": "unknown field testId"]
-      }
-      return showPayload(host, ok: host.postScriptText(id, value))
-    case "scroll":
-      guard let testId = cmd["testId"] as? String,
-        let id = host.testIds.first(where: { $0.value == testId })?.key
-      else {
-        return ["ok": false, "error": "unknown scroll testId"]
-      }
-      let offset =
-        (cmd["offset"] as? NSNumber)?.doubleValue ?? (cmd["y"] as? NSNumber)?.doubleValue ?? 0
-      let ok = scriptAppScroll(host, id, offset)
-      if ok { _ = scriptAppScrollSettle(host, id) }
-      return showPayload(host, ok: ok)
-    case "url":
-      if let targetUrl = cmd["url"] as? String, !targetUrl.isEmpty, let session = host.session {
-        let bytes = Array(targetUrl.utf8)
-        let ok = bytes.withUnsafeBufferPointer {
-          exact_session_open(session, $0.baseAddress, $0.count)
-        }
-        if ok { host.take() }
-        return showPayload(host, ok: ok)
-      }
-      let url = host.session.map { queryAppSessionURL($0) } ?? "/"
-      return ["ok": true, "url": url]
+      if ok && op == "scroll" { _ = scriptAppScrollSettle(host, id) }
+      var reply = showPayload(host, ok: ok)
+      if op == "contextmenu" { reply["items"] = host.lastContextMenuItems.map(\.title) }
+      return reply
     case "key":
       let chars = (cmd["key"] as? String) ?? (cmd["chars"] as? String) ?? ""
       let code = UInt16((cmd["keyCode"] as? NSNumber)?.intValue ?? 0)
@@ -242,55 +230,6 @@ final class MacControlServer {
         return ["ok": false, "error": "invalid key"]
       }
       let ok = host.dispatchMacKeyEvent(ev)
-      return showPayload(host, ok: ok)
-    case "submit":
-      guard let testId = cmd["testId"] as? String,
-        let id = host.nodeByTestId(testId)
-      else {
-        return ["ok": false, "error": "unknown field testId"]
-      }
-      return showPayload(host, ok: deliverAppFieldSubmit(host, id))
-    case "contextmenu":
-      guard let testId = cmd["testId"] as? String,
-        let id = host.testIds.first(where: { $0.value == testId })?.key,
-        let v = host.views[id]
-      else {
-        return ["ok": false, "error": "unknown testId"]
-      }
-      let pt = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: host)
-      let ok = host.triggerContextMenu(for: id, at: pt)
-      var res = showPayload(host, ok: ok)
-      res["items"] = host.lastContextMenuItems.map(\.title)
-      return res
-    case "select":
-      guard let testId = cmd["testId"] as? String,
-        let value = cmd["value"] as? String,
-        let id = host.testIds.first(where: { $0.value == testId })?.key,
-        let v = host.views[id]
-      else {
-        return ["ok": false, "error": "unknown select testId"]
-      }
-      let ok = scriptMacSelectControl(v, value)
-      return showPayload(host, ok: ok)
-    case "toggle":
-      guard let testId = cmd["testId"] as? String,
-        let id = host.testIds.first(where: { $0.value == testId })?.key,
-        let v = host.views[id]
-      else {
-        return ["ok": false, "error": "unknown control testId"]
-      }
-      let ok = scriptMacToggleControl(v)
-      return showPayload(host, ok: ok)
-    case "range":
-      guard let testId = cmd["testId"] as? String,
-        let value = (cmd["value"] as? String)
-          ?? (cmd["value"] as? NSNumber).map({ String($0.doubleValue) }),
-        let id = host.testIds.first(where: { $0.value == testId })?.key,
-        let v = host.views[id]
-      else {
-        return ["ok": false, "error": "unknown range testId"]
-      }
-      let ok = scriptMacRangeControl(v, value)
       return showPayload(host, ok: ok)
     case "back":
       let ok = host.performNavigationBack()

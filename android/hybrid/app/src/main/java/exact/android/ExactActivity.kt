@@ -21,6 +21,25 @@ import java.nio.ByteOrder
 
 internal fun presentationHandler(looper: Looper): Handler = Handler.createAsync(looper)
 
+internal fun ExactCanvasView.backCallback(
+    pop: Boolean,
+    current: () -> Boolean,
+    dialogOpen: () -> Boolean,
+    invoke: () -> Unit,
+): OnBackInvokedCallback = Api34PredictiveBack.create(
+    onStarted = { edge, y ->
+        if (current()) {
+            if (pop) onPredictiveBackStarted(edge, y, dialogOpen())
+            else cancelActiveInteractionForPredictiveBack()
+        }
+    },
+    onProgressed = { progress, edge, y ->
+        if (pop && current()) onPredictiveBackProgressed(progress, edge, y)
+    },
+    onCancelled = { if (pop && current()) onPredictiveBackCancelled() },
+    onInvoked = { if (current()) invoke() },
+)
+
 /**
  * Android Activity hosting the hybrid HWUI canvas and native platform primitives (LLP 1207 Q2).
  * All native library loading, plan decoding, layout, and network work run off the UI thread (P2).
@@ -83,8 +102,8 @@ class ExactActivity : PageActivity() {
     private val worldHost = ExactWorldHost()
     private val worldPostQueue = ExactWorldPostQueue()
     private var backCallback: OnBackInvokedCallback? = null
-    private var backCallbackRegistered: Boolean = false
-    private var backCallbackGen: Int = 0
+    private var backControl: SceneNode? = null
+    private var backGeneration = 0
     private var activityPaused: Boolean = false
     private var bootStartMs: Long = 0L
     private var windowBgCleared: Boolean = false
@@ -738,40 +757,13 @@ class ExactActivity : PageActivity() {
         }
     }
 
-    private fun createBackCallback(gen: Int): OnBackInvokedCallback {
-        if (ExactPredictiveBack.ENABLED && Build.VERSION.SDK_INT >= 34) {
-            return Api34PredictiveBack.create(
-                onStarted = { edge, touchY ->
-                    if (gen != backCallbackGen || !backCallbackRegistered) return@create
-                    canvasView.onPredictiveBackStarted(
-                        edge,
-                        touchY,
-                        ::dialogHost.isInitialized && dialogHost.hasOpenDialog(),
-                    )
-                },
-                onProgressed = { progress, edge, touchY ->
-                    if (gen != backCallbackGen || !backCallbackRegistered) return@create
-                    canvasView.onPredictiveBackProgressed(progress, edge, touchY)
-                },
-                onCancelled = {
-                    if (gen != backCallbackGen || !backCallbackRegistered) return@create
-                    canvasView.onPredictiveBackCancelled()
-                },
-                onInvoked = {
-                    if (gen != backCallbackGen || !backCallbackRegistered) return@create
-                    dispatchInvokedBack()
-                },
-            )
-        }
-        return OnBackInvokedCallback {
-            if (gen != backCallbackGen || !backCallbackRegistered) return@OnBackInvokedCallback
-            dispatchInvokedBack()
-        }
-    }
-
     private fun dispatchInvokedBack() {
         if (::dialogHost.isInitialized && dialogHost.hasOpenDialog()) {
             canvasView.cancelPredictiveBackImmediate(clearGestureFence = true)
+            return
+        }
+        backControl?.let {
+            dispatchPressOnOwner(scene.revision, it.id, backGeneration)
             return
         }
         val token = canvasView.onPredictiveBackInvoked()
@@ -792,28 +784,33 @@ class ExactActivity : PageActivity() {
     }
 
     private fun syncBackCallback() {
-        if (Build.VERSION.SDK_INT < 33) return
-        val shouldIntercept = !activityPaused && scene.predictiveBackEnabled()
-        if (shouldIntercept && !backCallbackRegistered) {
-            val gen = ++backCallbackGen
-            val cb = createBackCallback(gen)
-            backCallback = cb
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                cb,
-            )
-            backCallbackRegistered = true
-        } else if (!shouldIntercept && backCallbackRegistered) {
-            // Bump generation BEFORE unregistering so any late async callback posted by
-            // WindowOnBackInvokedDispatcher from the retired registration is ignored.
-            backCallbackGen++
-            if (ExactPredictiveBack.ENABLED && ::canvasView.isInitialized) {
-                canvasView.onPredictiveBackCallbackUnregistered()
-            }
-            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
-            backCallback = null
-            backCallbackRegistered = false
-        }
+        val pop = !activityPaused && scene.predictiveBackEnabled()
+        val control = if (activityPaused || pop) null else scene.rootEscape()
+        val generation = control?.generation ?: 0
+        val intercept = pop || control != null
+        if (control === backControl && generation == backGeneration &&
+            (Build.VERSION.SDK_INT < 33 || intercept == (backCallback != null))
+        ) return
+        if (Build.VERSION.SDK_INT >= 33) clearBackCallback()
+        backControl = control
+        backGeneration = generation
+        if (Build.VERSION.SDK_INT < 33 || !intercept) return
+        lateinit var cb: OnBackInvokedCallback
+        cb = canvasView.backCallback(
+            pop, { backCallback === cb },
+            { ::dialogHost.isInitialized && dialogHost.hasOpenDialog() },
+            ::dispatchInvokedBack,
+        )
+        backCallback = cb
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+    }
+
+    private fun clearBackCallback() {
+        val old = backCallback ?: return
+        // Invalidate queued gesture callbacks before Android releases the registration.
+        backCallback = null
+        if (backControl == null && ::canvasView.isInitialized) canvasView.onPredictiveBackCallbackUnregistered()
+        onBackInvokedDispatcher.unregisterOnBackInvokedCallback(old)
     }
 
     private fun isNightMode(config: Configuration): Boolean =
@@ -853,7 +850,7 @@ class ExactActivity : PageActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        windowInsets.resample()
+        windowInsets.resample(rootLayout)
         val nextDark = isNightMode(newConfig)
         val paletteChanged = themeState.updateFrom(this)
         applyThemeUpdate(nextDark, paletteChanged)
@@ -874,7 +871,7 @@ class ExactActivity : PageActivity() {
         // Pre-API 33 devices rely on onBackPressed(); only intercept when the active stack can
         // actually pop or dismiss a modal, otherwise delegate to super so users exit cleanly.
         if (::dialogHost.isInitialized && dialogHost.hasOpenDialog()) return
-        if (!shouldInterceptBack(scene.predictiveBackEnabled())) {
+        if (backControl == null && !shouldInterceptBack(scene.predictiveBackEnabled())) {
             super.onBackPressed()
             return
         }
@@ -1122,7 +1119,7 @@ class ExactActivity : PageActivity() {
                             ::dialogHost.isInitialized && dialogHost.hasOpenDialog(),
                         )
                     }
-                    if (scene.entriesChanged) {
+                    if (scene.entriesChanged || backControl != null || scene.escapeIds.isNotEmpty()) {
                         scene.entriesChanged = false
                         syncBackCallback()
                     }
@@ -1274,12 +1271,8 @@ class ExactActivity : PageActivity() {
         worldHost.onDestroy()
         foldBridge?.stop()
         foldBridge = null
-        if (Build.VERSION.SDK_INT >= 33 && backCallbackRegistered) {
-            backCallbackGen++
-            backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
-            backCallback = null
-            backCallbackRegistered = false
-        }
+        if (Build.VERSION.SDK_INT >= 33) clearBackCallback()
+        backControl = null
         if (windowSessionId != 0L) {
             (application as? ExactAppHost)?.unregisterActivity(windowSessionId)
         }

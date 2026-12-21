@@ -1,5 +1,7 @@
 use super::*;
 use exact_plan::{EventKind, Value};
+#[cfg(all(exact_native, exact_host_appkit))]
+mod menu;
 #[cfg(exact_geometry_observers)]
 pub(crate) mod observations;
 
@@ -348,7 +350,7 @@ where
                 _ => {
                     return self
                         .displayed(target, exact_scene::Snapshot::accepts_target)
-                        .is_some()
+                        .is_some();
                 }
             };
             return self
@@ -888,6 +890,20 @@ where
         let Some(id) = self.live_native_slot(target, event == EventKind::Press) else {
             return Verdict::Dropped;
         };
+        #[cfg(exact_host_appkit)]
+        let value = if let (EventKind::Press, Some(route)) = (event, value.strip_prefix("menu:")) {
+            if SELECT & exact_core_plan::PROPERTY_WORDS == 0
+                || self
+                    .with_input_scene(|scene| menu::validate(scene, target, route))
+                    .flatten()
+                    .is_none()
+            {
+                return Verdict::Dropped;
+            }
+            ""
+        } else {
+            value
+        };
         let session = self.session.as_mut().expect("displayed document");
         let has = session.handler(id, event).is_some();
         let (payload, prior_commands, dialog_cmds_before) = match event {
@@ -944,6 +960,12 @@ where
         });
         if verdict == Verdict::Accepted {
             let (node, generation) = (target.node, target.generation);
+            // Menu events have their own acknowledgement after the scene lands.
+            let request = if cfg!(exact_host_appkit) && event == EventKind::Press {
+                0
+            } else {
+                request
+            };
             self.view.native_decision =
                 exact_scene::NativeDecision::new(request, node, generation, u32::from(allowed));
         }
@@ -1130,16 +1152,19 @@ where
     }
 
     pub(super) fn project_window(&mut self, routed: bool, offset_only: bool) -> WindowCommit {
-        if routed {
+        let reflow = ROUTES
+            && self.session.as_ref().and_then(|s| s.expanded_splits())
+                != self.view.entries.expanded.as_ref();
+        if routed || reflow {
             self.reproject(self.window.split_geometry());
         }
         let session = self.session.as_mut().expect("committed session");
         let (reset, opened) =
             Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
-        if offset_only {
+        if offset_only && !reflow {
             self.view.status.scrolled(session.core());
         } else {
-            self.view.status.changed(routed);
+            self.view.status.changed(routed || reflow);
         }
         WindowCommit {
             routed,

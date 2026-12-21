@@ -4,6 +4,8 @@
 mod wire;
 
 use exact_android::{FixedMeasure, Session};
+#[cfg(exact_rust_sources)]
+use exact_core_engine::sources::SourceSession;
 use exact_engine_api::{SafeAreaInsets, Viewport};
 
 fn viewport() -> Viewport {

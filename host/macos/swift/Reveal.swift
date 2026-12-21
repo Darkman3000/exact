@@ -91,11 +91,11 @@ struct MacReveal {
       } else {
         let padding = edges[key] ?? NSEdgeInsets()
         let target = rect.offsetBy(dx: -credit.left, dy: -credit.top)
-        next.x = macRevealOrigin(
+        next.x = revealOffset(
           current.x, port.width, padding.left, padding.right, target.minX, target.maxX,
-          (kind >> 2) & 3)
-        next.y = macRevealOrigin(
-          current.y, port.height, padding.top, padding.bottom, target.minY, target.maxY, kind & 3)
+          (kind >> 2) & 3) ?? current.x
+        next.y = revealOffset(
+          current.y, port.height, padding.top, padding.bottom, target.minY, target.maxY, kind & 3) ?? current.y
       }
       next.x = min(range.width, max(0, next.x))
       next.y = min(range.height, max(0, next.y))
@@ -115,27 +115,5 @@ struct MacReveal {
     }
     rect = rect.offsetBy(dx: CGFloat(ancestor.x), dy: CGFloat(ancestor.y))
     parent = snapshot.parent(key)
-  }
-}
-
-private func macRevealOrigin(
-  _ current: CGFloat, _ size: CGFloat, _ start: CGFloat, _ end: CGFloat,
-  _ minEdge: CGFloat, _ maxEdge: CGFloat, _ alignment: UInt32
-) -> CGFloat {
-  // Give the target as much clearance as fits while keeping it fully visible.
-  let available = max(0, size - (maxEdge - minEdge))
-  let scale = start + end > available ? available / (start + end) : 1
-  let lo = minEdge - start * scale
-  let hi = maxEdge + end * scale
-  switch alignment {
-  case 0: return lo
-  case 1: return (lo + hi - size) / 2
-  case 2: return hi - size
-  default:
-    // Nearest preserves both a fully visible target and one spanning the viewport.
-    let leading = lo < current
-    let trailing = hi > current + size
-    if leading == trailing { return current }
-    return leading == (hi - lo <= size) ? lo : hi - size
   }
 }

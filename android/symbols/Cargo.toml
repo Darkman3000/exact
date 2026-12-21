@@ -12,8 +12,3 @@ path = "../hybrid/src/symbols.rs"
 [dependencies]
 exact-schema = { path = "../../kernel/schema" }
 exact-svg-parse = { path = "../../svg-parse" }
-
-[dev-dependencies]
-contract = { path = "../../contract/cli", default-features = false }
-contract-lower = { path = "../../contract/lower" }
-tempfile = "3"

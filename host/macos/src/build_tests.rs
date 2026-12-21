@@ -1076,3 +1076,40 @@ component Panel(shown: bool)
         .expect("the sheet property needs a dialog");
     assert!(error.to_string().contains("navigationDetent"), "{error}");
 }
+
+#[test]
+fn only_bounded_columns_select_native_divider_owners() {
+    let source = r#"
+routes nav:
+  home "/" split width=280 minWidth=720:
+    detail "/detail"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`
+"#;
+    let temp = tempfile::tempdir().unwrap();
+    let config = super::MacosAppConfig::defaults_for("Atlas");
+    for bounded in [false, true] {
+        let bounds = if bounded {
+            " minPane=200 maxPane=400"
+        } else {
+            ""
+        };
+        fs::write(
+            temp.path().join("app.contract"),
+            source.replace("width=280", &format!("width=280{bounds}")),
+        )
+        .unwrap();
+        let app = super::compile_presented_app(temp.path(), None).unwrap();
+        let selected = super::select_for_plan(&app.plan, &config, true);
+        let (_, swift) = super::emit_links(&selected);
+        assert_eq!(selected.route_sheets, bounded);
+        assert_eq!(
+            swift.contains(include_str!("../swift/Inspector.swift")),
+            bounded
+        );
+        assert_eq!(swift.contains("1: (280, 200, 400)"), bounded);
+    }
+}

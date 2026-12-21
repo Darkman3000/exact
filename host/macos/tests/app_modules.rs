@@ -176,3 +176,27 @@ fn embedded_client_supplies_dynamic_registry_without_replacing_the_runner() {
         assert_eq!(sources.iter().filter(|p| p.ends_with(name)).count(), 1);
     }
 }
+
+#[test]
+fn embedded_inputs_include_shared_scene_and_declared_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path();
+    fs::write(app.join("app.json"), r#"{"name":"Panel","app":{"id":"test.native.panel","name":"Panel"},"modules":["sample"],"launch":["sample"],"host":{"macos":{"workerEngine":false}}}"#).unwrap();
+    let module = app.join("modules/sample/apple/launch");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("SampleLaunch.swift"), "").unwrap();
+    let plan = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
+    let scene = app.join("shared");
+    let mac = app.join("mac");
+    let files = exact_macos::build::embedded_swift(app, &plan, &scene, &mac).unwrap();
+    for expected in [
+        scene.join("Scene.swift"),
+        mac.join("Links.swift"),
+        module.join("SampleLaunch.swift"),
+    ] {
+        assert_eq!(files.iter().filter(|p| **p == expected).count(), 1);
+    }
+    assert!(fs::read_to_string(mac.join("Links.swift"))
+        .unwrap()
+        .contains("SampleLaunch.self"));
+}

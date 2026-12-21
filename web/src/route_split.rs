@@ -52,7 +52,7 @@ pub(crate) fn bound_width(plan: &Plan, site: usize) -> bool {
 pub(crate) fn pane_width(plan: &Plan, site: usize, attrs: &mut Vec<String>) -> bool {
     if let Some(width) = width(plan, site) {
         attrs.push(format!("'data-route-list':splitActive?'{width}':''"));
-    } else if bound_width(plan, site) {
+    } else if plan.route_splits.is_empty() && bound_width(plan, site) {
         attrs.push("'data-route-width':splitActive||null".into());
     } else {
         return false;
@@ -448,6 +448,7 @@ fn visit_route_name(value: &Value) -> Option<&str> {
 pub(crate) fn cold_decl_split_info(
     plan: &Plan,
     runner: &DevStyleSnapshot,
+    node: &SsrNode<'_>,
     key: &str,
     embed: bool,
 ) -> Option<(Option<(u32, u32)>, usize, bool)> {
@@ -455,7 +456,20 @@ pub(crate) fn cold_decl_split_info(
         return None;
     }
     let stack = selected_stack(plan, runner)?;
-    let split_for = |r_idx: usize| {
+    let mut collapsed = std::collections::HashSet::new();
+    if let Some(parent) = node.parent.and_then(|id| runner.view_node(id)) {
+        for pane in parent.child_nodes() {
+            if pane.props.str(PropId::NavigationSplit) == Some("collapsed") {
+                if let Some(key) = pane.props.str(PropId::NavigationKey) {
+                    collapsed.insert(key.to_owned());
+                }
+            }
+        }
+    }
+    let split_for = |i: usize, r_idx: usize| {
+        if !collapsed.is_empty() && collapsed.contains(&visit_key(&stack[i])?) {
+            return None;
+        }
         plan.route_splits
             .iter()
             .find(|s| s.route.0 as usize == r_idx)
@@ -464,25 +478,18 @@ pub(crate) fn cold_decl_split_info(
     let mut cols = vec![0usize; stack.len()];
     let mut col = 0usize;
     let mut prev_base: Option<usize> = None;
-    let mut col_owner: [Option<usize>; 3] = [None; 3];
     for (i, entry) in stack.iter().enumerate() {
         let Some(r_idx) = visit_route_name(entry).and_then(route_idx) else {
             continue;
         };
         if i > 0 && col < 2 {
             if let Some(prev) = prev_base {
-                if split_for(prev).is_some()
-                    && is_ancestor_route(plan, prev, r_idx)
-                    && col_owner[col] == Some(prev)
-                {
+                if split_for(i - 1, prev).is_some() && is_ancestor_route(plan, prev, r_idx) {
                     col += 1;
                 }
             }
         }
         cols[i] = col;
-        if col_owner[col].is_none() {
-            col_owner[col] = Some(r_idx);
-        }
         prev_base = Some(r_idx);
     }
     let max_col = cols.iter().copied().max().unwrap_or(0);
@@ -492,7 +499,7 @@ pub(crate) fn cold_decl_split_info(
             let c = cols[i];
             let spec = visit_route_name(entry)
                 .and_then(route_idx)
-                .and_then(split_for)
+                .and_then(|r| split_for(i, r))
                 .filter(|_| is_top || c < max_col)
                 .map(|s| (s.width, threshold(s)));
             let fold_hide = !embed && !is_top && spec.is_some() && c == 0 && max_col >= 2;

@@ -829,6 +829,8 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
     let image_loader = root.join("apple/swift/ImageLoader.swift");
     let decode_sched = root.join("apple/image-pipeline/ImageDecodeScheduler.swift");
     let disk_cache = root.join("apple/image-pipeline/ImageDiskCache.swift");
+    let decoded_cache = root.join("apple/image-pipeline/DecodedImageCache.swift");
+    let image_session = root.join("apple/image-pipeline/ImageSessionDelegate.swift");
     let image_pixels = root.join("apple/image-pipeline/ImagePixels.swift");
 
     let tmp = tempfile::tempdir().unwrap();
@@ -867,6 +869,8 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
             image_loader.to_str().unwrap(),
             decode_sched.to_str().unwrap(),
             disk_cache.to_str().unwrap(),
+            decoded_cache.to_str().unwrap(),
+            image_session.to_str().unwrap(),
             image_pixels.to_str().unwrap(),
         ])
         .output()
@@ -938,6 +942,8 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
                 image_loader.to_str().unwrap(),
                 decode_sched.to_str().unwrap(),
                 disk_cache.to_str().unwrap(),
+                decoded_cache.to_str().unwrap(),
+                image_session.to_str().unwrap(),
                 image_pixels.to_str().unwrap(),
                 root.join("apple/swift/Share.swift").to_str().unwrap(),
                 root.join("apple/swift/ShareRequest.swift")
