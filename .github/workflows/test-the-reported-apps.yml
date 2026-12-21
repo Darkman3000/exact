@@ -69,7 +69,7 @@ jobs:
           git -C "$kit" apply "$temp/from-the-last-visit.patch"
           cp "$temp/"{press.py,releases.json} "$kit/phone/"
           cp "$temp/kit.sha256" "$kit/"
-          (cd "$kit" && echo 'f056d27db704ed5c38ac0b4744aacb1dea9ec48743f2f05814118aa720b8d468  kit.sha256' | shasum -a256 -c && shasum -a256 -c kit.sha256)
+          (cd "$kit" && echo '979d8ef18b68a0fcb3c994c46d5e65e23151bbe669f21b6d61734a4e472d11c4  kit.sha256' | shasum -a256 -c && shasum -a256 -c kit.sha256)
           cp "$kit/kit.sha256" "$kit/phone/releases.json" "$out/"
           git log -1 --format='%H %T' "$GITHUB_SHA" >"$out/recipe"
           { sw_vers; uname -m; xcodebuild -version; df -h .; } >"$out/machine"
@@ -105,6 +105,18 @@ jobs:
         with:
           name: ${{ matrix.arm }}-delete
           path: ${{ runner.temp }}/results/Delete
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 7
+      - name: Tap and restore the row with no menu
+        id: tap
+        if: ${{ !cancelled() && matrix.arm == 'optional' && steps.prep.outcome == 'success' }}
+        run: python3 -B "$RUNNER_TEMP/checks/phone/press.py" visit Tap
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && steps.tap.outcome != 'skipped' }}
+        with:
+          name: ${{ matrix.arm }}-tap
+          path: ${{ runner.temp }}/results/Tap
           compression-level: 1
           if-no-files-found: error
           retention-days: 7
