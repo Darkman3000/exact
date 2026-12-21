@@ -1,0 +1,68 @@
+name: Build a note composer for the iOS simulator
+on:
+  push:
+    branches: [checks/ios-composer-6025b8]
+    paths: ['.github/composer/**', .github/workflows/build-note.yml]
+permissions: {}
+jobs:
+  build:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE: 6025b8f89077bb6d8f0d1216826f723ef6d8ab54
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '3'
+      EXACT_FEEDBACK: '0'
+    steps:
+      - name: Verify the source and copy the example outside the checkout
+        run: |
+          set -eu
+          git init -q .
+          git remote add origin https://github.com/expo/exact.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA" "$BASE"
+          git checkout -q --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          test "$(git rev-parse HEAD^{tree})" = 055332928a5b0eb493565301f4d3609dd433bb33
+          mkdir "$RUNNER_TEMP/Composer" "$RUNNER_TEMP/result"
+          git archive "$GITHUB_SHA:.github/composer" app.contract app.json | tar -xf - -C "$RUNNER_TEMP/Composer"
+          sw_vers
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: 'true'
+      - name: Build the simulator app
+        run: |
+          set -eu
+          bun install --frozen-lockfile
+          cargo fetch --locked
+          cargo build --locked --offline -p exact-apple-tool --bin exact-apple-tool
+          target/debug/exact-apple-tool build simulator core --manifest-id --app "$RUNNER_TEMP/Composer/app.contract" | tee "$RUNNER_TEMP/product.json"
+          app=$(jq -er '.result.bundle' "$RUNNER_TEMP/product.json")
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = org.example.notemenu
+          test "$(plutil -extract CFBundleExecutable raw "$app/Info.plist")" = Composer
+          codesign --verify --deep --strict "$app"
+          test -z "$(git status --porcelain)"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/result/Composer.zip"
+          {
+            git log -1 --format='%H %T'
+            echo "$GITHUB_SHA"
+            xcodebuild -version
+            xcrun --sdk iphonesimulator --show-sdk-version
+            shasum -a 256 apple/swift/ButtonMenu.swift "$RUNNER_TEMP/Composer/"*.* "$app/Composer" "$RUNNER_TEMP/result/Composer.zip"
+          } | tee "$RUNNER_TEMP/result/receipt.txt"
+      - name: Save the compiled app and receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: composer
+          path: ${{ runner.temp }}/result
+          retention-days: 3
+          if-no-files-found: error

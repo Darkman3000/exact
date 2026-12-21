@@ -1,0 +1,23 @@
+component App:
+  state picked = "None"
+  state count = 0
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  action pick(value: string):
+    picked = value
+    count = count + 1
+  view:
+    main padding="88px 24px" gap=20:
+      text "New entry" font-size=28 font-weight=700
+      row align-items="center" gap=12:
+        textarea id="draft" value=draft input=edit aria-label="Note" testId="draft" placeholder="Note" maxlength=512 height=64 flex=1 min-width=0
+        button popovertarget="picker" aria-haspopup="menu" testId="choose":
+          text "Add"
+        column id="picker" popover="auto" role="menu":
+          for a in ["Photo", "Dictation"] key=a:
+            button press=pick(a) popovertarget="picker" popovertargetaction="hide" role="menuitemradio" aria-checked=(a == picked) testId=a:
+              text a
+      text `Selection · ${picked}` testId="selected" font-size=18
+      text `Actions · ${count}` testId="count"
+      text `Draft · ${draft}` testId="echo"
