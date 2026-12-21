@@ -22,7 +22,7 @@ fn local_ts_calls_bind_per_root_and_keep_import_aliases() {
     }
     let app = root.join("app.ts");
     let source = r#"import {read as first} from 'local/one'
-import {other} from './other'
+import {other} from './local/one'
 export async function lookup():Promise<
     string> {
     return other(await first({label:"begin"}))
@@ -35,8 +35,9 @@ export async function lookup():Promise<
     )
     .unwrap();
     fs::write(&app, source).unwrap();
+    fs::create_dir(root.join("local")).unwrap();
     fs::write(
-        root.join("other.ts"),
+        root.join("local/one.ts"),
         "import {read as second} from 'local/two'\nexport function other(label:string){return second({label})}",
     ).unwrap();
     fs::write(
@@ -81,6 +82,10 @@ export async function lookup():Promise<
     let map = &entry["map"];
     assert!(map.get("sourcesContent").is_none());
     assert!(!map.to_string().contains("wrong.ts"));
+    let sources = map["sources"].as_array().unwrap();
+    for path in ["local/one.ts", "node_modules/local/one.ts"] {
+        assert!(sources.iter().any(|s| s == path), "{sources:?}");
+    }
     let verify = r#"
 import { SourceMap } from 'node:module';
 import assert from 'node:assert/strict';
