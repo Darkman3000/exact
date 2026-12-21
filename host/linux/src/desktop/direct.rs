@@ -136,7 +136,7 @@ struct Model {
     offsets: HashMap<Target, f64>,
     placed: Vec<Placed>,
     labels: RefCell<Vec<Option<paint::Slot>>>,
-    fields: RefCell<Vec<paint::Field>>,
+    fields: RefCell<HashMap<Target, paint::Field>>,
     ground: Option<Background>,
 }
 impl Model {

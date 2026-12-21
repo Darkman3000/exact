@@ -37,9 +37,9 @@ fn caption(ctx: &Canvas, layout: &pango::Layout, r: Rect) {
 }
 
 pub(super) struct Field {
-    target: Target,
     layout: pango::Layout,
     x: i32,
+    y: i32,
 }
 
 // Pango identifies a cluster by its byte index and a trailing character count.
@@ -77,11 +77,73 @@ fn committed_hit(
     })
 }
 
+// Walk the shaped line once in visual order. A single accessible run
+// can describe either direction, but cannot describe a direction change.
+fn locate(run: &mut accesskit::Node, value: &str, layout: &pango::Layout, x: i32, y: i32) {
+    use accesskit::TextDirection;
+    if value.is_empty() || layout.text().as_str() != value {
+        return;
+    }
+    let rtl = layout.direction(0) == pango::Direction::Rtl;
+    let (_, r) = layout.extents();
+    let px = |i: i32| f64::from(i) / f64::from(pango::SCALE);
+    let x0 = f64::from(x) + px(r.x());
+    let y0 = f64::from(y) + px(r.y());
+    let mut positions = Vec::with_capacity(run.character_lengths().len());
+    let mut widths = Vec::with_capacity(run.character_lengths().len());
+    let mut bytes = value.char_indices();
+    let mut iter = layout.iter();
+    loop {
+        let next = if rtl { bytes.next_back() } else { bytes.next() };
+        if next.map(|(i, _)| i) != Some(iter.index() as usize) {
+            return;
+        }
+        let b = iter.char_extents();
+        let left = px(b.x()) - px(r.x());
+        let width = px(b.width());
+        let offset = if rtl {
+            px(r.width()) - left - width
+        } else {
+            left
+        };
+        positions.push(offset as f32);
+        widths.push(width as f32);
+        if !iter.next_char() {
+            break;
+        }
+    }
+    if bytes.next().is_some() {
+        return;
+    }
+    if rtl {
+        positions.reverse();
+        widths.reverse();
+    }
+    run.set_bounds(accesskit::Rect::new(
+        x0,
+        y0,
+        x0 + px(r.width()),
+        y0 + px(r.height()),
+    ));
+    run.set_text_direction(if rtl {
+        TextDirection::RightToLeft
+    } else {
+        TextDirection::LeftToRight
+    });
+    run.set_character_positions(positions);
+    run.set_character_widths(widths);
+}
+
+impl Model {
+    pub(super) fn locate_text(&self, target: Target, value: &str, run: &mut accesskit::Node) {
+        if let Some(field) = self.fields.borrow().get(&target) {
+            locate(run, value, &field.layout, field.x, field.y);
+        }
+    }
+}
+
 impl Field {
     fn hit(&self, editor: &Editor, x: f32) -> Option<usize> {
-        if self.target != editor.target {
-            return None;
-        }
         let line = self.layout.line_readonly(0)?;
         let pos = line.x_to_index(((x - self.x as f32) * pango::SCALE as f32).round() as i32);
         let displayed = self.layout.text();
@@ -108,8 +170,8 @@ impl Model {
         let hit = self
             .fields
             .borrow()
-            .iter()
-            .find_map(|field| field.hit(e, x));
+            .get(&e.target)
+            .and_then(|field| field.hit(e, x));
         self.dirty |= e.cancel_mark();
         if let Some(i) = hit {
             self.dirty |= i != e.cursor || (!extend && i != e.anchor);
@@ -174,11 +236,14 @@ impl Model {
         color(ctx, 0x202020ff);
         ctx.move_to(x as f64, y as f64);
         show_layout(ctx, &label);
-        self.fields.borrow_mut().push(Field {
-            target: c.target,
-            layout: label,
-            x,
-        });
+        self.fields.borrow_mut().insert(
+            c.target,
+            Field {
+                layout: label,
+                x,
+                y,
+            },
+        );
         Ok(())
     }
 }
@@ -461,4 +526,32 @@ fn seeded_click_maps_the_visible_composition_to_the_stored_selection() {
     );
     assert_eq!(committed_hit("ac", "a仮名c", None, 8), None);
     assert_eq!(committed_hit("ac", "ac", None, 1), Some(1));
+}
+
+#[test]
+fn seeded_accessible_characters_reject_old_text_and_visual_reordering() {
+    let canvas = cairo::ImageSurface::create(cairo::Format::Rgb24, 240, 40).unwrap();
+    let ctx = Canvas::new(&canvas).unwrap();
+    let layout = layout(&ctx);
+    for (value, rtl) in [("abcé", false), ("שלום", true)] {
+        layout.set_text(value);
+        let mut run = accesskit::Node::new(accesskit::Role::TextRun);
+        locate(&mut run, value, &layout, -8, 3);
+        assert_eq!(run.bounds().unwrap().x0, -8.);
+        assert_eq!(run.character_widths().unwrap().len(), value.chars().count());
+        assert_eq!(
+            run.text_direction(),
+            Some(if rtl {
+                accesskit::TextDirection::RightToLeft
+            } else {
+                accesskit::TextDirection::LeftToRight
+            })
+        );
+    }
+    layout.set_text("abcאב");
+    for value in ["old", "abcאב"] {
+        let mut run = accesskit::Node::new(accesskit::Role::TextRun);
+        locate(&mut run, value, &layout, 0, 0);
+        assert!(run.bounds().is_none());
+    }
 }

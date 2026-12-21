@@ -208,6 +208,11 @@ Choose **Remove previous exchange** to send only the draft. Only
 the latest exchange is eligible. It needs a complete reply and all
 three messages together must fit within 10,000 UTF-16 units.
 
+The answer opens below a one-line preview of your question. Choose
+**Read question** to see the full text and **Read reply** to return.
+Page Up and Page Down move through the focused text. A reply can
+arrive while you type without taking focus from the draft.
+
 Use **Older**, **Newer** and **Latest** to read earlier replies
 without losing your draft. The window keeps up to eight earlier
 complete exchanges of at most 10,000 UTF-16 units each. Starting
@@ -240,6 +245,11 @@ call it from a button using `send`. Give `LocalGet` the same URL
 and the packaged app.json with an exact `net.fetch` origin grant.
 Use 127.0.0.1, an explicit decimal port and path segments made of
 ASCII letters, digits, hyphens or underscores.
+
+Return one JSON value per GET or POST. The loopback worker refuses
+NDJSON, JSON sequences and server-sent events at the response headers.
+Even a single complete row on a stream fails the exchange. A failed
+POST may have reached the service.
 
 For a transient question, enable `local-form`. Put a permanent
 input or textarea in the view. Give [LocalForm](chat/local.rs)
@@ -299,6 +309,12 @@ the conversation.
 Use Up and Down to move between matches. Home and End jump to the
 first and last match. F5 switches between all messages and assistant
 replies within the results.
+
+Choose **Latest** in an unfiltered conversation to open its last
+message. After choosing a message, use Page Up and Page Down to read
+it without moving the list. Selecting another message starts at the
+top. To give each message its own scroll position in Contract, key
+the reading pane by message number and focus its scroll box.
 
 Choose **Show in chat** or press Ctrl+Enter outside the search field
 to read the messages around a match. Use Up and Down to browse the
@@ -653,6 +669,12 @@ composition end the group. A click still belongs to the frame the
 user saw when they pressed the button.
 [Chat](../../apps/chat/app.contract) keys the results pane by query
 so its scroll position resets with the cursor.
+
+A display with fields reserves room for 4,096 queued edits that
+insert up to four UTF-8 bytes outside composition. They share one
+ordered queue with 256 other inputs, including releases, composition
+and larger pastes. These limits count outstanding messages. Repeated
+replacements can still exhaust a limit and end the preview.
 
 The window keeps the editor mounted across frames. While the field has
 focus, Windows handles text and editing shortcuts. Tab and Shift+Tab

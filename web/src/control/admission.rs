@@ -1,5 +1,6 @@
 //! Admission to ordered early input: a document whose every control and gesture target is
 //! plain (LLP 1172.011.000 §9). The verdict is a function of the authored plan alone.
+use crate::control_emission::{choose, optional};
 use crate::{active, plan::Plan, projection::props};
 use exact_core_eval::{lower as lower_eval, run as eval_run, Scope, Step, Trap};
 use exact_kernel_style::{NodeType, PropId};
@@ -51,18 +52,10 @@ pub(crate) fn notes<'a>(
     let mut text = String::new();
     for ((class, clause, awaited), files) in rows {
         let (row, fix) = awaited.split_once(": ").unwrap_or((awaited, ""));
-        let fix = if clause == WRITER_ABSENT {
-            REBUILD
-        } else {
-            fix
-        };
+        let fix = choose(clause == WRITER_ABSENT, REBUILD, fix);
         let more = files.len().saturating_sub(3);
         let named = files[..files.len() - more].join(", ");
-        let rest = if more == 0 {
-            String::new()
-        } else {
-            format!(" and {more} more")
-        };
+        let rest = optional(more != 0, || format!(" and {more} more"));
         text.push_str(&format!(
             "\nnote: {row} in {named}{rest} ({class}: {clause}): published without ordered early input; {fix}"
         ));
@@ -505,11 +498,7 @@ fn classify(plan: &Plan) -> Admission {
         }
         if reader {
             facts
-                .entry(if kind == Some(Kind::Text) {
-                    "text"
-                } else {
-                    "choice"
-                })
+                .entry(choose(kind == Some(Kind::Text), "text", "choice"))
                 .or_insert(reader_at);
         }
         let slot = match (kind, bound.as_slice()) {
@@ -808,13 +797,10 @@ const AWAITED: &str = "early-control-interference: bind each control's value or 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_emission::pick;
 
     fn class(routes: bool, state: &str, view: &str) -> &'static str {
-        let routes = if routes {
-            "routes nav\n  home \"/\"\n"
-        } else {
-            ""
-        };
+        let routes = pick(routes, "routes nav\n  home \"/\"\n");
         let source = format!("{routes}component App\n{state}  view\n    column\n{view}");
         let raw = contract::compile(&source).expect(&source);
         for_plan(&Plan::new(&raw)).decision.class

@@ -171,6 +171,16 @@ pub(crate) struct ShadowEdit {
 }
 
 impl Census {
+    pub(crate) fn region_template(&self) -> Self {
+        Self {
+            length_stops: self.length_stops.clone(),
+            row_markup: self.row_markup.clone(),
+            scheme_cookie: self.scheme_cookie.clone(),
+            region_template: true,
+            mixed: true,
+            ..Self::default()
+        }
+    }
     pub(crate) fn defer_activation(&self) -> bool {
         self.inspector_documents > 1 && self.inspector.is_some()
     }

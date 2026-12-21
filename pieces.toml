@@ -3835,6 +3835,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [80, "Reserve room for live field edits without consuming the places for pointer releases and other input (LLP 1197 D2)."],
   [166, "Compare WARP presentation of the tally with a checked upload and one bounded device reset (LLP 1197 D4)."],
   [46, "Bound spare swap-chain capacity and clip uploads to the live client extent (LLP 1197 D4)."],
   [32, "Keep one bounded retired allocation for the WARP tally (LLP 1197 D4)."],
@@ -3920,6 +3921,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [28, "Refuse a streamed reply before buffering a single JSON exchange over loopback (LLP 1197 D1)."],
   [1, "Recognize BrowserBack in desktop button shortcuts (LLP 1231 D10 and LLP 1197 D1)."],
   [71, "Withhold Linux account controls while a partition is unavailable and offer an explicit retry (LLP 1231.000 D23)."],
   [28, "Keep profile reads and renewal with the Linux account and explain keyring recovery (LLP 1231.000 D24)."],
