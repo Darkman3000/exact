@@ -342,10 +342,24 @@ Do not edit the four `toolchain` keys by hand.
 
 All four dimensions in `host.macos.window` measure the content area in points. A standard title bar takes additional space above it.
 
-- `width` and `height` set the main window's opening size. They default to 900 by 640.
-- `minWidth` and `minHeight` set the minimum size for the main window and windows opened by name, including Settings. They default to 320 by 240.
-
 Each dimension must be positive. The minimum width and height cannot exceed the corresponding opening dimensions.
+
+- `width` and `height` set the main window's opening size. They default to 900 by 640.
+- `minWidth` and `minHeight` set the default minimum for the main window and windows opened by name. They default to 320 by 240.
+- To size a secondary window, put all four dimensions under `named`. Use its link target as the key. The app reserves `main` for its primary window.
+
+With this `host.macos.window` value, a link with `target="settings"` opens a 540 × 560 form. The main window opens at 1140 × 720.
+
+```json
+{
+  "width": 1140, "height": 720, "minWidth": 820, "minHeight": 540,
+  "named": {
+    "settings": { "width": 540, "height": 560, "minWidth": 540, "minHeight": 520 }
+  }
+}
+```
+
+Reusing a window keeps its size. If you close Settings, the same link restores its last pane and frame until you quit or your sign-in state changes. The minimum still applies.
 
 ## Static web build
 
