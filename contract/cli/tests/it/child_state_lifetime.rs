@@ -546,9 +546,11 @@ fn a_childs_task_under_an_arm_runs_while_the_arm_shows() {
   action flip:
     on = !on
   view:
+    let visible = on
+    let shown = visible
     column:
       button("Flip", press=flip, testId="flip")
-      if on:
+      if shown:
         Clock(step=10)
 component Clock(step: number):
   state n = 0
@@ -605,11 +607,12 @@ component App:
   action pause:
     enabled = false
   view:
+    let selected = mode
     column:
       if hide:
         text("hidden")
       else:
-        match mode:
+        match selected:
           Run(step):
             Clock(active=enabled, step=10)
           Stop:
@@ -636,9 +639,15 @@ component Clock(active: bool, step: number):
     assert_eq!(r.timer_due_ms(), None);
     assert_eq!(text(&r, "n"), "10");
 
-    let err = contract::compile(&src.replace("step=10", "step=step")).unwrap_err();
-    assert_eq!(err.id, "syntax-child-request-state", "{err}");
-    assert!(err.message.contains("reads `step`"), "{err}");
+    let alias = src.replace("Run(step):", "Run(step):\n            let alias = step");
+    for invalid in [
+        src.replace("step=10", "step=step"),
+        alias.replace("step=10", "step=alias"),
+    ] {
+        let err = contract::compile(&invalid).unwrap_err();
+        assert_eq!(err.id, "syntax-child-request-state", "{err}");
+        assert!(err.message.contains("reads `step`"), "{err}");
+    }
 }
 
 #[test]
@@ -776,7 +785,8 @@ fn a_childs_task_reads_the_gate_key_delay_and_live_props_of_its_use() {
   action tick:
     amount = 9
   view:
-    Clock(step=amount)
+    let step = amount
+    Clock(step=step)
 component Clock(step: number):
   state delay = 100
   state n = 0
