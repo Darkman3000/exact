@@ -442,7 +442,11 @@ pub(crate) fn back_or_select(plan: &Plan) -> bool {
 
 pub(crate) fn client(plan: &Plan) -> bool {
     plan.routes.iter().any(|r| r.tab)
-        || (plan.resources.is_empty() && back_or_select(plan))
+        || plan.resources.is_empty()
+            && (back_or_select(plan)
+                || plan
+                    .router
+                    .is_some_and(|id| crate::active::writable(plan).contains(&id.0)))
         || !plan.route_guards.is_empty()
         || !plan.redirects.is_empty()
         || plan
