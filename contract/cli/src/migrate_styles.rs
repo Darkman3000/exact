@@ -1,6 +1,7 @@
 //! Rewrite retired syntax, scoped CSS values and type-checked record copies.
 mod css;
 
+use crate::sources::load_partial_in;
 use contract_syntax::lex_raw::{scan_raw, RawKind};
 use contract_syntax::{Attr, Expr, File, Node, Span, SyntaxError, TemplatePart};
 use css::Scope;
@@ -35,18 +36,14 @@ impl crate::CompileSession {
         edits: impl IntoIterator<Item = (PathBuf, String, String)>,
     ) -> Vec<String> {
         let input = crate::cx::contract_key(input);
-        let (root, selected) = if input.is_dir() {
-            (input, None)
-        } else {
-            let Ok(root) = crate::app_root(&input) else {
-                return Vec::new();
-            };
-            (root, Some(input))
-        };
-        let entry = root.join("app.contract");
-        let selected = selected.as_deref();
-        let entry = selected.filter(|_| !entry.exists()).unwrap_or(&entry);
         self.with_cx(|cx| {
+            let (root, selected) = if input.is_dir() {
+                (input, None)
+            } else {
+                (crate::app_root(&input).ok()?, Some(input.as_path()))
+            };
+            let entry = root.join("app.contract");
+            let entry = selected.filter(|_| !entry.exists()).unwrap_or(&entry);
             let mut originals = BTreeMap::new();
             for (path, before, after) in edits {
                 let path = crate::cx::contract_key(&path);
@@ -55,71 +52,33 @@ impl crate::CompileSession {
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
-                return Vec::new();
-            };
-            let Ok((mut file, sources)) = crate::sources::load_partial_in(
-                cx,
-                entry,
-                &source.text,
-                &root,
-                &mut Default::default(),
-            ) else {
-                return Vec::new();
-            };
-            // Resources and mutations share the task placement diagnostic.
-            // Omit them here so a refusal cannot flag a valid task or hide nested uses.
-            for child in file.components.iter_mut().skip(1) {
-                child.mutations.clear();
-                child.resources.clear();
-            }
-            let Some((app, children)) = file.components.split_first() else {
-                return Vec::new();
-            };
-            if children.iter().all(|c| c.tasks.is_empty()) {
-                return Vec::new();
-            }
-            // Use the inliner's placement decision, including regions around slot fills.
-            // Several refused uses still require just one edit per declaration.
-            let (expanded, errors) = contract_syntax::inline::expand_checked(&file, true);
-            let sites: BTreeSet<_> = errors
-                .iter()
-                .filter(|e| e.id == "syntax-child-request-place")
-                .map(|e| e.span)
-                .collect();
-            let misplaced: BTreeSet<_> = expanded
-                .instances
-                .iter()
-                .filter(|i| i.span.is_some_and(|span| sites.contains(&span)))
-                .map(|i| &i.component)
-                .collect();
+            let source = crate::sources::read_entry_source(cx, &root, entry).ok()?;
+            let (file, sources) =
+                load_partial_in(cx, entry, &source.text, &root, &mut Default::default()).ok()?;
             let mut warnings = Vec::new();
-            for child in children.iter().filter(|c| misplaced.contains(&c.name)) {
-                for task in &child.tasks {
-                    let id = task.span.source_id as usize;
-                    let path = sources.path(task.span);
-                    if sources.origins[id] != crate::resolve::Origin::App
-                        || selected.is_some_and(|file| file != path)
-                    {
-                        continue;
-                    }
-                    let Ok(relative) = path.strip_prefix(&root) else {
-                        continue;
-                    };
-                    let mut warning =
-                        task_warning(app.declared_name(), child.declared_name(), task);
-                    if let Some(before) = originals.get(path) {
-                        warning = original_location(before, &sources.texts[id], warning);
-                    }
-                    let file = relative.to_string_lossy().replace('\\', "/");
-                    warnings.push(format!(
-                        "{file}:{}: warning [{}] {}",
-                        warning.span, warning.id, warning.message
-                    ));
+            for mut warning in contract_syntax::inline::migration_task_warnings(file) {
+                let id = warning.span.source_id as usize;
+                let path = sources.path(warning.span);
+                if sources.origins[id] != crate::resolve::Origin::App
+                    || selected.is_some_and(|file| file != path)
+                {
+                    continue;
                 }
+                let Ok(relative) = path.strip_prefix(&root) else {
+                    continue;
+                };
+                if let Some(before) = originals.get(path) {
+                    warning = original_location(before, &sources.texts[id], warning);
+                }
+                let file = relative.to_string_lossy().replace('\\', "/");
+                warnings.push(format!(
+                    "{file}:{}: warning [{}] {}",
+                    warning.span, warning.id, warning.message
+                ));
             }
-            warnings
+            Some(warnings)
         })
+        .unwrap_or_default()
     }
 
     /// Migrate one file in memory, resolving record shapes under this session's import policy.
@@ -168,20 +127,6 @@ impl crate::CompileSession {
             }
         });
         Ok(after)
-    }
-}
-
-fn task_warning(root: &str, child: &str, task: &contract_syntax::Task) -> SyntaxError {
-    let name = &task.name;
-    SyntaxError {
-        id: "syntax-child-request-place",
-        span: task.span,
-        message: format!(
-            "Move `task {name}`, its action and state from `{child}` to the root `{root}`. \
-             Gate it on the condition that shows `{child}` (`task {name} when visible:`). \
-             Combine visibility with any existing condition using `&&` and keep the key. \
-             Pass values and actions as props. Independent timers need separate state and a root task per instance."
-        ),
     }
 }
 

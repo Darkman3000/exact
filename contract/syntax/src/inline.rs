@@ -34,6 +34,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
+pub use owned::migration_task_warnings;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -50,8 +51,7 @@ fn err<T>(
     })
 }
 
-/// A name use `n` gives a child's declaration. `#` cannot
-/// appear in an authored identifier, so no author's name can collide with it.
+/// Use `n` gets a distinct name because authored identifiers cannot contain `#`.
 pub fn lifted(name: &str, n: u32) -> String {
     format!("{name}#{n}")
 }
@@ -254,6 +254,7 @@ enum Expansion {
     Full,
     Typed,
     Pruned,
+    Migration,
 }
 
 fn expand_hygienic(file: &File, flags: (bool, Expansion)) -> (Expanded, Vec<SyntaxError>) {
@@ -548,6 +549,7 @@ fn expand_prepared(
         compiled_sites,
         popover_child: false,
         errors: Vec::new(),
+        checked_uses: BTreeSet::new(),
         missing_injects: HashMap::new(),
         instances: vec![Instance {
             component: source.name.clone(),
@@ -688,6 +690,7 @@ struct Ctx<'a> {
     instance: u32,
     capture_callers: bool,
     mode: Expansion,
+    checked_uses: BTreeSet<(crate::Span, Option<(crate::Span, u32)>, u32, usize)>,
     decided_arms: bool,
     /// Components kept as `Node::Use` for compiled-once lowering.
     compiled: Option<&'a BTreeSet<String>>,

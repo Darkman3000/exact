@@ -339,6 +339,23 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
+    // Below a row, panel or optional arm every descendant timer needs the root.
+    // Follow forwarded children back to the caller who supplied the fill.
+    if matches!(ctx.mode, Expansion::Migration) && ctx.gates.iter().any(Option::is_none) {
+        let mut nodes = children.as_slice();
+        let mut outer = ctx.fill.as_deref();
+        let mut caller = ctx.instance;
+        while let ([Node::Children { .. }], Some(fill)) = (nodes, outer) {
+            nodes = &fill.nodes;
+            caller = fill.instance;
+            outer = fill.outer.as_deref();
+        }
+        let slot = nodes.first().map(|node| (node.span(), caller));
+        let key = (c.span, slot, ctx.depth, ctx.site_depth);
+        if !ctx.checked_uses.insert(key) {
+            return None;
+        }
+    }
     // Renaming walks the child's authored tree while the caller's inline
     // frames remain live. Refuse an over-deep expansion before that walk.
     let Some(rename) = needs_rename(
