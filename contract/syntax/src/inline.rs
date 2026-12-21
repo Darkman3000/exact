@@ -28,10 +28,10 @@ mod tests;
 mod use_node;
 mod vnext;
 
-pub use derives::resolved_derives;
-pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
-pub use vnext::is_popover;
+pub use {
+    derives::resolved_derives, owned::misplaced_task_owners, subst::subst_values, vnext::is_popover,
+};
 
 fn err<T>(
     id: &'static str,
@@ -247,7 +247,8 @@ pub fn expand_all(file: &File, _mapped: bool) -> (Expanded, Vec<SyntaxError>) {
 }
 
 #[derive(Clone, Copy)]
-enum Expansion {
+enum Expansion<'a> {
+    TaskPlacement(&'a std::cell::RefCell<BTreeSet<String>>),
     Full,
     Typed,
     Pruned,
@@ -688,7 +689,7 @@ struct Ctx<'a> {
     /// The instantiation whose view is being inlined: 0 at the root.
     instance: u32,
     capture_callers: bool,
-    mode: Expansion,
+    mode: Expansion<'a>,
     decided_arms: bool,
     /// Components kept as `Node::Use` for compiled-once lowering.
     compiled: Option<&'a BTreeSet<String>>,
