@@ -341,7 +341,11 @@ fn prepare_use<'a>(
     }
     // Below a row, panel or optional arm every descendant timer needs the root.
     // Follow forwarded children back to the caller who supplied the fill.
-    if matches!(ctx.mode, Expansion::Migration) && ctx.gates.iter().any(Option::is_none) {
+    if matches!(ctx.mode, Expansion::Migration)
+        && c.props.is_empty()
+        && c.injects.is_empty()
+        && ctx.gates.iter().any(Option::is_none)
+    {
         let mut nodes = children.as_slice();
         let mut outer = ctx.fill.as_deref();
         let mut caller = ctx.instance;
