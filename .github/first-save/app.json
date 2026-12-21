@@ -1,0 +1,1 @@
+{"$schema": ".exact/checkout/scripts/app.schema.json", "name": "FirstSave", "short_name": "Save", "id": "org.example.glassvisit", "start_url": "/", "display": "standalone", "app": {"id": "org.example.glassvisit", "name": "FirstSave"}, "host": {"web": {}}, "deploy": {"store": {"ios": "0"}}, "orientation": "any"}

@@ -1,0 +1,133 @@
+--- a/notes.py
++++ b/notes.py
+@@ -1,9 +1,9 @@
+-"""Use a standalone Notes app linked to the checked-out Exact 2 build."""
++"""Use a standalone app linked to the checked-out Exact 2 build."""
+ import hashlib
+-import itertools
+ import json
+ import os
+ import subprocess as sp
+ import time
++import sys
+ from pathlib import Path
+
+@@ -11,6 +11,7 @@
+ OUT = TEMP / "results"
+ HERE = Path(__file__).resolve().parent
+-APP = TEMP / "first-notes"
+-CASES = tuple(itertools.product(["plain", "tabs"], ["disabled", "automatic", "default"]))
++sys.path.insert(0, str(HERE))
++from screens import CASES, DIR, contract, test
++APP = TEMP / DIR
+
+
+@@ -38,12 +39,16 @@
+ def create():
+     assert not APP.exists(), APP
+-    run(OUT / "scaffold", ["bun", "scripts/exact.mjs", "new", APP], Path.cwd())
+-    declare = "import { namePlatform } from './scripts/app-shells.mjs'; console.log(namePlatform(process.argv[1], 'ios'));"
+-    run(OUT / "name-ios", ["bun", "-e", declare, str(APP)], Path.cwd())
+-    (OUT / "name-ios/app.json").write_bytes((APP / "app.json").read_bytes())
+-    for name in ["app.ts", "app.test.contract"]:
+-        dest = APP / name
+-        assert dest.is_file()
+-        dest.write_bytes((HERE / name).read_bytes())
++    supplied = (HERE / "app.json").read_bytes()
++    config = json.loads(supplied)
++    run(OUT / "scaffold", ["bun", "scripts/exact.mjs", "new", APP, "--name", config["name"],
++                          "--bundle-id", config["id"], "--with", "ios"], Path.cwd())
++    manifest = APP / "app.json"
++    manifest.write_bytes(supplied)
++    declare = "import { namePlatform } from './scripts/app-shells.mjs'; console.log(JSON.stringify(namePlatform(process.argv[1], 'ios')));"
++    result = run(OUT / "name-ios", ["bun", "-e", declare, str(APP)], Path.cwd())
++    assert json.loads(result) == ["host.ios"]
++    assert sha(manifest) == "e6e703c6151705425768a407723208c38b243bf141f8358392da09ca30d5a5cf"
++    (OUT / "name-ios/app.json").write_bytes(manifest.read_bytes())
++    (APP / "app.ts").write_bytes((HERE / "app.ts").read_bytes())
+
+
+@@ -53,21 +58,14 @@
+
+
+-def contract(kind, placement):
+-    assert (kind, placement) in CASES
+-    text = (HERE / (kind + ".contract")).read_text()
+-    attr = ' navigationVerticalBar="disabled"'
+-    assert text.count(attr) == 1
+-    return text.replace(attr, "" if placement == "default" else f' navigationVerticalBar="{placement}"')
+-
+-
+-def prepare(kind, placement):
+-    folder = OUT / f"{kind}-{placement}"
++def prepare(*case):
++    folder = OUT / "-".join(case)
+     folder.mkdir()
+-    (APP / "app.contract").write_text(contract(kind, placement))
++    (APP / "app.contract").write_text(contract(*case))
++    (APP / "app.test.contract").write_text(test(*case))
+     files = inputs()
+     record(folder / "inputs.json", files)
+     cli = ["bun", "exact.mjs", "contract"]
+     run(folder / "types", [*cli, "types", "app.contract", "-o", "app.contract.d.ts"])
+-    diagnostics = json.loads(run(folder / "compile", [*cli, "build", "app.contract", "--json"]))
++    diagnostics = json.loads(run(folder / "compile", [*cli, "build", "app.contract", "-o", folder / "screen.plan", "--json"]))
+     assert diagnostics == [], diagnostics
+     assert inputs() == files
+--- a/release.py
++++ b/release.py
+@@ -1,7 +1,8 @@
+-"""Build the six screens with the normal Exact 2 iOS release command."""
++"""Build each screen with the normal Exact 2 iOS release command."""
+ import json
+ import os
+ import plistlib
+ import sys
++import traceback
+ from pathlib import Path
+ from tempfile import TemporaryDirectory
+@@ -32,5 +33,5 @@
+     d = prepare(*case)
+     fixture = inputs()
+-    args = "bun exact.mjs ios --no-install --release --rebuild --json".split()
++    args = "bun exact.mjs ios --no-install --release --json".split()
+     result = json.loads(run(d / "release", args))
+     assert (result["target"], result["trust"], result["signing"]) == ("ios-simulator", "production", "ad-hoc")
+@@ -41,15 +42,35 @@
+     assert app.suffix == ".app" and app.is_relative_to(Path(os.environ["EXACT_APPLE_OUTPUT"]).resolve())
+     product = inspect(d, app)
++    run(d / "rotation", [sys.executable, "-I", Path(__file__).with_name("rotation.py"), app, product["id"]])
+     archive = d / "app.zip"
+     members = pack(archive, app)
+     with TemporaryDirectory(dir=TEMP) as tmp:
+-        copy = unpack(archive, Path(tmp)/"notes", members)
++        copy = unpack(archive, Path(tmp)/"copy", members)
+         run(d / "copy", ["codesign", "--verify", "--deep", "--strict", copy])
+     record(d / "app.json", dict(case=d.name, archive=sha(archive), members=members, **product))
++    plan = d / "screen.plan"
++    expected = dict(bytes=plan.stat().st_size, sha256=sha(plan))
++    embedded = product["receipt"]["build"]["compat"]["embedded"]["plan"]
++    binary = (app / product["name"]).read_bytes()
++    code = plan.read_bytes()
++    copies = binary.count(code)
++    record(d / "linked.json", dict(expected=expected, receipt=embedded,
++                                   copies=copies, offset=binary.find(code)))
++    assert embedded == expected and copies == 1, d.name
+
+
+ if __name__ == "__main__":
+     create()
++    errors = {}
+     for case in CASES:
+         print(*case, flush=True)
+-        release(case)
++        try:
++            release(case)
++        except Exception:
++            traceback.print_exc()
++            errors["-".join(case)] = traceback.format_exc()
++    record(OUT / "cases.json", dict(attempted=CASES, errors=errors))
++    if errors:
++        sys.exit(1)
++    plans = {sha(OUT / "-".join(c) / "screen.plan") for c in CASES}
++    assert len(plans) == len(CASES), "these screens must differ"
