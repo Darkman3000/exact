@@ -40,7 +40,7 @@ jobs:
         done
         git switch -q --detach "$PRODUCT"
         test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
-        mkdir "$RUNNER_TEMP/kit" "$RUNNER_TEMP/built" "$RUNNER_TEMP/built/tools"
+        mkdir "$RUNNER_TEMP/kit" "$RUNNER_TEMP/built"
         git archive "$GITHUB_SHA:.github/look-again" | tar -xf - -C "$RUNNER_TEMP/kit"
         git archive "$MAC:.github/window-checks" appkit.py ts-tools.sh | tar -xf - -C "$RUNNER_TEMP/kit"
         git show "$CONSOLE:.github/date-face/capture.py" >"$RUNNER_TEMP/kit/receipts.py"
@@ -50,6 +50,8 @@ jobs:
         no-cache: true
     - name: Check the SDK and compiler for release
       run: |
+        set -eu
+        mkdir "$RUNNER_TEMP/built/$READINGS" "$RUNNER_TEMP/built/$READINGS/tools"
         rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
           --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
         bash "$RUNNER_TEMP/kit/ts-tools.sh"
@@ -61,7 +63,8 @@ jobs:
       env:
         READINGS: release
     - name: Keep release tools
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.sdk-release.outcome == 'success' || steps.sdk-release.outcome == 'failure')
+        }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: release-tools
@@ -74,8 +77,10 @@ jobs:
         python3 -Bu "$RUNNER_TEMP/kit/build.py" 4824
       env:
         READINGS: release
+      id: app-release-4824
     - name: Keep release 4824
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.app-release-4824.outcome == 'success' || steps.app-release-4824.outcome
+        == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: release-4824
@@ -88,8 +93,10 @@ jobs:
         python3 -Bu "$RUNNER_TEMP/kit/build.py" 4601
       env:
         READINGS: release
+      id: app-release-4601
     - name: Keep release 4601
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.app-release-4601.outcome == 'success' || steps.app-release-4601.outcome
+        == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: release-4601
@@ -102,8 +109,10 @@ jobs:
         python3 -Bu "$RUNNER_TEMP/kit/build.py" 4943
       env:
         READINGS: release
+      id: app-release-4943
     - name: Keep release 4943
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.app-release-4943.outcome == 'success' || steps.app-release-4943.outcome
+        == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: release-4943
@@ -116,8 +125,10 @@ jobs:
         python3 -Bu "$RUNNER_TEMP/kit/build.py" 4213
       env:
         READINGS: release
+      id: app-release-4213
     - name: Keep release 4213
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.app-release-4213.outcome == 'success' || steps.app-release-4213.outcome
+        == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: release-4213
@@ -145,6 +156,8 @@ jobs:
         xcrun swiftc -parse apple/swift/App.swift apple/swift/FieldKeys.swift
     - name: Check the SDK and compiler for traced
       run: |
+        set -eu
+        mkdir "$RUNNER_TEMP/built/$READINGS" "$RUNNER_TEMP/built/$READINGS/tools"
         rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
           --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
         bash "$RUNNER_TEMP/kit/ts-tools.sh"
@@ -159,7 +172,8 @@ jobs:
         TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
       if: ${{ !cancelled() && steps.reader.outcome == 'success' }}
     - name: Keep traced tools
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.sdk-traced.outcome == 'success' || steps.sdk-traced.outcome == 'failure')
+        }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: traced-tools
@@ -174,8 +188,10 @@ jobs:
         READINGS: traced
         PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
         TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
+      id: app-traced-4824
     - name: Keep traced 4824
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.app-traced-4824.outcome == 'success' || steps.app-traced-4824.outcome
+        == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: traced-4824
@@ -190,8 +206,10 @@ jobs:
         READINGS: traced
         PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
         TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
+      id: app-traced-4601
     - name: Keep traced 4601
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.app-traced-4601.outcome == 'success' || steps.app-traced-4601.outcome
+        == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: traced-4601
@@ -206,8 +224,10 @@ jobs:
         READINGS: traced
         PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
         TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
+      id: app-traced-4943
     - name: Keep traced 4943
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.app-traced-4943.outcome == 'success' || steps.app-traced-4943.outcome
+        == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: traced-4943
@@ -222,8 +242,10 @@ jobs:
         READINGS: traced
         PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
         TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
+      id: app-traced-4213
     - name: Keep traced 4213
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && (steps.app-traced-4213.outcome == 'success' || steps.app-traced-4213.outcome
+        == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: traced-4213
