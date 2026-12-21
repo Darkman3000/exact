@@ -4,10 +4,18 @@
 
 ## Private TypeScript source maps
 
-For a native app with TypeScript, run `contract build app.contract --map -o private/app.plan`
-with the matching `exact-ts-build` driver. Either `--map` or `--map-detail`
-keeps a version 3 `app.bundle.mjs.map` beside the bundle. Archive it with
-`app.bundle.json` and the corresponding source revision outside the app.
+From the repository root with matching TypeScript tools, build the
+process identity example into a fresh directory.
+
+```sh
+symbols=$(mktemp -d)
+contract build apps/process-identity/app.contract --target android --map -o "$symbols/app.plan"
+```
+
+Either `--map` or `--map-detail` keeps a version 3 `app.bundle.mjs.map`
+beside the bundle. Archive it with `app.bundle.json` and the corresponding
+source revision outside the app. Use a separate directory for each build
+because the TypeScript files have fixed names.
 
 Before looking up a frame offline, match the bundle, bytecode and map to
 `bundle_sha256`, `bytecode_sha256` and `source_map_sha256` in the manifest.
