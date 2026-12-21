@@ -2,6 +2,7 @@
 //! `exactBodyFrom`; LLP 1108 D6 R2): the worker reads it under the request's
 //! `fs.read` grant just before the request goes out, and refuses, sending
 //! nothing, when it may not or cannot.
+use super::body_to::Files;
 use super::*;
 use std::io::Write as _;
 
@@ -9,17 +10,21 @@ use std::io::Write as _;
 type Sent = Arc<Mutex<Vec<(Vec<u8>, Vec<(String, String)>)>>>;
 
 /// Records each body that reached the transport, with its headers.
-struct Recorder(Sent);
+struct Recorder(Sent, Option<Arc<dyn Fn() + Send + Sync>>);
 impl Transport for Recorder {
     fn open(
         &self,
         request: &ibex2::stdlib::fetch::Request,
         signal: &AbortSignal,
     ) -> Result<StreamingResponse, HostError> {
+        if let Some(wait) = &self.1 {
+            wait();
+        }
+        let body = body_of(request);
         self.0
             .lock()
             .unwrap()
-            .push((body_of(request), request.headers.entries().to_vec()));
+            .push((body, request.headers.entries().to_vec()));
         Ok(ibex2::stdlib::fetch::Response {
             status: 200,
             status_text: "OK".into(),
@@ -46,38 +51,20 @@ fn body_of(request: &ibex2::stdlib::fetch::Request) -> Vec<u8> {
     }
 }
 
-struct Files(std::path::PathBuf);
-impl Files {
-    fn new() -> Files {
-        let root = std::env::temp_dir().join(format!(
-            "exact-body-from-{}-{}",
-            std::process::id(),
-            ibex2::stdlib::crypto::random_uuid().unwrap()
-        ));
-        for dir in ["data", "cache", "tmp"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        Files(root)
-    }
-    fn roots(&self) -> [std::path::PathBuf; 3] {
-        ["data", "cache", "tmp"].map(|dir| self.0.join(dir))
-    }
-}
-impl Drop for Files {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn recording(grants: &str) -> (Core, Sent, Receiver<()>) {
+    recording_with(grants, None)
 }
 
-fn recording(grants: &str) -> (Core, Sent, Receiver<()>) {
+fn recording_with(
+    grants: &str,
+    wait: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> (Core, Sent, Receiver<()>) {
     let sent = Sent::default();
+    let allowed = ibex2::grant::GrantSet::parse(&exact_runner::io_grants(grants)).unwrap();
     let owners = (0..WORKERS)
         .map(|_| {
-            Some(
-                ibex2::host::Host::with_transport(Box::new(Recorder(sent.clone()))).endow(
-                    ibex2::grant::GrantSet::parse(&exact_runner::io_grants(grants)).unwrap(),
-                ),
-            )
+            let recorder = Recorder(sent.clone(), wait.clone());
+            Some(ibex2::host::Host::with_transport(Box::new(recorder)).endow(allowed.clone()))
         })
         .collect();
     let (wake, woke) = channel();
@@ -294,7 +281,8 @@ fn concurrent_uploads_of_one_file_each_send_the_named_part() {
     let files = Files::new();
     let bytes: Vec<u8> = (0..300_000u32).map(|i| (i * 7 + i / 255) as u8).collect();
     std::fs::write(files.0.join("tmp/video.mp4"), &bytes).unwrap();
-    let (core, sent, woke) = recording(GRANTS);
+    let (held, wait) = Gate::new();
+    let (core, sent, woke) = recording_with(GRANTS, Some(wait));
     core.set_app_roots(files.roots());
     let part = |start: u64, end| {
         Request::post_json("https://example.test/upload", "")
@@ -307,8 +295,19 @@ fn concurrent_uploads_of_one_file_each_send_the_named_part() {
         (262_144, None),
     ];
     for (ticket, (start, end)) in (1..).zip(parts) {
-        core.run(job(ticket, part(start, end)), None).unwrap();
+        core.run(job(ticket, part(start, end).independent_http(1024)), None)
+            .unwrap();
     }
+    // Hold the parts together at the transport up to the build’s parallelism.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for seen in 0..parts.len().min(INDEPENDENT).min(asynch::IN_FLIGHT) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if held.entered.recv_timeout(left).is_err() {
+            held.release();
+            panic!("uploads that reached the transport together: {seen}");
+        }
+    }
+    held.release();
     for (ticket, outcome) in collect(&core, &woke, parts.len()) {
         assert!(
             matches!(&outcome, Outcome::Response(r) if r.body == b"sent"),
@@ -494,7 +493,7 @@ fn a_stream_whose_body_is_the_first_app_file_opens_the_roots() {
     let (core, sent, _woke) = recording(GRANTS);
     let streamed = sent.clone();
     let core = core.streams_on(move || {
-        ibex2::host::Host::with_transport(Box::new(Recorder(streamed.clone())))
+        ibex2::host::Host::with_transport(Box::new(Recorder(streamed.clone(), None)))
     });
     core.set_app_roots(files.roots());
     let mut request = upload("app:/tmp/photo.jpg");
