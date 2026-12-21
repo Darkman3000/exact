@@ -43,7 +43,7 @@ pub(crate) fn guarded_frames(plan: &Plan) -> bool {
         }
         plan.arm_path(node.arm).any(|(id, region)| {
             !plan.baked_arm(id)
-                || guards.indexed.contains(&region.0)
+                || guards.names.contains_key(&region.0)
                 || guards.other.contains(&region.0)
         })
     })

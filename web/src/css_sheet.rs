@@ -1,7 +1,7 @@
 //! Build-time CSS normalization, shorthand collapsing, JS style literal folding,
 //! and publication-wide static CSS class deduplication.
 use crate::events::Template;
-use crate::{plan::Plan, projection::styles, viewport_pointer};
+use crate::{census::Census, plan::Plan, projection::styles};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingKind, NodesId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,11 +44,6 @@ pub(crate) fn fold_js_style_parts(parts: Vec<String>) -> Vec<String> {
     out
 }
 
-/// A split template can remount a row in a document without the original page's class rule.
-pub(crate) fn can_share_class(plan: &Plan, site: NodesId, census: &crate::census::Census) -> bool {
-    census.css_sheet.enabled && !(census.split_regions && plan.node(site).arm.is_some())
-}
-
 #[derive(PartialEq)]
 pub(crate) enum Hoist {
     None,
@@ -72,20 +67,25 @@ pub(crate) fn class_split(
     plan: &Plan,
     site: usize,
     tag: &str,
-    pointer: &viewport_pointer::Sheet,
+    census: &Census,
 ) -> (BTreeSet<StyleId>, Hoist) {
     let mut excluded = BTreeSet::new();
     let mut hoist = Hoist::Site;
+    let mut split = census.split_regions;
     let node = plan.node(NodesId(site as u32));
     for id in node.bindings.iter() {
         let b = plan.binding(id);
-        if b.kind != BindingKind::Style || crate::mode::pin(&b) {
+        if b.kind != BindingKind::Style {
+            continue;
+        }
+        split |= census.data_regions && b.written;
+        if crate::mode::pin(&b) {
             continue;
         }
         let Some(style) = StyleId::from_bit(b.id.into()) else {
             continue;
         };
-        let separate = pointer.binding(id.0) || crate::resource::link_color(plan, &b, tag);
+        let separate = census.pointer.binding(id.0) || crate::resource::link_color(plan, &b, tag);
         if !separate
             && exact_plan::bytecode::is_literal(plan, plan.code(b.expr))
             && !follows_animation(plan, site, style)
@@ -101,6 +101,10 @@ pub(crate) fn class_split(
         } else if hoist == Hoist::Site {
             hoist = Hoist::Prefix;
         }
+    }
+    // A split view can mount in a document that lacks its class rules.
+    if !census.css_sheet.enabled || split && !census.native && node.arm.is_some() {
+        return (excluded, Hoist::None);
     }
     if hoist == Hoist::Prefix
         && (crate::mode::retained(plan) || exact_plan_kernel_helpers::bridge::tuples(plan) > 1)
@@ -505,7 +509,7 @@ impl Sheet {
         plan: &Plan,
         id: usize,
         tag: &str,
-        census: &mut crate::census::Census,
+        census: &mut Census,
         mut styles: Vec<String>,
         style_prefix_len: usize,
         live_styles: Vec<String>,
@@ -534,10 +538,9 @@ impl Sheet {
                 .first()
                 .and_then(|p| serde_json::from_str::<String>(p).ok())
                 .unwrap_or_default();
-            let (excluded, hoist) = class_split(plan, id, tag, &census.pointer);
+            let (excluded, hoist) = class_split(plan, id, tag, census);
             let normalized = normalize_css(&prefix_str, &body_str, &excluded);
-            let share = can_share_class(plan, NodesId(id as u32), census);
-            if live_styles.is_empty() && share && hoist == Hoist::Site {
+            if live_styles.is_empty() && hoist == Hoist::Site {
                 if !normalized.is_empty() {
                     attrs.push(census.css_sheet.attr(
                         b'J',
@@ -545,11 +548,7 @@ impl Sheet {
                         census.css_sheet_used.as_mut(),
                     ));
                 }
-            } else if !live_styles.is_empty()
-                && !normalized.is_empty()
-                && share
-                && hoist == Hoist::Prefix
-            {
+            } else if !live_styles.is_empty() && !normalized.is_empty() && hoist == Hoist::Prefix {
                 let live = fold_js_style_parts(live_styles);
                 let prefix_tok =
                     census

@@ -5,9 +5,6 @@ use crate::events::Template;
 
 pub(super) const LOADER: &str = include_str!("../region-loader.js");
 pub(super) const PRESS_LOADER: &str = include_str!("../region-press.js");
-pub(super) fn quote_rows(rows: &[[serde_json::Value; 3]]) -> String {
-    crate::sanitize::escape_inline_script(&serde_json::to_string(rows).unwrap())
-}
 
 /// The binding a shared region module declares as its first statement: the continuation its
 /// loader opens. The host reads it there and refuses a record that names another.

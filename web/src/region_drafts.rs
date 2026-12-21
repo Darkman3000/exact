@@ -2,8 +2,8 @@
 use super::press::{press_rows, PressRows};
 use super::{
     chunk, codes_for, cold, cold_timers, continuation, included, literal, loader, navigation,
-    needs_router, quote_rows, route_name, scalar, selection, stack_views, template_selection,
-    writes_router, Document, Files, Handoff, GUARD,
+    needs_router, route_name, scalar, selection, stack_views, template_selection, writes_router,
+    Document, Files, Handoff, GUARD,
 };
 use crate::control_emission::optional;
 use crate::events::Template;
@@ -557,19 +557,36 @@ pub(super) fn split_drafts(
 }
 
 fn navigation_manifest(plan: &Plan, paths: &str) -> String {
-    let rows = plan
+    let rows: Vec<_> = plan
         .routes
         .iter()
         .map(|r| {
-            [
-                serde_json::json!(plan.str(r.name)),
-                serde_json::json!(crate::routes::codec::pattern_literals(plan.str(r.pattern))),
-                serde_json::json!(r.notfound),
-            ]
+            (
+                plan.str(r.name),
+                crate::routes::codec::pattern_literals(plan.str(r.pattern)),
+                r.notfound,
+            )
         })
-        .collect::<Vec<_>>();
-    format!(
-        "const regionPaths={paths},regionRows={};",
-        quote_rows(&rows)
+        .collect();
+    let rows = crate::sanitize::escape_inline_script(&serde_json::to_string(&rows).unwrap());
+    format!("const regionPaths={paths},regionRows={rows};")
+}
+
+#[test]
+fn navigation_rows_keep_decoded_segments_and_the_fallback() {
+    let compiled = contract::compile(
+        r#"routes nav
+  home "/" render=build
+  item "/%3Cscript%3E/:id" render=request
+  notfound render=build
+component App
+  view
+    text "Reader"
+"#,
     )
+    .unwrap();
+    assert_eq!(
+        navigation_manifest(&Plan::new(&compiled), "{}"),
+        r#"const regionPaths={},regionRows=[["home",["",""],false],["item",["","\u003cscript>",null],false],["notfound",[""],true]];"#
+    );
 }
