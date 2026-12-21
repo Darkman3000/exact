@@ -20,6 +20,8 @@ fn shared_def_timers_fire_per_instance_as_inline_does() {
   state on = true
   action flip:
     on = !on
+  task switchLate mount:
+    after(1000, flip, wait=idle)
   view:
     column:
       button "flip" press=flip testId="flip"
@@ -42,14 +44,7 @@ component Blink:
   view:
     text `${label} ${n} ${done}` testId=label
 "#;
-    let shared = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
-    assert_eq!(shared.component_defs.len(), 1, "Blink is shared");
-    assert_eq!(shared.component_def_timers.len(), 1);
-    let inline = contract::compile_inline(src).unwrap();
-    let mut runs = [
-        boot(shared.redecode().unwrap()).unwrap(),
-        boot(inline).unwrap(),
-    ];
+    let mut runs = shared_and_inline(src);
     let mut seen = Vec::new();
     for (at, flip) in [
         (150., false),
@@ -75,6 +70,8 @@ component Blink:
         [Some("a 1 false".into()), Some("b 0 false".into())]
     );
     assert_eq!(seen[1][0].as_deref(), Some("a 2 true"));
+    // At 1000 ms the fifth tick must beat the idle switch that disables it.
+    assert_eq!(seen[4][0].as_deref(), Some("a 5 true"));
 }
 
 /// Two instances of one shared def keep their own clocks: one started by a press fires
@@ -106,13 +103,7 @@ component Blink:
     button appearance="none" press=start testId=`${label}-go`:
       text `${label} ${n} ${done}` testId=label
 "#;
-    let shared = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
-    assert_eq!(shared.component_defs.len(), 1);
-    let inline = contract::compile_inline(src).unwrap();
-    let mut runs = [
-        boot(shared.redecode().unwrap()).unwrap(),
-        boot(inline).unwrap(),
-    ];
+    let mut runs = shared_and_inline(src);
     let mut seen = Vec::new();
     for (at, press) in [(30., Some("a-go")), (160., Some("b-go")), (450., None)] {
         let mut pair = Vec::new();
@@ -133,6 +124,7 @@ component Blink:
 /// Shared and inline runs of `src`, booted at 0 ms.
 fn shared_and_inline(src: &str) -> [Runner<StubData>; 2] {
     let shared = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
+    assert_eq!(shared.component_defs.len(), 1);
     assert_eq!(
         shared.component_def_timers.len(),
         1,
