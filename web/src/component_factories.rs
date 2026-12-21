@@ -955,16 +955,23 @@ component Stepper
     fn slice_b_framed_components_and_curve_d_emit_linear_web_factories() {
         let app_json = r#"{"name":"slice-b","id":"com.example.sliceb","app":{"id":"com.example.sliceb","name":"slice-b"}}"#;
 
-        // 1. Stateful component + curried action(string) prop + nested child component
+        // 1. Reordered cards keep their own state, pass their current index, and roll back a refused pick.
         let framed_src = r##"component App
+  state swap = false
   state picked = "none"
-  action pick(tag: string, id: string)
-    picked = `${tag}:${id}`
+  state score = 0
+  action flip
+    swap = !swap
+  action pick(group: string, i: number, id: string)
+    picked = `${group}:${id}`
+    score = 1 / i
   view
     column
-      text `picked:${picked}`
-      ItemCard(id="a", title="Alpha", onPick=pick("first"))
-      ItemCard(id="b", title="Beta", onPick=pick("second"))
+      text `${picked} ${score}`
+      button "Swap" press=flip testId="swap"
+      for id, i in (swap ? ["b", "a"] : ["a", "b"]) key=id
+        ItemCard(id=id, title=id, onPick=pick("list", i))
+      ItemCard(id="c", title="Pinned", onPick=pick("pin", 4))
 
 component Tag
   props
@@ -983,47 +990,39 @@ component ItemCard
   view
     column
       Tag(label=title)
-      button "Toggle" press=toggle
+      button "Toggle" press=toggle testId=`${id}-toggle`
       if expanded
         text `open:${id}`
-      button "Pick" press=onPick(id)
+      button "Pick" press=onPick(id) testId=id
 "##;
         let html = component_page(app_json, framed_src);
         let js = extract_scripts(&html);
-        assert!(
-            js.contains("function _c0(") && js.contains("function _c1("),
-            "expected both Tag and ItemCard factories (_c0, _c1) in emitted JS"
-        );
-        assert!(
-            js.contains("routeLocal(") && js.contains("routeWrite("),
-            "expected per-instance local state runtime for framed ItemCard"
-        );
-        assert!(
-            js.contains("$f[0]("),
-            "expected framed action-prop dispatch ($f[0]) in ItemCard factory"
-        );
-        let spans = collect_function_spans(&js);
-        check_chunk_ratchets(js.len(), &spans)
-            .expect("Slice B framed component chunk must pass hoisting ratchets");
+        for def in ["function _c0(", "function _c1("] {
+            assert_eq!(js.matches(def).count(), 1, "{def}");
+        }
+        assert!(js.contains("routeLocal(") && js.contains("routeWrite("));
+        assert!(js.contains("$f[0]("));
+        check_chunk_ratchets(js.len(), &collect_function_spans(&js)).unwrap();
 
         super::component_dom::run(
             &js,
             r#"
-const t0 = walk(root);
-if (JSON.stringify(t0) !== JSON.stringify(['picked:none', 'Alpha', 'Toggle', 'Pick', 'Beta', 'Toggle', 'Pick'])) {
-  throw new Error('boot mismatch: ' + JSON.stringify(t0));
-}
-// Click first ItemCard Toggle (only card "a" opens; sibling "b" stays closed!)
-buttons(root)[0].onclick(ev());
-const t1 = walk(root);
-if (JSON.stringify(t1) !== JSON.stringify(['picked:none', 'Alpha', 'Toggle', 'open:a', 'Pick', 'Beta', 'Toggle', 'Pick'])) {
-  throw new Error('after toggle a mismatch: ' + JSON.stringify(t1));
-}
-// Click second ItemCard Pick (curried action prop pick("second")("b") -> "second:b")
-buttons(root)[3].onclick(ev());
-const t2 = walk(root);
-if (JSON.stringify(t2) !== JSON.stringify(['picked:second:b', 'Alpha', 'Toggle', 'open:a', 'Pick', 'Beta', 'Toggle', 'Pick'])) {
-  throw new Error('after pick b mismatch: ' + JSON.stringify(t2));
+const assert = require("node:assert/strict");
+const press = id => buttons(root).find(b => b.getAttribute("data-testid") === id).onclick(ev());
+const a = ["a", "Toggle", "Pick"], open = ["a", "Toggle", "open:a", "Pick"];
+const b = ["b", "Toggle", "Pick"];
+for (const [button, score, first, second] of [
+  [null, "none 0", a, b],
+  ["a-toggle", "none 0", open, b],
+  ["b", "list:b 1", open, b],
+  ["a", "list:b 1", open, b],
+  ["swap", "list:b 1", b, open],
+  ["a", "list:a 1", b, open],
+  ["b", "list:a 1", b, open],
+  ["c", "pin:c 0.25", b, open],
+]) {
+  if (button) press(button);
+  assert.deepEqual(walk(root), [score, "Swap", ...first, ...second, "Pinned", "Toggle", "Pick"], button);
 }
 "#,
         );

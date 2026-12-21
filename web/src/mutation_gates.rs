@@ -14,19 +14,7 @@ fn arithmetic(plan: &Plan) -> bool {
     let mut codes = if plan.facts.route_arms.is_some() {
         crate::regions::codes(plan)
     } else {
-        let mut roots: Vec<_> = plan.view_bindings().map(|b| b.expr).collect();
-        roots.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
-        for h in plan.view_handlers() {
-            roots.extend(crate::active::handler_codes(plan, &h));
-        }
-        for a in plan.mutations.iter().filter_map(|m| m.then) {
-            roots.push(plan.action(a).body);
-        }
-        roots.extend(plan.all_timer_codes());
-        for r in &plan.resources {
-            roots.extend(crate::active::resource_inputs(plan, r));
-        }
-        roots
+        crate::active::page_codes(plan, |_| true)
     };
     for d in plan.derives.iter().filter(|d| d.owner.is_none()) {
         codes.push(d.body);

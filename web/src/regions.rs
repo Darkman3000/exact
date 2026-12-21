@@ -783,8 +783,7 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
             .map(|h| plan.handler(h))
             .filter(|h| !cold || h.event != exact_plan::EventKind::Navigate)
         {
-            codes.push(plan.action(h.action).body);
-            codes.extend(h.args.iter().map(|a| plan.arg(a).expr));
+            codes.extend(crate::active::handler_codes(plan, &h));
         }
     }
     for (id, region) in plan.regions.iter().enumerate() {
@@ -799,18 +798,7 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
             codes.push(region.key);
         }
     }
-    for (use_idx, u) in plan.component_uses.iter().enumerate() {
-        if included(plan, u.parent, u.arm) {
-            codes.extend(u.args.iter().map(|a| plan.arg(a).expr));
-            if let Some(uf) = plan.use_frame(exact_plan::ComponentUsesId(use_idx as u32)) {
-                for act_id in uf.action_args.iter() {
-                    let ua = plan.component_use_action(act_id);
-                    codes.push(plan.action(ua.target).body);
-                    codes.extend(ua.curried.iter().map(|a| plan.arg(a).expr));
-                }
-            }
-        }
-    }
+    crate::active::component_codes(plan, &mut codes, |u| included(plan, u.parent, u.arm));
     codes
 }
 

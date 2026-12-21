@@ -1014,11 +1014,49 @@ pub(crate) fn handler_codes<'a>(
     std::iter::once(plan.action(handler.action).body)
         .chain(handler.args.iter().map(move |id| plan.arg(id).expr))
 }
-pub(crate) fn component_args<'a>(plan: &'a Plan) -> impl Iterator<Item = Code> + 'a {
-    plan.component_uses
-        .iter()
-        .flat_map(|u| u.args.iter().map(|a| plan.arg(a).expr))
+pub(crate) fn component_codes(
+    plan: &Plan,
+    codes: &mut Vec<Code>,
+    include: impl Fn(&exact_plan::ComponentUsesRow) -> bool,
+) {
+    for u in plan.component_uses.iter().filter(|u| include(u)) {
+        codes.extend(u.args.iter().map(|a| plan.arg(a).expr));
+    }
+    for frame in &plan.component_use_frames {
+        if include(plan.component_use(frame.use_id)) {
+            for id in frame.action_args.iter() {
+                let a = plan.component_use_action(id);
+                codes.push(plan.action(a.target).body);
+                codes.extend(a.curried.iter().map(|id| plan.arg(id).expr));
+            }
+        }
+    }
 }
+pub(crate) fn page_codes(
+    plan: &Plan,
+    include_binding: impl Fn(&exact_plan::BindingsRow) -> bool,
+) -> Vec<Code> {
+    let mut codes = plan
+        .view_bindings()
+        .filter(|b| include_binding(b))
+        .map(|b| b.expr)
+        .collect::<Vec<_>>();
+    codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
+    component_codes(plan, &mut codes, |_| true);
+    for r in &plan.resources {
+        codes.extend(resource_inputs(plan, r));
+    }
+    codes.extend(plan.view_handlers().flat_map(|h| handler_codes(plan, &h)));
+    codes.extend(
+        plan.mutations
+            .iter()
+            .filter_map(|m| m.then)
+            .map(|id| plan.action(id).body),
+    );
+    codes.extend(plan.all_timer_codes());
+    codes
+}
+
 pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     let mut reached = writable(plan).clone();
     if plan.facts.test_hooks {
@@ -1030,18 +1068,8 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
         );
     }
     reached.extend(plan.mutations.iter().map(|m| m.slot.0));
-    let mut codes = plan
-        .view_bindings()
-        .filter(|b| !crate::projection::props::inert_binding(b))
-        .map(|b| b.expr)
-        .collect::<Vec<_>>();
-    codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
+    let mut codes = page_codes(plan, |b| !crate::projection::props::inert_binding(b));
     codes.extend(plan.facts.replies.actions().map(|id| plan.action(id).body));
-    codes.extend(component_args(plan));
-    codes.extend(plan.component_use_actions.iter().flat_map(|ua| {
-        std::iter::once(plan.action(ua.target).body)
-            .chain(ua.curried.iter().map(|a| plan.arg(a).expr))
-    }));
     reached.extend(
         plan.component_def_frames
             .iter()
@@ -1057,17 +1085,6 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
             .filter(|d| d.owner.is_none())
             .map(|d| d.body),
     );
-    for r in &plan.resources {
-        codes.extend(resource_inputs(plan, r));
-    }
-    codes.extend(plan.view_handlers().flat_map(|h| handler_codes(plan, &h)));
-    codes.extend(
-        plan.mutations
-            .iter()
-            .filter_map(|m| m.then)
-            .map(|id| plan.action(id).body),
-    );
-    codes.extend(plan.all_timer_codes());
     codes.extend(plan.route_guards.iter().map(|g| g.predicate));
     // Follow initializers only for reached slots. A slot already seeded by a
     // write, mutation or component frame still needs its initializer visited.
