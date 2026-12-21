@@ -173,13 +173,14 @@ impl crate::CompileSession {
 
 fn task_warning(root: &str, child: &str, task: &contract_syntax::Task) -> SyntaxError {
     let name = &task.name;
+    let gate = task.gate.as_ref().map_or("", |_| " && (gate)");
+    let key = task.key.as_ref().map_or("", |_| " key=oldKey");
     SyntaxError {
         id: "syntax-child-request-place",
         span: task.span,
         message: format!(
             "Move `task {name}`, its action and state from `{child}` to the root `{root}`. \
-             Gate it on the condition that shows `{child}` (`task {name} when visible:`). \
-             Combine visibility with any existing condition using `&&` and keep the key. \
+             Use `task {name} when visible{gate}{key}:` with the child's visibility and any original condition and key. \
              Pass values and actions as props. Independent timers need separate state and a root task per instance."
         ),
     }
