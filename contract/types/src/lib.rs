@@ -350,17 +350,17 @@ impl Scope {
         self.frames.push(Arc::new(Frame::new(names, false)));
     }
 
-    /// Push a region frame binding at most one name (`for` item or `match` binding).
-    pub fn push_region(&mut self, name: Option<(String, Ref, Ty)>) {
+    /// Bind the names an arm or a row owns in that region's frame.
+    pub fn push_region(&mut self, names: impl IntoIterator<Item = (String, Ref, Ty)>) {
         self.frames
-            .push(Arc::new(Frame::new(name.into_iter().collect(), true)));
+            .push(Arc::new(Frame::new(names.into_iter().collect(), true)));
     }
 
     /// Push a `for` row's frame: its item, and its position when named.
     pub fn push_each(&mut self, item: &str, index: Option<&str>, ty: Ty) {
         let mut names = vec![(item.to_string(), Ref::Item(0), ty)];
         names.extend(index.map(|i| (i.to_string(), Ref::Index(0), Ty::Number)));
-        self.frames.push(Arc::new(Frame::new(names, true)));
+        self.push_region(names);
     }
 
     /// The one value name in scope `name` most plausibly misspells. Actions

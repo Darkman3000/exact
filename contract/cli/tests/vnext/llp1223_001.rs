@@ -883,14 +883,13 @@ component App:
         "type-outcome-subject"
     );
 
-    // 3. Exhaustive view `match` over ungated resource `Outcome` hosting a stateful child
-    //    component (`Counter`) inside `case Ok(v)` (proving `Owner::Arm` slot identity),
-    //    plus tagged `enum` and string-vocab `enum` `match` across views/actions/expressions.
+    // 3. Seed a cart line from both the shop’s minimum and the loaded product.
     let match_src = r#"
+type CartLine = { name: string, quantity: number }
 enum Sort = *"featured" | "price-asc" | "price-desc"
 
 enum Status =
-  | Ready(label: string)
+  | Ready(label: string, minimum: number)
   | Paused
 
 api catalogApi:
@@ -905,7 +904,7 @@ fn sortLabel(s: Sort) -> string = match s {
 
 component App:
   state sort: Sort = "featured"
-  state status: Status = Status.Ready("Live")
+  state status: Status = Status.Ready("Live", 2)
   state log = ""
   resource prod = catalogApi.product()
 
@@ -924,25 +923,25 @@ component App:
       text(log, testId="sort-log")
       button("Flip", press=flipSort, testId="flip")
       match status:
-        Ready(lbl):
-          text(lbl, testId="status-lbl")
+        Ready(label, minimum):
+          text(label, testId="status-lbl")
+          match prod:
+            Ok(name):
+              Counter(start=CartLine(name=name, quantity=minimum))
+            Pending:
+              text("Loading...", testId="prod-state")
+            Failed(err):
+              text(err.message, testId="prod-state")
         Paused:
           text("Paused", testId="status-lbl")
-      match prod:
-        Ok(name):
-          Counter(title=name)
-        Pending:
-          text("Loading...", testId="prod-state")
-        Failed(err):
-          text(err.message, testId="prod-state")
 
-component Counter(title: string):
-  state count = 0
+component Counter(start: CartLine):
+  state line = start
   action inc:
-    count = count + 1
+    line = CartLine(name=line.name, quantity=line.quantity + 1)
   view:
     row:
-      text(`${title}:${count}`, testId="counter-val")
+      text(`${line.name}:${line.quantity}`, testId="counter-val")
       button("+", press=inc, testId="counter-inc")
 "#;
     let (_plan, mut r) = boot(match_src, EmptySource);
@@ -961,18 +960,17 @@ component Counter(title: string):
         }),
     )
     .unwrap();
-    assert_eq!(text_of(&r, "counter-val"), "Pour-Over Kettle:0");
+    assert_eq!(text_of(&r, "counter-val"), "Pour-Over Kettle:2");
 
-    // Increment stateful child inside `case Ok(name)` arm; then flip sibling state and verify
-    // `Counter`'s arm-owned state survives intact!
+    // Changing the sort order should keep the edited quantity.
     let inc_id = view_id(&r, "counter-inc");
     r.dispatch(inc_id, Event::Press).unwrap();
-    assert_eq!(text_of(&r, "counter-val"), "Pour-Over Kettle:1");
+    assert_eq!(text_of(&r, "counter-val"), "Pour-Over Kettle:3");
     let flip_id = view_id(&r, "flip");
     r.dispatch(flip_id, Event::Press).unwrap();
     assert_eq!(text_of(&r, "sort-lbl"), "By Price");
     assert_eq!(text_of(&r, "sort-log"), "asc");
-    assert_eq!(text_of(&r, "counter-val"), "Pour-Over Kettle:1");
+    assert_eq!(text_of(&r, "counter-val"), "Pour-Over Kettle:3");
 
     // 4. Route-component gated `when` resource referencing route props lifts cleanly and starts
     //    `Idle` when the gate is false, then fires when navigated to a non-empty param!

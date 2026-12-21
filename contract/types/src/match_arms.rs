@@ -669,16 +669,12 @@ pub(crate) fn collect_owner_match_arms(
     for (i, arm) in arms.iter().enumerate() {
         let mut inner = scope.clone();
         let bindings = arm_bindings_lenient(&kind, &arm.pattern, shapes);
-        inner.push_region(None);
-        if !bindings.is_empty() {
-            inner.push(
-                bindings
-                    .into_iter()
-                    .enumerate()
-                    .map(|(bi, (b, t))| (b, Ref::Local(bi as u32), t))
-                    .collect(),
-            );
-        }
+        inner.push_region(
+            bindings
+                .into_iter()
+                .enumerate()
+                .map(|(bi, (b, t))| (b, Ref::Local(bi as u32), t)),
+        );
         scopes.insert((tag, i as u8), inner.clone());
         complete &= recurse(&arm.body, &inner, shapes, scopes);
     }
