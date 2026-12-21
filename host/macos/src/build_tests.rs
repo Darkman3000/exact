@@ -1081,7 +1081,9 @@ component Panel(shown: bool)
 fn development_host_supports_both_window_options() {
     let host = dynamic_dev_selection("14.0");
     let features = host.capabilities();
+    let delivery = crate::links::updates::host_features(&host, &Default::default());
     for option in ["named_sizes", "dock_when_open"] {
         assert!(features.contains(option), "missing {option}");
+        assert!(!delivery.iter().any(|s| s == option), "{option}");
     }
 }
