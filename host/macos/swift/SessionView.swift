@@ -897,12 +897,11 @@ final class SessionView: SessionViewBase {
         func performAction() -> Bool {
           if op == "shortcut" { return parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]) }
           guard let id = targetId() else { return false }
+          if op == "type" { postedText = (rawStep, macRefusedTexts(self)) }
           switch op {
           case "press": return timed { performAccessiblePress(id) }
           case "submit": return timed { deliverAppFieldSubmit(self, id) }
-          case "type":
-            postedText = (rawStep, macRefusedTexts(self))
-            return timed { postScriptText(id, value ?? "") }
+          case "type": return timed { postScriptText(id, value ?? "") }
           case "focus": return focusMacNodeById(id, notifyEngine: true)
           case "blur":
             _ = window?.makeFirstResponder(self)
