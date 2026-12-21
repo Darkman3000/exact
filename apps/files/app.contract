@@ -27,11 +27,18 @@ type Directory = {
 }
 
 type Visit = {
+  child: string,
   page: number,
   term: string,
   filter: string,
   descending: bool,
 }
+
+fn firstVisit(visits: Visit[]) -> Visit:
+  match visits.at(0) {
+    case some(visit) => visit,
+    case none => Visit(child="", page=0, term="", filter="", descending=false)
+  }
 
 fn entryAt(entries: Entry[], index: number) -> Entry:
   match entries.at(index) {
@@ -51,6 +58,8 @@ fn sourceAt(sources: string[], index: number) -> string:
 component Files:
   state folderId = ""
   state parents: Visit[] = []
+  state future: Visit[] = []
+  state returning = false
   state page = 0
   state revision = 0
   state query = ""
@@ -58,15 +67,18 @@ component Files:
   state search = ""
   state inText = false
   state descending = false
-  state picked = ""
+  state choice = ""
   state reading = ""
   state expanded = false
   state photoPage = 0
   resource listing = folder(folderId, page, search, inText, descending, revision) as shape Directory else empty()
   derive needle = filtering ? query.toLowerCase() : ""
   derive entries = needle == "" || query == listing.term ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
+  derive picked = returning ? destination : choice
   derive cursor = entries.map(item => item.id).indexOf(picked)
   derive selected = entryAt(entries, cursor)
+  derive ahead = firstVisit(future)
+  derive destination = future.length == 0 ? "" : (entries.find(item => item.folder && item.name == ahead.child)?.id ?? "")
   derive picture = isPicture(selected.name.toLowerCase())
   derive pictures = entries.filter(item => item.file && isPicture(item.name.toLowerCase()))
   derive position = pictures.map(item => item.id).indexOf(picked)
@@ -81,40 +93,59 @@ component Files:
   resource tiles = thumbnails(group.map(item => item.id)) when showing && group.length > 0 as shape string[] else empty()
   resource content = fileText(reading) when reading != "" && !picture as shape string
   resource photo = filePicture(reading) when reading != "" && picture as shape Photo
+  task returned when returning && !pending(listing) && !failed(listing) && destination != "" key=revision:
+    change(revealFolder)
+  action revealFolder:
+    scrollIntoView("entries", destination, block="nearest")
   action filterPage(value: string):
     query = value
+    returning = false
     filtering = true
     photoPage = 0
     reading = ""
   action browse(id: string, number: number, term: string):
     search = term
+    returning = false
     photoPage = 0
     reading = ""
     folderId = id
     page = number
-    picked = ""
+    choice = ""
     revision = revision + 1
   action reverseOrder:
     descending = !descending
     browse(folderId, 0, listing.term)
   action openFolder(id: string):
+    future = []
     if id == "":
       parents = []
     filtering = false
     inText = false
     browse(id, 0, "")
-  action descend(id: string):
-    let visit = Visit(page=listing.page, term=listing.term, filter=filtering ? query : "", descending=descending)
+  action remember(child: string):
+    let visit = Visit(child=child, page=listing.page, term=listing.term, filter=filtering ? query : "", descending=descending)
     parents = [visit].concat(parents.slice(0, 31))
-    openFolder(id)
+  action restoreVisit(id: string, visit: Visit):
+    filtering = query != "" && query == visit.filter
+    descending = visit.descending
+    inText = false
+    browse(id, visit.page, visit.term)
+  action descend(item: Entry):
+    remember(item.name)
+    openFolder(item.id)
+  action forward:
+    if destination != "":
+      remember(ahead.child)
+      restoreVisit(destination, ahead)
+      future = future.slice(1)
   action ascend(restore: bool):
-    let previous = match parents.at(0) { case some(visit) => visit, case none => Visit(page=0, term="", filter="", descending=descending) }
+    let previous = firstVisit(parents)
     parents = parents.slice(1)
     if restore:
-      filtering = query != "" && query == previous.filter
-      descending = previous.descending
-      inText = false
-      browse(listing.up, previous.page, previous.term)
+      let visit = Visit(child=previous.child, page=inText ? 0 : listing.page, term=inText ? "" : listing.term, filter=filtering && !inText ? query : "", descending=descending)
+      future = [visit].concat(future.slice(0, 31))
+      restoreVisit(listing.up, previous)
+      returning = true
     else:
       openFolder(listing.up)
   action searchFolder:
@@ -129,12 +160,13 @@ component Files:
       browse(folderId, 0, query)
   action choose(item: Entry):
     if item.folder:
-      descend(item.id)
+      descend(item)
     else:
       select(item)
   action select(item: Entry):
     reading = ""
-    picked = item.id
+    returning = false
+    choice = item.id
     if item.file:
       focus("preview")
     else:
@@ -146,7 +178,8 @@ component Files:
     let id = entryAt(pictures, index).id
     reading = previewing ? id : ""
     photoPage = floor(index / 4) + 1
-    picked = id
+    returning = false
+    choice = id
   action showPhotos(index: number):
     pickPhoto(index, false)
   action revealSelection:
@@ -171,10 +204,10 @@ component Files:
       focus("reader")
   action openOrClear:
     if selected.folder:
-      descend(selected.id)
+      descend(selected)
     else:
       reading = ""
-      picked = ""
+      choice = ""
   action activate:
     if selected.file:
       preview()
@@ -222,10 +255,13 @@ component Files:
         text "Files" font-size=23 font-weight=700 color="light-dark(#173643, #e7f0f4)"
         input value=query input=filterPage submit=searchFolder inputmode="search" placeholder="Filter this page" aria-label="Filter this page" maxlength=128 height=34 flex=1 min-width=0 testId="filter"
         button "Home" press=openFolder("") disabled=pending(listing) width="4.25rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Control+Home" testId="home"
-        if folderId != "" && !pending(listing) && !failed(listing):
-          if parents.length > 0:
+        if !pending(listing) && !failed(listing):
+          if folderId != "" && parents.length > 0:
             button "Back" press=ascend(true) width="4rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Alt+ArrowLeft BrowserBack" testId="back"
-          button "Up" press=ascend(false) width="3.25rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Alt+ArrowUp" testId="up"
+          if destination != "":
+            button "Forward" press=forward width="5rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Alt+ArrowRight BrowserForward" testId="forward"
+          if folderId != "":
+            button "Up" press=ascend(false) width="3.25rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Alt+ArrowUp" testId="up"
         button "Refresh" press=browse(folderId, failed(listing) ? page : listing.page, search) disabled=pending(listing) width="5rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="F5" testId="refresh"
       if pending(listing):
         text (inText ? "Searching text on this page…" : "Opening folder…") color="light-dark(#34515d, #c1d2dd)" font-size=16
@@ -315,7 +351,7 @@ component Files:
                     scroll flex=1 min-height=0 width="100%" padding=(readingText ? 6 : 0) box-sizing="border-box" tabindex=(readingText ? 0 : -1) aria-label=`Text preview of ${selected.name}` testId="reader":
                       text (content == "" ? "This file is empty." : content) font-size=15 white-space="pre-wrap" color="light-dark(#19313e, #e5f4fc)" testId="content"
             row height=32 flex-shrink=0 align-items="center" gap=8:
-              text (selected.folder ? `${selected.name}    /    Enter to open` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
+              text (selected.folder ? `${selected.name}    /    ${returning ? "Folder" : "Enter to open"}` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
               if showing:
                 button "List" press=showList width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
               else:

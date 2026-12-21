@@ -186,6 +186,56 @@ component App:
     }
 }
 
+fn check_width_under_view_condition(view: &str, value: &str) {
+    let app = r#"type Item = { size: string, id: number }
+type Group = { rows: Item[], id: number }
+component App:
+  state items = [Item(size="50%", id=1)]
+  state groups = [Group(rows=[Item(size="50%", id=2)], id=1)]
+  state shown = false
+  action reveal:
+    items = [Item(size="75%", id=2)]
+    groups = [Group(rows=[Item(size="75%", id=2)], id=2)]
+    shown = true
+  view:
+    column:
+      button "Reveal" press=reveal
+      if shown:
+"#;
+    let source = format!("{app}        {view} width={value}\n");
+    let fixed = format!("{app}        {view} width=({value} == \"75%\" ? \"75%\" : \"0%\")\n");
+    for development in [false, true] {
+        let (_temp, mut request) = fixture(&source);
+        request.development = development;
+        let range = refused(&request, "replace the unbounded result with literal arms")
+            .range
+            .unwrap();
+        assert_eq!(&source[range.start..range.end], "width");
+
+        let (_temp, mut request) = fixture(&fixed);
+        request.development = development;
+        let result = crate::build_unmeasured(&request);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    }
+}
+
+#[test]
+fn reject_string_row_width_even_when_the_enclosing_view_guarantees_no_rows() {
+    check_width_under_view_condition(
+        r#"for row in (shown ? [] : items) key=row.id:
+          text "Visible""#,
+        "row.size",
+    );
+}
+
+#[test]
+fn reject_string_width_from_first_even_when_the_enclosing_view_guarantees_none() {
+    check_width_under_view_condition(
+        r#"text "Visible""#,
+        r#"(first((shown ? [] : items))?.size ?? "0%")"#,
+    );
+}
+
 #[test]
 fn numeric_widths_keep_their_printed_calls_without_error_reporting() {
     let app = r#"type Item = { size: string }
