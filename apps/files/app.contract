@@ -111,7 +111,7 @@ component Files:
   derive hitCount = hits == 1 ? "1 hit" : `${hits} hits`
   derive start = max(0, photoPage - 1) * 4
   derive group = pictures.slice(start, start + 4)
-  resource tiles = thumbnails(group.map(item => item.id)) when showing && group.length > 0 as shape string[] else empty()
+  resource tiles = thumbnails(group.map(item => item.id)) when showing && !viewing && group.length > 0 as shape string[] else empty()
   resource content = fileText(reading) when reading != "" && !picture as shape string
   resource photo = filePicture(reading) when reading != "" && picture as shape Photo
   task returned when returning && !pending(listing) && !failed(listing) && !overview && revealKey != "" key=revision:

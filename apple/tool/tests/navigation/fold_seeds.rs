@@ -820,15 +820,27 @@ pub fn compile_seeds(
         ),
         (
             "late_sheet_presenter",
-            "host.scheduleOwnerReport(content, withViewport: true)",
+            "host.scheduleOwnerReport(content, withParent: true)",
             "host.scheduleOwnerReport(content)",
             "viewport missed the front sheet sample",
         ),
         (
             "repeat_sheet_publication",
-            "if withViewport { return }",
+            "if withParent { return }",
             "",
             "viewport and sheet did not publish together",
+        ),
+        (
+            "late_presenting_page",
+            "sampleSheetPresenter(self)",
+            "()",
+            "presenter published before its child",
+        ),
+        (
+            "unrelated_presenting_page",
+            "presenter === controller || presenter === controller.navigationController",
+            "presenter === controller || controller.navigationController == nil",
+            "unrelated owner resampled the sheet",
         ),
         (
             "window_depth",

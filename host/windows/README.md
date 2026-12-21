@@ -977,7 +977,8 @@ In an image preview, choose **Expand** or press Ctrl+Enter. Left and
 Right move through pictures on the filtered page. Home and End jump
 to the first and last picture on that page. You can move past an
 unreadable file. Press Escape to return to the list or the matching
-group in Photos. Press it again to hide the preview.
+group in Photos. Files reloads that group's thumbnails when you
+return. Press Escape again to hide the preview.
 
 In a text preview, choose **Expand** or press Ctrl+Enter. Page Down,
 Page Up, Home, End and the vertical arrows now scroll the text.
@@ -1026,7 +1027,10 @@ Bind the key to one `image` with explicit dimensions and
 `object-fit="contain"`, as in [Files](../../apps/files/app.contract).
 Each publication replaces any unclaimed snapshot. The painter holds
 the displayed picture until it unmounts. Ask for a fresh snapshot
-when reopening the preview.
+when reopening the preview. When you resize the window, the painter
+uses bilinear filtering for scaled stills, including thumbnails.
+It weights colours by alpha so transparent pixels leave no fringe.
+At the original size it copies pixels directly.
 
 For groups of up to four thumbnails, call `begin_thumbnails` with
 `Answer::key()` before dispatch. On the serial worker, call
