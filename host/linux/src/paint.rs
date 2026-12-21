@@ -630,13 +630,15 @@ fn node<'scene, const HARDWARE: bool>(
         let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
         let clip = grid.clip(from.clip);
         let tint = from.surface.and(image.tint).map(|pair| palette.pick(pair));
-        out.frame.blit(picture, dest, mask, clip, |sample| {
-            let ink = tint.map_or(sample, |rgba| {
-                let coverage = ((sample & 255) * (rgba & 255) + 127) / 255;
-                (rgba & !255) | coverage
+        out.frame
+            .blit(picture, dest, mask, clip, |sample| match tint {
+                None => faded(sample, alpha),
+                Some(ink) if alpha == 255 && ink & 255 == 255 => (ink & !255) | (sample & 255),
+                Some(ink) => {
+                    let coverage = ((sample & 255) * (ink & 255) + 127) / 255;
+                    faded((ink & !255) | coverage, alpha)
+                }
             });
-            faded(ink, alpha)
-        });
     }
     if !HARDWARE && (kind.drawn_by_role() || kind == Kind::Text) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
@@ -803,16 +805,14 @@ impl Palette {
             self.dark = dark;
             self.styled = true;
         }
-        self.accent = match scope.accent {
-            ScopeColor::Inherit => self.accent,
-            ScopeColor::Auto => self.system_accent.map(|color| [color; 2]),
+        let resolve = |value, inherited, auto| match value {
+            ScopeColor::Inherit => inherited,
+            ScopeColor::Auto => auto,
             ScopeColor::Pair(pair) => Some(pair),
         };
-        self.caret = match scope.caret {
-            ScopeColor::Inherit => self.caret,
-            ScopeColor::Auto => None,
-            ScopeColor::Pair(pair) => Some(pair),
-        };
+        let accent = self.system_accent.map(|color| [color; 2]);
+        self.accent = resolve(scope.accent, self.accent, accent);
+        self.caret = resolve(scope.caret, self.caret, None);
         self
     }
 
