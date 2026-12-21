@@ -239,7 +239,20 @@ pub struct BootInputs<'a> {
     pub wall_clock: Option<WallClockSample>,
 }
 
+#[cfg(all(exact_rust_sources, any(feature = "ibex-carrier", exact_local_calls)))]
+compile_error!("only one carrier may drain app sources");
+
 impl Session {
+    /// Run a linked Rust provider on the owner thread before taking a delta.
+    /// Return true after delivering replies to run their effects before the next drain.
+    #[cfg(exact_rust_sources)]
+    pub fn drive_sources(&mut self, mut pump: impl FnMut(&mut ActiveEngine) -> bool) {
+        self.drain_engine();
+        while pump(&mut self.engine) {
+            self.drain_engine();
+        }
+    }
+
     #[inline]
     fn engine(&self) -> &ActiveEngine {
         &self.engine

@@ -227,13 +227,23 @@ pub(crate) fn refuse_unlinked_ibc(engine: &CoreEngine, ibc: Option<Vec<u8>>) -> 
     if ibc.is_some() {
         return Err("app.ibc requires exact-android built with --features ibex-carrier".into());
     }
-    if exact_core_plan::has_app_sources(engine.plan()) {
-        return Err(
-            "plan declares app sources and requires exact-android built with --features ibex-carrier"
-                .into(),
-        );
+    if !exact_core_plan::has_app_sources(engine.plan()) {
+        return Ok(());
     }
-    Ok(())
+    #[cfg(exact_rust_sources)]
+    {
+        // The embedding crate generates this list alongside its plan.
+        const LINKED: &[&str] = &include!(env!("EXACT_ANDROID_SOURCES"));
+        if exact_core_plan::app_source_names(engine.plan()).eq(LINKED.iter().copied()) {
+            return Ok(());
+        }
+        Err("plan and linked Rust app sources differ".into())
+    }
+    #[cfg(not(exact_rust_sources))]
+    Err(
+        "plan declares app sources and requires exact-android built with --features ibex-carrier"
+            .into(),
+    )
 }
 
 #[cfg(all(feature = "ibex-carrier", not(exact_local_calls)))]

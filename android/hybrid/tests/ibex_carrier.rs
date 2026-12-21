@@ -64,7 +64,7 @@ fn non_ibc_boot_and_stub_isolation_contracts_hold() {
 
 #[cfg(not(feature = "ibex-carrier"))]
 #[test]
-fn non_empty_ibc_and_app_source_plans_fail_closed_without_ibex_carrier_feature() {
+fn without_ibex_reject_bytecode_and_require_exactly_the_linked_sources() {
     let plan = contract::compile("component App\n  view\n    text \"hello\"\n")
         .expect("compile plain contract")
         .encode();
@@ -87,18 +87,48 @@ fn non_empty_ibc_and_app_source_plans_fail_closed_without_ibex_carrier_feature()
     )
     .expect("compile app-source contract")
     .encode();
-    let err = Session::boot_with_kept_and_ibc(
+    let boot = Session::boot(
         &src_plan,
         1,
         viewport(),
         SafeAreaInsets::default(),
         FixedMeasure,
-        None,
-        None,
-    )
-    .err()
-    .expect("app-source plan must fail closed without ibex-carrier feature");
-    assert!(err.contains("ibex-carrier"), "{err}");
+    );
+    #[cfg(exact_rust_sources)]
+    {
+        use exact_engine_api::{Calls, Engine, Reply, Verdict};
+        const LINKED: &[&str] = &include!(env!("EXACT_ANDROID_SOURCES"));
+        if LINKED != ["greet"] {
+            assert!(boot.is_err());
+            return;
+        }
+        let mut session = boot.unwrap();
+        let mut delivered = false;
+        session.drive_sources(|engine| {
+            let calls = engine.take_calls();
+            if delivered {
+                assert!(calls.is_empty());
+                return false;
+            }
+            let [call] = calls.as_slice() else {
+                panic!("expected one call")
+            };
+            let value = exact_plan::Value::record(vec![exact_plan::Value::str("hello")]);
+            let reply = Reply::Called(Ok(value.to_bytes()));
+            assert_eq!(engine.deliver(&call.capability, reply), Verdict::Accepted);
+            assert!(!engine.accepts_reply(&call.capability));
+            delivered = true;
+            true
+        });
+        assert!(delivered);
+        assert!(session.take_and_acknowledge_delta().is_some());
+        let snapshot = session.snapshot();
+        assert!(snapshot.all_reading_order().into_iter().any(|id| snapshot
+            .row::<exact_scene::Text>(id)
+            .is_some_and(|(_, text)| text == "hello")));
+    }
+    #[cfg(not(exact_rust_sources))]
+    assert!(boot.err().unwrap().contains("ibex-carrier"));
 }
 
 #[cfg(feature = "ibex-carrier")]
