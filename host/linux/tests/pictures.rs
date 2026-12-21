@@ -322,3 +322,32 @@ fn native_picture_uses_each_images_ink_and_preserves_the_source() {
     assert_eq!(draw(true).pixel(0, 0), Some(0xff00_00ff));
     assert_eq!(draw(false), light);
 }
+
+#[test]
+fn native_picture_resolves_roles_in_the_images_scope() {
+    let (mut host, drawn) = boot(
+        r##"component App
+  state accent = true
+  action change
+    accent = !accent
+  view
+    column accent-color="light-dark(#ff0000, #0000ff)"
+      image "dot" width=4 height=2 -exact-tint-color="AccentColor"
+      image "dot" width=4 height=2 color="AccentColor" -exact-tint-color="currentColor" color-scheme="dark"
+      image "dot" width=4 height=2 -exact-tint-color="currentColor"
+      image "dot" width=4 height=2 -exact-tint-color=(accent ? "AccentColor" : "CanvasText")
+      button press=change aria-keyshortcuts="x" appearance="none"
+        text "Change"
+"##,
+    );
+    drawn.borrow_mut().next = Some(picture([GREY; 8]));
+    host.frame().unwrap();
+    let pixels = |host: &Host| {
+        let frame = paint_native(&host.view(), Surface::default(), &mut |_, _, _| false).frame;
+        [0, 2, 4, 6].map(|y| frame.pixel(0, y).unwrap())
+    };
+    let (red, blue, black) = (0xffff0000, 0xff0000ff, 0xff000000);
+    assert_eq!(pixels(&host), [red, blue, black, red]);
+    host.key(Key::Named("x")).unwrap();
+    assert_eq!(pixels(&host), [red, blue, black, black]);
+}

@@ -76,15 +76,18 @@ fn navigation(row: &TextNode) -> Option<Box<NavigationFacts>> {
     Some(Box::new(NavigationFacts { bar, scroll }))
 }
 
-fn tint(row: &TextNode, paint: &exact_core_plan::paint::PaintInputs<'_>) -> Option<[u32; 2]> {
+fn tint(
+    row: &TextNode,
+    paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
+) -> (Option<[u32; 2]>, Option<u8>) {
     use exact_core_plan::paint::Tint;
-    match paint.tint? {
-        Tint::Pair(pair) => Some(pair),
-        Tint::Current => {
-            let l = row.layout?;
-            (l.text.colour() && !l.text.role_ink()).then(|| l.text.ink(l.color, l.dark))
-        }
-        Tint::Role(_) => None,
+    match paint
+        .and_then(|p| p.tint)
+        .map(|t| crate::border::resolved_tint(row, t))
+    {
+        Some(Tint::Pair(pair)) => (Some(pair), None),
+        Some(Tint::Role(id)) => (None, Some(id)),
+        Some(Tint::Current) | None => (None, None),
     }
 }
 
@@ -157,6 +160,7 @@ pub struct TerminalNodeMeta {
     pub background_material: Option<String>,
     pub glass_tint: Option<[u32; 2]>,
     pub tint: Option<[u32; 2]>,
+    pub tint_role: Option<u8>,
     pub placeholder: Option<String>,
     pub preferences: Option<Box<FieldPreferences>>,
     pub destructive: bool,
@@ -605,7 +609,7 @@ where
                 || paint.as_ref().map_or(0, |p| p.object_fit) != prev.object_fit
                 || carried_str(row, PropId::BackgroundMaterial) != prev.background_material
                 || paint.as_ref().and_then(|p| p.glass_tint) != prev.glass_tint
-                || paint.as_ref().and_then(|p| tint(row, p)) != prev.tint
+                || tint(row, paint.as_ref()) != (prev.tint, prev.tint_role)
                 || paint.as_ref().and_then(|p| p.colour_scope()) != previous.scopes.get(&node_num).copied()
                 || reader.reader_extended(row.id).and_then(|e| e.content_insets()) != previous.insets.get(&node_num).copied()
                 || carried_bool(row, PropId::Destructive) != prev.destructive
@@ -1190,7 +1194,7 @@ where
             }
             meta.object_fit = paint.as_ref().map_or(0, |p| p.object_fit);
             meta.glass_tint = paint.as_ref().and_then(|p| p.glass_tint);
-            meta.tint = paint.as_ref().and_then(|p| tint(row, p));
+            (meta.tint, meta.tint_role) = tint(row, paint.as_ref());
             let colour = paint.as_ref().and_then(|p| p.placeholder);
             if carried || colour.is_some() {
                 meta.preferences = preferences(row, colour);

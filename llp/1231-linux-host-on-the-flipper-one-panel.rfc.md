@@ -189,9 +189,12 @@ These are the system interface's own rules, from its guide to writing an app (`d
   picture so cropping keeps the same samples. When the widths match,
   each visible column maps directly to its source column.
 
-  On a native surface, an image with an authored tint uses the source
-  alpha as a mask for its own resolved ink. Apply inherited opacity
-  after the tint. Other uses of the same picture keep their own colours.
+  Both a staged window and `paint_native` resolve each image's tint
+  in its local colour scheme. A named role follows the active palette.
+  `currentColor` uses the computed text colour or defaults to `CanvasText`.
+  Mask the tint with the source alpha before applying inherited opacity.
+  Other uses of the same picture keep their own colours. Drawing a
+  picture directly with `Frame::picture` preserves its supplied pixels.
 
 - **D10. A keyboard to type on.**
   - Recognize the [media key names](https://www.w3.org/TR/uievents-key/#keys-multimedia) `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaTrackNext` and `MediaTrackPrevious` in button shortcuts. A platform can send them through the desktop keyboard path (LLP 1197 D1).
