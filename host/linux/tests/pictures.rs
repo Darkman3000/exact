@@ -289,3 +289,36 @@ fn clipped_picture_keeps_its_source_coordinates() {
     }
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn native_picture_uses_each_images_ink_and_preserves_the_source() {
+    let (mut host, drawn) = boot(
+        r##"component App
+  view
+    column
+      image "dot" width=4 height=2 color="light-dark(#ff0000, #0000ff)" -exact-tint-color="currentColor"
+      image "dot" width=4 height=2 -exact-tint-color="#00ff0080" opacity=0.5
+      image "dot" width=4 height=2
+"##,
+    );
+    let mut pixels = [GREY; 8];
+    pixels[1] = 0x2211_0080;
+    pixels[2] = CLEAR;
+    drawn.borrow_mut().next = Some(picture(pixels));
+    host.settle().unwrap();
+    let draw = |dark| {
+        let surface = Surface {
+            dark,
+            backdrop: None,
+        };
+        paint_native(&host.view(), surface, &mut |_, _, _| false).frame
+    };
+    let light = draw(false);
+    assert_eq!(light.pixel(0, 0), Some(0xffff_0000));
+    assert_eq!(light.pixel(1, 0), Some(0xffff_7f7f));
+    assert_eq!(light.pixel(2, 0), Some(0xffff_ffff));
+    assert_eq!(light.pixel(1, 2), Some(0xffdf_ffdf));
+    assert_eq!(light.pixel(0, 4), Some(0xff80_8080));
+    assert_eq!(draw(true).pixel(0, 0), Some(0xff00_00ff));
+    assert_eq!(draw(false), light);
+}

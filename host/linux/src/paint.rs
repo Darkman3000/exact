@@ -480,7 +480,12 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             view, &mut out, root, whole, false, navigation, native, &mut batch, sample, previous,
         );
     }
-    let dialogs = open_dialogs(view).into_iter().map(|id| (id, None));
+    // Paint open dialogs in the order they were opened, then the menu stack.
+    let dialogs = view.companion.open_modals.iter().filter_map(|id| {
+        let mut nodes = view.companion.nodes.iter();
+        let (&node, _) = nodes.find(|(_, m)| m.id.as_ref() == Some(id))?;
+        Some((node, None))
+    });
     let menus = view
         .menus
         .into_iter()
@@ -532,21 +537,6 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         }
     }
     out
-}
-
-/// The open dialogs' nodes, in the order they were opened.
-fn open_dialogs(view: &View<'_>) -> Vec<u32> {
-    let named = |id: &String| {
-        let mut nodes = view.companion.nodes.iter();
-        nodes
-            .find(|(_, m)| m.id.as_ref() == Some(id))
-            .map(|(&node, _)| node)
-    };
-    view.companion
-        .open_modals
-        .iter()
-        .filter_map(named)
-        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -623,8 +613,8 @@ fn node<'scene, const HARDWARE: bool>(
         out.frame
             .clear(grid.rect(rect), grid.radii(radii), grid.clip(from.clip));
     }
-    let source = meta.and_then(|m| m.image_source.as_deref());
-    if let Some(picture) = source.and_then(|key| view.pictures.get(key).filter(|_| alpha != 0)) {
+    let picture = meta.and_then(|m| view.pictures.get(m.image_source.as_ref()?));
+    if let Some((image, picture)) = meta.zip(picture).filter(|_| alpha != 0) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
         // Fit in layout units. Clip to the same physical edges that the border uses.
         let outer = (grid.rect(rect), grid.radii(radii));
@@ -634,12 +624,19 @@ fn node<'scene, const HARDWARE: bool>(
             &[outer, inner(outer.0, outer.1, grid.widths(rect, widths))]
         };
         let rect = rect.inset(widths);
-        let fit = meta.map_or(0, |m| m.object_fit);
+        let fit = image.object_fit;
         let (iw, ih) = (picture.width.into(), picture.height.into());
         let [x, y, w, h] = crate::frame::image_box(fit, rect.w, rect.h, iw, ih).map(|n| n as f32);
         let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
         let clip = grid.clip(from.clip);
-        out.frame.blit(picture, dest, mask, clip, alpha);
+        let tint = from.surface.and(image.tint).map(|pair| palette.pick(pair));
+        out.frame.blit(picture, dest, mask, clip, |sample| {
+            let ink = tint.map_or(sample, |rgba| {
+                let coverage = ((sample & 255) * (rgba & 255) + 127) / 255;
+                (rgba & !255) | coverage
+            });
+            faded(ink, alpha)
+        });
     }
     if !HARDWARE && (kind.drawn_by_role() || kind == Kind::Text) {
         finish::<HARDWARE>(&mut out.frame, batch, native);

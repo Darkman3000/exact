@@ -532,10 +532,13 @@ impl Frame {
     /// Draw `picture` over `rect`, each of the rectangle's pixels taking the picture's
     /// pixel nearest it: a picture the size of its box is drawn pixel for pixel.
     pub fn picture(&mut self, picture: &Picture, rect: Rect, clip: Clip) {
-        self.blit(picture, rect, &[], clip, 255);
+        self.blit(picture, rect, &[], clip, std::convert::identity);
     }
 
-    pub(crate) fn blit(&mut self, src: &Picture, dest: Rect, mask: &Mask, clip: Clip, alpha: u32) {
+    pub(crate) fn blit<F>(&mut self, src: &Picture, dest: Rect, mask: &Mask, clip: Clip, ink: F)
+    where
+        F: Fn(u32) -> u32,
+    {
         let (w, h) = (src.width as usize, src.height as usize);
         if w == 0 || h == 0 || w.checked_mul(h) != Some(src.pixels.len()) {
             return;
@@ -546,7 +549,7 @@ impl Frame {
             let samples = &src.pixels[src_y * w..][..w];
             for (dx, pixel) in ((x - dest.x) as usize..).zip(row) {
                 let src_x = if w == width { dx } else { dx * w / width };
-                blend(pixel, faded(samples[src_x], alpha));
+                blend(pixel, ink(samples[src_x]));
             }
         });
     }
