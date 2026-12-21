@@ -3,6 +3,10 @@ import Foundation
 
 @inline(__always) func refreshNavigationInsets<T: NSView>(_: T, route: UInt32? = nil) {}
 
+func openMacSession(_ session: UnsafeMutableRawPointer, _ url: String) -> Bool {
+  Array(url.utf8).withUnsafeBufferPointer { exact_session_open(session, $0.baseAddress, $0.count) }
+}
+
 func macSchemeAppearance(_ scheme: UInt32) -> NSAppearance? {
   switch scheme {
   case 1: return NSAppearance(named: .aqua)
@@ -315,10 +319,7 @@ final class SessionView: SessionViewBase {
     updateWindowTextScale()
     viewport.start(self, raw)
     installAppClock(self, raw)
-    let opened = Array(startURL.utf8).withUnsafeBufferPointer {
-      exact_session_open(raw, $0.baseAddress, $0.count)
-    }
-    guard opened else { return presentRefusal(sessionError()) }
+    guard openMacSession(raw, startURL) else { return presentRefusal(sessionError()) }
     if isWindowKey { publishWindowPage(self) }
     startMacControlServerIfRequested(self)
     take()

@@ -456,7 +456,7 @@ func closeAppTransport(_ host: SessionView) {{
     }
     swift.push_str("func openAppSession(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ url: String) -> Bool {\n");
     swift_sources!(swift; selected.transport => ["  if (host.transportStorage as? MacTransportHost)?.open(location: url) == true { return true }\n"]);
-    swift.push_str("  return Array(url.utf8).withUnsafeBufferPointer { exact_session_open(session, $0.baseAddress, $0.count) }\n}\n");
+    swift.push_str("  return openMacSession(session, url)\n}\n");
 
     let observer = if selected.archive_plan.wall_clock {
         link_wall_clock(header, swift, selected.worker_engine, selected.origin);
