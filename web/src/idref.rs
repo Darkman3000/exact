@@ -2,7 +2,7 @@
 use super::{binding, literal, Printer};
 use crate::{expr::Scope, plan::Plan, resource::quote};
 use exact_kernel_style::PropId;
-use exact_plan::{Code, NodesId, RegionKind};
+use exact_plan::{ArmsId, Code, NodesId, RegionKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 type MountedView = (
@@ -16,35 +16,34 @@ pub(crate) struct MountedIds {
     pub(super) by_site: std::cell::OnceCell<std::collections::BTreeMap<usize, Vec<MountedView>>>,
 }
 
-pub(crate) fn arms(plan: &Plan, site: usize) -> Vec<exact_plan::ArmsId> {
-    let node = plan.node(NodesId(site as u32));
-    let mut arms: Vec<_> = plan.arm_path(node.arm).map(|(id, _)| id).collect();
+fn site_arm(plan: &Plan, site: usize) -> Option<ArmsId> {
+    plan.node(NodesId(site as u32)).arm
+}
+
+pub(crate) fn arms(plan: &Plan, site: usize) -> Vec<ArmsId> {
+    let arm = site_arm(plan, site);
+    let mut arms: Vec<_> = plan.arm_path(arm).map(|(id, _)| id).collect();
     arms.reverse();
     arms
 }
-pub(crate) fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
-    let n = plan.node(exact_plan::NodesId(site as u32));
-    plan.repeated(n.arm)
+pub(crate) fn repeated_site(plan: &Plan, site: usize) -> bool {
+    plan.repeated(site_arm(plan, site))
 }
 pub(crate) fn repeated_id(plan: &Plan, site: usize) -> Option<String> {
-    plan.facts
-        .dialog_row_ids
-        .borrow()
-        .get(&site)
-        .cloned()
-        .or_else(|| {
-            repeated_site(plan, site)
-                .then(|| literal(plan, site, PropId::Id))
-                .flatten()
-        })
+    if let Some(id) = plan.facts.dialog_row_ids.borrow().get(&site) {
+        return Some(id.clone());
+    }
+    repeated_site(plan, site)
+        .then(|| literal(plan, site, PropId::Id))
+        .flatten()
 }
 
 pub(crate) fn instance_id(plan: &Plan, from: usize, site: usize, name: &str) -> String {
-    let arm = plan.node(NodesId(site as u32)).arm;
+    let arm = site_arm(plan, site);
     if !plan.repeated(arm) {
         return quote(name);
     }
-    let keys = if arm == plan.node(NodesId(from as u32)).arm {
+    let keys = if arm == site_arm(plan, from) {
         "$ids".to_owned()
     } else {
         format!("$ids.slice(0,{})", plan.repeat_regions(arm).count())
@@ -52,21 +51,19 @@ pub(crate) fn instance_id(plan: &Plan, from: usize, site: usize, name: &str) -> 
     let prefix = quote(&format!("{name}@{site}:"));
     format!("{prefix}+encodeURIComponent(JSON.stringify({keys}))")
 }
-fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
+fn route_owner(plan: &Plan, site: usize) -> Option<usize> {
     crate::mode::ancestry(plan, Some(NodesId(site as u32)))
         .map(|id| id.0 as usize)
         .find(|&id| literal(plan, id, PropId::NavigationKey).is_some())
 }
-fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
-    let n = plan.node(exact_plan::NodesId(site as u32));
-    Scope::at_arm(plan, n.arm)
+fn id_scope(plan: &Plan, site: usize) -> Scope {
+    Scope::at_arm(plan, site_arm(plan, site))
 }
 // An injective template of the list key names one possible row. Other data
 // expressions cannot prove a unique target and retain the named refusal.
 fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, String)> {
     let binding = binding(plan, site, id)?;
-    let context = arms(plan, site);
-    let region = plan.region(plan.arm(*context.last()?).region);
+    let region = plan.region(plan.arm(site_arm(plan, site)?).region);
     if region.kind != exact_plan::RegionKind::Each {
         return None;
     }
@@ -97,7 +94,7 @@ fn keyed_template(plan: &Plan, site: usize, id: PropId) -> Option<(String, Strin
     }
     None
 }
-fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
+fn possible_id(plan: &Plan, site: usize, name: &str) -> bool {
     if literal(plan, site, PropId::Id).as_deref() == Some(name) {
         return true;
     }
@@ -118,11 +115,7 @@ fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
     .is_ok()
         && found
 }
-fn existing_target(
-    plan: &crate::plan::Plan,
-    from: Option<usize>,
-    name: &str,
-) -> Result<usize, String> {
+fn existing_target(plan: &Plan, from: Option<usize>, name: &str) -> Result<usize, String> {
     let ids = declarations(plan);
     // Candidate names depend on the declarations. Visibility depends on the caller.
     let mut cache = ids.candidates.borrow_mut();
@@ -205,8 +198,7 @@ impl Declarations {
 }
 
 fn call_texts(plan: &Plan, site: usize, code: Code) -> Option<Vec<String>> {
-    let arm = plan.node(NodesId(site as u32)).arm?;
-    Scope::id_calls(plan, arm)?
+    Scope::id_calls(plan, site_arm(plan, site)?)?
         .iter()
         .map(|scope| match crate::expr::id_text(plan, code, scope)? {
             IdText::Constant(text) => Some(text),
@@ -289,7 +281,7 @@ fn tab_panel_reference(plan: &Plan, site: usize) -> bool {
 }
 
 fn conditional(plan: &Plan, site: usize) -> bool {
-    plan.arm_path(plan.node(NodesId(site as u32)).arm)
+    plan.arm_path(site_arm(plan, site))
         .any(|(_, id)| plan.region(id).kind != RegionKind::Each)
 }
 
