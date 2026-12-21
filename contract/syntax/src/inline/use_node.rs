@@ -343,15 +343,12 @@ fn prepare_use<'a>(
         );
         return None;
     }
-    let Some(c) = ctx
-        .component_index
-        .get(name.as_str())
-        .map(|&idx| &ctx.file.components[idx])
-    else {
+    let Some(&index) = ctx.component_index.get(name.as_str()) else {
         let message = ctx.file.unknown_component_message(name);
         ctx.refuse("syntax-unknown-component", message, *span);
         return None;
     };
+    let c = &ctx.file.components[index];
     // A use of a component already being inlined above it never ends; with
     // two such uses, expansion doubled for 32 levels before the depth bound.
     if let Some(at) = ctx.path.iter().position(|c| c == name) {
@@ -861,10 +858,11 @@ fn prepare_use<'a>(
     }
     // A timer runs outside every arm's frame. Resource arguments and
     // state initializers must agree on which slots it can reach.
-    let state_owner = if c.tasks.is_empty() {
-        owner
-    } else {
+    let state_owner = if !c.tasks.is_empty() && owner != Owner::Instance {
+        ctx.conditional_timers.insert(index);
         Owner::Instance
+    } else {
+        owner
     };
     if !owned.is_empty() && ctx.misplaced_tasks.is_none() {
         let thens = super::owned::lift(
