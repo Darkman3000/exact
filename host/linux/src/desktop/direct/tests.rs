@@ -23,9 +23,11 @@ fn seeded_first_frame_refuses_unknown_inputs_and_geometry() {
 
     let active = contract::compile(&LIST.replace("picked = -1", "picked = 1")).unwrap();
     assert_eq!(First::lower(&active).unwrap().table.fill(1), 0x008356ff);
+    let tinted = contract::compile(&LIST.replace("#ffffff", "#12aBcD")).unwrap();
+    assert_eq!(First::lower(&tinted).unwrap().ink, 0x12abcdff);
     for (before, after) in [
         ("estimated-item-height=48", "estimated-item-height=47"),
-        ("color=\"#ffffff\"", "color=\"#123456\""),
+        ("color=\"#ffffff\"", "color=\"#12345680\""),
         ("font-size=16", "font-size=(n == 1 ? 17 : 16)"),
     ] {
         let plan = contract::compile(&LIST.replace(before, after)).unwrap();

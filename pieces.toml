@@ -3744,6 +3744,7 @@ grow = [
   [80, "Give document windows a native File menu and open notes without interrupting saves in the current window (LLP 1197 D6)."],
   [49, "Offer Format for Markdown documents and bind the choice to the focused selection (LLP 1197 D6)."],
   [71, "Offer Save As without losing a pending autosave or opening a second picker during recovery (LLP 1197 D6)."],
+  [214, "Share native Find with Replace, confirm bounded whole-note edits and flush the change for autosave (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3824,6 +3825,7 @@ grow = [
   [4, "Expose task list and completion edits in the Windows Markdown field (LLP 1197 D2)."],
   [40, "Continue one short Markdown list item with a bounded parse and an atomic text store edit (LLP 1197 D2)."],
   [66, "Apply one UTF-16 replacement to the accepted Windows draft and restore its selection on undo and redo (LLP 1197 D2)."],
+  [46, "Check a Windows edit target and byte limit and select the next original match in the same undo group (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3833,6 +3835,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [80, "Reserve room for live field edits without consuming the places for pointer releases and other input (LLP 1197 D2)."],
   [166, "Compare WARP presentation of the tally with a checked upload and one bounded device reset (LLP 1197 D4)."],
   [46, "Bound spare swap-chain capacity and clip uploads to the live client extent (LLP 1197 D4)."],
   [32, "Keep one bounded retired allocation for the WARP tally (LLP 1197 D4)."],
@@ -3918,6 +3921,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [28, "Refuse a streamed reply before buffering a single JSON exchange over loopback (LLP 1197 D1)."],
   [1, "Recognize BrowserBack in desktop button shortcuts (LLP 1231 D10 and LLP 1197 D1)."],
   [71, "Withhold Linux account controls while a partition is unavailable and offer an explicit retry (LLP 1231.000 D23)."],
   [28, "Keep profile reads and renewal with the Linux account and explain keyring recovery (LLP 1231.000 D24)."],

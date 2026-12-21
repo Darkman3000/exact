@@ -398,9 +398,14 @@ impl FieldHost for Window {
     #[cfg(feature = "documents")]
     unsafe fn find(&self, control: &Control, open: bool, back: bool, repeat: bool) -> Result<bool> {
         if !repeat && control.prepare_command(self)? {
+            let action = if open {
+                find::Action::Find
+            } else {
+                find::Action::Repeat(back)
+            };
             self.find
                 .get_or_init(Default::default)
-                .start(self, control, open, back)?;
+                .start(self, control, action)?;
         }
         Ok(true)
     }

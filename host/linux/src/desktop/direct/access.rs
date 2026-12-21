@@ -191,7 +191,10 @@ impl Bridge {
                                 session,
                             }
                         });
-                    let text = field.expose(&mut node, editor);
+                    let mut text = field.expose(&mut node, editor);
+                    if editor.is_none_or(|e| e.mark.is_none()) {
+                        model.locate_text(target, &field.value, &mut text);
+                    }
                     nodes.push((field.run, text));
                     editors.insert(target, field);
                 }

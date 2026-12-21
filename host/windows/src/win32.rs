@@ -58,9 +58,13 @@ mod retained;
 
 #[cfg(feature = "warp")]
 mod alarm;
-#[cfg(feature = "warp")]
+#[cfg(feature = "fields")]
+mod input;
+#[cfg(all(feature = "warp", not(feature = "fields")))]
 use alarm::{channel, Receiver, Sender};
-#[cfg(not(feature = "warp"))]
+#[cfg(feature = "fields")]
+use input::{Receiver, Sender};
+#[cfg(not(any(feature = "warp", feature = "fields")))]
 use mpsc::{sync_channel as channel, Receiver, SyncSender as Sender};
 
 struct App<C: crate::Sources> {
@@ -257,7 +261,13 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         caption: app.program.caption.then(Default::default),
         ..Default::default()
     };
+    #[cfg(not(feature = "fields"))]
     let (tx, rx) = channel(256);
+    #[cfg(feature = "fields")]
+    let (tx, rx) = input::channel(256, |event: &Message| {
+        matches!(&event.field, Some(crate::field::Event::Edit(edit))
+            if !edit.composing && edit.inserted.len() <= 4)
+    });
     let port = Box::new(Port {
         #[cfg(feature = "folder-drop")]
         folders: C::OPEN_FOLDER.map(incoming::Folders::new),

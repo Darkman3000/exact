@@ -281,8 +281,9 @@ Without one of the two, a reviewer refuses the change.
   backdrop painting remains deferred.
 
 - **Sites sharing a web origin** (LLP 1172.011 E6). The panel granted a beta
-  waiver on 2026-12-19 pending owner ratification. It covers only root-relative
-  links under `web_routes.external_paths`. Local query rules stay unchanged.
+  waiver on 2026-12-19 and extended it on 2026-12-20 pending owner
+  ratification. It covers root-relative links under `web_routes.external_paths`
+  or matching `web_routes.external_exact`. Local query rules stay unchanged.
 
 - **Web editor controls** (owner waiver, LLP 1172.011). The web host may draw authored keyboard
   outlines on native checkboxes, ranges and selects, position opt-in tooltips on resize and

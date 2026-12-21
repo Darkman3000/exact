@@ -9,8 +9,7 @@ use std::{
 mod access;
 mod composition;
 mod display;
-mod first;
-pub(super) use first::First;
+pub(super) use exact_core_plan::lists::program::Opening as First;
 mod interaction;
 mod keyboard;
 mod paint;
@@ -137,7 +136,7 @@ struct Model {
     offsets: HashMap<Target, f64>,
     placed: Vec<Placed>,
     labels: RefCell<Vec<Option<paint::Slot>>>,
-    fields: RefCell<Vec<paint::Field>>,
+    fields: RefCell<HashMap<Target, paint::Field>>,
     ground: Option<Background>,
 }
 impl Model {

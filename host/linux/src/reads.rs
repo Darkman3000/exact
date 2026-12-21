@@ -24,13 +24,20 @@ enum Answer {
 #[derive(Clone)]
 pub struct Reads(mpsc::SyncSender<Read>);
 
+type Response = ureq::http::Response<ureq::Body>;
+
 impl Reads {
     #[cfg(all(target_os = "linux", feature = "reads"))]
     pub fn open() -> Result<Self, String> {
-        Self::workers(&agent(), 4, 16)
+        Self::workers(&agent(), 4, 16, response)
     }
 
-    fn workers(agent: &ureq::Agent, count: usize, queued: usize) -> Result<Self, String> {
+    fn workers(
+        agent: &ureq::Agent,
+        count: usize,
+        queued: usize,
+        decode: fn(Response) -> Result<Reply, ureq::Error>,
+    ) -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel::<Read>(queued);
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..count {
@@ -42,13 +49,14 @@ impl Reads {
                     // Release the receiver before waiting on the network.
                     let next = rx.lock().unwrap().recv();
                     let Ok(job) = next else { break };
-                    let read = || {
+                    let request = || {
                         #[cfg(any(feature = "sends", feature = "loopback-post"))]
-                        if let Some(body) = job.body {
-                            return send(&agent, "POST", &job.url, &body).unwrap_or_else(failure);
+                        if let Some(body) = &job.body {
+                            return submit(agent.post(&job.url), body);
                         }
-                        fetch(&agent, &job.url, &job.accept).unwrap_or_else(failure)
+                        agent.get(&job.url).header("Accept", &job.accept).call()
                     };
+                    let read = || request().and_then(decode).unwrap_or_else(failure);
                     match job.answer {
                         Answer::Data(data) if !data.closed() => data.give(read()),
                         Answer::Data(_) => (),
@@ -182,7 +190,7 @@ impl Loopback {
         Ok(Self {
             plan: plan.clone(),
             active: None,
-            reads: Reads::workers(&agent, 1, 1)?,
+            reads: Reads::workers(&agent, 1, 1, single_json)?,
             agent,
         })
     }
@@ -240,11 +248,27 @@ impl Loopback {
     }
 }
 
-fn fetch(agent: &ureq::Agent, url: &str, accept: &str) -> Result<Reply, ureq::Error> {
-    response(agent.get(url).header("Accept", accept).call()?)
+#[cfg(feature = "loopback")]
+fn single_json(reply: Response) -> Result<Reply, ureq::Error> {
+    for value in reply.headers().get_all(ureq::http::header::CONTENT_TYPE) {
+        let media = value
+            .as_bytes()
+            .split(|&b| b == b';')
+            .next()
+            .unwrap()
+            .trim_ascii();
+        if media.eq_ignore_ascii_case(b"application/x-ndjson")
+            || media.eq_ignore_ascii_case(b"application/ndjson")
+            || media.eq_ignore_ascii_case(b"application/json-seq")
+            || media.eq_ignore_ascii_case(b"text/event-stream")
+        {
+            return Ok(refused("expected one JSON response, received a stream"));
+        }
+    }
+    response(reply)
 }
 
-#[cfg(any(feature = "sends", feature = "loopback-post"))]
+#[cfg(all(target_os = "linux", feature = "sends"))]
 pub(crate) fn send(
     agent: &ureq::Agent,
     method: &str,
@@ -255,20 +279,26 @@ pub(crate) fn send(
         "POST" => agent.post(url),
         "PATCH" => agent.patch(url),
         _ => return Ok(refused("unsupported Linux submission")),
-    }
-    .header("Accept", "application/json");
-    response(if body.is_empty() {
-        request.send_empty()?
+    };
+    submit(request, body).and_then(response)
+}
+
+#[cfg(any(feature = "sends", feature = "loopback-post"))]
+fn submit(
+    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    body: &[u8],
+) -> Result<Response, ureq::Error> {
+    let request = request.header("Accept", "application/json");
+    if body.is_empty() {
+        request.send_empty()
     } else {
         request
             .header("Content-Type", "application/json")
-            .send(body)?
-    })
+            .send(body)
+    }
 }
 
-pub(crate) fn response(
-    mut response: ureq::http::Response<ureq::Body>,
-) -> Result<Reply, ureq::Error> {
+pub(crate) fn response(mut response: Response) -> Result<Reply, ureq::Error> {
     let status = response.status().as_u16();
     let headers = response
         .headers()

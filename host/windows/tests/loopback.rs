@@ -166,6 +166,12 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
         ),
         (
             String::from(
+                "200 OK\r\nContent-Type: application/json\r\nContent-Type: Application/X-NDJSON; charset=utf-8\r\n\r\n{\"models\":[]}\n",
+            ),
+            "failed",
+        ),
+        (
+            String::from(
                 "200 OK\r\nContent-Type: application/json\r\n\r\n{\"models\":[{\"name\":\"one\",\"size\":1500000000,\"details\":{} }]}",
             ),
             "count",
@@ -190,6 +196,22 @@ fn seeded_loopback_requires_a_press_and_refuses_a_redirect() {
     assert_eq!(display.host.text("count").as_deref(), Some("1"));
     assert_eq!(display.host.text("name-0").as_deref(), Some("one"));
     assert_eq!(display.host.text("size-0").as_deref(), Some("1.5 GB"));
+
+    // A stream can stay silent. Refuse it while the server still holds the body.
+    for media in [
+        "text/event-stream",
+        "application/ndjson",
+        "application/json-seq",
+    ] {
+        display
+            .dispatch(Input::Stroke("Enter", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        let mut stream = receive(&listener);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {media}\r\n\r\n").unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        display.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        assert!(display.host.find("failed").is_some(), "{media}");
+    }
 
     display
         .dispatch(Input::Stroke("Enter", Held::default(), false), |f, _| Ok(f))
@@ -381,6 +403,12 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     press(&mut app, "older");
     assert_eq!(app.host.text("question").as_deref(), Some(question));
     assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
+    press(&mut app, "switch-part");
+    assert!(app.host.find("reply").is_none());
+    assert!(app.host.find("save-reply").is_none());
+    press(&mut app, "latest");
+    assert_eq!(app.host.text("reply").as_deref(), Some("Green tea"));
+    press(&mut app, "older");
     for name in ["copy-reply", "save-reply"] {
         let (x, y) = point(&app, name);
         app.dispatch(Input::Down(x, y), |f, _| Ok(f)).unwrap();
@@ -461,6 +489,53 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     press(&mut app, "back");
     press(&mut app, "model-1");
     assert!(app.host.find("older").is_none());
+
+    let prompt = "Which leaves should I pick?\n".repeat(100);
+    let edit = draft.replace(0..draft.units(), &prompt).unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    press(&mut app, "review");
+    assert_eq!(app.host.text("outgoing").unwrap(), prompt);
+    press(&mut app, "send");
+    let (peer, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["messages"][0]["content"],
+        prompt
+    );
+    let pane = |app: &Display<Session>| app.host.presented().unwrap().scrollers[0];
+    let port = pane(&app).port;
+    app.dispatch(Input::Wheel(port.x + 10, port.y + 10, 96.), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(pane(&app).offset, 96.);
+    let edit = draft.replace(0..draft.units(), "Third").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    let focus = app.host.focus();
+    reply(
+        &mut app,
+        peer,
+        r#"{"done":true,"message":{"role":"assistant","content":"The newest two."}}"#,
+    );
+    assert_eq!(app.host.focus(), focus);
+    assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
+    assert!(
+        pane(&app).content <= pane(&app).port.h as f32 + 1.,
+        "short answer below the fold"
+    );
+    assert_eq!(pane(&app).offset, 0.);
+    press(&mut app, "switch-part");
+    assert_eq!(app.host.text("question").unwrap(), prompt);
+    assert!(app.host.find("copy-reply").is_none());
+    app.dispatch(Input::Stroke("PageDown", Held::default(), false), |f, _| {
+        Ok(f)
+    })
+    .unwrap();
+    assert!(pane(&app).offset > 0.);
+    press(&mut app, "switch-part");
+    assert_eq!(pane(&app).offset, 0.);
+    assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
+    assert_eq!(app.host.field_text(face.field.node), "Third");
+    press(&mut app, "back");
+    press(&mut app, "model-1");
+
     let envelope = serde_json::json!({"messages": [
         {"role":"user","content":"Third"},
         {"role":"assistant","content":""}
@@ -520,6 +595,22 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         std::io::ErrorKind::WouldBlock
     );
     press(&mut app, "revise");
+    press(&mut app, "review");
+    press(&mut app, "send");
+    let (mut stream, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    writeln!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{}",
+        r#"{"done":true,"message":{"role":"assistant","content":"one row"}}"#,
+    )
+    .unwrap();
+    drop(stream);
+    wait(&mut app, &|app| app.host.find("waiting").is_none());
+    assert!(app.host.find("uncertain").is_some());
+    assert!(app.host.find("reply").is_none());
+    assert!(app.host.find("copy-reply").is_none());
+    assert!(app.host.find("older").is_none());
+
     for invalid in [
         r#"{"done":false,"message":{"role":"assistant","content":"partial"}}"#,
         r#"{"done":true,"message":{"role":"user","content":"echo"}}"#,
