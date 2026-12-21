@@ -1076,3 +1076,17 @@ component Panel(shown: bool)
         .expect("the sheet property needs a dialog");
     assert!(error.to_string().contains("navigationDetent"), "{error}");
 }
+
+#[test]
+fn development_host_supports_both_window_options() {
+    let host = dynamic_dev_selection("14.0");
+    let features = host.capabilities();
+    let delivery = crate::links::updates::host_features(&host, &Default::default());
+    for required in ["core.appkit_host", "video", "dialog_commands"] {
+        assert!(delivery.iter().any(|s| s == required), "{required}");
+    }
+    for option in ["named_sizes", "dock_when_open"] {
+        assert!(features.contains(option), "missing {option}");
+        assert!(!delivery.iter().any(|s| s == option), "{option}");
+    }
+}
