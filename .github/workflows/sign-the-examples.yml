@@ -1,4 +1,4 @@
-name: Trace the four taps
+name: Check both ends of the switch review
 'on':
   push:
     branches:
@@ -8,10 +8,10 @@ name: Trace the four taps
     - .github/look-again/**
 permissions: {}
 jobs:
-  seal:
+  original:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 95
     defaults:
       run:
         shell: bash
@@ -22,12 +22,12 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       EXACT_FEEDBACK: '0'
       MAC: cb39b0c7d810c278dce5138f0128601729ff4c14
-      PRODUCT: f27feaa267b252418154f6a81ccfdd8c662aeef0
+      PRODUCT: facb6d4a23f6a9a155aff1b1ff37c789790b1470
       EXACT: ${{ github.workspace }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CONSOLE: 157a50127c833de39909a64e0ed4a91c96090006
-      TREE: a2c95c3a9ba4ba4c4236065ef90c2093528d6504
-      SOURCE_RELEASE: f27feaa267b252418154f6a81ccfdd8c662aeef0
+      TREE: 6320ce3f2682b02eb3a805dcfeb543b0d5d9a18e
+      SOURCE_RELEASE: facb6d4a23f6a9a155aff1b1ff37c789790b1470
     steps:
     - name: Get the sample and build tools
       run: |
@@ -48,119 +48,123 @@ jobs:
       with:
         bun-version: 1.4.5
         no-cache: true
-    - name: Build the touch reader on the same release
-      id: reader
-      env:
-        READINGS: traced
-        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
-        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
-      run: |
-        set -eu
-        test -z "$(git status --porcelain)"
-        test "$(git rev-parse HEAD)" = "$SOURCE_RELEASE"
-        python3 -I -c 'import pathlib,sys,json; sys.stdout.write("\n".join(json.loads(pathlib.Path(sys.argv[1]).read_bytes())))' \
-         "$RUNNER_TEMP/kit/readings.json" >"$RUNNER_TEMP/reading.patch"
-        git -c user.name="$(git show -s --format=%an "$GITHUB_SHA")" \
-            -c user.email="$(git show -s --format=%ae "$GITHUB_SHA")" \
-            am --committer-date-is-author-date "$RUNNER_TEMP/reading.patch"
-        test "$(git show -s --format='%H %T %P')" = "$PRODUCT $TREE $SOURCE_RELEASE"
-        test -z "$(git status --porcelain)"
-        xcrun swiftc -parse apple/swift/App.swift apple/swift/FieldKeys.swift
-    - name: Check the SDK and compiler for traced
+    - name: Check the SDK and compiler for release
       run: |
         set -eu
         mkdir "$RUNNER_TEMP/built/$READINGS" "$RUNNER_TEMP/built/$READINGS/tools"
         rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
           --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
         bash "$RUNNER_TEMP/kit/ts-tools.sh"
-        { df -h . && sw_vers && xcodebuild -version && rustc -Vv && bun --version; } >"$RUNNER_TEMP/built/traced/tools/host"
-        xcrun simctl list devicetypes --json > "$RUNNER_TEMP/built/traced/tools/phones.json"
-        xcrun simctl list runtimes --json > "$RUNNER_TEMP/built/traced/tools/runtimes.json"
+        { df -h . && sw_vers && xcodebuild -version && rustc -Vv && bun --version; } >"$RUNNER_TEMP/built/release/tools/host"
+        xcrun simctl list devicetypes --json > "$RUNNER_TEMP/built/release/tools/phones.json"
+        xcrun simctl list runtimes --json > "$RUNNER_TEMP/built/release/tools/runtimes.json"
         python3 -B "$RUNNER_TEMP/kit/build.py" tools
-      id: sdk-traced
+      id: sdk-release
       env:
-        READINGS: traced
-        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
-        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
-      if: ${{ !cancelled() && steps.reader.outcome == 'success' }}
-    - name: Keep traced tools
-      if: ${{ !cancelled() && (steps.sdk-traced.outcome == 'success' || steps.sdk-traced.outcome == 'failure')
+        READINGS: release
+    - name: Keep release tools
+      if: ${{ !cancelled() && (steps.sdk-release.outcome == 'success' || steps.sdk-release.outcome == 'failure')
         }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: traced-tools
-        path: ${{ runner.temp }}/built/traced/tools
+        name: original-release-tools
+        path: ${{ runner.temp }}/built/release/tools
         retention-days: 2
         if-no-files-found: error
-    - name: Build traced 4824
-      if: ${{ !cancelled() && steps.sdk-traced.outcome == 'success' }}
-      run: |
-        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4824
-      env:
-        READINGS: traced
-        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
-        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
-      id: app-traced-4824
-    - name: Keep traced 4824
-      if: ${{ !cancelled() && (steps.app-traced-4824.outcome == 'success' || steps.app-traced-4824.outcome
-        == 'failure') }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: traced-4824
-        path: ${{ runner.temp }}/built/traced/4824
-        retention-days: 2
-        if-no-files-found: error
-    - name: Build traced 4601
-      if: ${{ !cancelled() && steps.sdk-traced.outcome == 'success' }}
+    - name: Build release 4601
+      if: ${{ !cancelled() && steps.sdk-release.outcome == 'success' }}
       run: |
         python3 -Bu "$RUNNER_TEMP/kit/build.py" 4601
       env:
-        READINGS: traced
-        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
-        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
-      id: app-traced-4601
-    - name: Keep traced 4601
-      if: ${{ !cancelled() && (steps.app-traced-4601.outcome == 'success' || steps.app-traced-4601.outcome
+        READINGS: release
+      id: app-release-4601
+    - name: Keep release 4601
+      if: ${{ !cancelled() && (steps.app-release-4601.outcome == 'success' || steps.app-release-4601.outcome
         == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: traced-4601
-        path: ${{ runner.temp }}/built/traced/4601
+        name: original-release-4601
+        path: ${{ runner.temp }}/built/release/4601
         retention-days: 2
         if-no-files-found: error
-    - name: Build traced 4943
-      if: ${{ !cancelled() && steps.sdk-traced.outcome == 'success' }}
+    name: Sign Pick up and Remind me at the parent commit
+  toggle:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 95
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      EXACT_FEEDBACK: '0'
+      MAC: cb39b0c7d810c278dce5138f0128601729ff4c14
+      PRODUCT: cb1ff7e283a19b1d6fc6f1458b839759ba5f241f
+      EXACT: ${{ github.workspace }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CONSOLE: 157a50127c833de39909a64e0ed4a91c96090006
+      TREE: b3e3776995ea1df591feeffadc6e9642845141cc
+      SOURCE_RELEASE: cb1ff7e283a19b1d6fc6f1458b839759ba5f241f
+    steps:
+    - name: Get the sample and build tools
       run: |
-        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4943
-      env:
-        READINGS: traced
-        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
-        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
-      id: app-traced-4943
-    - name: Keep traced 4943
-      if: ${{ !cancelled() && (steps.app-traced-4943.outcome == 'success' || steps.app-traced-4943.outcome
-        == 'failure') }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        set -euo pipefail
+        git init -q
+        git remote add origin https://github.com/expo/exact.git
+        for pin in "$GITHUB_SHA" "$PRODUCT" "$MAC" "$CONSOLE"; do
+          git fetch -q --no-tags --filter=blob:none origin "$pin"
+          test "$(git rev-parse FETCH_HEAD)" = "$pin"
+        done
+        git switch -q --detach "$PRODUCT"
+        test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+        mkdir "$RUNNER_TEMP/kit" "$RUNNER_TEMP/built"
+        git archive "$GITHUB_SHA:.github/look-again" | tar -xf - -C "$RUNNER_TEMP/kit"
+        git archive "$MAC:.github/window-checks" appkit.py ts-tools.sh | tar -xf - -C "$RUNNER_TEMP/kit"
+        git show "$CONSOLE:.github/date-face/capture.py" >"$RUNNER_TEMP/kit/receipts.py"
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       with:
-        name: traced-4943
-        path: ${{ runner.temp }}/built/traced/4943
-        retention-days: 2
-        if-no-files-found: error
-    - name: Build traced 4213
-      if: ${{ !cancelled() && steps.sdk-traced.outcome == 'success' }}
+        bun-version: 1.4.5
+        no-cache: true
+    - name: Check the SDK and compiler for release
       run: |
-        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4213
+        set -eu
+        mkdir "$RUNNER_TEMP/built/$READINGS" "$RUNNER_TEMP/built/$READINGS/tools"
+        rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+          --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+        bash "$RUNNER_TEMP/kit/ts-tools.sh"
+        { df -h . && sw_vers && xcodebuild -version && rustc -Vv && bun --version; } >"$RUNNER_TEMP/built/release/tools/host"
+        xcrun simctl list devicetypes --json > "$RUNNER_TEMP/built/release/tools/phones.json"
+        xcrun simctl list runtimes --json > "$RUNNER_TEMP/built/release/tools/runtimes.json"
+        python3 -B "$RUNNER_TEMP/kit/build.py" tools
+      id: sdk-release
       env:
-        READINGS: traced
-        PRODUCT: 4a1ea4f176fe09a45a9dd9f147aebd3f762ca9f2
-        TREE: 92a6a66e8b82bab5ee87b0b0dcf9263edef0d29c
-      id: app-traced-4213
-    - name: Keep traced 4213
-      if: ${{ !cancelled() && (steps.app-traced-4213.outcome == 'success' || steps.app-traced-4213.outcome
+        READINGS: release
+    - name: Keep release tools
+      if: ${{ !cancelled() && (steps.sdk-release.outcome == 'success' || steps.sdk-release.outcome == 'failure')
+        }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: toggle-release-tools
+        path: ${{ runner.temp }}/built/release/tools
+        retention-days: 2
+        if-no-files-found: error
+    - name: Build release 4601
+      if: ${{ !cancelled() && steps.sdk-release.outcome == 'success' }}
+      run: |
+        python3 -Bu "$RUNNER_TEMP/kit/build.py" 4601
+      env:
+        READINGS: release
+      id: app-release-4601
+    - name: Keep release 4601
+      if: ${{ !cancelled() && (steps.app-release-4601.outcome == 'success' || steps.app-release-4601.outcome
         == 'failure') }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
-        name: traced-4213
-        path: ${{ runner.temp }}/built/traced/4213
+        name: toggle-release-4601
+        path: ${{ runner.temp }}/built/release/4601
         retention-days: 2
         if-no-files-found: error
+    name: Sign the same apps at the switch commit
