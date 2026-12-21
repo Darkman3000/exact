@@ -299,6 +299,18 @@ fn split_slot_children(children: &[Node]) -> (Vec<Node>, BTreeMap<String, Vec<No
     (default_nodes, named)
 }
 
+/// Sibling default slots have the same caller, depth and placement. The
+/// checklist needs their warnings once. Compilation still renders each copy.
+pub(super) fn siblings(nodes: &[Node], checklist: bool) -> impl Iterator<Item = &Node> {
+    let mut seen = false;
+    nodes.iter().filter(move |n| {
+        if checklist && matches!(n, Node::Children { .. } | Node::Slot { name: None, .. }) {
+            return !std::mem::replace(&mut seen, true);
+        }
+        true
+    })
+}
+
 /// Follow a forwarded default slot to the fill the caller supplied.
 /// Content without uses or slots cannot introduce a nested timer.
 fn task_fill<'a>(
@@ -309,8 +321,7 @@ fn task_fill<'a>(
 ) -> Option<(u32, crate::Span, usize)> {
     let mut depth = 0;
     loop {
-        let mut content = nodes
-            .iter()
+        let mut content = siblings(nodes, true)
             .filter(|n| !matches!(n, Node::Element { children, .. } if children.is_empty()));
         match (content.next()?, content.next()) {
             (Node::Children { .. } | Node::Slot { name: None, .. }, None) => {

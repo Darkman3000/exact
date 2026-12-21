@@ -1231,9 +1231,11 @@ component Pair:
         column:
           text "First"
           children
+          children
       Twice():
         column:
           text "Second"
+          children
           children
 component Twice:
   slot

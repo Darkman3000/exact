@@ -970,7 +970,7 @@ fn inline_nodes(
     ctx: &mut Ctx<'_>,
 ) -> Result<Vec<Node>, SyntaxError> {
     let mut out = Vec::with_capacity(nodes.len());
-    for n in nodes {
+    for n in use_node::siblings(nodes, ctx.misplaced.is_some()) {
         let is_site = !matches!(
             n,
             Node::Use { .. } | Node::Children { .. } | Node::Slot { .. } | Node::Empty(_)
