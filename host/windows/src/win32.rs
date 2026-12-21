@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::{
-    core::w,
+    core::{w, PCWSTR},
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
@@ -106,10 +106,28 @@ unsafe fn window(
     if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_null() {
         return Err(error("SetThreadDpiAwarenessContext"));
     }
+    let sized = |hwnd| initial_size(hwnd).and_then(|()| pump(hwnd));
+    with_window_class(proc, w!("ExactWindow"), w!("Exact"), style, INITIAL, sized)
+}
+
+/// Own a window for a custom pump. The caller sets its DPI and apartment policy.
+///
+/// # Safety
+/// Keep the class and caption strings valid through destruction. The procedure
+/// must handle creation through destruction without unwinding. Return from
+/// the pump on the same thread with no outstanding borrows from callbacks.
+pub unsafe fn with_window_class(
+    proc: WNDPROC,
+    name: PCWSTR,
+    caption: PCWSTR,
+    style: WINDOW_EX_STYLE,
+    size: (i32, i32),
+    pump: impl FnOnce(HWND) -> Result<(), String>,
+) -> Result<(), String> {
     let class = WNDCLASSW {
         hInstance: GetModuleHandleW(null()),
         hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-        lpszClassName: w!("ExactWindow"),
+        lpszClassName: name,
         lpfnWndProc: proc,
         ..Default::default()
     };
@@ -119,27 +137,40 @@ unsafe fn window(
     let hwnd = CreateWindowExW(
         style,
         class.lpszClassName,
-        w!("Exact"),
+        caption,
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        INITIAL.0,
-        INITIAL.1,
+        size.0,
+        size.1,
         null_mut(),
         null_mut(),
         class.hInstance,
         null(),
     );
+    struct Window(HWND, WNDCLASSW);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            unsafe {
+                if IsWindow(self.0) != 0 {
+                    DestroyWindow(self.0);
+                }
+                UnregisterClassW(self.1.lpszClassName, self.1.hInstance);
+            }
+        }
+    }
+    let _window = Window(hwnd, class);
     if hwnd.is_null() {
         return Err(error("CreateWindowExW"));
     }
-    let result = initial_size(hwnd).and_then(|()| pump(hwnd));
-    DestroyWindow(hwnd);
-    UnregisterClassW(class.lpszClassName, class.hInstance);
-    result
+    pump(hwnd)
 }
 
-unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
+/// Read the client extent in the calling thread's coordinate system.
+///
+/// # Safety
+/// Pass the live window on its owning thread.
+pub unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
     let mut rect = RECT::default();
     if GetClientRect(hwnd, &mut rect) == 0 {
         return Err(error("GetClientRect"));
@@ -173,16 +204,13 @@ unsafe fn initial_size(hwnd: HWND) -> Result<(), String> {
     if AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi) == 0 {
         return Err(error("AdjustWindowRectExForDpi"));
     }
-    if SetWindowPos(
-        hwnd,
-        null_mut(),
-        0,
-        0,
-        rect.right - rect.left,
-        rect.bottom - rect.top,
-        SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
-    ) == 0
-    {
+    position(hwnd, rect, SWP_NOMOVE)
+}
+
+unsafe fn position(hwnd: HWND, r: RECT, flags: SET_WINDOW_POS_FLAGS) -> Result<(), String> {
+    let size = (r.right - r.left, r.bottom - r.top);
+    let flags = flags | SWP_NOZORDER | SWP_NOACTIVATE;
+    if SetWindowPos(hwnd, null_mut(), r.left, r.top, size.0, size.1, flags) == 0 {
         return Err(error("SetWindowPos"));
     }
     Ok(())
@@ -269,30 +297,16 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             return DefWindowProcW(hwnd, message, wparam, lparam);
         }
         WM_PAINT => {
-            let mut paint = PAINTSTRUCT::default();
-            BeginPaint(hwnd, &mut paint);
-            EndPaint(hwnd, &paint);
+            paint_window(hwnd, None);
             // DirectComposition retains the visual across exposure.
             #[cfg(not(feature = "warp"))]
             post(Input::Expose);
         }
         WM_SIZE if wparam == SIZE_MINIMIZED as usize => post(Input::Size(0, 0)),
         WM_SIZE | WM_DPICHANGED => {
-            if message == WM_DPICHANGED {
-                let r = *(lparam as *const RECT);
-                if SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                ) == 0
-                {
-                    PostQuitMessage(1);
-                    return 0;
-                }
+            if message == WM_DPICHANGED && position(hwnd, *(lparam as *const RECT), 0).is_err() {
+                PostQuitMessage(1);
+                return 0;
             }
             // A DPI change need not resize the client. A nested WM_SIZE
             // may report the same extent and DPI, which dispatch ignores.
@@ -474,37 +488,78 @@ fn engine(
     })
 }
 
-// The shared painter stores opaque 0xFFRRGGBB pixels. A negative height
-// selects top-down rows, so the DIB needs no conversion or row reversal.
-#[cfg(not(feature = "warp"))]
-fn blit(hwnd: HWND, frame: &Frame, (w, h): (u32, u32)) -> Result<(), String> {
+/// A complete CPU frame with the top scanline first.
+pub struct Bitmap(Frame);
+
+impl TryFrom<Frame> for Bitmap {
+    type Error = String;
+
+    fn try_from(frame: Frame) -> Result<Self, String> {
+        check_pixels(&frame)?;
+        Ok(Self(frame))
+    }
+}
+
+fn check_pixels(frame: &Frame) -> Result<(), String> {
+    let count = (frame.width as usize).checked_mul(frame.height as usize);
+    if frame.width > i32::MAX as u32
+        || frame.height > i32::MAX as u32
+        || frame.pixels.is_empty()
+        || count != Some(frame.pixels.len())
+    {
+        return Err("expected a full CPU frame".into());
+    }
+    Ok(())
+}
+
+/// Repaint the update region from a retained frame, if present.
+///
+/// # Safety
+/// Call only while handling WM_PAINT on this window's owning thread.
+pub unsafe fn paint_window(hwnd: HWND, bitmap: Option<&Bitmap>) {
+    let mut paint = PAINTSTRUCT::default();
+    let dc = BeginPaint(hwnd, &mut paint);
+    if let Some(Bitmap(frame)) = bitmap {
+        transfer(dc, frame, (frame.width, frame.height));
+    }
+    EndPaint(hwnd, &paint);
+}
+
+// The negative height selects top-down rows. Call only with a checked buffer.
+unsafe fn transfer(dc: HDC, frame: &Frame, (w, h): (u32, u32)) -> i32 {
     let mut info = BITMAPINFO::default();
     info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
     info.bmiHeader.biWidth = frame.width as i32;
     info.bmiHeader.biHeight = -(frame.height as i32);
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 32;
+    StretchDIBits(
+        dc,
+        0,
+        0,
+        w as i32,
+        h as i32,
+        0,
+        0,
+        frame.width as i32,
+        frame.height as i32,
+        frame.pixels.as_ptr().cast(),
+        &info,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    )
+}
+
+#[cfg(not(feature = "warp"))]
+fn blit(hwnd: HWND, frame: &Frame, pixels: (u32, u32)) -> Result<(), String> {
+    check_pixels(frame)?;
     unsafe {
         let dc = GetDC(hwnd);
         if dc.is_null() {
             return Err(error("GetDC"));
         }
         let mode = SetStretchBltMode(dc, COLORONCOLOR);
-        let rows = StretchDIBits(
-            dc,
-            0,
-            0,
-            w as i32,
-            h as i32,
-            0,
-            0,
-            frame.width as i32,
-            frame.height as i32,
-            frame.pixels.as_ptr().cast(),
-            &info,
-            DIB_RGB_COLORS,
-            SRCCOPY,
-        );
+        let rows = transfer(dc, frame, pixels);
         ReleaseDC(hwnd, dc);
         if mode == 0 || (rows <= 0 && IsIconic(hwnd) == 0) {
             return Err("could not display the window frame".into());

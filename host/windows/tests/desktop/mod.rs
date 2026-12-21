@@ -15,6 +15,51 @@ use windows_sys::{
     },
 };
 
+#[test]
+fn seeded_rejected_window_releases_its_class_for_the_next_tally() {
+    unsafe extern "system" fn refuse(_: HWND, _: u32, _: usize, _: isize) -> isize {
+        0 // Reject WM_NCCREATE.
+    }
+
+    let plan = contract::compile(include_str!("../tally.contract")).unwrap();
+    let name = w!("TallyWindow");
+    let title = w!("Visitors");
+    let size = (800, 600);
+    unsafe {
+        let dpi = GetThreadDpiAwarenessContext();
+        let rejected = exact_windows::with_window_class(Some(refuse), name, title, 0, size, |_| {
+            panic!("refused window entered the pump")
+        });
+        assert!(rejected.unwrap_err().contains("CreateWindowExW"));
+        let mut window = null_mut();
+        let show = |hwnd| {
+            window = hwnd;
+            assert_ne!(
+                AreDpiAwarenessContextsEqual(dpi, GetWindowDpiAwarenessContext(hwnd)),
+                0
+            );
+            let mut text = [0; 32];
+            let len = GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32);
+            assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "Visitors");
+            let mut rect = RECT::default();
+            assert_ne!(GetClientRect(hwnd, &mut rect), 0);
+            let pixels = exact_windows::client_size(hwnd).unwrap();
+            assert_eq!(pixels, (rect.right as u32, rect.bottom as u32));
+            let display = reference(&plan.encode(), "/", pixels, GetDpiForWindow(hwnd));
+            assert_eq!(display.host.text("total").as_deref(), Some("Total: 0"));
+            let mut frame = display.host.presented().unwrap().frame.clone();
+            assert!(exact_windows::Bitmap::try_from(frame.clone()).is_ok());
+            frame.pixels.pop();
+            assert!(exact_windows::Bitmap::try_from(frame).is_err());
+            Err("pump stopped".to_owned())
+        };
+        let result =
+            exact_windows::with_window_class(Some(DefWindowProcW), name, title, 0, size, show);
+        assert_eq!(result.unwrap_err(), "pump stopped");
+        assert_eq!(IsWindow(window), 0);
+    }
+}
+
 struct App {
     process: Child,
     plan: PathBuf,

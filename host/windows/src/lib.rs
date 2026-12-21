@@ -15,7 +15,9 @@ mod win32;
 #[cfg(all(windows, feature = "quads"))]
 pub use win32::run_animated;
 #[cfg(windows)]
-pub use win32::{run, run_program, with_window};
+pub use win32::{
+    client_size, paint_window, run, run_program, with_window, with_window_class, Bitmap,
+};
 
 #[cfg(all(windows, feature = "directwrite"))]
 mod labels;
