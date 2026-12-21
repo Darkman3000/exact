@@ -30,12 +30,10 @@ pub(crate) fn authored_action_hint(file: &File, mut error: CompileError) -> Comp
     struct HintContext<'a> {
         refused: &'a str,
         call: bool,
-        provider: bool,
     }
     let context = HintContext {
         refused: &refused,
         call: error.id == "type-unknown-function",
-        provider: false,
     };
     fn action_type(file: &File, ty: &Option<TypeExpr>) -> bool {
         matches!(ty, Some(TypeExpr::Action(..)))
@@ -46,23 +44,25 @@ pub(crate) fn authored_action_hint(file: &File, mut error: CompileError) -> Comp
         file: &File,
         c: &'a Component,
         name: &str,
-        shadowed: &[&str],
+        shadowed: &[String],
         timer: bool,
         call: bool,
     ) -> Option<&'a str> {
         if !name.is_ascii() || !(3..=64).contains(&name.len()) {
             return None;
         }
-        let names = c.actions.iter().map(|a| a.name.as_str()).chain(
-            c.props
-                .iter()
-                .chain(&c.injects)
-                .filter(|p| !timer && action_type(file, &p.ty))
-                .map(|p| p.name.as_str()),
-        );
+        let local = c.actions.iter().filter(|a| !timer || a.params.is_empty());
+        let supplied = c
+            .props
+            .iter()
+            .chain(&c.injects)
+            .filter(|p| !timer && action_type(file, &p.ty));
+        let names = local
+            .map(|a| a.name.as_str())
+            .chain(supplied.map(|p| p.name.as_str()));
         let mut found = None;
         for candidate in names {
-            if shadowed.contains(&candidate)
+            if shadowed.iter().any(|s| s == candidate)
                 || (call
                     && (STATUS_CALLS.contains(&candidate)
                         || candidate == "path"
@@ -78,14 +78,14 @@ pub(crate) fn authored_action_hint(file: &File, mut error: CompileError) -> Comp
         }
         found
     }
-    fn view(
+    fn view<'a>(
         file: &File,
-        c: &Component,
+        c: &'a Component,
         nodes: &[Node],
         span: Span,
         shadowed: &mut Vec<String>,
         context: HintContext<'_>,
-    ) -> Option<(String, Option<String>)> {
+    ) -> Option<Option<&'a str>> {
         for node in nodes {
             let attrs = match node {
                 Node::Element { attrs, .. } => Some((attrs, None)),
@@ -112,12 +112,7 @@ pub(crate) fn authored_action_hint(file: &File, mut error: CompileError) -> Comp
                             {
                                 continue;
                             }
-                            let locals: Vec<_> = shadowed.iter().map(String::as_str).collect();
-                            return Some((
-                                name.clone(),
-                                suggestion(file, c, name, &locals, false, context.call)
-                                    .map(str::to_owned),
-                            ));
+                            return Some(suggestion(file, c, name, shadowed, false, context.call));
                         }
                     }
                 }
@@ -173,22 +168,6 @@ pub(crate) fn authored_action_hint(file: &File, mut error: CompileError) -> Comp
             }
         }
         None
-    }
-    // A provided value is written in the component's `provide` section,
-    // where no view local shadows an action (LLP 1035.005.000 D9).
-    fn provided(
-        file: &File,
-        c: &Component,
-        span: Span,
-        context: HintContext<'_>,
-    ) -> Option<(String, Option<String>)> {
-        let b = c.provides.iter().find(|b| b.expr.span() == span)?;
-        (context.provider && expression_name(&b.expr) == Some(context.refused)).then(|| {
-            (
-                context.refused.to_owned(),
-                suggestion(file, c, context.refused, &[], false, context.call).map(str::to_owned),
-            )
-        })
     }
     fn expression_name(expr: &Expr) -> Option<&str> {
         match expr {
@@ -278,19 +257,23 @@ pub(crate) fn authored_action_hint(file: &File, mut error: CompileError) -> Comp
     }
     for c in &file.components {
         let found = if error.id == "analyze-unknown-action" {
-            c.tasks
+            let Some(task) = c.tasks.iter().find(|task| task.timer.2 == error.span) else {
+                continue;
+            };
+            let name = &task.timer.1;
+            if c.props
                 .iter()
-                .find(|task| task.timer.2 == error.span)
-                .map(|task| {
-                    (
-                        task.timer.1.clone(),
-                        suggestion(file, c, &task.timer.1, &[], true, false).map(str::to_owned),
-                    )
-                })
+                .chain(&c.injects)
+                .any(|p| p.name == *name && action_type(file, &p.ty))
+            {
+                error.message = format!("`{name}` is supplied by the caller. For task `{}` in `{}`, declare a local action with no parameters and call `{name}` from it.", task.name, c.declared_name());
+                return error;
+            }
+            Some(suggestion(file, c, name, &[], true, false))
         } else {
             view(file, c, &c.view, error.span, &mut Vec::new(), context)
         };
-        if let Some((_name, candidate)) = found {
+        if let Some(candidate) = found {
             // A similarly spelled global function cannot repair an action-valued
             // position. Replace only the old hint, retaining the refusal and span.
             if let Some(at) = error.message.find("; did you mean `") {
@@ -338,22 +321,22 @@ pub(crate) fn authored_action_hint(file: &File, mut error: CompileError) -> Comp
                     .iter()
                     .find(|c| c.name == expanded.instances[owner as usize].component)
                     .unwrap();
-                let context = HintContext {
-                    provider: true,
-                    ..context
+                let supplied = c
+                    .provides
+                    .iter()
+                    .any(|b| b.expr.span() == span && expression_name(&b.expr) == Some(&refused));
+                let candidate = if supplied {
+                    suggestion(file, c, &refused, &[], false, context.call)
+                } else {
+                    view(file, c, &c.view, span, &mut Vec::new(), context).flatten()
                 };
-                let Some((_, Some(candidate))) = provided(file, c, span, context)
-                    .or_else(|| view(file, c, &c.view, span, &mut Vec::new(), context))
-                else {
+                let Some(candidate) = candidate else {
                     return error;
                 };
                 resolved.push((span, candidate));
             }
             if let Some((_, candidate)) = resolved.first() {
                 if resolved.iter().all(|(_, name)| name == candidate) {
-                    if let Some(at) = error.message.find("; did you mean `") {
-                        error.message.truncate(at);
-                    }
                     error
                         .message
                         .push_str(&format!("; did you mean `{candidate}`?"));

@@ -258,6 +258,17 @@ component Alarm(id: string, callback: action(string)):
   view:
     text id
 "#;
+    let direct = src.replace("100, ring", "100, callback");
+    let error = contract::compile(&direct).unwrap_err();
+    assert_eq!(error.id, "analyze-unknown-action");
+    assert!(error.message.contains("call `callback` from"), "{error}");
+
+    let typo = src.replace("100, ring", "100, rin");
+    let error =
+        contract::compile(&typo.replace("action ring:", "action ring(n: number):")).unwrap_err();
+    assert_eq!(error.id, "analyze-unknown-action");
+    assert!(!error.message.contains("did you mean"), "{error}");
+
     let local = src.replace(
         "  action ring:",
         "  state n = 0\n  action ring:\n    n = n + 1",
