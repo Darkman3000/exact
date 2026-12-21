@@ -1084,6 +1084,9 @@ body's length and a reader from its first byte for each attempt. A redirect
 that drops the body drops it; a request with both it and `body` is refused, as
 is one on the asynchronous fetch. Its length is the `Content-Length`.
 
+The development HTTP transport reads the same file body in bounded chunks.
+It reports progress after each chunk reaches the socket.
+
 The portable transport sends it through `SendBody::from_reader`. A request
 whose body is a file and which names no timeout has no limit on the whole
 exchange: each write may wait 60 s (`IDLE_SEND`), then the reply has its usual

@@ -162,17 +162,30 @@ impl Transport for DevTcpTransport {
         for (name, value) in request.headers.entries() {
             head.push_str(&format!("{name}: {value}\r\n"));
         }
-        if let Some(body) = &request.body {
-            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        let body: Option<(u64, Box<dyn Read + '_>)> = match (&request.body_file, &request.body) {
+            (Some(file), _) => Some((file.0.len(), file.0.reader().map_err(failed)?)),
+            (_, Some(bytes)) => Some((bytes.len() as u64, Box::new(bytes.as_slice()))),
+            _ => None,
+        };
+        if let Some((len, _)) = &body {
+            head.push_str(&format!("Content-Length: {len}\r\n"));
         }
         head.push_str("\r\n");
-        stream
-            .write_all(head.as_bytes())
-            .and_then(|_| match &request.body {
-                Some(body) => stream.write_all(body),
-                None => Ok(()),
-            })
-            .map_err(failed)?;
+        stream.write_all(head.as_bytes()).map_err(failed)?;
+        if let Some((total, mut reader)) = body {
+            let mut chunk = [0; 8192];
+            let mut loaded = 0;
+            while loaded < total {
+                signal.check()?;
+                let n = (total - loaded).min(chunk.len() as u64) as usize;
+                reader.read_exact(&mut chunk[..n]).map_err(failed)?;
+                stream.write_all(&chunk[..n]).map_err(failed)?;
+                loaded += n as u64;
+                if let Some(sent) = &request.sent {
+                    (sent.0)(loaded, total);
+                }
+            }
+        }
         let mut reader = BufReader::with_capacity(16 * 1024, stream);
         let mut budget = MAX_HEAD;
         let (status, status_text, headers, length, chunked) = loop {
