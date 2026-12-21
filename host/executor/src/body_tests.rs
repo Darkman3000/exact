@@ -9,8 +9,10 @@ use std::io::Write as _;
 /// Each body that reached the transport, with its headers.
 type Sent = Arc<Mutex<Vec<(Vec<u8>, Vec<(String, String)>)>>>;
 
+type Hook = Arc<dyn Fn() + Send + Sync>;
+
 /// Records each body that reached the transport, with its headers.
-struct Recorder(Sent, Option<Arc<dyn Fn() + Send + Sync>>);
+struct Recorder(Sent, Option<Hook>);
 impl Transport for Recorder {
     fn open(
         &self,
@@ -55,10 +57,7 @@ fn recording(grants: &str) -> (Core, Sent, Receiver<()>) {
     recording_with(grants, None)
 }
 
-fn recording_with(
-    grants: &str,
-    wait: Option<Arc<dyn Fn() + Send + Sync>>,
-) -> (Core, Sent, Receiver<()>) {
+fn recording_with(grants: &str, wait: Option<Hook>) -> (Core, Sent, Receiver<()>) {
     let sent = Sent::default();
     let allowed = ibex2::grant::GrantSet::parse(&exact_runner::io_grants(grants)).unwrap();
     let owners = (0..WORKERS)
@@ -68,13 +67,10 @@ fn recording_with(
         })
         .collect();
     let (wake, woke) = channel();
-    let core = Core::with_owners(
-        owners,
-        grants,
-        Box::new(move || {
-            let _ = wake.send(());
-        }),
-    );
+    let notify = Box::new(move || {
+        let _ = wake.send(());
+    });
+    let core = Core::with_owners(owners, grants, notify);
     (core, sent, woke)
 }
 
@@ -93,28 +89,33 @@ struct Gate {
     entered: Receiver<()>,
 }
 impl Gate {
-    fn new() -> (Self, Arc<dyn Fn() + Send + Sync>) {
+    fn new() -> (Self, Hook) {
         let open = Arc::new((Mutex::new(false), Condvar::new()));
         let waiting = open.clone();
-        let (entered, entry) = channel();
+        let (notify, entered) = channel();
         let hook = Arc::new(move || {
-            entered.send(()).unwrap();
+            notify.send(()).unwrap();
             let (lock, changed) = &*waiting;
             let (lock, _) = changed
                 .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(30), |open| !*open)
                 .unwrap();
             assert!(*lock, "held reader was not released");
         });
-        (
-            Self {
-                open,
-                entered: entry,
-            },
-            hook,
-        )
+        (Self { open, entered }, hook)
     }
     fn wait(&self) {
         self.entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    }
+    fn wait_for_parts(&self, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let arrived = (0..count)
+            .take_while(|_| {
+                let left = deadline.saturating_duration_since(Instant::now());
+                self.entered.recv_timeout(left).is_ok()
+            })
+            .count();
+        self.release();
+        assert_eq!(arrived, count, "uploads together at the transport");
     }
     fn release(&self) {
         *self.open.0.lock().unwrap() = true;
@@ -294,27 +295,25 @@ fn concurrent_uploads_of_one_file_each_send_the_named_part() {
         (131_072, Some(262_144)),
         (262_144, None),
     ];
-    for (ticket, (start, end)) in (1..).zip(parts) {
-        core.run(job(ticket, part(start, end).independent_http(1024)), None)
-            .unwrap();
-    }
-    // Hold the parts together at the transport up to the build’s parallelism.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    for seen in 0..parts.len().min(INDEPENDENT).min(asynch::IN_FLIGHT) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if held.entered.recv_timeout(left).is_err() {
-            held.release();
-            panic!("uploads that reached the transport together: {seen}");
+    // Check the same parts on the independent workers and in order.
+    for parallel in [true, false] {
+        for (ticket, (start, end)) in (1..).zip(parts) {
+            let mut request = part(start, end);
+            if parallel {
+                request = request.independent_http(1024);
+            }
+            core.run(job(ticket, request), None).unwrap();
         }
-    }
-    held.release();
-    for (ticket, outcome) in collect(&core, &woke, parts.len()) {
-        assert!(
-            matches!(&outcome, Outcome::Response(r) if r.body == b"sent"),
-            "{ticket}: {outcome:?}"
-        );
-    }
-    {
+        if parallel {
+            let capacity = INDEPENDENT.min(asynch::IN_FLIGHT);
+            held.wait_for_parts(parts.len().min(capacity));
+        }
+        for (ticket, outcome) in collect(&core, &woke, parts.len()) {
+            assert!(
+                matches!(&outcome, Outcome::Response(r) if r.body == b"sent"),
+                "{ticket}: {outcome:?}"
+            );
+        }
         let mut bodies = sent.lock().unwrap();
         assert_eq!(bodies.len(), parts.len());
         for (start, end) in parts {
@@ -330,16 +329,15 @@ fn concurrent_uploads_of_one_file_each_send_the_named_part() {
     }
     core.run(job(4, part(262_144, Some(300_001))), None)
         .unwrap();
-    match &collect(&core, &woke, 1)[0].1 {
-        Outcome::Failed { kind, message } => {
-            assert_eq!(*kind, FailureKind::Refused, "{message}");
-            assert_eq!(
-                message,
+    assert_eq!(
+        collect(&core, &woke, 1)[0].1,
+        Outcome::Failed {
+            kind: FailureKind::Refused,
+            message:
                 "exactBodyFrom app:/tmp/video.mp4: end 300001 exceeds the file size of 300000 bytes"
-            );
+                    .into(),
         }
-        other => panic!("{other:?}"),
-    }
+    );
     for (start, end) in [(1, Some(0)), (1 << 53, None), (0, Some(1 << 53))] {
         assert!(core
             .run(job(5, part(start, end)), None)
