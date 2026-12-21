@@ -67,7 +67,7 @@ jobs:
       with:
         name: sealed
         path: ${{ runner.temp }}/check/sealed
-    - name: Check what we’ll open
+    - name: "Check what we\u2019ll open"
       run: cd "$RUNNER_TEMP/check/sealed" && shasum -a 256 -c ../kit/inputs.sha256 >../results/checked
     - name: Run the visit
       run: |-

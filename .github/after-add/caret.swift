@@ -151,8 +151,11 @@ import XCTest
       try check(!board.exists, "Adding a photo should leave the keyboard closed")
     } else {
       if story == "dismiss" { try menu("Photo") }
-      try record("Tap the field")
-      note.tap()
+      let point = note.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: 16, dy: 16))
+      try check(app.state == .runningForeground && note.isHittable, "Can’t reach Note")
+      try record("Tap the field", ["at": String(describing: point.screenPoint)])
+      point.tap()
       for letter in ["m", "return", "b", "r", "e", "a", "d"] { try key(letter) }
       try read("m\nbread", step: "Both lines")
       let line = note.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0))

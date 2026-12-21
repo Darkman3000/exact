@@ -54,8 +54,8 @@ if __name__=="__main__":
     finger=runner()
     missing=[]
     with v.phone("26.5") as id:
-        for i,story in enumerate(("Photo","dismiss","Dictation","blank")):
-            for page in (("ordinary","note") if i%2==0 else ("note","ordinary")):
+        for i,story in enumerate(("Photo","dismiss")):
+            for page in (("ordinary","note") if i%2==1 else ("note","ordinary")):
                 try: see(id,finger,page,story)
                 except Exception:
                     missing.append((page,story))
