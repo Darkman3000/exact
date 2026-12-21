@@ -9,3 +9,6 @@ pub const fn header(paged: bool) -> &'static str {
         "{\n    const PAGED_CODE: bool = false;\n"
     }
 }
+
+/// This decoder selection also links the optional table into the product's plan type.
+pub const FIELD_DEFAULTS: &str = ".with_field_defaults()";

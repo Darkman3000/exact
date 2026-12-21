@@ -416,6 +416,9 @@ component App:
         );
     }
     assert_eq!(dts.matches("type A0 = ").count(), 1);
+    assert!(dts.contains(r#"{ "count"?: __A"#));
+    assert!(dts.contains(r#"{ "count": T"#));
+    assert!(dts.contains("result: __A") && dts.contains("settled: T"));
     assert!(
         !dts.contains("export type Result = T"),
         "built-in collision Result must NOT be re-exported"

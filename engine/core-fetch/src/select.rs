@@ -582,6 +582,10 @@ impl<'b, P: Numbers> Reader<'b, P> {
                         match (f, shape) {
                             (Some(Ok(v)), _) => identical(v, k),
                             (None, Shape::Option(_)) => identical(&Value::NONE, k),
+                            (None, _) if shape.has_default() => self
+                                .numbers
+                                .omitted(shape)
+                                .is_ok_and(|v| deep_identical(&v, k)),
                             _ => false,
                         }
                     })
@@ -595,7 +599,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
                         match (found.take(), shape) {
                             (Some(Ok(v)), _) => values.push(v),
                             (None, _) if shape.has_default() => {
-                                values.push(shape.default_value().unwrap());
+                                values.push(self.numbers.omitted(shape)?);
                             }
                             (None, Shape::Option(_)) => values.push(Value::NONE),
                             (value, shape) => {

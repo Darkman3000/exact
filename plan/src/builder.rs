@@ -295,13 +295,6 @@ impl PlanBuilder {
         )
     }
 
-    /// A record type with named fields in order.
-    pub fn record(&mut self, name: &str, fields: &[(&str, TypesId)]) -> TypesId {
-        let with_none: Vec<(&str, TypesId, Option<&Value>)> =
-            fields.iter().map(|&(n, t)| (n, t, None)).collect();
-        self.record_with_defaults(name, &with_none)
-    }
-
     fn push_type(&mut self, row: TypesRow) -> TypesId {
         self.push_type_with_maximum(row, 0)
     }

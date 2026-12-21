@@ -183,18 +183,18 @@ The basic types are `number`, `string` and `bool`. A number is a 64-bit floating
 
 ### Records
 
-`type` declares a record and its fields. Build a record by calling its type with a value for each field by name. `with { ... }` copies a record and replaces the named fields.
+`type` declares a record and its fields. Call the type with named arguments to build a record. You can leave out a field that declares a default. `with { ... }` copies a record and replaces the named fields.
 
 ```contract
 type Ticket = {
   id: string,
   title: string,
   points: number,
-  done: bool,
+  done: bool = false,
 }
 
 component App:
-  state ticket = Ticket(id="t1", title="Fix login", points=3, done=false)
+  state ticket = Ticket(id="t1", title="Fix login", points=3)
   derive closed = ticket with { done: true }
   derive changed = closed != ticket
   view:
@@ -202,6 +202,10 @@ component App:
       text(ticket.title)
       text(changed ? "Closing changes it" : "Already closed")
 ```
+
+Here `ticket.done` is `false`. A field can declare a matching `bool`, finite `number` or `string` literal as its default. The same rule applies to optional fields. For example, `points: number? = 3` gives an omitted field the value `some(3)`.
+
+Constructors, source answers and bound collections use the default only when the field is missing. An explicit JSON `null` means `none` for `T?` and fails for `T`. The generated TypeScript answer type and JSON Schema allow omission. The resulting record always has the field. Adding a default leaves stored rows subject to the usual migration checks.
 
 Two records are equal when every field is equal. A trailing comma after the last field is optional. For this example, `exact check web` refuses the field read and record update (`web.static-required`).
 

@@ -160,6 +160,8 @@ pub struct Tables {
     pub refusals: bool,
     /// Expressions read when gated or keyed one-shots arm.
     pub timer_delays: bool,
+    /// Declared scalar literals for omitted fields.
+    pub field_defaults: bool,
 }
 
 /// Validate a view with the selected table groups and resource page policy.
@@ -191,6 +193,9 @@ impl Tables {
         if self.refusals {
             mask |= crate::table_id::REFUSAL_MASK;
         }
+        if crate::table_id::DEFAULT_MASK != 0 && self.field_defaults {
+            mask |= crate::table_id::DEFAULT_MASK;
+        }
         if self.timer_delays {
             mask |= crate::table_id::TIMER_MASK;
         }
@@ -200,7 +205,7 @@ impl Tables {
     /// Choose a specialized entry so unused tables have no validation code.
     pub const fn validator(&self) -> Validator {
         use crate::table_id::{FAILURE_MASK, REFUSAL_MASK, TIMER_MASK};
-        macro_rules! select {
+        macro_rules! specialized {
             ($extra:expr) => {{
                 const BASE: u128 = Tables::base(false, false) | $extra;
                 const COMPONENT: u128 = Tables::base(true, false) | $extra;
@@ -211,6 +216,15 @@ impl Tables {
                     (true, false) => Self::check::<COMPONENT, COMPONENT>,
                     (false, true) => Self::check::<BASE, RESOURCES>,
                     (true, true) => Self::check::<COMPONENT, ALL>,
+                }
+            }};
+        }
+        macro_rules! select {
+            ($extra:expr) => {{
+                if crate::table_id::DEFAULT_MASK != 0 && self.field_defaults {
+                    specialized!($extra | crate::table_id::DEFAULT_MASK)
+                } else {
+                    specialized!($extra)
                 }
             }};
         }

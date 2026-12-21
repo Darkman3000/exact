@@ -171,6 +171,16 @@ fn decode_reply(
                         format!("record({value},[])")
                     });
                 }
+                let mut defaults = String::new();
+                for id in row.fields.iter() {
+                    if let Some(row) = plan.default_for(id) {
+                        let name = quote(plan.str(plan.field(id).name));
+                        let literal = plan.default_value(row).ok_or("invalid field default")?;
+                        defaults.push_str(&format!("[{name}]:{},", self::value(&literal)?));
+                    }
+                }
+                let input = value;
+                let value = if defaults.is_empty() { input } else { "v" };
                 let fields = row
                     .fields
                     .iter()
@@ -190,7 +200,7 @@ fn decode_reply(
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
-                if page {
+                let record = if page {
                     format!("(charge({}),$record({value},[{fields}]))", row.fields.len)
                 } else if strict {
                     format!("$record({value},[{fields}])")
@@ -198,6 +208,11 @@ fn decode_reply(
                     format!("[{fields}]")
                 } else {
                     format!("record({value},[{fields}])")
+                };
+                if defaults.is_empty() {
+                    record
+                } else {
+                    format!("(v=>{record})((v=>v&&typeof v==='object'&&!Array.isArray(v)?({{{defaults}...v}}):v)({input}))")
                 }
             }
             Form::Refused(why) => return Err(why.into()),

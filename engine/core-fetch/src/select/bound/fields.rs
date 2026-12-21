@@ -93,7 +93,7 @@ impl Numbers for Mapped<'_> {
                     (Some(v), Shape::Option(_), _) => values.push(Value::some(v)),
                     (Some(v), _, _) => values.push(v),
                     (None, _, "missing") if shape.has_default() => {
-                        values.push(shape.default_value().unwrap());
+                        values.push(shape.spelled_default().ok_or(Bad)?);
                     }
                     (None, Shape::Option(_), "missing" | "null") => values.push(Value::NONE),
                     _ => {

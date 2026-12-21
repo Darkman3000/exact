@@ -1,26 +1,25 @@
 //! A shape named where a module's declaration takes a `shape-name` (LLP
 //! 1133.016 D8, D15 item 4): the literal names one of the app's shapes, and
 //! the call carries that shape's JSON Schema, in the subset every platform's
-//! constrained decoding takes. A field is required unless it is an
-//! `option<…>`; an `enum<…>` is a string's `enum`; a shape a field names is
-//! written in place.
+//! constrained decoding takes. Optional fields and fields with defaults
+//! may be omitted. Named shapes are inlined and enums list their strings.
 
 use crate::CompileError;
 use contract_syntax::{Expr, File, ModuleDecl, ShapeDecl, Span, Stmt, TypeExpr};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// Keep literal tool inputs on their module row for the data module's type check (LLP 1133.016 D9).
 pub(crate) fn tool_inputs(
     file: &mut File,
     shapes: &HashMap<String, ShapeDecl>,
-    field_defaults: &BTreeMap<(String, String), Expr>,
+    field_defaults: &contract_syntax::FieldDefaults,
 ) {
     fn walk(
         body: &[Stmt],
         module: &ModuleDecl,
         shapes: &HashMap<String, ShapeDecl>,
-        field_defaults: &BTreeMap<(String, String), Expr>,
+        field_defaults: &contract_syntax::FieldDefaults,
         out: &mut Vec<Value>,
     ) {
         for stmt in body {
@@ -105,7 +104,7 @@ pub(crate) fn tool_inputs(
 pub(crate) fn schema(
     name: &str,
     shapes: &HashMap<String, ShapeDecl>,
-    field_defaults: &BTreeMap<(String, String), Expr>,
+    field_defaults: &contract_syntax::FieldDefaults,
 ) -> Result<Value, String> {
     let mut path = Vec::new();
     record(name, shapes, field_defaults, &mut path)
@@ -114,7 +113,7 @@ pub(crate) fn schema(
 fn record(
     name: &str,
     shapes: &HashMap<String, ShapeDecl>,
-    field_defaults: &BTreeMap<(String, String), Expr>,
+    field_defaults: &contract_syntax::FieldDefaults,
     path: &mut Vec<String>,
 ) -> Result<Value, String> {
     let Some(shape) = shapes.get(name) else {
@@ -133,8 +132,12 @@ fn record(
             TypeExpr::Option(inner, _) => (inner.as_ref(), true),
             ty => (ty, false),
         };
-        properties.insert(f.name.clone(), of(ty, shapes, field_defaults, path)?);
         let has_default = field_defaults.contains_key(&(name.to_owned(), f.name.clone()));
+        let mut schema = of(ty, shapes, field_defaults, path)?;
+        if optional && has_default {
+            schema["type"] = json!([schema["type"], "null"]);
+        }
+        properties.insert(f.name.clone(), schema);
         if !optional && !has_default {
             required.push(Value::String(f.name.clone()));
         }
@@ -146,7 +149,7 @@ fn record(
 fn of(
     ty: &TypeExpr,
     shapes: &HashMap<String, ShapeDecl>,
-    field_defaults: &BTreeMap<(String, String), Expr>,
+    field_defaults: &contract_syntax::FieldDefaults,
     path: &mut Vec<String>,
 ) -> Result<Value, String> {
     Ok(match ty {
@@ -179,7 +182,7 @@ pub(crate) fn rewrite(
     paths: &[String],
     options: &mut [(String, Expr)],
     shapes: &HashMap<String, ShapeDecl>,
-    field_defaults: &BTreeMap<(String, String), Expr>,
+    field_defaults: &contract_syntax::FieldDefaults,
     errors: &mut Vec<CompileError>,
 ) {
     for path in paths {
@@ -218,7 +221,7 @@ fn at_field(
     declared: &str,
     path: &str,
     shapes: &HashMap<String, ShapeDecl>,
-    field_defaults: &BTreeMap<(String, String), Expr>,
+    field_defaults: &contract_syntax::FieldDefaults,
     errors: &mut Vec<CompileError>,
 ) {
     let target = match field {
@@ -273,7 +276,7 @@ fn bounded_lists_export_each_array_maximum() {
         .into_iter()
         .map(|row| (row.name.clone(), row))
         .collect();
-    let actual = schema("Props", &shapes, &BTreeMap::new()).unwrap();
+    let actual = schema("Props", &shapes, &Default::default()).unwrap();
     assert_eq!(
         actual["properties"]["rows"],
         json!({
@@ -281,4 +284,25 @@ fn bounded_lists_export_each_array_maximum() {
             "items": {"type": "array", "maxItems": 2, "items": {"type": "number"}}
         })
     );
+}
+
+#[test]
+fn field_defaults_allow_omission_in_input_schema() {
+    let file = contract_syntax::parse(
+        r#"type Row = { id: string, pin: bool = true, seen: bool? = false }
+"#,
+    )
+    .unwrap();
+    let shapes = file
+        .shapes
+        .iter()
+        .map(|s| (s.name.clone(), s.clone()))
+        .collect();
+    let schema = schema("Row", &shapes, &file.names.vnext().unwrap().field_defaults).unwrap();
+    assert_eq!(schema["required"], json!(["id"]));
+    assert_eq!(
+        schema["properties"]["seen"]["type"],
+        json!(["boolean", "null"])
+    );
+    assert_eq!(schema["properties"]["pin"]["type"], "boolean");
 }

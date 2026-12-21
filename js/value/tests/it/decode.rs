@@ -431,71 +431,52 @@ fn shape_is_send_and_sync() {
 
 #[test]
 fn omitted_defaulted_fields_fill_their_defaults_and_required_fields_still_refuse() {
-    use exact_js_value::DefaultValue;
-    let shape = Shape::record(vec![
-        ("title".into(), Shape::String),
-        (
-            "done".into(),
-            Shape::default(Shape::Bool, DefaultValue::from_value(&Value::Bool(false))),
-        ),
-        (
-            "count".into(),
-            Shape::default(
-                Shape::Number,
-                DefaultValue::from_value(&Value::Number(-1.0)),
-            ),
-        ),
-        (
-            "tags".into(),
-            Shape::default(
-                Shape::list(Shape::String),
-                DefaultValue::from_value(&Value::list(vec![])),
-            ),
-        ),
-        (
-            "note".into(),
-            Shape::default(
-                Shape::option(Shape::String),
-                DefaultValue::from_value(&Value::Option(None)),
-            ),
-        ),
-    ]);
+    use exact_plan::{builder::PlanBuilder, FieldsId, TypeKind};
+    let mut b = PlanBuilder::new(0, 0);
+    let text = b.primitive(TypeKind::String);
+    let flag = b.primitive(TypeKind::Bool);
+    let number = b.primitive(TypeKind::Number);
+    let note = b.option(text);
+    let ty = b.record(
+        "Row",
+        &[
+            ("title", text),
+            ("done", flag),
+            ("count", number),
+            ("note", note),
+        ],
+    );
+    b.field_default(FieldsId(1), TypeKind::Bool, "false");
+    b.field_default(FieldsId(2), TypeKind::Number, "-1");
+    b.field_default(FieldsId(3), TypeKind::String, "new");
+    let shape = Shape::from_plan(&b.finish().unwrap(), ty).unwrap();
     let expected = Value::record(vec![
         Value::str("x"),
         Value::Bool(false),
         Value::Number(-1.0),
-        Value::list(vec![]),
-        Value::Option(None),
+        Value::some(Value::str("new")),
     ]);
-    let text = r#"{"title":"x"}"#;
-    assert_eq!(from_json_text(text, &shape).unwrap(), expected);
-    assert_eq!(
-        exact_js_value::from_json(&serde_json::json!({"title": "x"}), &shape).unwrap(),
-        expected
-    );
-    let partial = r#"{"title":"x","done":true,"tags":["a"]}"#;
-    assert_eq!(
-        from_json_text(partial, &shape).unwrap(),
-        Value::record(vec![
-            Value::str("x"),
-            Value::Bool(true),
-            Value::Number(-1.0),
-            Value::list(vec![Value::str("a")]),
-            Value::Option(None),
-        ])
-    );
-    let missing = from_json_text(r#"{"done":true}"#, &shape).unwrap_err();
-    assert!(missing.contains("field `title` is missing"), "{missing}");
-    let extra = from_json_text(r#"{"title":"x","bogus":1}"#, &shape).unwrap_err();
-    assert!(
-        extra.contains("field `bogus` is not in the shape"),
-        "{extra}"
-    );
-    let extra_tree =
-        exact_js_value::from_json(&serde_json::json!({"title": "x", "bogus": 1}), &shape)
-            .unwrap_err();
-    assert!(
-        extra_tree.contains("field `bogus` is not in the shape"),
-        "{extra_tree}"
-    );
+    for decoder in [from_json_text, legacy] {
+        assert_eq!(decoder(r#"{"title":"x"}"#, &shape).unwrap(), expected);
+        assert_eq!(
+            decoder(r#"{"title":"x","done":true,"note":null}"#, &shape).unwrap(),
+            Value::record(vec![
+                Value::str("x"),
+                Value::Bool(true),
+                Value::Number(-1.0),
+                Value::NONE
+            ])
+        );
+        for (input, defect) in [
+            (r#"{"done":true}"#, "field `title` is missing"),
+            (r#"{"title":"x","count":null}"#, "field `count`"),
+            (
+                r#"{"title":"x","bogus":1}"#,
+                "field `bogus` is not in the shape",
+            ),
+        ] {
+            let error = decoder(input, &shape).unwrap_err();
+            assert!(error.contains(defect), "{error}");
+        }
+    }
 }

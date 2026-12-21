@@ -247,7 +247,7 @@ pub(crate) struct Lowerer<'a> {
     pub b: PlanBuilder,
     window_margin_themes: std::cell::OnceCell<Vec<exact_kernel_style::style::theme::Table>>,
     margin_values: &'a BTreeMap<Span, (Span, Box<str>)>,
-    field_defaults: Option<&'a BTreeMap<(String, String), Expr>>,
+    field_defaults: Option<&'a contract_syntax::FieldDefaults>,
     pub theme: Vec<theme::ThemeEntry>,
     inherited_dials: Vec<(String, exact_forma::Kind)>,
     sites: Option<Sites>,
@@ -910,18 +910,26 @@ impl<'a> Lowerer<'a> {
                 }
                 let fields = self.types.shapes.map.get(name).cloned().unwrap_or_default();
                 let mut resolved = Vec::new();
-                for (fname, fty) in &fields {
-                    let default = self
-                        .field_defaults
-                        .and_then(|defaults| defaults.get(&(name.clone(), fname.clone())))
-                        .and_then(|e| field_default_value(e, fty));
-                    resolved.push((fname.clone(), self.ty_id(fty)?, default));
+                for (field, ty) in &fields {
+                    resolved.push((field.as_str(), self.ty_id(ty)?));
                 }
-                let refs: Vec<(&str, TypesId, Option<&Value>)> = resolved
-                    .iter()
-                    .map(|(n, t, d)| (n.as_str(), *t, d.as_ref()))
-                    .collect();
-                let id = self.b.record_with_defaults(name, &refs);
+                let id = self.b.record(name, &resolved);
+                if let Some(defaults) = self.field_defaults.filter(|defaults| !defaults.is_empty())
+                {
+                    let ids = self.b.plan().type_(id).fields;
+                    for (field, (key, _)) in ids.iter().zip(fields) {
+                        if let Some(default) = defaults.get(&(name.clone(), key)) {
+                            use contract_syntax::FieldLiteral;
+                            let (kind, text) = match &default.literal {
+                                FieldLiteral::Bool(true) => (TypeKind::Bool, "true"),
+                                FieldLiteral::Bool(false) => (TypeKind::Bool, "false"),
+                                FieldLiteral::Number(_, text) => (TypeKind::Number, text.as_str()),
+                                FieldLiteral::String(text) => (TypeKind::String, text.as_str()),
+                            };
+                            self.b.field_default(field, kind, text);
+                        }
+                    }
+                }
                 self.ty_ids.insert(name.clone(), id);
                 id
             }
@@ -1289,23 +1297,4 @@ impl<'a> Lowerer<'a> {
             parent_tag,
         )
     }
-}
-
-fn field_default_value(expr: &Expr, ty: &Ty) -> Option<Value> {
-    let val = match expr {
-        Expr::Number(n, _) => Value::Number(*n),
-        Expr::Unary(contract_syntax::UnOp::Neg, inner, _) => match inner.as_ref() {
-            Expr::Number(n, _) => Value::Number(-*n),
-            _ => return None,
-        },
-        Expr::Str(s, _) => Value::str(s),
-        Expr::Bool(b, _) => Value::Bool(*b),
-        Expr::None(_) => return Some(Value::Option(None)),
-        Expr::List(items, _) if items.is_empty() => Value::list(Vec::new()),
-        _ => return None,
-    };
-    Some(match ty {
-        Ty::Option(_) => Value::Option(Some(std::rc::Rc::new(val))),
-        _ => val,
-    })
 }

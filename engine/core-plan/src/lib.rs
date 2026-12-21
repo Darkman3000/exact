@@ -244,12 +244,19 @@ impl Decoder {
             failures,
             timer_delays: timer_delays && !cfg!(exact_literal_timers),
             refusals: false,
+            field_defaults: false,
         };
         Self {
             validate: tables.validator(),
             tables,
             paged,
         }
+    }
+
+    pub const fn with_field_defaults(mut self) -> Self {
+        self.tables.field_defaults = true;
+        self.validate = self.tables.validator();
+        self
     }
 
     pub const fn with_refusals(mut self) -> Self {
@@ -581,6 +588,9 @@ impl Links {
                 }))
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
                 .or_else(|| metadata(self.decoder.tables.timer_delays && selected & TIMERS != 0 && key == "table.timer_delays"))
+                .or_else(|| metadata(exact_plan::table_id::DEFAULT_MASK != 0 && self.decoder.tables.field_defaults && matches!(key,
+                    "table.field_defaults" | "field_defaults.kind.bool"
+                    | "field_defaults.kind.number" | "field_defaults.kind.string")))
                 .or_else(|| metadata(key == "table.refusals" && self.decoder.tables.refusals))
                 .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))

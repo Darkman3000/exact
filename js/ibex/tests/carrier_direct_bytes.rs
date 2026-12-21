@@ -154,13 +154,19 @@ fn direct_carrier_bytes_roundtrip_all_plan_types_and_zero_args() {
 fn reply_defaults_fill_missing_fields_and_preserve_zero_and_null_checks() {
     let mut builder = PlanBuilder::new(0, 0);
     let number = builder.primitive(TypeKind::Number);
-    let row = builder.record_with_defaults("Row", &[("count", number, Some(&Value::Number(3.0)))]);
+    let flag = builder.primitive(TypeKind::Bool);
+    let title = builder.primitive(TypeKind::String);
+    let note = builder.option(title);
+    let row = builder.record("Row", &[("count", number), ("pin", flag), ("note", note)]);
+    builder.field_default(exact_plan::FieldsId(0), TypeKind::Number, "3");
+    builder.field_default(exact_plan::FieldsId(1), TypeKind::Bool, "true");
+    builder.field_default(exact_plan::FieldsId(2), TypeKind::String, "x");
     builder.source("load", &[number], row);
     let plan = Plan::decode(&builder.finish().unwrap().encode()).unwrap();
     let source = r#"
         export function load(index: number) {
             if (index === 0) return {};
-            return { count: index === 1 ? 0 : null };
+            return { count: index === 1 ? 0 : null, pin: false, note: null };
         }
     "#;
     let module = compile_module("load.ts", source).unwrap();
@@ -172,11 +178,16 @@ fn reply_defaults_fill_missing_fields_and_preserve_zero_and_null_checks() {
     };
     assert_eq!(
         load(0.0),
-        Value::record(vec![Value::Number(3.0)]).to_bytes()
+        Value::record(vec![
+            Value::Number(3.0),
+            Value::Bool(true),
+            Value::some(Value::str("x"))
+        ])
+        .to_bytes()
     );
     assert_eq!(
         load(1.0),
-        Value::record(vec![Value::Number(0.0)]).to_bytes()
+        Value::record(vec![Value::Number(0.0), Value::Bool(false), Value::NONE]).to_bytes()
     );
     assert!(load(2.0).is_empty());
 }

@@ -42,7 +42,7 @@ pub fn typescript_exporting(
     out.push('\n');
     emit_type_rows(plan, "T", false, &mut out)?;
     // Named record exports can include A0. The compiler reserves names starting with __.
-    let answer = if plan.fields.iter().any(|field| field.default.len > 0) {
+    let answer = if !plan.declared_defaults().is_empty() {
         emit_type_rows(plan, "__A", true, &mut out)?;
         "__A"
     } else {
@@ -118,7 +118,11 @@ pub fn typescript_exporting(
             write!(out, "T{}", param.ty.0).unwrap();
         }
         let id = row.ty.0;
-        writeln!(out, "]; result: {answer}{id}; settled: T{id} }};").unwrap();
+        if answer == "T" {
+            writeln!(out, "]; result: T{id} }};").unwrap();
+        } else {
+            writeln!(out, "]; result: {answer}{id}; settled: T{id} }};").unwrap();
+        }
     }
     out.push_str(
         "}\n\n\
@@ -177,10 +181,11 @@ pub fn typescript_exporting(
            function fetch<T>(input: RequestInfo | URL, init: Omit<RequestInit, \"exactUploadProgress\"> & { exactUploadProgress?: boolean; exactStream: (event: StreamEvent, socket?: StreamSocket) => T }): Promise<T>;\n\
          }\n\
          export type Sources = { [S in Source]: (...args: Args<S>) => Result<S> | Promise<Result<S>> };\n\
-         export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n\
-         /** A source answer after the decoder fills in omitted fields. */\n\
-         export type Settled<S extends Source> = SourceMap[S]['settled'];\n",
+         export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n",
     );
+    if answer != "T" {
+        out.push_str("export type Settled<S extends Source> = SourceMap[S]['settled'];\n");
+    }
     let rust: BTreeSet<_> = rust_sources.iter().map(|s| quoted(s)).collect();
     writeln!(
         out,
@@ -488,10 +493,9 @@ fn emit_type_rows(
             }
             TypeKind::Record => {
                 out.push_str("{ ");
-                for field in &plan.fields
-                    [row.fields.start as usize..row.fields.start as usize + row.fields.len as usize]
-                {
-                    let opt = if optional_defaults && field.default.len > 0 {
+                for id in row.fields.iter() {
+                    let field = plan.field(id);
+                    let opt = if optional_defaults && plan.default_for(id).is_some() {
                         "?"
                     } else {
                         ""
@@ -654,7 +658,6 @@ fn emit_named_record_exports(plan: &Plan, out: &mut String) {
     const BUILTIN_EXPORTS: &[&str] = &[
         "Sources",
         "Answer",
-        "Settled",
         "MutationSource",
         "ResourceSource",
         "SourceMap",
@@ -747,6 +750,7 @@ fn emit_named_record_exports(plan: &Plan, out: &mut String) {
             || name.starts_with("__")
             || counts.get(name).copied().unwrap_or(0) != 1
             || BUILTIN_EXPORTS.contains(&name)
+            || (name == "Settled" && !plan.declared_defaults().is_empty())
             || parameter(name).is_none()
             || (name.starts_with('T')
                 && name.len() > 1

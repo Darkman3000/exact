@@ -301,3 +301,63 @@ fn expansion_keeps_a_record_constructors_head() {
     assert_eq!(text(&r, "each-3"), "43");
     assert_eq!(text(&r, "arm"), "52");
 }
+
+#[test]
+fn field_defaults_settle_omitted_constructor_arguments() {
+    let app = r#"type Row = { pin: bool = true, seen: bool? = false, title: string = "x", count: number? = -12.50 }
+assert Row().pin
+component App:
+  derive row = Row()
+  derive explicit = Row(pin=false, seen=none)
+  view:
+    text "row"
+"#;
+    let runner = boot(app);
+    assert_eq!(
+        runner.derive("explicit"),
+        Some(&Value::record(vec![
+            Value::Bool(false),
+            Value::NONE,
+            Value::str("x"),
+            Value::some(Value::Number(-12.5)),
+        ]))
+    );
+    assert_eq!(
+        runner.derive("row"),
+        Some(&Value::record(vec![
+            Value::Bool(true),
+            Value::some(Value::Bool(false)),
+            Value::str("x"),
+            Value::some(Value::Number(-12.5)),
+        ]))
+    );
+}
+
+#[test]
+fn field_defaults_are_checked_at_the_literal_even_on_unused_shapes() {
+    for (ty, value, reason) in [
+        ("bool", "true && false", "literal"),
+        ("bool", "missing", "literal"),
+        ("bool", "1", "bool"),
+        ("number", "1 + 2", "literal"),
+        ("number", "false", "number"),
+        ("string", "`hi`", "literal"),
+        ("string", "42", "string"),
+        ("number?", "none", "later"),
+        ("number[4]", "[]", "later"),
+        ("bool?", "none", "later"),
+        ("bool[]", "[]", "later"),
+        ("bool[]", "[true]", "literal"),
+        ("number", "1e400", "too large"),
+    ] {
+        let prefix = format!("type Row = {{ x: {ty} = ");
+        let source = format!("{prefix}{value} }}\ncomponent App:\n  view:\n    text \"ok\"\n");
+        let error = contract::compile(&source).unwrap_err();
+        assert_eq!(
+            (error.span.line, error.span.col),
+            (1, prefix.len() as u32 + 1),
+            "{error}"
+        );
+        assert!(error.message.contains(reason), "{source}: {error}");
+    }
+}

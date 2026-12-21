@@ -22,7 +22,7 @@ struct Known<'a> {
     scopes: &'a [Scope],
     surfaces: Vec<String>,
     shapes: HashMap<String, ShapeDecl>,
-    field_defaults: BTreeMap<(String, String), Expr>,
+    field_defaults: contract_syntax::FieldDefaults,
 }
 
 impl Known<'_> {

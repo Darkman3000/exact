@@ -651,15 +651,15 @@ impl<'a> Rewriter<'a> {
             self.scope.rename(Kind::Call, &mut name, v.span)?;
             vn.enum_vocabs.insert(name, v);
         }
-        for (kind, defaults) in [
-            (Kind::Component, &mut vn.prop_defaults),
-            (Kind::Call, &mut vn.field_defaults),
-        ] {
-            for ((mut owner, field), mut expr) in std::mem::take(defaults) {
-                self.scope.rename(kind, &mut owner, expr.span())?;
-                self.expr(&mut expr)?;
-                defaults.insert((owner, field), expr);
-            }
+        for ((mut owner, prop), mut expr) in std::mem::take(&mut vn.prop_defaults) {
+            self.scope
+                .rename(Kind::Component, &mut owner, expr.span())?;
+            self.expr(&mut expr)?;
+            vn.prop_defaults.insert((owner, prop), expr);
+        }
+        for ((mut owner, field), value) in std::mem::take(&mut vn.field_defaults) {
+            self.scope.rename(Kind::Call, &mut owner, value.span)?;
+            vn.field_defaults.insert((owner, field), value);
         }
         for ((mut comp, fname), frag) in std::mem::take(&mut vn.fragments) {
             self.scope.rename(Kind::Component, &mut comp, frag.span)?;
