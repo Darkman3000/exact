@@ -723,6 +723,8 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 #[test]
 fn seeded_numeric_indices() {
     let numeric = [
+        "function f(a, i) { if (typeof i !== 'number') throw Error(); a[i] = 1; return a[i]; }",
+        "function f(a, i) { if ('bigint' != typeof i) { return; } return a[i]; }",
         "for (let i = 0; i < 2; i++) a[i] = i;",
         "function f(a) { const start = 1, offset = 2; return a[start + offset]; }",
         "function f(a) { const i = -1; return a[i]; }",
@@ -746,6 +748,11 @@ fn seeded_numeric_indices() {
         "function f(a, b, i) { for (var c = b.next++; c < 3; c++) a[c] = b[i ^ c]; }",
     ];
     let unknown = [
+        "function f(a, i) { if (typeof i !== 'number') log(); return a[i]; }",
+        "function f(a, i) { if (typeof i === 'number') return; return a[i]; }",
+        "function f(a, i) { if (a.ok) if (typeof i !== 'number') return; return a[i]; }",
+        "function f(a, i) { if (typeof i !== 'number') return; i = a.key; return a[i]; }",
+        "function f(a, i) { g(); if (typeof i !== 'number') return; function g() { return a[i]; } }",
         "function f(a, i) { return a[i]; }",
         "function f(a) { let i = 0; return i => a[i]; }",
         "function f(a) { let i = 0; a[i]; i = 'word'; }",

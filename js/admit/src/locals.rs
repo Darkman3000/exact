@@ -1,8 +1,8 @@
 use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
-        AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
-        ForStatementInit, Statement, UnaryOperator, VariableDeclarationKind,
+        AssignmentOperator, AssignmentTarget, BinaryOperator, Expression, ForStatementInit,
+        Statement, UnaryOperator, VariableDeclarationKind,
     },
     AstKind,
 };
@@ -231,17 +231,13 @@ fn numeric(expr: &Expression<'_>, numbers: Option<&HashSet<ReferenceId>>, depth:
     if depth > 16 {
         return false;
     }
-    let known =
-        |id: Option<ReferenceId>| numbers.is_some_and(|set| id.is_some_and(|r| set.contains(&r)));
     let operand = |expr| numeric(expr, numbers, depth + 1);
     match expr.without_parentheses() {
-        Expression::NumericLiteral(_) => true,
-        Expression::Identifier(id) => known(id.reference_id.get()),
-        Expression::UpdateExpression(_) => true,
-        Expression::UnaryExpression(unary) => matches!(
-            unary.operator,
-            UnaryOperator::UnaryPlus | UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot
-        ),
+        Expression::NumericLiteral(_) | Expression::UpdateExpression(_) => true,
+        Expression::Identifier(id) => numbers
+            .zip(id.reference_id.get())
+            .is_some_and(|(ns, r)| ns.contains(&r)),
+        Expression::UnaryExpression(u) => u.operator.is_arithmetic() || u.operator.is_bitwise(),
         Expression::BinaryExpression(binary) => match binary.operator {
             // Only binary `+` can concatenate strings.
             BinaryOperator::Addition => operand(&binary.left) && operand(&binary.right),
@@ -276,15 +272,10 @@ fn preserves_number(parent: AstKind<'_>) -> bool {
 fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32> {
     let nodes = semantic.nodes();
     let statement = nodes.parent_id(declaration);
+    let declares = |init: &ForStatementInit<'_>| matches!(init, ForStatementInit::VariableDeclaration(v) if v.node_id.get() == declaration);
     match nodes.kind(statement) {
         AstKind::FunctionBody(body) => Some(body.span.end),
-        AstKind::ForStatement(stmt) => {
-            let Some(ForStatementInit::VariableDeclaration(init)) = &stmt.init else {
-                return None;
-            };
-            if init.node_id.get() != declaration {
-                return None;
-            }
+        AstKind::ForStatement(stmt) if stmt.init.as_ref().is_some_and(declares) => {
             Some(match nodes.parent_kind(statement) {
                 AstKind::FunctionBody(body) => body.span.end,
                 _ => stmt.span.end,
@@ -294,55 +285,87 @@ fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32
     }
 }
 
+// A guard inside another statement might never run.
+fn numeric_exit(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
+    use AstKind::{BinaryExpression, FunctionBody, IfStatement, UnaryExpression};
+    use BinaryOperator::{Inequality, StrictInequality};
+    use Statement::{BlockStatement, ReturnStatement, ThrowStatement};
+    let mut parents = semantic.nodes().ancestor_kinds(id);
+    let (UnaryExpression(u), BinaryExpression(b), IfStatement(branch), FunctionBody(_)) = (
+        parents.next()?,
+        parents.next()?,
+        parents.next()?,
+        parents.next()?,
+    ) else {
+        return None;
+    };
+    let exit = match &branch.consequent {
+        BlockStatement(block) => block.body.first()?,
+        stmt => stmt,
+    };
+    let numeric = |e: &Expression| {
+        e.is_specific_string_literal("number") || e.is_specific_string_literal("bigint")
+    };
+    (u.operator.is_typeof()
+        && matches!(b.operator, Inequality | StrictInequality)
+        && (numeric(&b.left) || numeric(&b.right))
+        && matches!(exit, ReturnStatement(_) | ThrowStatement(_)))
+    .then_some(branch.span.end)
+}
+
 fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
+    use VariableDeclarationKind::{Const, Let, Var};
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
     let mut numbers = HashSet::new();
     for symbol in scopes.symbol_ids() {
-        let decl_id = scopes.symbol_declaration(symbol);
-        let AstKind::VariableDeclarator(decl) = nodes.kind(decl_id) else {
+        if !scopes.symbol_redeclarations(symbol).is_empty() {
             continue;
-        };
-        let parent = nodes.parent_id(decl_id);
-        let AstKind::VariableDeclaration(vars) = nodes.kind(parent) else {
-            continue;
-        };
+        }
+        let decl = semantic.symbol_declaration(symbol);
         let scope = scopes.symbol_scope_id(symbol);
-        if !matches!(decl.id, BindingPattern::BindingIdentifier(_))
-            || !scopes.symbol_redeclarations(symbol).is_empty()
-            || !decl.init.as_ref().is_some_and(independent_number)
-            // Other segments can write a mutable module binding.
-            || (scope == scopes.root_scope_id() && vars.kind != VariableDeclarationKind::Const)
-        {
-            continue;
-        }
-        if scopes
-            .get_resolved_references(symbol)
-            .any(|r| r.is_write() && !preserves_number(nodes.parent_kind(r.node_id())))
-        {
-            continue;
-        }
-
         let refs = scopes.get_resolved_reference_ids(symbol);
-        if matches!(
-            vars.kind,
-            VariableDeclarationKind::Let | VariableDeclarationKind::Const
-        ) {
-            numbers.extend(refs);
-        } else if vars.kind.is_var() {
-            let Some(end) = initialized_until(semantic, parent) else {
-                continue;
-            };
-            // A captured function can run before the hoisted initializer.
-            for &id in refs {
-                let r = scopes.get_reference(id);
-                let pos = nodes.get_node(r.node_id()).span().start;
-                let function = scopes
-                    .scope_ancestors(r.scope_id())
-                    .find(|&s| scopes.scope_flags(s).is_function());
-                if (decl.span.end..end).contains(&pos) && function == Some(scope) {
-                    numbers.insert(id);
+        let mut uses = scopes.get_resolved_references(symbol);
+        let range = match (decl.kind(), nodes.parent_kind(decl.id())) {
+            (AstKind::FormalParameter(_), _) if !scopes.symbol_is_mutated(symbol) => {
+                let Some(start) = uses
+                    .filter(|r| r.scope_id() == scope)
+                    .find_map(|r| numeric_exit(semantic, r.node_id()))
+                else {
+                    continue;
+                };
+                start..u32::MAX
+            }
+            (AstKind::VariableDeclarator(d), AstKind::VariableDeclaration(v))
+                if d.id.is_binding_identifier()
+                    && d.init.as_ref().is_some_and(independent_number)
+                    // Other segments may write a mutable module binding.
+                    && (v.kind == Const || scope != scopes.root_scope_id())
+                    && !uses.any(|r| r.is_write() && !preserves_number(nodes.parent_kind(r.node_id()))) =>
+            {
+                if matches!(v.kind, Let | Const) {
+                    numbers.extend(refs);
+                    continue;
                 }
+                let (Var, Some(end)) = (
+                    v.kind,
+                    initialized_until(semantic, nodes.parent_id(decl.id())),
+                ) else {
+                    continue;
+                };
+                d.span.end..end
+            }
+            _ => continue,
+        };
+        // A captured function can run before the initializer or guard.
+        for &id in refs {
+            let r = scopes.get_reference(id);
+            let function = scopes
+                .scope_ancestors(r.scope_id())
+                .find(|&s| scopes.scope_flags(s).is_function());
+            if function == Some(scope) && range.contains(&nodes.get_node(r.node_id()).span().start)
+            {
+                numbers.insert(id);
             }
         }
     }
