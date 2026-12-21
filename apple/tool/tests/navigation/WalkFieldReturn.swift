@@ -257,3 +257,56 @@ final class WalkKeyboard {
     #endif
   }
 #endif
+
+extension FrameObserver {
+  @MainActor func readWalkFields(
+    _ h: SessionView, _ window: UIWindow, _ steps: [[String: String]],
+    into reading: inout [String: Any]
+  ) {
+    if let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
+      $0.window === window
+    }) {
+      let owner = h.navigation.first { field.isDescendant(of: $0.value.view) }
+      let shows = walkKeyboard?.shows ?? 0
+      let hides = walkKeyboard?.hides ?? 0
+      reading["field"] = [
+        "focused": field.isFirstResponder, "outlet": owner?.key ?? 0,
+        "ownerBranch": owner?.value.view.superview.map { String(describing: type(of: $0)) } ?? "",
+        "keyboard": shows > hides, "keyboardShows": shows, "keyboardHides": hides,
+      ]
+    }
+    #if FIELD
+      if let edit = editField(h) {
+        reading["edit"] = [
+          "text": edit.text ?? "", "marked": edit.markedTextRange != nil,
+          "selection": selection(edit), "enabled": edit.isEnabled,
+          "focused": edit.isFirstResponder, "secure": edit.isSecureTextEntry,
+        ]
+        if let probe = FieldWriteProbe.attached(to: edit) {
+          reading["fieldWrites"] = probe.writes
+          if walkNext > 0 && steps[walkNext - 1]["probe-field-writes"] != nil {
+            reading["retainedFields"] = h.views.values.filter { $0 is UITextField }.count
+          }
+        }
+        reading["editNode"] = edit.tag
+        if let node = h.snapshot?.node(edit.tag) {
+          reading["editGeneration"] = node.generation
+          reading["editReadonly"] = node.flags & SceneFlag.fieldReadonly != 0
+        }
+        #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+          if walkNext > 0, steps[walkNext - 1]["refocus-before-ack"] != nil {
+            reading["refocusedDraftRetained"] =
+              h.changeDrafts[UInt32(clamping: edit.tag)]?.original == edit.text
+          }
+        #endif
+        if walkNext > 0, steps[walkNext - 1]["reconcile-selection"] != nil {
+          reading["compositionStillHeld"] = h.composingFields[UInt32(clamping: edit.tag)] != nil
+        }
+        reading["mirroredEdit"] = h.views.values.first(where: {
+          $0.accessibilityLabel == "Mirror"
+        })
+        .flatMap { ($0 as? UITextField)?.text }
+      }
+    #endif
+  }
+}

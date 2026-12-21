@@ -412,6 +412,8 @@ macro_rules! native_readers {
             pub(crate) media_seek: bool,
             #[cfg(feature = "text-export")]
             pub(crate) text_export: bool,
+            #[cfg(feature = "range-text")]
+            pub(crate) range_text: bool,
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
@@ -445,6 +447,8 @@ macro_rules! native_readers {
                     media_seek: false,
                     #[cfg(feature = "text-export")]
                     text_export: false,
+                    #[cfg(feature = "range-text")]
+                    range_text: false,
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
@@ -562,6 +566,12 @@ impl NativeTables {
     #[cfg(feature = "text-export")]
     pub const fn with_text_export(mut self) -> Self {
         self.text_export = true;
+        self
+    }
+
+    #[cfg(feature = "range-text")]
+    pub const fn with_range_text(mut self) -> Self {
+        self.range_text = true;
         self
     }
 

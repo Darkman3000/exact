@@ -247,6 +247,10 @@ component App:
     let (temp, result) = publish(temp, false);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    // The standalone icon needs only the original two-argument helper.
+    let start = html.find("function $symbolRow(").unwrap();
+    let helper = html[start..].split_once("\n}\n").unwrap().0;
+    assert!(helper.len() + 3 <= 679, "{helper}");
     for path in ["M2 2H22V22H2Z", "M12 2L22 22H2Z"] {
         assert!(html.contains(path), "{path}");
     }

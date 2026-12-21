@@ -1,6 +1,6 @@
 type Cell = {
   address: string, source: string, value: string, issue: boolean, numeric: boolean,
-  sourceBytes: number, valueBytes: number,
+  sourceBytes: number, valueBytes: number, fillRows: number,
 }
 type Row = { index: number, cells: Cell[] }
 type Sheet = { columns: string[], rows: Row[], formulas: number, error: string, tsv: string }
@@ -9,12 +9,19 @@ const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
 
 const aggregates = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT"]
+const maxDepth = 32
+
+type Summary = {
+  first: number, last: number,
+  count: number, sum: number, min: number, max: number,
+}
 
 function formula(
   source: string,
   rows: number,
   columns: number,
   read: (row: number, col: number) => number | string,
+  ranges: Map<number, Summary> | undefined,
 ): number {
   const text = source.toUpperCase()
   let pos = 1
@@ -26,10 +33,12 @@ function formula(
   }
   function address(): number[] {
     while (text.charAt(pos) === " ") pos++
+    if (text.charAt(pos) === "$") pos++
     const start = pos
     while (pos < text.length && text.charAt(pos) >= "A" && text.charAt(pos) <= "Z") pos++
     const col = letters.indexOf(text.slice(start, pos))
     if (pos === start || pos - start !== 1 || col < 0) throw "#REF!"
+    if (text.charAt(pos) === "$") pos++
     const digit = pos
     while (pos < text.length && text.charAt(pos) >= "0" && text.charAt(pos) <= "9") pos++
     if (digit === pos || text.charAt(digit) === "0") throw "#REF!"
@@ -52,26 +61,38 @@ function formula(
       if (!take(":")) throw "#ERROR!"
       const b = address()
       if (!take(")") || b[0] < a[0] || b[1] < a[1]) throw "#REF!"
-      let count = 0
-      let result = 0
-      for (let r = a[0]; r <= b[0]; r++) {
+      // Keep one completed prefix per column span. Extend in row order so
+      // a running total rounds exactly as it would on a fresh scan.
+      const span = a[1] * columns + b[1]
+      const saved = ranges?.get(span)
+      const prefix = saved && saved.first === a[0] && saved.last <= b[0] ? saved : undefined
+      let count = prefix?.count ?? 0
+      let sum = prefix?.sum ?? 0
+      let min = prefix?.min ?? 0
+      let max = prefix?.max ?? 0
+      for (let r = prefix ? prefix.last + 1 : a[0]; r <= b[0]; r++) {
         for (let c = a[1]; c <= b[1]; c++) {
           const value = read(r, c)
           if (typeof value !== "number") continue
-          if (aggregate === "MIN") result = count ? Math.min(result, value) : value
-          else if (aggregate === "MAX") result = count ? Math.max(result, value) : value
-          else if (aggregate !== "COUNT") result += value
+          min = count ? Math.min(min, value) : value
+          max = count ? Math.max(max, value) : value
+          sum += value
           count++
         }
       }
+      if (prefix?.last !== b[0]) {
+        ranges?.set(span, { first: a[0], last: b[0], count, sum, min, max })
+      }
+      if (aggregate === "MIN") return min
+      if (aggregate === "MAX") return max
       if (aggregate === "COUNT") return count
       if (aggregate === "AVERAGE") {
         if (count === 0) throw "#DIV/0!"
-        return result / count
+        return sum / count
       }
-      return result
+      return sum
     }
-    if (pos < text.length && text.charAt(pos) >= "A" && text.charAt(pos) <= "Z") {
+    if (text.charAt(pos) === "$" || (text.charAt(pos) >= "A" && text.charAt(pos) <= "Z")) {
       const ref = address()
       const value = read(ref[0], ref[1])
       if (typeof value === "number") return value
@@ -121,7 +142,26 @@ function byteLength(text: string): number {
   return bytes
 }
 
-type Edit = { row: number, column: number, text: string }
+type Edit = { row: number, column: number, text: string, down: number, across: number }
+
+function shifted(source: string, down: number): string {
+  if (!down || !source.trim().startsWith("=")) return source
+  return source.replace(/(^|[=+\-*\/:( ])(\$?[a-zA-Z])([1-9][0-9]{0,2})\b/g,
+    (_, before, column, row) => before + column + (Number(row) + down))
+}
+
+function fillRows(source: string, remaining: number): number {
+  // Moving at most 511 rows can add at most two digits to each reference.
+  if (source.length <= 128 || shifted(source, remaining).length <= 256) return remaining
+  let low = 0
+  let high = remaining
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2)
+    if (shifted(source, mid).length <= 256) low = mid
+    else high = mid
+  }
+  return low
+}
 
 function csvRow(line: string, row: number): string[] {
   const fields: string[] = []
@@ -182,7 +222,25 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
   if (data.length * width > 3072) {
     return empty(`This table has ${data.length} rows and ${width} columns. Open up to 3,072 cells including blanks.`)
   }
+  // A later fill can start inside an earlier one. Carry its original
+  // source and total offset until the last edit touching each cell.
+  const fills = new Map<number, { source: string, down: number }>()
   for (const edit of edits) {
+    if (edit.down > 0) {
+      if (edit.row < 0 || edit.row + edit.down >= data.length ||
+          edit.column < 0 || edit.across < 1 || edit.column + edit.across > width) {
+        return empty("Choose a range inside the table.")
+      }
+      for (let c = edit.column; c < edit.column + edit.across; c++) {
+        const prior = fills.get(edit.row * width + c)
+        const source = prior?.source ?? data.at(edit.row)?.at(c) ?? ""
+        const start = prior?.down ?? 0
+        for (let delta = 1; delta <= edit.down; delta++) {
+          fills.set((edit.row + delta) * width + c, { source, down: start + delta })
+        }
+      }
+      continue
+    }
     const block = edit.text.split("\n").map(line => line.split("\t"))
     const columns = block[0].length
     if (edit.row < 0 || edit.column < 0 ||
@@ -190,21 +248,32 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
         block.some(row => row.length !== columns)) {
       return empty("Choose a rectangle that fits in the table.")
     }
-    let index = edit.row
+    let r = edit.row
     for (const cells of block) {
-      const row = data.at(index++)
+      const row = data.at(r)
       if (!row) return empty("The pasted cells extend past the table.")
       while (row.length < edit.column) row.push("")
       row.splice(edit.column, columns, ...cells)
+      for (let c = 0; c < columns; c++) fills.delete(r * width + edit.column + c)
+      r++
     }
+  }
+  for (const [i, fill] of fills) {
+    const row = data.at(Math.floor(i / width))!
+    const c = i % width
+    const source = shifted(fill.source, fill.down)
+    if (source.length > 256) return empty("Undo the fill to keep each cell within 256 characters.")
+    while (row.length < c) row.push("")
+    row.splice(c, 1, source)
   }
   const columns = letters.slice(0, width).split("")
   const rows: Row[] = []
   const results = new Map<number, number | string>()
+  const ranges = new Map<number, Summary>()
   let formulas = 0
   let reads = 0
   function read(row: number, col: number, depth: number): number | string {
-    if (depth > 32 || ++reads > 65536) throw "#LIMIT!"
+    if (depth > maxDepth || ++reads > 65536) throw "#LIMIT!"
     const index = row * width + col
     const cached = results.get(index)
     if (typeof cached === "string") throw cached
@@ -216,7 +285,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
     results.set(index, "#CYCLE!")
     try {
       const n = source.startsWith("=")
-        ? formula(source, data.length, width, (r, c) => read(r, c, depth + 1))
+        ? formula(source, data.length, width, (r, c) => read(r, c, depth + 1), depth < maxDepth ? ranges : undefined)
         : Number(source)
       if (!Number.isFinite(n)) throw "#NUM!"
       results.set(index, n)
@@ -254,7 +323,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean): 
       values += (value === source ? size : byteLength(value)) + 1
       const above = rows.at(r - 1)?.cells.at(c)
       cells.push({
-        address, source, value, issue,
+        address, source, value, issue, fillRows: fillRows(source, data.length - r - 1),
         numeric: computed ? !issue : decimal.test(text) && Number.isFinite(Number(text)),
         sourceBytes: sources + (above?.sourceBytes || 0),
         valueBytes: values + (above?.valueBytes || 0),

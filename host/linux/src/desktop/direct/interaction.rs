@@ -21,6 +21,9 @@ pub(super) struct Editor {
     pub cursor: usize,
     pub anchor: usize,
     pub scroll: std::cell::Cell<i32>,
+    pub mark: Option<composition::Mark>,
+    pub reset: bool,
+    pub caret: std::cell::Cell<Rect>,
 }
 
 fn inside(r: Rect, x: f32, y: f32) -> bool {
@@ -43,12 +46,31 @@ impl Model {
         let controls = &self.frame.controls;
         self.offsets
             .retain(|t, _| controls.iter().any(|c| c.target == *t && c.port.is_some()));
+        if let Some(e) = &self.suspended {
+            if !controls.iter().any(|c| {
+                c.kind == Kind::Field
+                    && !c.hidden
+                    && c.enabled
+                    && resumable(
+                        e.target,
+                        &e.value,
+                        e.sent,
+                        c.target,
+                        &c.title,
+                        self.frame.edit,
+                    )
+            }) {
+                self.suspended = None;
+            }
+        }
         if let Some(edit) = self.editor.as_mut() {
             if let Some(c) = controls
                 .iter()
                 .find(|c| c.target == edit.target && !c.hidden && c.enabled)
             {
                 if self.frame.edit >= edit.sent && c.title != edit.value {
+                    edit.mark = None;
+                    edit.reset = true;
                     edit.value.clone_from(&c.title);
                     edit.cursor = c.title.len();
                     edit.anchor = edit.cursor;
@@ -252,11 +274,43 @@ impl Model {
             }
         }
     }
-    pub fn focus(&mut self, hit: Option<Hit>) {
-        if self.focused == hit {
+    pub fn window_focus(&mut self, active: bool) {
+        if active == self.window_active {
             return;
         }
-        if let Some(e) = self.editor.take() {
+        self.window_active = active;
+        if let Some(bridge) = &mut self.bridge {
+            bridge.window_focus(active);
+        }
+        if !active {
+            self.held = None;
+            self.suspended = self.change_focus(None).map(|mut e| {
+                e.mark = None;
+                Box::new(e)
+            });
+        } else if let Some(saved) = self.suspended.take() {
+            self.focus(Some(Hit::Control(saved.target)));
+            if let Some(editor) = &mut self.editor {
+                // Keep the new session. No provisional text or callbacks from
+                // the previous input method may reach it.
+                editor.value = saved.value;
+                editor.sent = saved.sent;
+                editor.cursor = saved.cursor;
+                editor.anchor = saved.anchor;
+                editor.scroll = saved.scroll;
+            }
+        }
+    }
+    pub fn focus(&mut self, hit: Option<Hit>) {
+        self.suspended = None;
+        self.change_focus(hit);
+    }
+    fn change_focus(&mut self, hit: Option<Hit>) -> Option<Editor> {
+        if self.focused == hit {
+            return None;
+        }
+        let old = self.editor.take();
+        if let Some(e) = &old {
             let _ = self.input.send(Action::Editor(e.target, e.session, false));
         }
         self.handoff = None;
@@ -281,9 +335,13 @@ impl Model {
                     cursor,
                     anchor: cursor,
                     scroll: std::cell::Cell::new(0),
+                    mark: None,
+                    reset: false,
+                    caret: Default::default(),
                 });
             }
         }
+        old
     }
     pub fn thumb_rect(&self, p: &Placed) -> Option<Rect> {
         let c = &self.frame.controls[p.index];
@@ -483,6 +541,21 @@ impl Model {
     pub fn key(&mut self, code: u32) {
         let Some(map) = &self.keyboard else { return };
         let k = map.translate(code);
+        if let Some(e) = self.editor.as_mut() {
+            if e.mark.is_some() {
+                if matches!(k.symbol, 0xff0d | 0xff8d) {
+                    return;
+                }
+                if k.text.is_some()
+                    || matches!(k.symbol, 0xff08 | 0xffff | 0xff50..=0xff57 | 0xff1b)
+                {
+                    self.dirty |= e.cancel_mark();
+                    if k.symbol == 0xff1b {
+                        return;
+                    }
+                }
+            }
+        }
         match k.symbol {
             0xff09 | 0xfe20 => return self.step(k.shift || k.symbol == 0xfe20),
             0xff0d | 0xff8d | 0x20 if k.symbol != 0x20 || self.editor.is_none() => {
@@ -496,14 +569,6 @@ impl Model {
             _ => {}
         }
         let Some(e) = &mut self.editor else { return };
-        let previous = e.value[..e.cursor]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(i, _)| i);
-        let next = e.value[e.cursor..]
-            .chars()
-            .next()
-            .map_or(e.cursor, |c| e.cursor + c.len_utf8());
         self.dirty = true;
         match k.symbol {
             65 | 97 if k.control => {
@@ -511,21 +576,17 @@ impl Model {
                 e.cursor = e.value.len();
                 return;
             }
-            0xff51 | 0xff53 | 0xff50 | 0xff57 => {
-                e.cursor = match k.symbol {
-                    0xff51 => previous,
-                    0xff53 => next,
-                    0xff50 => 0,
-                    _ => e.value.len(),
-                };
+            0xff50 | 0xff57 => {
+                e.cursor = if k.symbol == 0xff50 { 0 } else { e.value.len() };
                 if !k.shift {
-                    e.anchor = e.cursor
+                    e.anchor = e.cursor;
                 }
                 return;
             }
-            0xff08 | 0xffff => {
-                if e.cursor == e.anchor {
-                    e.anchor = if k.symbol == 0xff08 { previous } else { next }
+            0xff51 | 0xff53 | 0xff08 | 0xffff => {
+                (e.anchor, e.cursor) = key_range(&e.value, e.anchor, e.cursor, k.symbol, k.shift);
+                if matches!(k.symbol, 0xff51 | 0xff53) || e.anchor == e.cursor {
+                    return;
                 }
             }
             _ if k.control || k.text.is_none() => return,
@@ -539,10 +600,107 @@ impl Model {
             e.cursor += ch.len_utf8();
         }
         e.anchor = e.cursor;
+        self.send_edit();
+    }
+    pub fn send_edit(&mut self) {
+        let Some(e) = &mut self.editor else { return };
         self.serial += 1;
         e.sent = self.serial;
         let _ = self
             .input
             .send(Action::Edit(e.target, e.sent, e.value.clone()));
     }
+}
+
+// An input method or an assistive client can place the caret inside a
+// cluster. Honor explicit selections but never split a cluster to erase it.
+fn key_range(value: &str, anchor: usize, cursor: usize, key: u32, shift: bool) -> (usize, usize) {
+    use unicode_segmentation::GraphemeCursor;
+    let delete = matches!(key, 0xff08 | 0xffff);
+    let left = matches!(key, 0xff51 | 0xff08);
+    if anchor != cursor {
+        if delete {
+            return (anchor, cursor);
+        }
+        if !shift {
+            let edge = if left {
+                anchor.min(cursor)
+            } else {
+                anchor.max(cursor)
+            };
+            return (edge, edge);
+        }
+    }
+    let point = || GraphemeCursor::new(cursor, value.len(), true);
+    let previous = || {
+        point()
+            .prev_boundary(value, 0)
+            .expect("whole text")
+            .unwrap_or(0)
+    };
+    let next = || {
+        point()
+            .next_boundary(value, 0)
+            .expect("whole text")
+            .unwrap_or(value.len())
+    };
+    if delete && !point().is_boundary(value, 0).expect("whole text") {
+        return (previous(), next());
+    }
+    let to = if left { previous() } else { next() };
+    if delete {
+        (cursor.min(to), cursor.max(to))
+    } else {
+        (if shift { anchor } else { to }, to)
+    }
+}
+
+#[test]
+fn keys_preserve_clusters_and_selection_edges() {
+    let (left, right, back, delete) = (0xff51, 0xff53, 0xff08, 0xffff);
+    for cluster in ["e\u{301}", "👩🏽‍💻", "🇯🇵", "क्‍ष"] {
+        let text = format!("a{cluster}z");
+        let end = 1 + cluster.len();
+        let inside = 1 + cluster.chars().next().unwrap().len_utf8();
+        let key = |a, c, k, shift| key_range(&text, a, c, k, shift);
+        assert_eq!(key(1, 1, right, false), (end, end));
+        assert_eq!(key(end, end, left, true), (end, 1));
+        assert_eq!(key(end, end, back, false), (1, end));
+        assert_eq!(key(1, 1, delete, false), (1, end));
+        for k in [back, delete] {
+            assert_eq!(key(inside, inside, k, false), (1, end));
+            assert_eq!(key(1, inside, k, false), (1, inside));
+        }
+        assert_eq!(key(0, end, left, false), (0, 0));
+        assert_eq!(key(end, 0, right, false), (end, end));
+        assert_eq!(key(end, 1, left, true), (end, 0));
+    }
+    assert_eq!(key_range("", 0, 0, back, false), (0, 0));
+    assert_eq!(key_range("z", 1, 1, delete, false), (1, 1));
+}
+
+// A frame that predates the last edit cannot invalidate its value.
+fn resumable(
+    saved: Target,
+    value: &str,
+    sent: u64,
+    current: Target,
+    title: &str,
+    edit: u64,
+) -> bool {
+    saved == current && (edit < sent || title == value)
+}
+
+#[test]
+fn seeded_keyboard_return_checks_field_and_value() {
+    let t = Target {
+        visit: 1,
+        node: 2,
+        generation: 3,
+    };
+    let current = |target, value, serial| resumable(t, "abc", 7, target, value, serial);
+    assert!(current(t, "abc", 7));
+    assert!(current(t, "ab", 6));
+    assert!(!current(t, "", 7));
+    assert!(!current(Target { generation: 4, ..t }, "abc", 6));
 }

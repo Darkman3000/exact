@@ -248,6 +248,41 @@ pub(crate) fn folded(name: &str) -> String {
         .into_owned()
 }
 
+/// The refusal for an external entry that collides with a published file: a
+/// prefix that covers one, or an exact path that names one or the directory of
+/// an `index.html` in any letter case.
+pub(crate) fn external_collision<'a>(
+    paths: &contract_syntax::ExternalPaths,
+    names: impl Iterator<Item = &'a String> + Clone,
+) -> Option<Box<Diagnostic>> {
+    for prefix in &paths.prefixes {
+        let covered = |f: &&String| contract_types::routes::under_prefix(f, &prefix[1..]);
+        if let Some(file) = names.clone().find(covered) {
+            return Some(invalid(
+                format!("web_routes.external_paths covers /{file}"),
+                "Remove the overlapping prefix from app.json",
+            ));
+        }
+    }
+    if paths.exact.is_empty() {
+        return None;
+    }
+    let published: BTreeMap<_, _> = names.map(|f| (folded(f), f)).collect();
+    paths.exact.iter().find_map(|path| {
+        let file = folded(&path[1..]);
+        let index = if file.is_empty() {
+            "index.html".into()
+        } else {
+            format!("{file}/index.html")
+        };
+        let name = published.get(&file).or_else(|| published.get(&index))?;
+        Some(invalid(
+            format!("web_routes.external_exact entry {path} overlaps /{name}"),
+            "Remove the overlapping path from app.json",
+        ))
+    })
+}
+
 fn overlap(previous: &str, name: &str) -> Box<Diagnostic> {
     invalid(
         format!("Publication paths overlap: {previous} and {name}"),

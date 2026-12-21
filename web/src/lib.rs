@@ -1135,16 +1135,12 @@ fn prepare_inner(
         delivery::attach_prepared(canonical, &mut files);
     }
     // Include generated sidecars and assets in the final overlap check.
-    for prefix in &plan.facts.route_options.external_paths {
-        let mut names = files
-            .keys()
-            .chain(collected.fingerprints.values().map(|fp| &fp.published_path));
-        if let Some(file) = names.find(|f| contract_types::routes::under_prefix(f, &prefix[1..])) {
-            return Err(invalid(
-                format!("web_routes.external_paths covers /{file}"),
-                "Remove the overlapping prefix from app.json",
-            ));
-        }
+    let names = files
+        .keys()
+        .chain(collected.fingerprints.values().map(|fp| &fp.published_path));
+    let paths = &plan.facts.route_options.external_paths;
+    if let Some(refusal) = output::external_collision(paths, names) {
+        return Err(refusal);
     }
     OpenStage::Publish.report(options, census)?;
     let lowering_witness = Some(witness::build_witness_for_files(&compiled, &files, &hash));
@@ -1181,6 +1177,8 @@ fn prepare_inner(
 pub(crate) mod census_tests;
 #[cfg(test)]
 pub(crate) mod expr_tests;
+#[cfg(test)]
+pub(crate) mod external_paths_tests;
 #[cfg(test)]
 pub(crate) mod regressions_tests;
 #[cfg(test)]

@@ -51,14 +51,49 @@ fn cursor_byte(value: &str, index: i32, trailing: i32) -> Option<usize> {
     Some(value.len() - tail.as_str().len())
 }
 
+// A provisional span replaces the original selection only on screen.
+// Hits inside it collapse to the start. Its trailing edge maps to the end.
+fn committed_hit(
+    value: &str,
+    displayed: &str,
+    mark: Option<(&str, usize, usize)>,
+    i: usize,
+) -> Option<usize> {
+    if !displayed.is_char_boundary(i) {
+        return None;
+    }
+    if displayed == value {
+        return Some(i);
+    }
+    let (text, left, right) = mark?;
+    if displayed.strip_prefix(&value[..left])?.strip_prefix(text)? != &value[right..] {
+        return None;
+    }
+    let end = left + text.len();
+    Some(if i < end {
+        i.min(left)
+    } else {
+        right + (i - end)
+    })
+}
+
 impl Field {
     fn hit(&self, editor: &Editor, x: f32) -> Option<usize> {
-        if self.target != editor.target || self.layout.text().as_str() != editor.value {
+        if self.target != editor.target {
             return None;
         }
         let line = self.layout.line_readonly(0)?;
         let pos = line.x_to_index(((x - self.x as f32) * pango::SCALE as f32).round() as i32);
-        cursor_byte(&editor.value, pos.index(), pos.trailing())
+        let displayed = self.layout.text();
+        let i = cursor_byte(&displayed, pos.index(), pos.trailing())?;
+        let span = editor.mark.as_ref().map(|m| {
+            (
+                m.text.as_str(),
+                editor.cursor.min(editor.anchor),
+                editor.cursor.max(editor.anchor),
+            )
+        });
+        committed_hit(&editor.value, &displayed, span, i)
     }
 }
 
@@ -70,12 +105,13 @@ impl Model {
         if self.held != Some(Hit::Control(e.target)) {
             return;
         }
-        if let Some(i) = self
+        let hit = self
             .fields
             .borrow()
             .iter()
-            .find_map(|field| field.hit(e, x))
-        {
+            .find_map(|field| field.hit(e, x));
+        self.dirty |= e.cancel_mark();
+        if let Some(i) = hit {
             self.dirty |= i != e.cursor || (!extend && i != e.anchor);
             e.cursor = i;
             if !extend {
@@ -93,12 +129,18 @@ impl Model {
     ) -> Result<(), String> {
         let editor = self.editor.as_ref().filter(|e| e.target == c.target);
         label.set_single_paragraph_mode(true);
-        label.set_text(editor.map_or(&c.title, |e| &e.value));
+        let (cursor, anchor, visible) = match editor {
+            Some(e) => e.layout_text(&label),
+            None => {
+                label.set_text(&c.title);
+                (0, 0, false)
+            }
+        };
         let (_, logical) = label.pixel_extents();
         let mut x = r.x + 8;
         let y = r.y + (r.h - logical.height()).div_euclid(2) - logical.y();
         if let Some(e) = editor {
-            let at = label.cursor_pos(e.cursor as i32).0.x() / pango::SCALE;
+            let at = label.cursor_pos(cursor as i32).0.x() / pango::SCALE;
             let width = (r.w - 18).max(0);
             let end = (logical.width() - width).max(0);
             let scroll = e
@@ -108,10 +150,10 @@ impl Model {
                 .clamp((at - width).max(0), at.max(0));
             e.scroll.set(scroll);
             x -= scroll;
-            if e.anchor != e.cursor {
+            if anchor != cursor {
                 if let Some(line) = label.line_readonly(0) {
-                    let a = e.anchor.min(e.cursor) as i32;
-                    let b = e.anchor.max(e.cursor) as i32;
+                    let a = anchor.min(cursor) as i32;
+                    let b = anchor.max(cursor) as i32;
                     for range in line.x_ranges(a, b).chunks_exact(2) {
                         let left = range[0] / pango::SCALE;
                         let right = range[1] / pango::SCALE;
@@ -123,7 +165,11 @@ impl Model {
                     }
                 }
             }
-            fill(ctx, Rect::new(x + at, y, 1, logical.height()), 0x202020ff)?;
+            let caret = Rect::new(x + at, y, 1, logical.height());
+            e.caret.set(caret);
+            if visible {
+                fill(ctx, caret, 0x202020ff)?;
+            }
         }
         color(ctx, 0x202020ff);
         ctx.move_to(x as f64, y as f64);
@@ -262,11 +308,7 @@ impl Model {
             let w = self.viewport.0 as i32;
             let h = first.table.height;
             let label = layout(ctx);
-            let attrs = pango::AttrList::new();
-            attrs.insert(pango::AttrSize::new_size_absolute(
-                first.size as i32 * pango::SCALE,
-            ));
-            attrs.insert(pango::AttrColor::new_foreground(65535, 65535, 65535));
+            let attrs = text::Run::opening(first.size, first.ink).attributes();
             label.set_width(w.saturating_mul(pango::SCALE));
             label.set_attributes(Some(&attrs));
             for (i, item) in first.table.rows.iter().enumerate() {
@@ -400,4 +442,23 @@ fn seeded_list_cover_requires_every_pixel() {
     assert!(!cover(ONE, port, 0, 2));
     assert!(!cover(ONE, Rect::new(1, 0, 299, 120), 0, 3));
     assert!(!cover(ONE * 5 / 4, port, 0, 3));
+}
+
+#[test]
+fn seeded_click_maps_the_visible_composition_to_the_stored_selection() {
+    let hit = |shown: &str, i| committed_hit("aé😀c", shown, Some(("仮名", 1, 7)), i);
+    assert_eq!(hit("a仮名c", 0), Some(0));
+    assert_eq!(hit("a仮名c", 4), Some(1));
+    assert_eq!(hit("a仮名c", 7), Some(7));
+    assert_eq!(hit("a仮名c", 8), Some(8));
+    assert_eq!(hit("a仮名c", 2), None);
+    assert_eq!(hit("a仮称c", 7), None);
+    assert_eq!(hit("b仮名c", 0), None);
+    assert_eq!(hit("a仮名d", 8), None);
+    assert_eq!(
+        committed_hit("ac", "a仮名c", Some(("仮名", 1, 1)), 8),
+        Some(2)
+    );
+    assert_eq!(committed_hit("ac", "a仮名c", None, 8), None);
+    assert_eq!(committed_hit("ac", "ac", None, 1), Some(1));
 }

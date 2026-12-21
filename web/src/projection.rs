@@ -1000,7 +1000,7 @@ fn emit_checked(
                 PropId::ImageSource if node.node_type == NodeType::Image && tag == "svg" => {
                     let art =
                         props::symbol(plan, value.as_str().unwrap_or_default()).map_err(needs)?;
-                    attrs.push_str(&art.attributes(plan, site.0 as usize, node.props));
+                    attrs.push_str(&art.attributes(plan, site.0 as usize, runner, node));
                     symbol = Some(art);
                 }
                 PropId::Min if stepped_range => {}

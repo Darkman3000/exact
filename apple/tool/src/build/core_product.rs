@@ -1,16 +1,6 @@
 //! Select a catalogue session or compile the links for a dedicated product (LLP 1190 C8).
 use super::*;
 
-const FIX: [&str; 7] = [
-    "cargo",
-    "run",
-    "-p",
-    "exact-apple-tool",
-    "--",
-    "build",
-    "device",
-];
-
 /// A product with a session archive of its own: Hello on the incremental core, the same
 /// build with the current engine in the core's place, or the stampable `dev-device` host
 /// linked against `exact_core_link::dynamic(StyleColumn::Web)` (LLP 1242 D2.2).
@@ -57,6 +47,7 @@ pub(super) struct Selected {
     /// `apple/background/BackgroundHost.swift` (`LLP 1266.003`).
     pub(super) background_tasks: bool,
     links: Option<String>,
+    pub(super) bodies: Option<Vec<Vec<u8>>>,
 }
 
 impl Options {
@@ -298,18 +289,6 @@ impl Selected {
             .map_err(Into::into)
     }
 
-    #[cfg(test)]
-    pub(super) fn select_plan_providers(
-        &mut self,
-        plan: &exact_plan::Plan,
-        manifest: &serde_json::Value,
-        app_dir: &Path,
-        flags: (bool, bool, bool),
-    ) -> Result<()> {
-        self.packages = super::native_views::local::ios(plan, app_dir)?;
-        self.configure_plan_providers(plan, manifest, flags)
-    }
-
     pub(super) fn select_session_archive(
         &self,
         plan: Option<&exact_plan::Plan>,
@@ -519,10 +498,13 @@ impl Selected {
                     }
                     Failure::finding(
                         format!("the incremental core does not admit this plan whole: {reason}"),
-                        &FIX,
+                        &build_fix("device"),
                     )
                 })?,
             );
+            if !self.development && !self.config.worlds {
+                self.bodies = Some(delivery::linked_bodies(plan, images)?);
+            }
         }
         header.clear();
         if self.is_tier2() {
@@ -629,7 +611,19 @@ impl Selected {
                     (catalogue, target, piece),
                     host_requires_std,
                 );
-                archive(out, &plan, self.links.as_deref())
+                let archive = archive(out, &plan, self.links.as_deref())?;
+                #[cfg(unix)]
+                if self.bodies.is_some() {
+                    let deps = fs::read_to_string(archive.with_extension("d"))
+                        .map_err(|e| e.to_string())?;
+                    let source = out.join("core-links.rs");
+                    if !catalogue::dependencies(&deps)?.any(|p| p == source)
+                        || fs::read_to_string(source).ok() != self.links
+                    {
+                        return Err("The archive did not compile the selected evaluator. Rebuild without Cargo overrides.".into());
+                    }
+                }
+                Ok(archive)
             }
             None => Ok(prebuilt.join(format!(
                 "{catalogue}/{target}/release/libexact_apple_{piece}.a"
@@ -664,31 +658,17 @@ fn package_for(piece: &str) -> Option<(&'static str, &'static str)> {
 /// Core products support the session, transport, shown, and inputs archives of the
 /// base, typography, native, admission, and vector catalogues, in both release and development builds.
 fn admit(_development: bool, catalogue: &str, piece: &str) -> Result<(&'static str, &'static str)> {
-    let base_catalogue = catalogue.strip_suffix("-images").unwrap_or(catalogue);
-    if !matches!(
-        base_catalogue,
-        "rust"
-            | "rust-typography"
-            | "rust-native"
-            | "rust-admission"
-            | "rust-vectors"
-            | "rust-vectors-typography"
-            | "rust-vectors-native"
-            | "rust-vectors-admission"
-    ) {
-        return Err(Failure::finding(
-            format!(
-                "a core product's session has no {piece} archive of the {catalogue} catalogue; build this product on the current engine"
-            ),
-            &FIX,
-        ));
-    }
-    package_for(piece).ok_or_else(|| {
+    let base = catalogue.strip_suffix("-images").unwrap_or(catalogue);
+    let family = base
+        .strip_prefix("rust-vectors")
+        .or_else(|| base.strip_prefix("rust"));
+    let supported = matches!(family, Some("" | "-typography" | "-native" | "-admission"));
+    package_for(piece).filter(|_| supported).ok_or_else(|| {
         Failure::finding(
             format!(
                 "a core product's session has no {piece} archive of the {catalogue} catalogue; build this product on the current engine"
             ),
-            &FIX,
+            &build_fix("device"),
         )
     })
 }
@@ -766,13 +746,16 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         }
     })
     .collect::<Vec<_>>();
-    if let Some(name) = &plan.data_actor {
+    let force = |args: &mut Vec<String>, name: &str, value: &str| {
         args.extend([
             "--config".into(),
-            format!("env.EXACT_DATA_ACTOR.value={name:?}"),
+            format!("env.{name}.value={value:?}"),
             "--config".into(),
-            "env.EXACT_DATA_ACTOR.force=true".into(),
+            format!("env.{name}.force=true"),
         ]);
+    };
+    if let Some(name) = &plan.data_actor {
+        force(&mut args, "EXACT_DATA_ACTOR", name);
     }
     if plan.worker_haptics {
         features.push("worker-haptics".to_owned());
@@ -817,8 +800,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         ]));
         args.push("--config".into());
         args.push("profile.release.panic=\"abort\"".into());
-        args.push("--config".into());
-        args.push(format!("env.EXACT_CORE_LINKS={links:?}"));
+        force(&mut args, "EXACT_CORE_LINKS", links);
     }
     flags.extend(host_cfgs(plan, links));
     flags.extend_from_slice(macos_release_flags(target, plan.development));
@@ -905,21 +887,6 @@ fn core_links(out: &Path, source: &str) -> Result<String> {
         fs::write(&path, source).map_err(|e| e.to_string())?;
     }
     Ok(archive_path(&path)?.to_owned())
-}
-
-#[cfg(test)]
-pub(super) fn command(
-    out: &Path,
-    options: Options,
-    selected: (&str, &str),
-    product: &Selected,
-) -> Result<(std::process::Command, Vec<String>)> {
-    let plan = product.ios_plan(
-        options.development,
-        (selected.0, catalogue::target(options.simulator), selected.1),
-        false,
-    );
-    archive_command(out, &plan, product.links.as_deref())
 }
 
 /// Shared single-archive Apple Core-product recipe plan (`LLP 1252` D1.2, `P11`).
@@ -1179,6 +1146,8 @@ pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf>
 #[cfg(test)]
 #[path = "core_product_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::command;
 
 #[cfg(test)]
 #[path = "menu_hooks_tests.rs"]

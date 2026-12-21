@@ -416,6 +416,75 @@ fn seeded_thumbnails_follow_the_visible_group_and_keep_bad_files_in_place() {
 }
 
 #[test]
+fn seeded_back_returns_to_the_parent_page_and_name_search() {
+    use exact_windows::{Display, Held, Input};
+    use std::{sync::mpsc, time::Duration};
+
+    let root = tempfile::tempdir().unwrap();
+    for i in 0..PAGE {
+        fs::write(root.path().join(format!("Trip {i:03}")), "").unwrap();
+    }
+    fs::write(root.path().join("Other"), "").unwrap();
+    fs::create_dir_all(root.path().join("Trip West/Coast")).unwrap();
+    fs::write(root.path().join("Trip West/Coast/map"), "").unwrap();
+    let (send, recv) = mpsc::channel();
+    let calls = Folder::open(root.path()).unwrap().worker().unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), calls, (640, 480), 96, move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    let show = |frame, _| Ok(frame);
+    let settle = |app: &mut Display<DirectoryCalls>| {
+        while app.host.unanswered() > 0 {
+            recv.recv_timeout(Duration::from_secs(10)).unwrap();
+            app.dispatch(Input::Tick, show).unwrap();
+        }
+        app.host.text("entry-0")
+    };
+    let click = |app: &mut Display<DirectoryCalls>, id| {
+        press(app, id);
+        settle(app)
+    };
+    app.dispatch(Input::Expose, show).unwrap();
+    settle(&mut app);
+    assert!(app.host.find("back").is_none());
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "Trip").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    click(&mut app, "search-folder");
+    assert_eq!(click(&mut app, "next").as_deref(), Some("Trip West"));
+    assert_eq!(click(&mut app, "open-0").as_deref(), Some("Coast"));
+    let location = app.host.find("location").unwrap();
+    let width = app.host.snapshot().item(location).unwrap().node.width;
+    assert!(width >= 200., "folder name squeezed to {width} pixels");
+    assert_eq!(click(&mut app, "open-0").as_deref(), Some("map"));
+    let alt = Held {
+        alt: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("ArrowLeft", alt, true), show)
+        .unwrap();
+    assert_eq!(settle(&mut app).as_deref(), Some("map"));
+    app.dispatch(Input::Stroke("ArrowLeft", alt, false), show)
+        .unwrap();
+    assert_eq!(settle(&mut app).as_deref(), Some("Coast"));
+    assert_eq!(click(&mut app, "back").as_deref(), Some("Trip West"));
+    assert_eq!(app.host.text("term").as_deref(), Some("Trip"));
+    assert!(app.host.find("back").is_none());
+    click(&mut app, "open-0");
+    let edit = draft.replace(0..4, "map").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    fs::remove_file(root.path().join("Trip 000")).unwrap();
+    app.dispatch(Input::Stroke("BrowserBack", Held::default(), false), show)
+        .unwrap();
+    assert_eq!(settle(&mut app).as_deref(), Some("Trip 001"));
+    assert_eq!(app.host.text("term").as_deref(), Some("Trip"));
+    assert_eq!(app.host.field_text(face.field.node), "map");
+    assert!(app.host.find("previous").is_none());
+}
+
+#[test]
 fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     use exact_windows::{Display, Input};
     use std::{sync::mpsc, time::Duration};

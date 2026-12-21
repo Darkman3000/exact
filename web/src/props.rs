@@ -574,6 +574,11 @@ pub(crate) fn offsets(plan: &Plan) -> bool {
 
 pub(crate) fn live(plan: &Plan) -> bool {
     offsets(plan)
+        || plan.view_nodes().any(|(id, node)| {
+            node.node_type == exact_kernel_style::NodeType::Image as u8
+                && artwork::role_inputs(plan, exact_plan::NodesId(id as u32))
+                    .any(|code| crate::active::depends(plan, code))
+        })
         || plan.view_bindings().any(|b| {
             (b.kind == exact_plan::BindingKind::Prop
                 && matches!(
@@ -1035,11 +1040,11 @@ pub(crate) fn expression_scoped(
     }
     if id == PropId::ImageSource && artwork::dynamic(plan, code) {
         plan.facts.live_rows.borrow_mut().symbols = true;
-        return Ok(format!("src:$symbolSource({})", retained()?));
+        return artwork::live_source(plan, site, code, scope, retained()?);
     }
     if id == PropId::ImageSource && tag == "svg" {
         plan.facts.live_rows.borrow_mut().artwork = true;
-        let attributes = |source: &str| artwork::live(plan, site, source);
+        let attributes = |source: &str| artwork::live(plan, site, source, scope);
         if let Ok(source) = serde_json::from_str::<String>(value) {
             return attributes(&source);
         }

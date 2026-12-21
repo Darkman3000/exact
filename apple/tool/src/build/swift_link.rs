@@ -864,6 +864,7 @@ fn link_and_finalize(
         development,
         reference,
     } = ctx.options;
+    let mut bodies = None;
     if let Some(canvas) = ctx.canvas_product {
         args.push(canvas.archive.display().to_string());
     } else if ctx.resident.is_some() {
@@ -898,6 +899,7 @@ fn link_and_finalize(
             origin_product::link(&mut args, ctx.bundle, origin)?;
             archive
         } else {
+            bodies = ctx.own.bodies.as_deref();
             ctx.own.archive(
                 ctx.out,
                 ctx.options,
@@ -1137,14 +1139,16 @@ fn link_and_finalize(
     let plist = ctx
         .own
         .named(exact_apple_stamp::plist::render_info_plist(&opts));
-    Ok(Some(publication::finalize_bundle(
+    let product = publication::finalize_bundle(
         ctx.out,
         ctx.bundle.to_path_buf(),
         ctx.executable.to_path_buf(),
         ctx.identifier.to_owned(),
         &plist,
         (!simulator).then_some(entitlements),
-    )?))
+    )?;
+    delivery::record_expressions(&product, ctx.delivery_json, bodies)?;
+    Ok(Some(product))
 }
 
 const KEYCHAIN_ENTITLEMENT_FILES: [&str; 2] =

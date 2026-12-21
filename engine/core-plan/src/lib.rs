@@ -540,6 +540,13 @@ impl Links {
             {
                 return Some(Lower::Metadata);
             }
+            #[cfg(feature = "range-text")]
+            if host == AdmissionHost::Portable
+                && key == "command.setRangeText"
+                && self.native.is_some_and(|tables| tables.range_text)
+            {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "text-export")]
             if host == AdmissionHost::Portable
                 && self.native.is_some_and(|tables| tables.text_export)
