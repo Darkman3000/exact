@@ -1,16 +1,10 @@
 //! Component-owned requests (LLP 1172.013 E9, LLP 1191 S4b).
 //!
-//! A child's data `resource`s, `mutation`s and `task`s are lifted into the root, a
-//! row of each for each use, renamed apart as its states are (`feed#3`), so
-//! two uses of one component never share a request, an answer or a pending
-//! send. A resource whose use sits under `if` arms or view `match` arms is
-//! gated on what shows them: hiding an arm unmounts the instance and lets
-//! its request go, and a reply to a request let go lands nowhere; showing
-//! the arm again asks afresh. Mutations use root rows only where the
-//! instance lives for the whole session. A task under `if` and view
-//! `match` arms is gated on what shows them, as a resource is. Its timer
-//! fires outside every arm's frame, so the use's state lives in root slots
-//! the timer can write, and keeps its value while the arm is hidden.
+//! Each use gets its own root rows for resources, mutations and tasks.
+//! Hiding an `if` or view `match` arm cancels its requests and timers.
+//! The next mount ignores stale replies and asks again. Mutations need
+//! session-long instances. A timer fires outside the arm's frame, so a
+//! child with a task keeps its state in root slots even while hidden.
 //!
 //! Boot settlement asks a resource before the states of instances outside
 //! every region start (they may read what it settles): the states a
@@ -233,6 +227,22 @@ fn callback(
     name
 }
 
+/// Report a timer once at its declaration if any use needs a root task.
+pub fn migration_task_warnings(mut file: File) -> Vec<SyntaxError> {
+    if file.components.iter().skip(1).all(|c| c.tasks.is_empty()) {
+        return Vec::new();
+    }
+    // A refused request stops expansion before the child's view.
+    for child in file.components.iter_mut().skip(1) {
+        child.mutations.clear();
+        child.resources.clear();
+    }
+    let (_, mut errors) = expand_with_sites(&file, (false, Expansion::Migration), None);
+    errors.retain(|e| e.id == "syntax-child-request-place");
+    errors.sort_by_key(|e| (e.span.source_id, e.span.line, e.span.col));
+    errors
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -242,6 +252,27 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
+    if matches!(ctx.mode, Expansion::Migration) {
+        // Keep walking nested uses without scheduling any timers.
+        if shown.is_none() {
+            let root = ctx.file.components[0].declared_name();
+            let child = c.declared_name();
+            for task in &c.tasks {
+                let name = &task.name;
+                ctx.refuse(
+                    "syntax-child-request-place",
+                    format!(
+                        "Move `task {name}`, its action and state from `{child}` to the root `{root}`. \
+                         Gate it on the condition that shows `{child}` (`task {name} when visible:`). \
+                         Combine visibility with any existing condition using `&&` and keep the key. \
+                         Pass values and actions as props. Independent timers need separate state and a root task per instance."
+                    ),
+                    task.span,
+                );
+            }
+        }
+        return Some(Vec::new());
+    }
     let Some(shown) = shown else {
         let name = c.declared_name();
         let task = &c.tasks[0].name;
