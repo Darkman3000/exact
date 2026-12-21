@@ -1,0 +1,23 @@
+{
+  "CFBundleIdentifier": "org.example.ordinary",
+  "CFBundleName": "Ordinary",
+  "CFBundleExecutable": "Ordinary",
+  "CFBundleVersion": "1",
+  "CFBundleShortVersionString": "1.0",
+  "CFBundlePackageType": "APPL",
+  "CFBundleSupportedPlatforms": [
+    "iPhoneSimulator"
+  ],
+  "MinimumOSVersion": "26.0",
+  "UIDeviceFamily": [
+    1,
+    2
+  ],
+  "UISupportedInterfaceOrientations": [
+    "UIInterfaceOrientationPortrait"
+  ],
+  "UIApplicationSceneManifest": {
+    "UIApplicationSupportsMultipleScenes": false
+  },
+  "UILaunchScreen": {}
+}

@@ -1,0 +1,86 @@
+name: Prepare the paging and typing checks
+'on':
+  push:
+    branches:
+    - checks/how-a-page-settles-056e3a
+permissions: {}
+jobs:
+  plain:
+    if: github.repository == 'expo/exact'
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    name: Build an ordinary pager and editor
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+    - name: Read the pinned test
+      run: |-
+        set -euo pipefail
+        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+        git fetch -q origin "$GITHUB_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+        mkdir "$RUNNER_TEMP/kit" "$RUNNER_TEMP/results"
+        git log -1 --format="%H %T" FETCH_HEAD >"$RUNNER_TEMP/results/recipe"
+        git archive FETCH_HEAD:.github/ordinary | tar -xf - -C "$RUNNER_TEMP/kit"
+        cd "$RUNNER_TEMP/kit"
+        shasum -a 256 ./* >"$RUNNER_TEMP/results/inputs.sha256"
+    - name: Build the plain UIKit app
+      run: |-
+        set -euo pipefail
+        cd "$RUNNER_TEMP/results"
+        { sw_vers; uname -m; xcodebuild -version; xcrun --sdk iphonesimulator swiftc --version; } > machine
+        xcrun simctl list devicetypes -j > devices.json
+        xcrun simctl list runtimes -j > runtimes.json
+        mkdir Ordinary.app
+        python3 -I -c 'import json,plistlib; plistlib.dump(json.load(open("../kit/info.json")), open("Ordinary.app/Info.plist","xb"))'
+        xcrun --sdk iphonesimulator swiftc -Osize -parse-as-library -swift-version 6 -whole-module-optimization -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios26.0-simulator "$RUNNER_TEMP/kit/Ordinary.swift" -o Ordinary.app/Ordinary 2> build.log
+        codesign --force --sign - Ordinary.app
+        codesign --verify --strict Ordinary.app
+        xcrun dwarfdump --uuid Ordinary.app/Ordinary > uuid.txt
+        xcrun vtool -show-build Ordinary.app/Ordinary > sdk.txt
+        find Ordinary.app -type f -exec shasum -a 256 {} + >files.sha256
+        ditto -c -k --sequesterRsrc --keepParent Ordinary.app Ordinary.zip
+        mv Ordinary.app ../compiled-app
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: ${{ !cancelled() }}
+      with:
+        name: ordinary
+        path: ${{ runner.temp }}/results
+        retention-days: 7
+        if-no-files-found: error
+  pan:
+    if: github.repository == 'expo/exact'
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    name: Verify the reporter’s gesture tool
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Read the pinned test
+      run: |-
+        set -euo pipefail
+        git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+        git fetch -q origin "$GITHUB_SHA"
+        test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+        mkdir "$RUNNER_TEMP/kit" "$RUNNER_TEMP/results"
+        git log -1 --format="%H %T" FETCH_HEAD >"$RUNNER_TEMP/results/recipe"
+        git archive FETCH_HEAD:.github/ordinary | tar -xf - -C "$RUNNER_TEMP/kit"
+        cd "$RUNNER_TEMP/kit"
+        shasum -a 256 ./* >"$RUNNER_TEMP/results/inputs.sha256"
+    - name: Check the package against its public release
+      run: |-
+        set -euo pipefail
+        cd "$RUNNER_TEMP/results"
+        { uname -a; node --version; npm --version; } > machine
+        node "$RUNNER_TEMP/kit/swipe.mjs" "$(command -v npm)"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: ${{ !cancelled() }}
+      with:
+        name: tool
+        path: ${{ runner.temp }}/results
+        retention-days: 7
+        if-no-files-found: error
