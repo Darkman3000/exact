@@ -233,7 +233,7 @@ extension FrameObserver {
       #endif
       let labels = h.views.compactMap { id, v -> [String: Any]? in
         guard v is UILabel || v is UIButton else { return nil }
-        let text = (v as? UILabel)?.text ?? (v as? UIButton)?.currentTitle ?? ""
+        let text = (v as? UILabel)?.text ?? (v as? UIButton)?.titleLabel?.text ?? ""
         let frame = v.convert(v.bounds, to: window).intersection(window.bounds)
         var at: UIView? = v
         var shown = v.window === window && !frame.isNull && !frame.isEmpty
@@ -285,6 +285,7 @@ extension FrameObserver {
           reading["sheetContentFrame"] = rect(
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
           if let port = stack.topViewController?.contentScrollView(for: .top) {
+            reading["sheetScrollHeight"] = port.convert(port.bounds, to: page).height
             reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
           }
         }
@@ -745,8 +746,18 @@ extension FrameObserver {
   }
 
   #if NAV_POP_ACCEPTANCE
+    private final class RetiredPop: UINavigationController {
+      var original: UINavigationController?
+      weak var destination: UIViewController?
+      override var topViewController: UIViewController? { destination }
+    }
+
+    private var retiredPop: RetiredPop {
+      acceptanceObject(RetiredPop.self) { RetiredPop() }
+    }
+
     private func deliverRetiredPop(_ h: SessionView) throws -> [String: Any] {
-      guard let retired = retiredNavigation, let snapshot = h.snapshot,
+      guard let retired = retiredPop.original, let snapshot = h.snapshot,
         h.navigation.count == 1, let live = h.navigation.values.first, live !== retired,
         let previous = live.viewControllers.dropLast().last, live.topViewController !== previous
       else {
@@ -765,6 +776,11 @@ extension FrameObserver {
         h.navigationController(retired, willShow: previous, animated: true)
       #endif
       h.navigationController(retired, didShow: previous, animated: true)
+      if retired.topViewController !== previous {
+        // Exercise the outlet check with a matching top without reparenting the live page.
+        retiredPop.destination = previous
+        h.navigationController(retiredPop, didShow: previous, animated: true)
+      }
       var sample: [String: Any] = [
         "turnsBefore": turnsBefore, "revisionBefore": revisionBefore,
         "milliseconds": (CACurrentMediaTime() - start) * 1000,
@@ -792,7 +808,7 @@ extension FrameObserver {
         else {
           throw NSError(domain: "retired pop needs one outlet with a previous entry", code: 1)
         }
-        retiredNavigation = nav
+        retiredPop.original = nav
       }
       if step["retired-pop"] != nil {
         walk[walk.count - 1]["retiredPop"] = try deliverRetiredPop(h)
@@ -1478,21 +1494,3 @@ extension FrameObserver {
     }
   #endif
 }
-
-#if NAV_POP_ACCEPTANCE
-  private final class RetiredNavigationBox {
-    var controller: UINavigationController?
-  }
-
-  extension FrameObserver {
-    var retiredNavigation: UINavigationController? {
-      get {
-        acceptanceObject(RetiredNavigationBox.self, create: RetiredNavigationBox.init).controller
-      }
-      set {
-        acceptanceObject(RetiredNavigationBox.self, create: RetiredNavigationBox.init).controller =
-          newValue
-      }
-    }
-  }
-#endif

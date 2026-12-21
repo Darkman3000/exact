@@ -607,17 +607,16 @@ fn duo_page_sheet_keeps_the_document_allocation() -> Result<()> {
     for (index, state) in states.iter().enumerate() {
         let labels = state["labels"].as_array().unwrap();
         let check_size = |title: &str, bounds: &super::Value| {
-            let value = labels
+            let (width, height) = labels
                 .iter()
                 .filter_map(|l| l["text"].as_str())
-                .find_map(|s| s.strip_prefix(title))
-                .unwrap();
-            let (width, height) = value.split_once(" × ").unwrap();
+                .find_map(|s| s.strip_prefix(title)?.split_once(" × "))
+                .unwrap_or_else(|| panic!("step {index}: missing {title}dimensions"));
             for (axis, text) in [(2, width), (3, height)] {
                 let expected = bounds[axis].as_f64().unwrap();
                 assert!(
                     (text.parse::<f64>().unwrap() - expected).abs() <= 0.5,
-                    "step {index} {title}{value} vs {bounds}"
+                    "step {index} {title}{width} × {height} vs {bounds}"
                 );
             }
         };
@@ -764,7 +763,7 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
                 let bottom = state["windowBottom"].as_f64().unwrap();
                 let local = state["sheetBottom"].as_f64().unwrap();
                 let page = state["sheetBounds"][3].as_f64().unwrap();
-                let scroll = state["sheetScrollFrame"][3].as_f64().unwrap();
+                let scroll = state["sheetScrollHeight"].as_f64().unwrap();
                 assert!(
                     (page - bottom - 300.).abs() <= 0.5,
                     "step {index}: {page}, {bottom}"
