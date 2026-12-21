@@ -31,8 +31,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - runner: macos-26
-          ios: '26.5'
+        - runner: xcode-27
+          ios: '27.2'
     steps:
     - name: Read the product and the phone helper
       env:
