@@ -64,7 +64,20 @@ component Result:
     for (input, line) in [(app.0.as_path(), 5), (path.as_path(), 6)] {
         let edit = (path.clone(), before.clone(), after.clone());
         let notes = session.migration_task_warnings(input, [edit]);
-        assert!(notes[0].starts_with(&format!("clock.contract:{line}:3:")), "{notes:?}");
+        assert!(
+            notes[0].starts_with(&format!("clock.contract:{line}:3:")),
+            "{notes:?}"
+        );
+    }
+
+    // Removing a state named task during preview leaves the warning at its declaration.
+    let old = before
+        .replace("  state ticks", "  state task = true\n  state ticks")
+        .replace("refresh mount", "refresh when task and true");
+    for proposed in [contract::migrate_source(&old).unwrap(), after] {
+        let edit = (path.clone(), old.clone(), proposed);
+        let notes = session.migration_task_warnings(&app.0, [edit]);
+        assert!(notes[0].starts_with("clock.contract:6:3:"), "{notes:?}");
     }
 
     // Migrating the clock first must find the same row without changing its importer.
