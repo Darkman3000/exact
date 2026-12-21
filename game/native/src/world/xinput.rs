@@ -13,7 +13,13 @@ impl World {
                 .device_bindings()
                 .is_some_and(|b| b.wants_gamepad(Player(0)))
         {
+            #[cfg(not(test))]
+            let Some(reader) = system::Reader::load() else {
+                return;
+            };
             self.pad = Some(Source {
+                #[cfg(not(test))]
+                reader,
                 #[cfg(test)]
                 read: |_| panic!("inject a controller sample"),
                 next: Some(Duration::ZERO),
@@ -26,13 +32,70 @@ impl World {
 
 #[cfg(not(test))]
 #[allow(unsafe_code)]
-fn read(index: u32) -> Option<XINPUT_GAMEPAD> {
-    let mut state = XINPUT_STATE::default();
-    // SAFETY: the call writes one live state and retains no pointer.
-    (unsafe { XInputGetState(index, &mut state) } == 0).then_some(state.Gamepad)
+mod system {
+    use super::{XINPUT_GAMEPAD, XINPUT_STATE};
+    use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExA, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+
+    type GetState = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
+
+    struct Library(HMODULE);
+
+    impl Drop for Library {
+        fn drop(&mut self) {
+            // SAFETY: each successful load owns one reference, even if lookup fails.
+            unsafe { FreeLibrary(self.0) };
+        }
+    }
+
+    pub(super) struct Reader {
+        _library: Library,
+        get_state: GetState,
+    }
+
+    impl Reader {
+        pub(super) fn load() -> Option<Self> {
+            [c"xinput1_4.dll", c"xinput9_1_0.dll"]
+                .into_iter()
+                .find_map(|name| {
+                    // SAFETY: the names are terminated and only name system libraries.
+                    let handle = unsafe {
+                        LoadLibraryExA(
+                            name.as_ptr().cast(),
+                            std::ptr::null_mut(),
+                            LOAD_LIBRARY_SEARCH_SYSTEM32,
+                        )
+                    };
+                    if handle.is_null() {
+                        return None;
+                    }
+                    let library = Library(handle);
+                    // SAFETY: both DLLs export this signature. The reader owns the
+                    // library for the lifetime of the function pointer.
+                    let get_state: GetState = unsafe {
+                        let address = GetProcAddress(handle, c"XInputGetState".as_ptr().cast())?;
+                        std::mem::transmute(address)
+                    };
+                    Some(Self {
+                        _library: library,
+                        get_state,
+                    })
+                })
+        }
+
+        pub(super) fn read(&self, index: u32) -> Option<XINPUT_GAMEPAD> {
+            let mut state = XINPUT_STATE::default();
+            // SAFETY: the call writes one live state and retains no pointer.
+            (unsafe { (self.get_state)(index, &mut state) } == 0).then_some(state.Gamepad)
+        }
+    }
 }
 
 pub(super) struct Source {
+    #[cfg(not(test))]
+    reader: system::Reader,
     #[cfg(test)]
     read: fn(u32) -> Option<XINPUT_GAMEPAD>,
     next: Option<Duration>,
@@ -67,6 +130,8 @@ impl Source {
             return Ok(());
         }
         self.next = Some(now + Duration::from_millis(8));
+        #[cfg(not(test))]
+        let read = |index| self.reader.read(index);
         #[cfg(test)]
         let read = self.read;
         let (index, old, mut sample) = if let Some((index, old)) = self.active {
