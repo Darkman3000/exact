@@ -375,10 +375,12 @@ fn prepare_use<'a>(
         refuse_recursion(ctx, name, at, *span);
         return None;
     }
+    let mut placement_only = false;
     if let Some(scan) = &mut ctx.misplaced {
         // A row blocks every descendant. Only a different fill or remaining
         // expansion depth can expose another timer in the same component.
         if ctx.gates.iter().any(Option::is_none) {
+            placement_only = true;
             let fill = task_fill(children, *span, ctx.instance, ctx.fill.as_deref());
             if !scan.seen.insert((c.span, ctx.depth, ctx.site_depth, fill)) {
                 return None;
@@ -436,6 +438,11 @@ fn prepare_use<'a>(
     bind_injects(c, *span, ctx, typed_props, |name, value| {
         child_subst.insert(name, value);
     });
+    // Only eligible timers need their inputs checked. In a row even a
+    // failed prop expansion must leave nested placements visible.
+    if placement_only {
+        child_subst.values_mut().for_each(|v| *v = absent(*span));
+    }
     // The child's own `state`, `derive`, and `action` (LLP 1017 P4c):
     // renamed apart with this use's number and lifted into the
     // root — a derive as an expression substituted at each read.

@@ -242,22 +242,19 @@ pub(super) struct TaskScan {
 }
 
 /// Collect owners whose timers must move to the root, including nested slot fills.
-/// Placement depends on regions and slots. Omit requests and input bindings
-/// from this migration copy so their expansion limits cannot hide a use.
-pub fn misplaced_task_owners(file: &mut File) -> BTreeSet<String> {
+/// Also return diagnostics for inputs a timer outside a row cannot read.
+pub fn migration_task_uses(file: &mut File) -> (BTreeSet<String>, Vec<SyntaxError>) {
     let mut scan = TaskScan::default();
     if file.components.iter().skip(1).all(|c| c.tasks.is_empty()) {
-        return scan.owners;
+        return (scan.owners, Vec::new());
     }
     for child in file.components.iter_mut().skip(1) {
-        child.props.clear();
-        child.injects.clear();
         child.mutations.clear();
         child.resources.clear();
     }
     let flags = (false, Expansion::Full);
-    expand_prepared(file, flags, None, None, Some(&mut scan));
-    scan.owners
+    let (_, errors) = expand_prepared(file, flags, None, None, Some(&mut scan));
+    (scan.owners, errors)
 }
 
 pub(super) fn lift_tasks(
@@ -269,14 +266,11 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
-    if let Some(scan) = &mut ctx.misplaced {
-        if shown.is_none() {
-            scan.owners.insert(c.name.clone());
-        }
-        // Skip the callback and keep visiting nested uses.
-        return Some(Vec::new());
-    }
     let Some(shown) = shown else {
+        if let Some(scan) = &mut ctx.misplaced {
+            scan.owners.insert(c.name.clone());
+            return Some(Vec::new());
+        }
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(

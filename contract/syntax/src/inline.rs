@@ -29,7 +29,7 @@ mod use_node;
 mod vnext;
 
 pub use derives::resolved_derives;
-pub use owned::misplaced_task_owners;
+pub use owned::migration_task_uses;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;

@@ -27,23 +27,26 @@ pub fn migrate_source(source: &str) -> Result<String, Vec<SyntaxError>> {
 }
 
 impl crate::CompileSession {
-    /// Locate child tasks against (path, original, migrated) edits.
-    /// A project preview names the original lines. A file rewrite names the saved lines.
+    /// Locate child timers that cannot run from the root. Resolve imports
+    /// against the proposed (path, original, migrated) edits for this walk only.
     pub fn migration_task_warnings(
         &mut self,
         input: &Path,
         edits: impl IntoIterator<Item = (PathBuf, String, String)>,
     ) -> Vec<String> {
         let input = crate::cx::contract_key(input);
-        self.with_cx(|cx| {
-            let (root, selected) = if input.is_dir() {
-                (input, None)
-            } else {
-                (crate::app_root(&input).ok()?, Some(input))
+        let (root, selected) = if input.is_dir() {
+            (input, None)
+        } else {
+            let Ok(root) = crate::app_root(&input) else {
+                return Vec::new();
             };
-            let entry = root.join("app.contract");
-            let selected = selected.as_deref();
-            let entry = selected.filter(|_| !entry.exists()).unwrap_or(&entry);
+            (root, Some(input))
+        };
+        let entry = root.join("app.contract");
+        let selected = selected.as_deref();
+        let entry = selected.filter(|_| !entry.exists()).unwrap_or(&entry);
+        self.with_cx(|cx| {
             let mut originals = BTreeMap::new();
             for (path, before, after) in edits {
                 let path = crate::cx::contract_key(&path);
@@ -57,32 +60,35 @@ impl crate::CompileSession {
             let (mut file, sources) =
                 crate::sources::load_partial_in(cx, entry, &source.text, &root, &mut refused)
                     .ok()?;
-            let misplaced = contract_syntax::inline::misplaced_task_owners(&mut file);
+            let (misplaced, mut errors) = contract_syntax::inline::migration_task_uses(&mut file);
             let (app, children) = file.components.split_first()?;
-            let mut warnings = Vec::new();
+            // State errors already point at the task or initializer that needs repair.
+            errors.retain(|e| e.id == "syntax-child-request-state");
+            let root_name = app.declared_name();
             for child in children.iter().filter(|c| misplaced.contains(&c.name)) {
-                for task in &child.tasks {
-                    let id = task.span.source_id as usize;
-                    let path = sources.path(task.span);
-                    if sources.origins[id] != crate::resolve::Origin::App
-                        || selected.is_some_and(|file| file != path)
-                    {
-                        continue;
-                    }
-                    let Ok(relative) = path.strip_prefix(&root) else {
-                        continue;
-                    };
-                    let mut warning =
-                        task_warning(app.declared_name(), child.declared_name(), task);
-                    if let Some(before) = originals.get(path) {
-                        warning = original_location(before, &sources.texts[id], warning);
-                    }
-                    let file = relative.to_string_lossy().replace('\\', "/");
-                    warnings.push(format!(
-                        "{file}:{}: warning [{}] {}",
-                        warning.span, warning.id, warning.message
-                    ));
+                let name = child.declared_name();
+                errors.extend(child.tasks.iter().map(|t| task_warning(root_name, name, t)));
+            }
+            errors.sort_unstable_by(|a, b| (a.span, &a.message).cmp(&(b.span, &b.message)));
+            errors.dedup();
+            let mut warnings = Vec::new();
+            for mut e in errors {
+                let id = e.span.source_id as usize;
+                let path = sources.path(e.span);
+                if sources.origins[id] != crate::resolve::Origin::App
+                    || selected.is_some_and(|file| file != path)
+                {
+                    continue;
                 }
+                let Ok(relative) = path.strip_prefix(&root) else {
+                    continue;
+                };
+                if let Some(before) = originals.get(path) {
+                    e = original_location(before, &sources.texts[id], e);
+                }
+                let file = relative.to_string_lossy().replace('\\', "/");
+                let SyntaxError { span, id, message } = e;
+                warnings.push(format!("{file}:{span}: warning [{id}] {message}"));
             }
             Some(warnings)
         })
@@ -204,20 +210,14 @@ fn original_location(before: &str, after: &str, mut error: SyntaxError) -> Synta
             t.kind == token.kind && t.text(text) == spelling
         };
         let mut candidates = old.iter().filter(|t| matches(t, before));
-        let indices: Vec<_> = new.iter().filter(|t| matches(t, after)).collect();
-        let original = if indices.len() == 1 && candidates.clone().count() == 1 {
-            candidates.next()
-        } else if token.kind == RawKind::Ident
-            && (spelling.starts_with("--") || spelling == "task")
-            && candidates.clone().count() == indices.len()
-        {
-            indices
-                .iter()
-                .position(|t| t.start == token.start)
-                .and_then(|i| candidates.nth(i))
-        } else {
-            None
-        };
+        let mut converted = new.iter().filter(|t| matches(t, after));
+        let declaration = token.kind == RawKind::Ident
+            && (spelling.starts_with("--") || matches!(spelling, "task" | "state"));
+        let count = converted.clone().count();
+        let original = converted
+            .position(|t| t.start == token.start)
+            .filter(|_| (declaration || count == 1) && candidates.clone().count() == count)
+            .and_then(|i| candidates.nth(i));
         if let Some(t) = original {
             error.span = Span::at(t.line, t.col, t.col + (at.end_col - at.col), 0);
             return error;

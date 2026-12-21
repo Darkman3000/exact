@@ -1294,6 +1294,6 @@ component Clock:
     .unwrap();
     let (_, errors) = super::expand_checked(&file, true);
     assert!(errors.iter().any(|e| e.id == "syntax-derive-size"));
-    let owners = super::misplaced_task_owners(&mut file);
+    let (owners, _) = super::migration_task_uses(&mut file);
     assert!(owners.contains("Clock"), "{owners:?}");
 }
