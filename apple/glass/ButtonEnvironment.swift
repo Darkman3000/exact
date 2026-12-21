@@ -32,26 +32,45 @@ private func measureSymbol(
   result.pointee.height = Float(size.height)
 }
 
+#if DATE_METRICS
+  private func measureDate(
+    _ context: UnsafeMutableRawPointer?, _ bytes: UnsafePointer<UInt8>?, _ count: Int,
+    _ limits: ExactSceneFormControl, _ width: Int32,
+    _ result: UnsafeMutablePointer<ExactSceneMetrics>?
+  ) {
+    guard let context, let result else { return }
+    let snapshot = Unmanaged<ButtonSnapshot>.fromOpaque(context).takeUnretainedValue()
+    let value = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+    guard let answer = snapshot.calendar.measure(value, limits, width) else { return }
+    result.pointee.width = Float(answer.size.width)
+    result.pointee.height = Float(answer.size.height)
+    result.pointee.baseline = Float(answer.baseline)
+  }
+
+  @MainActor func calendarForRevision(_ session: UnsafeMutableRawPointer)
+    -> ButtonSnapshot.CalendarFace?
+  {
+    guard let context = calendarContext(session) else { return nil }
+    return Unmanaged<ButtonSnapshot>.fromOpaque(context).takeUnretainedValue().calendar
+  }
+#endif
+
 private func releaseButtons(_ context: UnsafeMutableRawPointer?) {
   if let context { Unmanaged<ButtonSnapshot>.fromOpaque(context).release() }
 }
 
 @MainActor
 final class ButtonEnvironment {
-  private struct Key: Equatable {
-    let category: UIContentSizeCategory
-    let scale: CGFloat
-    let locale: String
-    let weight: UILegibilityWeight
-  }
-
   private static let token = NSObject()
   private static func key() -> UnsafeRawPointer {
     UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
   }
-  private var previous: Key?
+  private var previous: ButtonTraits?
   private var generation: UInt64 = 0
   private var observer: NSObjectProtocol?
+  #if DATE_METRICS
+    private var zoneObserver: NSObjectProtocol?
+  #endif
 
   static func install(_ view: SessionView, _ raw: UnsafeMutableRawPointer, _ open: Bool) throws {
     let environment = ButtonEnvironment()
@@ -61,13 +80,18 @@ final class ButtonEnvironment {
       throw NSError(domain: refusal.isEmpty ? fallback : refusal, code: 1)
     }
     objc_setAssociatedObject(view, key(), environment, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    environment.observer = NotificationCenter.default.addObserver(
-      forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: .main
-    ) { [weak view] _ in
-      MainActor.assumeIsolated {
-        if let view { refresh(view) }
+    func watch(_ name: Notification.Name) -> NSObjectProtocol {
+      NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
+        [weak view] _ in
+        MainActor.assumeIsolated {
+          if let view { refresh(view) }
+        }
       }
     }
+    environment.observer = watch(NSLocale.currentLocaleDidChangeNotification)
+    #if DATE_METRICS
+      environment.zoneObserver = watch(.NSSystemTimeZoneDidChange)
+    #endif
     if open {
       let root: StaticString = "/"
       guard exact_session_open(raw, root.utf8Start, root.utf8CodeUnitCount) else {
@@ -77,6 +101,9 @@ final class ButtonEnvironment {
   }
 
   deinit {
+    #if DATE_METRICS
+      if let zoneObserver { NotificationCenter.default.removeObserver(zoneObserver) }
+    #endif
     if let observer { NotificationCenter.default.removeObserver(observer) }
   }
 
@@ -85,7 +112,9 @@ final class ButtonEnvironment {
       let session = view.session, let changed = environment.update(view, session)
     else { return }
     if changed {
-      view.refreshButtonAppearance()
+      #if BUTTON_METRICS
+        view.refreshButtonAppearance()
+      #endif
       view.take()
     } else {
       view.refuse("Could not update native button measurements")
@@ -99,20 +128,26 @@ final class ButtonEnvironment {
         traits, UITraitCollection(displayScale: UIScreen.main.scale),
       ])
     }
-    let key = Key(
-      category: traits.preferredContentSizeCategory, scale: traits.displayScale,
-      locale: Locale.current.identifier, weight: traits.legibilityWeight)
+    let key = ButtonTraits(traits)
     guard key != previous else { return nil }
     var symbols: [String: UIImage] = [:]
     for (role, key) in admittedButtonSymbols {
       guard let image = view.symbolImage(key) else { return false }
       symbols[role] = image
     }
-    guard let snapshot = ButtonSnapshot(faces: admittedButtons, traits: traits, symbols: symbols),
-      publishButtonMetrics(
-        raw, generation + 1, Unmanaged.passRetained(snapshot).toOpaque(), measureButton,
-        measureSymbol, releaseButtons)
+    guard
+      let snapshot = ButtonSnapshot(
+        faces: admittedButtons, traits: traits, symbols: symbols, environment: key, host: view)
     else { return false }
+    let owned = Unmanaged.passRetained(snapshot).toOpaque()
+    #if DATE_METRICS
+      let published = publishButtonMetrics(
+        raw, generation + 1, owned, measureButton, measureSymbol, measureDate, releaseButtons)
+    #else
+      let published = publishButtonMetrics(
+        raw, generation + 1, owned, measureButton, measureSymbol, releaseButtons)
+    #endif
+    guard published else { return false }
     generation += 1
     previous = key
     return true

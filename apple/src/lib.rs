@@ -101,6 +101,8 @@ impl Platform for PlatformMeasure {
 pub mod app_modules;
 
 pub struct SessionState<E: Engine> {
+    #[cfg(exact_date_metrics)]
+    calendar: button_metrics::Calendar,
     #[cfg(feature = "app-modules")]
     modules: Option<app_modules::Pending<E::Capability>>,
     engine: Option<SessionLoader<E>>,
@@ -169,6 +171,8 @@ impl<E: Engine> SessionState<E> {
         Self {
             engine,
             error,
+            #[cfg(exact_date_metrics)]
+            calendar: Default::default(),
             #[cfg(not(exact_core_no_std))]
             carried: BTreeMap::new(),
             #[cfg(feature = "app-modules")]

@@ -48,54 +48,82 @@ pub(crate) fn configured(
     Some(([btn_style, size], source.buttons()?.clone()))
 }
 
-pub(crate) struct ButtonLeaf {
-    metrics: Rc<ButtonMetrics>,
+struct Caption {
     configuration: [u32; 2],
     title: String,
     symbol: [i32; 2],
+}
+
+impl Caption {
+    fn at(&self, width: Option<i32>) -> ButtonRequest<'_> {
+        ButtonRequest {
+            configuration: self.configuration,
+            title: &self.title,
+            symbol: self.symbol,
+            width,
+        }
+    }
+}
+
+enum Face {
+    Caption(Caption),
+    #[cfg(exact_date_metrics)]
+    Date(Option<Rc<super::date::Day>>),
+}
+
+pub(crate) struct ButtonLeaf {
+    metrics: Rc<ButtonMetrics>,
+    face: Face,
     pub(crate) first_line: Cell<i32>,
 }
 
 impl ButtonLeaf {
-    pub(crate) fn new(
-        configuration: [u32; 2],
-        metrics: Rc<ButtonMetrics>,
-        title: String,
-        symbol: Option<(f32, f32)>,
-    ) -> Self {
-        let (width, height) = symbol.unwrap_or_default();
-        Self {
-            metrics,
-            configuration,
-            title,
-            symbol: [width, height].map(|v| point_units(v).unwrap_or_default()),
-            first_line: Cell::default(),
-        }
-    }
-
     pub(crate) fn try_new(
         configuration: [u32; 2],
         metrics: Rc<ButtonMetrics>,
         title: String,
         symbol: Option<(f32, f32)>,
     ) -> Result<Self, String> {
-        let leaf = Self::new(configuration, metrics, title, symbol);
-        if leaf.receipt(None).is_ok() {
-            Ok(leaf)
-        } else {
-            Err(leaf.title)
+        let (width, height) = symbol.unwrap_or_default();
+        let caption = Caption {
+            configuration,
+            title,
+            symbol: [width, height].map(|v| point_units(v).unwrap_or_default()),
+        };
+        if metrics.button_receipt(caption.at(None)).is_err() {
+            return Err(caption.title);
         }
+        Ok(Self {
+            metrics,
+            face: Face::Caption(caption),
+            first_line: Cell::default(),
+        })
+    }
+
+    #[cfg(exact_date_metrics)]
+    pub(super) fn date(text: &DriverText, source: &TextSource) -> Option<Self> {
+        let metrics = source.buttons().filter(|m| m.measures_dates())?.clone();
+        let content = match text {
+            DriverText::Date(day) => Some(day.clone()),
+            _ => None,
+        };
+        Some(Self {
+            metrics,
+            face: Face::Date(content),
+            first_line: Cell::default(),
+        })
     }
 
     fn receipt(&self, width: Option<i32>) -> Result<Measurement, LeafFailure> {
-        self.metrics
-            .button_receipt(ButtonRequest {
-                configuration: self.configuration,
-                title: &self.title,
-                symbol: self.symbol,
-                width,
-            })
-            .map_err(|_| LeafFailure::InvalidReply)
+        match &self.face {
+            Face::Caption(caption) => self.metrics.button_receipt(caption.at(width)),
+            #[cfg(exact_date_metrics)]
+            Face::Date(day) => day
+                .as_deref()
+                .unwrap_or(&super::date::Day::default())
+                .read(width, |r| self.metrics.date_receipt(r)),
+        }
+        .map_err(|_| LeafFailure::InvalidReply)
     }
 }
 

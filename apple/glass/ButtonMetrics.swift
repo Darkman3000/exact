@@ -1,6 +1,37 @@
 import CoreText
 import UIKit
 
+struct ButtonTraits: Equatable {
+  let scale: CGFloat
+  let category: UIContentSizeCategory
+  let weight: UILegibilityWeight
+  let locale = Locale.current.identifier
+  #if DATE_METRICS
+    let label = DateLabel()
+  #endif
+
+  @MainActor init(_ traits: UITraitCollection) {
+    scale = traits.displayScale
+    category = traits.preferredContentSizeCategory
+    weight = traits.legibilityWeight
+  }
+
+  @MainActor func apply(to view: UIView, beforeMeasuring: Bool = false) {
+    if #available(iOS 17.0, *) {
+      view.traitOverrides.preferredContentSizeCategory = category
+      view.traitOverrides.legibilityWeight = weight
+      view.traitOverrides.displayScale = scale
+      if beforeMeasuring { view.updateTraitsIfNeeded() }
+    }
+  }
+
+  @MainActor func probe() -> UIButton {
+    let button = UIButton(type: .system)
+    apply(to: button, beforeMeasuring: true)
+    return button
+  }
+}
+
 struct ButtonFace: Hashable {
   let style, size: UInt32
 }
@@ -41,7 +72,8 @@ final class ButtonSnapshot {
   private struct Metrics {
     let minimum: CGSize
     let attributes: [NSAttributedString.Key: Any]
-    let lineHeight, leading: CGFloat
+    let lineHeight: CGFloat
+    var leading: CGFloat
     let captions: [ButtonByteKey: Caption]
     let images: [Dimensions: Symbol]
   }
@@ -60,31 +92,39 @@ final class ButtonSnapshot {
   }
 
   private let symbols: [ButtonByteKey: CGSize]
+  #if DATE_METRICS
+    let calendar: CalendarFace
+  #endif
   private let scale: CGFloat
   private let faces: [ButtonFace: Metrics]
 
   @MainActor
   init?(
     faces requested: [ButtonFace: [String]], traits: UITraitCollection,
-    symbols: [String: UIImage] = [:]
+    symbols: [String: UIImage] = [:], environment: ButtonTraits? = nil, host: UIView? = nil
   ) {
     var byBytes: [ButtonByteKey: CGSize] = [:]
     byBytes.reserveCapacity(symbols.count)
     for (role, image) in symbols { byBytes[ButtonByteKey(role)] = image.size }
     self.symbols = byBytes
-    let scale = traits.displayScale
+    let environment = environment ?? ButtonTraits(traits)
+    let scale = environment.scale
     guard scale > 0 else { return nil }
     var captured: [ButtonFace: Metrics] = [:]
     captured.reserveCapacity(requested.count)
     traits.performAsCurrent {
       for (face, titles) in requested {
         captured[face] = Self.capture(
-          face, traits: traits, scale: scale, titles: titles, symbols: symbols)
+          face, traits: environment, titles: titles, symbols: symbols)
       }
     }
     guard captured.count == requested.count else { return nil }
     self.scale = scale
     faces = captured
+    #if DATE_METRICS
+      guard let calendar = CalendarFace(traits, environment, host) else { return nil }
+      self.calendar = calendar
+    #endif
   }
 
   func symbolSize(_ roleBytes: UnsafeBufferPointer<UInt8>) -> CGSize? {
@@ -93,31 +133,36 @@ final class ButtonSnapshot {
 
   @MainActor
   private static func capture(
-    _ face: ButtonFace, traits: UITraitCollection, scale: CGFloat, titles: [String],
+    _ face: ButtonFace, traits: ButtonTraits, titles: [String],
     symbols: [String: UIImage]
   )
     -> Metrics?
   {
-    let glass = (9...12).contains(face.style)
-    guard (1...4).contains(face.size), (1...12).contains(face.style) else { return nil }
-    if #unavailable(iOS 26.0), glass { return nil }
-    let button = UIButton(type: .system)
-    func applyTraits(_ view: UIView) {
-      if #available(iOS 17.0, *) {
-        view.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory
-        view.traitOverrides.legibilityWeight = traits.legibilityWeight
-        view.traitOverrides.displayScale = scale
-        view.updateTraitsIfNeeded()
-      }
-    }
-    applyTraits(button)
-    var configuration = buttonConfiguration(style: face.style, size: face.size)
+    #if BUTTON_METRICS
+      let glass = (9...12).contains(face.style)
+      guard (1...4).contains(face.size), (1...12).contains(face.style) else { return nil }
+      if #unavailable(iOS 26.0), glass { return nil }
+      let config = buttonConfiguration(style: face.style, size: face.size)
+      return sample(traits.probe(), config, traits, titles, symbols: symbols, imageTitles: titles)
+    #else
+      return nil
+    #endif
+  }
+
+  @MainActor private static func sample(
+    _ button: UIButton, _ face: UIButton.Configuration, _ traits: ButtonTraits,
+    _ titles: [String], symbols: [String: UIImage], imageTitles: [String]
+  ) -> Metrics? {
+    let scale = traits.scale
+    var configuration = face
     let offer = CGSize(width: 4096, height: 4096)
     func fit() -> CGSize {
       button.configuration = configuration
       if configuration.image != nil {
         button.updateConfiguration()
-        if let imageView = button.imageView { applyTraits(imageView) }
+        if let imageView = button.imageView {
+          traits.apply(to: imageView, beforeMeasuring: true)
+        }
       }
       let size = button.sizeThatFits(offer)
       button.bounds = CGRect(origin: .zero, size: size)
@@ -138,7 +183,7 @@ final class ButtonSnapshot {
     // allowances (e.g. pointed and unpointed text). Capture the actual
     // product's caption parts. Layout joins text nodes with a space.
     // Key by bytes: canonical equivalents need not have the same insets.
-    func captureTitles() -> [ButtonByteKey: Caption]? {
+    func capture(_ titles: [String]) -> [ButtonByteKey: Caption]? {
       var captions: [ButtonByteKey: Caption] = [:]
       captions.reserveCapacity(titles.count)
       for title in titles {
@@ -157,7 +202,7 @@ final class ButtonSnapshot {
       }
       return captions
     }
-    guard let captions = captureTitles() else { return nil }
+    guard let captions = capture(titles) else { return nil }
     var images: [Dimensions: Symbol] = [:]
     if !symbols.isEmpty {
       for image in symbols.values {
@@ -166,8 +211,8 @@ final class ButtonSnapshot {
         configuration.image = image
         configuration.title = nil
         let alone = fit()
-        guard let mixed = captureTitles() else { return nil }
-        images[dimensions] = Symbol(alone: alone, captions: mixed)
+        guard let captions = capture(imageTitles) else { return nil }
+        images[dimensions] = Symbol(alone: alone, captions: captions)
       }
     }
     let copiedParagraph = paragraph.copy() as! NSParagraphStyle
@@ -211,6 +256,13 @@ final class ButtonSnapshot {
     providedTitle: String? = nil
   ) -> (size: CGSize, baseline: CGFloat)? {
     guard let metrics = faces[face] else { return nil }
+    return Self.measure(metrics, scale, titleBytes, symbol, width, providedTitle)
+  }
+
+  private static func measure(
+    _ metrics: Metrics, _ scale: CGFloat, _ titleBytes: UnsafeBufferPointer<UInt8>,
+    _ symbol: CGSize, _ width: Int32, _ providedTitle: String?
+  ) -> (size: CGSize, baseline: CGFloat)? {
     func snap(_ value: CGFloat) -> CGFloat { ceil(value * scale) / scale }
     let hasImage = symbol.width > 0 && symbol.height > 0
     let image = metrics.images[Dimensions(symbol)]
@@ -265,3 +317,77 @@ final class ButtonSnapshot {
     return (size, max(0, min(size.height, baseline)))
   }
 }
+
+#if DATE_METRICS
+  extension ButtonSnapshot {
+    final class CalendarFace {
+      let traits: ButtonTraits
+      private let sampleTitle: String
+      private let metrics: Metrics
+      private let symbol: CGSize
+
+      @MainActor init?(_ system: UITraitCollection, _ traits: ButtonTraits, _ host: UIView?) {
+        self.traits = traits
+
+        // Only the button's insets and first line come from the sample.
+        // Core Text measures the full formatted title at each offered width.
+        guard let seed = traits.label.read("2026-01-19", nil).1 else { return nil }
+        sampleTitle = seed
+        let words = seed.utf8.split(separator: 0x20).map { String(decoding: $0, as: UTF8.self) }
+        var captured: Metrics?
+        var iconSize = CGSize.zero
+        system.performAsCurrent {
+          guard let icon = UIImage(systemName: "calendar") else { return }
+          let button = traits.probe()
+          // UIKit resolves the bold calendar symbol's width in a window.
+          // At cold start the session may not have joined its window yet.
+          let parent: UIView
+          var staging: UIWindow?
+          if let host, host.window != nil {
+            parent = host
+          } else {
+            let window = UIWindow(frame: .zero)
+            staging = window
+            window.isHidden = true
+            window.isUserInteractionEnabled = false
+            window.accessibilityElementsHidden = true
+            if #available(iOS 17.0, *) {
+              parent = window
+            } else {
+              let root = UIViewController()
+              let child = UIViewController()
+              root.addChild(child)
+              root.view.addSubview(child.view)
+              child.didMove(toParent: root)
+              root.setOverrideTraitCollection(system, forChild: child)
+              window.rootViewController = root
+              parent = child.view
+            }
+          }
+          button.isHidden = true
+          button.accessibilityElementsHidden = true
+          parent.addSubview(button)
+          defer { withExtendedLifetime((parent, staging)) { button.removeFromSuperview() } }
+          iconSize = icon.size
+          captured = ButtonSnapshot.sample(
+            button, .gray(), traits, words, symbols: ["calendar": icon], imageTitles: [])
+        }
+        guard var captured else { return nil }
+        captured.leading = max(0, captured.leading)
+        metrics = captured
+        symbol = iconSize
+      }
+
+      func measure(_ value: String, _ bounds: ExactSceneFormControl, _ width: Int32)
+        -> (size: CGSize, baseline: CGFloat)?
+      {
+        let title = traits.label.read(value, bounds).1
+        var key = title == nil ? "" : sampleTitle
+        return key.withUTF8 {
+          ButtonSnapshot.measure(
+            metrics, traits.scale, $0, title == nil ? symbol : .zero, width, title)
+        }
+      }
+    }
+  }
+#endif

@@ -20,7 +20,7 @@ fn the_receipt_replaces_both_allowances_before_constraints() {
             other => panic!("unexpected offer {other:?}"),
         }
     });
-    let leaf = ButtonLeaf::new([1, 1], metrics, "i".into(), None);
+    let leaf = ButtonLeaf::try_new([1, 1], metrics, "i".into(), None).unwrap();
     let initial = leaf.measure([None; 2]).unwrap();
     assert_eq!(initial.size, [pt(10), pt(9)]);
     assert_eq!(initial.baseline, Some(pt(7)));
@@ -63,7 +63,8 @@ fn a_warm_face_reuses_only_an_identical_configuration_caption_symbol_and_offer()
     .enumerate()
     {
         for _ in 0..2 {
-            let leaf = ButtonLeaf::new(configuration, metrics.clone(), title.into(), symbol);
+            let leaf =
+                ButtonLeaf::try_new(configuration, metrics.clone(), title.into(), symbol).unwrap();
             assert_eq!(
                 leaf.measure([None; 2]).unwrap().size,
                 [pt(expected), pt(10)]
@@ -74,18 +75,24 @@ fn a_warm_face_reuses_only_an_identical_configuration_caption_symbol_and_offer()
 }
 
 #[test]
-fn a_pass_pins_its_generation_and_an_invalid_face_never_falls_back() {
+fn a_pass_pins_its_generation_and_rejects_invalid_replies() {
     let old = ButtonMetrics::new(1, |_| [12., 11., 8.]);
     let retained = Rc::downgrade(&old);
-    let face = |metrics| ButtonLeaf::new([9, 2], metrics, "OK".into(), None);
-    let previous = face(old);
-    let latest = face(ButtonMetrics::new(2, |_| [19., 17., 11.]));
+    let face = |metrics| ButtonLeaf::try_new([9, 2], metrics, "OK".into(), None);
+    let previous = face(old).unwrap();
+    let latest = face(ButtonMetrics::new(2, |_| [19., 17., 11.])).unwrap();
     assert_eq!(latest.measure([None; 2]).unwrap().size, [pt(19), pt(17)]);
     assert_eq!(previous.measure([None; 2]).unwrap().size, [pt(12), pt(11)]);
     drop(previous);
     assert!(retained.upgrade().is_none());
     for bad in [[f32::NAN; 3], [10., -1., 0.], [10., 10., 11.]] {
-        let leaf = face(ButtonMetrics::new(3, move |_| bad));
+        let refused = face(ButtonMetrics::new(3, move |_| bad));
+        assert_eq!(refused.err().as_deref(), Some("OK"));
+        let leaf = face(ButtonMetrics::new(4, move |r| match r.width {
+            None => [12., 11., 8.],
+            Some(_) => bad,
+        }))
+        .unwrap();
         assert!(matches!(
             leaf.measure([None; 2]),
             Err(LeafFailure::InvalidReply)
