@@ -9,14 +9,12 @@ fn config(workspace: Value) -> Result<MacosAppConfig, String> {
     )
 }
 
+fn shelf_manifest() -> Value {
+    serde_json::from_str(include_str!("menus/shelf/app.json")).unwrap()
+}
+
 fn workspace() -> Value {
-    json!({
-      "panes": ["source", "items", "detail"],
-      "dividers": ["source-width", "items-width"],
-      "documentField": "body",
-      "documentTitle": "title",
-      "rows": "rows"
-    })
+    shelf_manifest()["host"]["macos"]["workspace"].clone()
 }
 
 #[test]
@@ -61,6 +59,7 @@ fn window_flags_are_independent_and_opt_in() {
         }
         let (_, links) = emit_links(&select_for_plan(&plan, &config, true));
         assert_eq!(links.contains("applicationShouldHandleReopen"), keep);
+        assert_eq!(links.matches("func refreshMacDock(").count(), 1);
         assert!(!links.contains("unifiedCompact"));
     }
     for key in ["keepRunning", "compactToolbar"] {
@@ -84,12 +83,14 @@ fn accessory_launch_is_explicit_and_excludes_document_windows() {
         (json!({}), false),
         (json!({"activationPolicy":"regular"}), false),
         (json!({"activationPolicy":"accessory"}), true),
+        (json!({"activationPolicy":"regularWhenOpen"}), true),
     ] {
+        let dynamic = policy["activationPolicy"] == "regularWhenOpen";
         let config = parse(policy, json!(["navigate-existing", "navigate-new"])).unwrap();
+        let plist = render_info_plist(&config).unwrap();
+        assert_eq!(plist.contains("<key>ExactDockWhenOpen</key>"), dynamic);
         assert_eq!(
-            render_info_plist(&config)
-                .unwrap()
-                .contains("<key>LSUIElement</key>\n  <true/>"),
+            plist.contains("<key>LSUIElement</key>\n  <true/>"),
             expected
         );
     }
@@ -99,10 +100,45 @@ fn accessory_launch_is_explicit_and_excludes_document_windows() {
             .contains("activationPolicy"));
     }
     for new in [json!("navigate-new"), json!(["unknown", "navigate-new"])] {
-        assert!(parse(json!({"activationPolicy":"accessory"}), new.clone())
-            .unwrap_err()
-            .contains("manifest-accessory-documents"));
+        for policy in ["accessory", "regularWhenOpen"] {
+            assert!(parse(json!({"activationPolicy":policy}), new.clone())
+                .unwrap_err()
+                .contains("manifest-accessory-documents"));
+        }
         assert!(parse(json!({}), new).is_ok());
+    }
+}
+
+#[test]
+fn only_workspaces_with_an_opt_in_link_the_file_window_policy() {
+    use exact_macos::build::{emit_links, select_for_plan};
+
+    let links = serde_json::from_str(include_str!("menus/links/app.json")).unwrap();
+    for (source, mut manifest) in [
+        (include_str!("menus/links/app.contract"), links),
+        (include_str!("menus/shelf/app.contract"), shelf_manifest()),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        // Selecting a Dock policy must preserve all bundled window options.
+        let mut original = None;
+        for policy in ["regular", "accessory", "regularWhenOpen"] {
+            manifest["host"]["macos"]["activationPolicy"] = json!(policy);
+            let config = MacosAppConfig::parse_json(&manifest.to_string(), "Shelf").unwrap();
+            let plist = render_info_plist(&config).unwrap();
+            let (_, window) = plist.split_once("<key>ExactWindow</key>").unwrap();
+            assert_eq!(original.get_or_insert_with(|| window.to_owned()), window);
+            config.validate_workspace(&plan).unwrap();
+            let (_, swift) = emit_links(&select_for_plan(&plan, &config, true));
+            let follows_windows = policy == "regularWhenOpen";
+            assert_eq!(
+                swift.contains(include_str!("../swift/DockPolicy.swift")),
+                follows_windows
+            );
+            assert_eq!(
+                swift.contains(include_str!("../swift/FileDockPolicy.swift")),
+                follows_windows && config.workspace.is_some()
+            );
+        }
     }
 }
 
@@ -254,24 +290,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
 
 #[test]
 fn seeded_workspace_requires_mounted_control_kinds() {
-    let plan = contract::compile(r#"
-component App:
-  state primary = 216
-  state secondary = 280
-  state body = ""
-  state title = ""
-  view:
-    row:
-      box(testId="source"):
-        input(type="range", min=128, max=420, bind=primary, aria-label="primary", testId="source-width")
-        input(type="range", min=160, max=520, bind=secondary, aria-label="secondary", testId="items-width")
-      box(testId="items"):
-        scroll(testId="rows", height=180):
-          text "Empty"
-      box(testId="detail"):
-        input(testId="title", bind=title, aria-label="title")
-        textarea(testId="body", bind=body, aria-label="body")
-"#).unwrap();
+    let plan = contract::compile(include_str!("menus/shelf/app.contract")).unwrap();
     config(workspace())
         .unwrap()
         .validate_workspace(&plan)
@@ -294,4 +313,64 @@ component App:
     let mut missing = workspace();
     missing["rows"] = json!("absent");
     assert!(config(missing).unwrap().validate_workspace(&plan).is_err());
+}
+
+#[test]
+fn only_a_window_registry_with_declared_sizes_needs_the_name_lookup() {
+    use exact_macos::build::{host_sources, select_for_plan};
+    let sized = MacosAppConfig::parse_json(include_str!("menus/links/app.json"), "Links").unwrap();
+    let mut plain = sized.clone();
+    plain.named_windows.clear();
+    for (source, extra) in [
+        (include_str!("../../../apps/hello/app.contract"), 0),
+        (include_str!("menus/links/app.contract"), 1),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let files = |config| {
+            let selected = select_for_plan(&plan, config, true);
+            host_sources(&selected, ".".as_ref(), false)
+        };
+        let mut paths = files(&sized);
+        let n = paths.len();
+        paths.retain(|p| !p.ends_with("NamedWindowSizes.swift"));
+        assert_eq!(n - paths.len(), extra);
+        assert_eq!(paths, files(&plain));
+    }
+}
+
+#[test]
+fn seeded_named_window_bounds_reach_the_bundle_independently() {
+    let mut manifest: Value = serde_json::from_str(include_str!("menus/links/app.json")).unwrap();
+    let parse = |input: &Value| MacosAppConfig::parse_json(&input.to_string(), "links");
+    let xml = render_info_plist(&parse(&manifest).unwrap()).unwrap();
+    let key = "<key>named</key>";
+    let (main, settings) = xml.split_once(key).expect("missing Settings bounds");
+    assert!(main.contains("<real>1140</real>") && main.contains("<real>820</real>"));
+    assert!(settings.trim_start().starts_with("<dict>"));
+    assert!(settings.contains("<key>settings</key>"));
+    assert!(settings.contains("<real>560</real>") && settings.contains("<real>520</real>"));
+    for (key, bad) in [
+        ("minWidth", json!(541)),
+        ("height", json!(0)),
+        ("width", json!("540")),
+        ("keepRunning", json!(true)),
+    ] {
+        let mut invalid = manifest.clone();
+        invalid["host"]["macos"]["window"]["named"]["settings"][key] = bad;
+        assert!(parse(&invalid).unwrap_err().contains("named"));
+    }
+    let size = manifest["host"]["macos"]["window"]["named"]["settings"].take();
+    let mut plist = |named| {
+        manifest["host"]["macos"]["window"]["named"] = named;
+        render_info_plist(&parse(&manifest)?)
+    };
+    let xml = plist(json!({"compose&send":size, "cafe":size, "café":size})).unwrap();
+    assert!(xml.contains("<key>compose&amp;send</key>"));
+    assert!(!plist(json!({})).unwrap().contains("<key>named</key>"));
+    let mut bad = |names| assert!(plist(names).unwrap_err().contains("named"));
+    bad(json!({"settings":{"width":540}}));
+    bad(json!({"café":size, "cafe\u{301}":size}));
+    for key in ["main", "_blank", "window-2", "\u{fffe}", "\u{ffff}"] {
+        bad(json!({(key):size}));
+    }
 }

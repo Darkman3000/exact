@@ -117,9 +117,7 @@ fn exercise_list_fonts(worker: bool) {
         dir.join("assets/fonts/square.ttf"),
     )
     .unwrap();
-    fs::write(
-        dir.join("app.contract"),
-        r#"font "Tiles" = "assets/fonts/square.ttf"
+    dir.write_contract(r#"font "Tiles" = "assets/fonts/square.ttf"
 component App
   state rows = range(80)
   view
@@ -152,29 +150,23 @@ component App
             text "Primary" font-family="Missing Face, system-ui" font-weight=550 font-style="italic" font-size=13 testId=`stack-${i}`
             text "\u{1f0}" font-family="Georgia" font-size=17 testId=`composed-${i}`
             text "j\u{30c}" font-family="Georgia" font-size=17 testId=`decomposed-${i}`
-"#,
-    ).unwrap();
-    fs::write(
-        dir.join("app.json"),
+"#);
+    dir.write_manifest(
         serde_json::json!({
             "app":{"name":"ListFonts","id":"org.example.listfonts"},
             "host":{"macos":{"workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
+    );
     let out = if worker {
-        "target/macos-list-fonts"
+        "macos-list-fonts"
     } else {
-        "target/macos-list-fonts-direct"
+        "macos-list-fonts-direct"
     };
     let fixture = include_str!("FontsWindow.swift");
-    let _home = exercise_window(
-        dir,
-        &ws.join(out),
-        "ListFonts",
+    dir.offscreen_window(
+        out,
         &format!("private let expectsWorker = {worker}\n{fixture}"),
-        false,
     );
 }
 
@@ -193,9 +185,7 @@ fn scroll_actions_on_main() {
 fn exercise_scroll_actions(worker: bool) {
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
-    fs::write(
-        dir.join("app.contract"),
-        r#"component App
+    dir.write_contract(r#"component App
   state count = 80
   state older = 0
   state extra = 0
@@ -308,29 +298,23 @@ fn exercise_scroll_actions(worker: bool) {
         column width=40 height=320 flex-shrink=0
           column height=140
           column height=20 scroll-margin-top=3 scroll-margin-bottom=-1 scroll-snap-align=(stage == 0 ? "start" : stage == 1 ? "center" : "end")
-"#,
-    ).unwrap();
-    fs::write(
-        dir.join("app.json"),
+"#);
+    dir.write_manifest(
         serde_json::json!({
             "app":{"name":"ScrollActions","id":"org.example.scrollactions"},
             "host":{"macos":{"workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
+    );
     let out = if worker {
-        "target/macos-scroll-actions"
+        "macos-scroll-actions"
     } else {
-        "target/macos-scroll-actions-direct"
+        "macos-scroll-actions-direct"
     };
     let fixture = include_str!("ScrollWindow.swift");
-    let _home = exercise_window(
-        dir,
-        &workspace_root().join(out),
-        "ScrollActions",
+    dir.offscreen_window(
+        out,
         &format!("private let expectsWorker = {worker}\n{fixture}"),
-        false,
     );
 }
 
@@ -763,7 +747,7 @@ fn exercise_headers(worker: bool) {
 #[ignore = "compares shaped text pixels on the AppKit worker and direct session"]
 fn list_shaped_text_on_appkit() {
     let render = |worker| {
-        let home = exercise_list_fixture(
+        let window = exercise_list_fixture(
             worker,
             "Shaped",
             r#"component App
@@ -777,10 +761,10 @@ fn list_shaped_text_on_appkit() {
 "#,
             include_str!("ShapedWindow.swift"),
         );
-        let pixels = home.path().join("pixels");
+        let pixels = window.home.path().join("pixels");
         let released = fs::read(&pixels).unwrap();
-        fs::rename(&pixels, home.path().join("hold")).unwrap();
-        run_window(&home, "ListShaped", Some("--exact-background"));
+        fs::rename(&pixels, window.home.path().join("hold")).unwrap();
+        window.run(&["--exact-background"]);
         assert!(
             fs::read(&pixels).unwrap() == released,
             "held jump drew different rows"
@@ -816,17 +800,12 @@ fn authored_positions(worker: bool) {
     );
 }
 
-fn exercise_list_fixture(
-    worker: bool,
-    case: &str,
-    contract: &str,
-    fixture: &str,
-) -> tempfile::TempDir {
+fn exercise_list_fixture(worker: bool, case: &str, contract: &str, fixture: &str) -> WindowFixture {
     let name = format!("List{case}");
     let compact_toolbar = worker && matches!(case, "Search" | "Regions");
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
-    fs::write(dir.join("app.contract"), contract).unwrap();
+    dir.write_contract(contract);
     if case == "Spring" || case == "Share" {
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(
@@ -839,24 +818,17 @@ fn exercise_list_fixture(
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
     }
-    fs::write(
-        dir.join("app.json"),
-        serde_json::json!({
+    dir.write_manifest(serde_json::json!({
             "data": if case == "Collection" { vec!["markdown-links"] } else { vec![] },
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
             "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":compact_toolbar}}}
         })
-        .to_string(),
-    )
-    .unwrap();
+        .to_string());
     let suffix = if worker { "" } else { "-direct" };
-    let out = format!("target/macos-{}{suffix}", case.to_lowercase());
-    exercise_window(
-        dir,
-        &workspace_root().join(out),
-        &name,
+    let out = format!("macos-{}{suffix}", case.to_lowercase());
+    dir.offscreen_window(
+        out,
         &format!("private let expectsWorker = {worker}\n{fixture}"),
-        false,
     )
 }
 
@@ -890,7 +862,7 @@ fn exercise_mail(ibex: bool) {
             manifest["host"]["macos"]["workerEngine"] = enabled.into();
         }
         manifest["host"]["macos"]["store"] = (!ibex).into();
-        fs::write(copy.join("app.json"), manifest.to_string()).unwrap();
+        copy.write_manifest(manifest.to_string());
         copy
     } else {
         app
@@ -903,19 +875,22 @@ fn exercise_mail(ibex: bool) {
         return live_mail(&app, &out, &mode, worker);
     }
     let visible = mode == "1";
-    let home = exercise_window(
+    let window_mode = if visible {
+        WindowMode::Visible
+    } else {
+        WindowMode::Offscreen
+    };
+    let window = window_mode.exercise(
         &app,
         &out,
-        "MailBench",
         concat!(
             include_str!("MailMaterials.swift"),
             "\n",
             include_str!("MailWindow.swift")
         ),
-        visible,
     );
-    probe::check_script(&out, home.path());
-    let bytes = fs::read(home.path().join("report.json")).unwrap();
+    probe::check_script(&out, window.home.path());
+    let bytes = fs::read(window.home.path().join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     fs::write(
         out.join(if visible {
@@ -1038,22 +1013,15 @@ pub(super) fn live_entry(source: String) -> String {
 }
 
 fn live_mail(app: &Path, out: &Path, mode: &str, worker: bool) {
-    let home = build_window_fixture(
-        app,
-        out,
-        "MailBench",
-        include_str!("MailLive.swift"),
-        WindowMode::Live,
-    );
-    let bundle = home.path().join("MailBench.app");
+    let window = build_window_fixture(app, out, include_str!("MailLive.swift"), WindowMode::Live);
     assert!(Command::new("/usr/bin/codesign")
         .args(["--force", "--sign", "-"])
-        .arg(&bundle)
+        .arg(&window.bundle)
         .status()
         .unwrap()
         .success());
     if mode == "stage" {
-        eprintln!("Staged MailBench.app in {}", home.keep().display());
+        eprintln!("Staged MailBench.app in {}", window.home.keep().display());
         return;
     }
     let physical = mode == "physical";
@@ -1063,8 +1031,8 @@ fn live_mail(app: &Path, out: &Path, mode: &str, worker: bool) {
         "acceleration" => Some("--exact-background"),
         _ => None,
     };
-    run_window(&home, "MailBench", arg);
-    let bytes = fs::read(home.path().join("report.json")).unwrap();
+    window.run(arg.as_slice());
+    let bytes = fs::read(window.home.path().join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     fs::write(out.join("live.json"), &bytes).unwrap();
     eprintln!("{}", String::from_utf8_lossy(&bytes));
@@ -1329,16 +1297,13 @@ fn exercise_list_share(worker: bool) {
 fn opening_keys_wait_for_local_rows() {
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
-    fs::write(
-        dir.join("app.json"),
+    dir.write_manifest(
         r#"{
         "app":{"name":"Opening","id":"org.example.opening"},
         "host":{"macos":{"store":true,"workerEngine":true}}
     }"#,
-    )
-    .unwrap();
-    fs::write(
-        dir.join("app.contract"),
+    );
+    dir.write_contract(
         r#"component App:
   state log = ""
   resource row = firstRow() as shape string else empty()
@@ -1353,8 +1318,7 @@ fn opening_keys_wait_for_local_rows() {
           row height=40:
             text `${row} ${i}`
 "#,
-    )
-    .unwrap();
+    );
     fs::write(
         dir.join("store.rs"),
         r#"pub struct Store;
@@ -1372,13 +1336,7 @@ impl Store {
 }"#,
     )
     .unwrap();
-    exercise_window(
-        dir,
-        &workspace_root().join("target/macos-opening"),
-        "Opening",
-        include_str!("OpeningWindow.swift"),
-        false,
-    );
+    dir.offscreen_window("macos-opening", include_str!("OpeningWindow.swift"));
 }
 
 #[test]
@@ -1390,24 +1348,20 @@ fn mac_store_relinks_its_cargo_library() {
         .unwrap();
     let dir = app.path();
     let out = workspace_root().join("target/macos-store-package");
-    fs::write(
-        dir.join("app.json"),
+    dir.write_manifest(
         r#"{
         "app":{"name":"StoreMail","id":"org.example.storemail"},
         "host":{"macos":{"store":true,"workerEngine":true}},
         "rust":{"module":{"package":"mail-data"}}
     }"#,
-    )
-    .unwrap();
-    fs::write(
-        dir.join("app.contract"),
+    );
+    dir.write_contract(
         r#"component App:
   resource title = subject() as shape string
   view:
     text title testId="subject"
 "#,
-    )
-    .unwrap();
+    );
     fs::write(
         dir.join("store.rs"),
         r#"
@@ -1485,6 +1439,6 @@ extension ExactMacAppDelegate {
 }
 "#
         .replace("EXPECTED", subject);
-        exercise_window(dir, &out, "StoreMail", &exercise, false);
+        dir.offscreen_window(&out, &exercise);
     }
 }

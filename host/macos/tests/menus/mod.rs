@@ -1,39 +1,29 @@
-use super::{exercise_window, workspace_root};
+use super::{workspace_root, TestApp};
 
 #[test]
 #[ignore = "builds a macOS app and checks the live AppKit menu bar offscreen"]
 fn menu_commands_follow_the_key_window() {
     let ws = workspace_root();
-    let _home = exercise_window(
-        &ws.join("host/macos/tests/menus"),
-        &ws.join("target/macos-menu-window"),
-        "Commands",
-        include_str!("MenuWindow.swift"),
-        false,
-    );
+    ws.join("host/macos/tests/menus")
+        .offscreen_window("macos-menu-window", include_str!("MenuWindow.swift"));
+}
+
+#[test]
+#[ignore = "opens Settings from a status popover and minimizes a native text file"]
+fn shelf_keeps_its_last_file_in_the_dock() {
+    let window = workspace_root()
+        .join("host/macos/tests/menus/shelf")
+        .visible_window("macos-shelf", include_str!("shelf/FileWindow.swift"));
+    assert!(window.home.path().join("closed-last-file").is_file());
 }
 
 #[test]
 #[ignore = "exercises native menu bar extras and the primary window while it is hidden"]
 fn status_items_follow_the_primary_window() {
     let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.contract"),
-        include_str!("status.contract"),
-    )
-    .unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Extras","id":"org.example.extras"}}"#,
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join("target/macos-extras-window"),
-        "Extras",
-        include_str!("StatusWindow.swift"),
-        false,
-    );
+    app.write_contract(include_str!("status.contract"));
+    app.write_manifest(r#"{"app":{"name":"Extras","id":"org.example.extras"}}"#);
+    app.offscreen_window("macos-extras-window", include_str!("StatusWindow.swift"));
 }
 
 #[test]
@@ -60,23 +50,18 @@ fn accessory_window(worker: bool) {
                 "column -exact-menu-remove=\"minimize status-quit\" width=",
             );
     }
-    std::fs::write(app.path().join("app.contract"), source).unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
+    app.write_contract(source);
+    app.write_manifest(
         serde_json::json!({
             "app":{"name":name,"id":"org.example.accessory"},
             "host":{"macos":{"activationPolicy":"accessory", "workerEngine":worker,
                 "window":{"keepRunning":true}}}
         })
         .to_string(),
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join(format!("target/macos-accessory-{worker}")),
-        name,
+    );
+    app.offscreen_window(
+        format!("macos-accessory-{worker}"),
         &include_str!("AccessoryWindow.swift").replace("expectsWorker", &worker.to_string()),
-        false,
     );
 }
 
@@ -90,7 +75,7 @@ fn status_icons_follow_the_source_image() {
         app.path().join("assets/sample.png"),
     )
     .unwrap();
-    std::fs::write(app.path().join("app.contract"), r#"component App:
+    app.write_contract(r#"component App:
   state visible = true
   action toggle:
     visible = !visible
@@ -101,19 +86,9 @@ fn status_icons_follow_the_source_image() {
           path d="M2 2H14V14H2Z"
       button -exact-menu="status" press=toggle aria-label="Photo" testId="photo" display=(visible ? "flex" : "none"):
         image "assets/sample.png" width=16 height=16
-"#).unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Icons","id":"org.example.icons"}}"#,
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join("target/macos-icons-window"),
-        "Icons",
-        include_str!("IconWindow.swift"),
-        false,
-    );
+"#);
+    app.write_manifest(r#"{"app":{"name":"Icons","id":"org.example.icons"}}"#);
+    app.offscreen_window("macos-icons-window", include_str!("IconWindow.swift"));
 }
 
 #[test]
@@ -214,11 +189,9 @@ fn cached_window_menus_follow_the_current_plan() {
         (r#"-exact-menu-remove="minimize""#, false, true),
         ("", false, false),
     ] {
-        std::fs::write(
-            app.path().join("app.contract"),
-            format!("component App:\n  view:\n    column {attr}:\n      text \"Window\"\n"),
-        )
-        .unwrap();
+        app.write_contract(format!(
+            "component App:\n  view:\n    column {attr}:\n      text \"Window\"\n"
+        ));
         let window = if keys {
             serde_json::json!({"keepRunning": true})
         } else if removed {
@@ -226,16 +199,14 @@ fn cached_window_menus_follow_the_current_plan() {
         } else {
             serde_json::json!({})
         };
-        std::fs::write(
-            app.path().join("app.json"),
+        app.write_manifest(
             serde_json::json!({
                 "app":{"name":"Window","id":"org.example.window"},
                 "host":{"macos":{"window":window,
                     "activationPolicy": if removed { "accessory" } else { "regular" }}}
             })
             .to_string(),
-        )
-        .unwrap();
+        );
         let host = exact_macos::build::build_or_stamp_dev_host(app.path(), &cache).unwrap();
         let plist = std::fs::read_to_string(host.bundle.join("Contents/Info.plist")).unwrap();
         assert_eq!(plist.contains("<key>LSUIElement</key>"), removed);
@@ -276,12 +247,35 @@ fn a_title_selects_tooltips_independently_of_menus() {
 #[test]
 fn links_select_window_support_only_when_the_target_can_open_a_window() {
     use exact_macos::{build::select_for_plan, MacosAppConfig};
-    let app = include_str!("links/app.contract");
     let config = MacosAppConfig::defaults_for("Links");
-    let plain = app
-        .replace(r#" target="_blank""#, "")
-        .replace(r#" target="compose""#, "")
-        .replace(r#" target="settings""#, "");
+    let check = |href, target, shortcut, field, windows| {
+        let plan = contract::compile(&format!(
+            r#"routes nav:
+  home "/"
+  preferences "/preferences"
+
+type WindowState = {{ {field}: string }}
+component Links:
+  resource page = exactPage() as shape WindowState
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${{top(nav).id}}` navigate=follow:
+      link href="{href}"{target} aria-keyshortcuts="{shortcut}":
+        text page.{field}
+"#
+        ))
+        .unwrap();
+        assert!(plan.route_windows.is_empty());
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.multi_window, windows, "{href}{target} {shortcut}");
+        let (header, _) = exact_macos::links::emit_links(&selected);
+        assert_eq!(
+            header.contains("exact_app_for_window("),
+            windows && field == "name",
+            "{href}{target} {shortcut} reading {field}"
+        );
+    };
     let local = "/preferences";
     for (href, target, windows) in [
         (local, "", true),
@@ -301,39 +295,15 @@ fn links_select_window_support_only_when_the_target_can_open_a_window() {
         (local, r#" window="auto""#, true),
         ("https://example.org/", r#" target="_blank""#, false),
     ] {
-        let source = plain
-            .replacen(r#"href="/preferences""#, &format!(r#"href="{href}""#), 1)
-            .replacen(
-                " aria-keyshortcuts",
-                &format!("{target} aria-keyshortcuts"),
-                1,
-            );
-        let plan = contract::compile(&source).unwrap();
-        assert!(plan.route_windows.is_empty());
-        let selected = select_for_plan(&plan, &config, true);
-        assert_eq!(selected.multi_window, windows, "{href} {target:?}");
-        let (header, _) = exact_macos::links::emit_links(&selected);
-        assert_eq!(header.contains("exact_app_for_window("), windows);
+        check(href, target, "Meta+,", "name", windows);
     }
-    let no_names = app
-        .replace("name: string", "platform: string")
-        .replace("page.name", "page.platform");
-    let plan = contract::compile(&no_names).unwrap();
-    let selected = select_for_plan(&plan, &config, true);
-    assert!(selected.multi_window);
-    let (header, _) = exact_macos::links::emit_links(&selected);
-    assert!(!header.contains("exact_app_for_window("));
+    check(local, r#" target="settings""#, "Meta+,", "platform", true);
     for (shortcut, windows) in [
         ("Meta+P", false),
         ("Meta+Shift+,", false),
         ("Meta+P Command+Comma", true),
     ] {
-        let plan = contract::compile(&plain.replace("Meta+,", shortcut)).unwrap();
-        assert_eq!(
-            select_for_plan(&plan, &config, true).multi_window,
-            windows,
-            "{shortcut}"
-        );
+        check(local, "", shortcut, "name", windows);
     }
 }
 
@@ -341,13 +311,8 @@ fn links_select_window_support_only_when_the_target_can_open_a_window() {
 #[ignore = "exercises link activation and target reuse in offscreen AppKit windows"]
 fn settings_link_opens_and_reuses_its_own_window() {
     let ws = workspace_root();
-    let _home = exercise_window(
-        &ws.join("host/macos/tests/menus/links"),
-        &ws.join("target/macos-link-window"),
-        "Links",
-        include_str!("links/LinkWindow.swift"),
-        false,
-    );
+    ws.join("host/macos/tests/menus/links")
+        .offscreen_window("macos-link-window", include_str!("links/LinkWindow.swift"));
 }
 
 #[test]
@@ -364,27 +329,18 @@ fn status_popover_on_worker() {
 
 fn status_popover_window(worker: bool) {
     let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.contract"),
-        include_str!("popover.contract"),
-    )
-    .unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
+    app.write_contract(include_str!("popover.contract"));
+    app.write_manifest(
         serde_json::json!({
             "app":{"name":"Panel","id":"org.example.panel"},
             "grants":["clipboard.write"],
             "host":{"macos":{"activationPolicy":"accessory","workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join(format!("target/macos-status-popover-{worker}")),
-        "Panel",
+    );
+    app.visible_window(
+        format!("macos-status-popover-{worker}"),
         &include_str!("PopoverWindow.swift").replace("expectsWorker", &worker.to_string()),
-        true,
     );
 }
 
@@ -402,25 +358,16 @@ fn popover_commands_on_worker() {
 
 fn popover_window(worker: bool) {
     let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.contract"),
-        include_str!("popover_commands.contract"),
-    )
-    .unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
+    app.write_contract(include_str!("popover_commands.contract"));
+    app.write_manifest(
         serde_json::json!({
             "app":{"name":"Popover","id":"org.example.popover"},
             "host":{"macos":{"workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
-    exercise_window(
-        app.path(),
-        &workspace_root().join(format!("target/macos-popover-{worker}")),
-        "Popover",
+    );
+    app.offscreen_window(
+        format!("macos-popover-{worker}"),
         &include_str!("PopoverCommandsWindow.swift").replace("expectsWorker", &worker.to_string()),
-        false,
     );
 }
