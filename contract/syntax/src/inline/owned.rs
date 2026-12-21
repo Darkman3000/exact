@@ -265,11 +265,11 @@ pub(super) fn capture(mut body: Expr, ctx: &mut Ctx<'_>) -> Expr {
     body
 }
 
-/// Find every child whose timer needs to move, including children of a refused use.
-pub fn misplaced_task_owners(file: &File) -> BTreeSet<String> {
+/// Collect timer owners that must move and errors from lifting the remaining timers.
+pub fn misplaced_task_owners(file: &File) -> (BTreeSet<String>, Vec<SyntaxError>) {
     let owners = std::cell::RefCell::default();
-    expand_with_sites(file, (false, Expansion::TaskPlacement(&owners)), None);
-    owners.into_inner()
+    let (_, errors) = expand_with_sites(file, (false, Expansion::TaskPlacement(&owners)), None);
+    (owners.into_inner(), errors)
 }
 
 pub(super) fn lift_tasks(
@@ -281,13 +281,11 @@ pub(super) fn lift_tasks(
     ctx: &mut Ctx<'_>,
 ) -> Option<Vec<Action>> {
     let shown = placement(ctx, span).filter(|_| !routed);
-    if let Expansion::TaskPlacement(owners) = ctx.mode {
-        if shown.is_none() {
-            owners.borrow_mut().insert(c.name.clone());
-        }
-        return Some(Vec::new());
-    }
     let Some(shown) = shown else {
+        if let Expansion::TaskPlacement(owners) = ctx.mode {
+            owners.borrow_mut().insert(c.name.clone());
+            return Some(Vec::new());
+        }
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(

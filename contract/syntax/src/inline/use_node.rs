@@ -846,7 +846,7 @@ fn prepare_use<'a>(
         owner
     };
     // A refused request must not hide timers deeper in the migration checklist.
-    if !owned.is_empty() && !matches!(ctx.mode, Expansion::TaskPlacement(_)) {
+    if !owned.is_empty() {
         let thens = super::owned::lift(
             c,
             n,
