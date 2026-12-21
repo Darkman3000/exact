@@ -13,17 +13,21 @@ bench = false
 [[bin]]
 name = "exact-windows"
 path = "src/main.rs"
+required-features = ["preview"]
 test = false
 bench = false
 
 [features]
+default = ["preview"]
+preview = []
 directwrite = [
+    "preview",
     "dep:windows-numerics",
     "windows/Win32_Graphics_DirectWrite",
     "windows/Win32_Graphics_Imaging",
     "windows/Win32_System_Com",
 ]
-warp = ["dep:windows"]
+warp = ["preview", "dep:windows"]
 quads = ["warp", "windows/Win32_Graphics_Direct3D_Fxc"]
 
 [dependencies]
