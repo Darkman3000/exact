@@ -6,46 +6,16 @@
 //! - action props with a known signature (`component_def_frames.action_props` + `component_use_actions`)
 //! - nested `Node::Use` DAGs up to depth 16
 //! - `slot` / `Node::Children` (`component_slots` + `component_use_frames.slot_arm`)
-//! - interactive controls (`button`, `link`, `input`, `scroll`) and inline `Node::WithStyle`
+//! - interactive controls (`button`, `link`, `input`) and inline `Node::WithStyle`
 
 use crate::components::component_inputs;
+use crate::components_admit::{display_tag, placement_sensitive, root_tag};
 use contract_syntax::{Attr, Component, Expanded, Expr, Node, Span, Stmt};
 use contract_types::{ComponentTypes, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Tags allowed inside a Slice-B framed component body.
-/// Note: `scroll` is excluded because `scroll_bounds::check` inspects the caller's enclosing
-/// layout (`parent_stacks`, `parent_bounded_column`), so a `scroll`-bearing component must stay
-/// inline to match inline expansion (`scroll-root-under-row`).
-const FRAMED_BODY_TAGS: &[&str] = &[
-    "view", "column", "row", "text", "image", "hr", "progress", "button", "link", "input", "svg",
-    "g", "path", "circle", "rect", "line", "polyline", "polygon",
-];
-
-/// Root tags allowed for a Slice-B framed component.
-const FRAMED_ROOTS: &[&str] = &[
-    "view", "column", "row", "text", "svg", "progress", "button", "link",
-];
-
 pub(crate) const SVG_INNER_TAGS: &[&str] =
     &["g", "path", "circle", "rect", "line", "polyline", "polygon"];
-
-/// Attributes whose lowering depends on enclosing placement or document-root rules.
-const FRAMED_PLACED_ATTRS: &[&str] = &[
-    "-exact-menu-keys",
-    "-exact-menu-remove",
-    "contextTarget",
-    "delete",
-    "historyswipe",
-    "listStyle",
-    "navigate",
-    "popover",
-    "surface",
-    "swipeLeading",
-    "swipeTrailing",
-    "wheel",
-    "wrap-flow",
-];
 
 /// Lowering reads these roles only on the element itself. A tab, for example,
 /// needs its enclosing tablist.
@@ -59,19 +29,13 @@ const FRAMED_ROLES: &[&str] = &[
     "separator",
 ];
 
-fn framed_placed(a: &Attr) -> bool {
-    if a.name == "role" {
-        return !matches!(&a.value, Expr::Str(r, _) if FRAMED_ROLES.contains(&r.as_str()));
-    }
-    FRAMED_PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
-}
-
 /// Return whether the body needs a frame and which action props need a
 /// zero-argument binding at each retained use.
 pub(crate) fn framed_candidate<'a>(
     c: &'a Component,
     ct: &ComponentTypes,
     classes: bool,
+    in_header: impl Fn(Span) -> bool,
 ) -> Result<(bool, BTreeSet<&'a str>), &'static str> {
     let mut untyped = BTreeSet::new();
     let mut action_props = BTreeMap::new();
@@ -102,10 +66,10 @@ pub(crate) fn framed_candidate<'a>(
         return Err("incomplete-types-or-impure-action");
     }
     // View root check (single element, optionally wrapped in `Node::WithStyle`).
-    let Some(root_tag) = root_element_tag(&c.view) else {
+    let Some(root) = root_tag(&c.view, true) else {
         return Err("disallowed-view-root");
     };
-    let in_svg = root_tag == "svg";
+    let in_svg = root == "svg";
     let mut saw_framed_feature =
         !c.states.is_empty() || !c.actions.is_empty() || !action_props.is_empty();
 
@@ -115,7 +79,8 @@ pub(crate) fn framed_candidate<'a>(
                 return Err("conditional-svg");
             }
             Node::Element { tag, attrs, .. } => {
-                saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
+                let control = matches!(tag.as_str(), "button" | "link" | "input");
+                saw_framed_feature |= control;
                 // Native buttons require the caller's popover or dialog context.
                 if tag == "button"
                     && attrs.iter().any(|a| {
@@ -124,14 +89,16 @@ pub(crate) fn framed_candidate<'a>(
                 {
                     return Err("native-button");
                 }
-                if !FRAMED_BODY_TAGS.contains(&tag.as_str())
-                    || (!in_svg && SVG_INNER_TAGS.contains(&tag.as_str()))
-                    || (in_svg && tag != "svg" && !SVG_INNER_TAGS.contains(&tag.as_str()))
-                {
+                if !display_tag(tag, in_svg) && (!control || in_svg) {
                     return Err("disallowed-body-tag");
                 }
                 if attrs.iter().any(|a| {
-                    framed_placed(a)
+                    let placed = match (a.name.as_str(), &a.value) {
+                        ("role", Expr::Str(role, _)) if role == "status" && tag == "text" => in_header(a.span),
+                        ("role", Expr::Str(role, _)) => !FRAMED_ROLES.contains(&role.as_str()),
+                        _ => placement_sensitive(a),
+                    };
+                    placed
                         || (!classes && a.name == "class")
                         || a.value.walk().any(|e| {
                             matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
@@ -152,17 +119,6 @@ pub(crate) fn framed_candidate<'a>(
         }
     }
     Ok((saw_framed_feature, untyped))
-}
-
-fn root_element_tag(view: &[Node]) -> Option<&str> {
-    if view.len() != 1 {
-        return None;
-    }
-    match &view[0] {
-        Node::Element { tag, .. } if FRAMED_ROOTS.contains(&tag.as_str()) => Some(tag.as_str()),
-        Node::WithStyle { body, .. } => root_element_tag(body),
-        _ => None,
-    }
 }
 
 /// A bare `action` can share the signature of `action()` only after

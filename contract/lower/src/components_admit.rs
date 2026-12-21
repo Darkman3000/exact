@@ -21,14 +21,6 @@ const BAD_TAGS: &[&str] = &[
     "canvas", "dialog", "dl", "g", "ol", "option", "p", "select", "svg", "table", "text", "time",
     "tr", "ul",
 ];
-/// The element tags a compiled body may hold. Their lowering reads `parent_tag` only for
-/// a paragraph, `select`, table or SVG parent, which [`PLAIN`] and [`BAD_TAGS`] exclude.
-/// Self-contained `<svg>` subtrees manage `svg_depth` internally and are admitted when
-/// rooted at `svg` (`LLP 1243.002` D4).
-const BODY_TAGS: &[&str] = &[
-    "view", "column", "row", "text", "image", "hr", "progress", "svg", "g", "path", "circle",
-    "rect", "line", "polyline", "polygon",
-];
 /// A use can share a body under these parents. Section containers lower to
 /// a `view` whose semantic tag leaves child lowering unchanged.
 const PLAIN: &[&str] = &[
@@ -52,6 +44,7 @@ const PLACED_ATTRS: &[&str] = &[
     "surface",
     "swipeLeading",
     "swipeTrailing",
+    "wheel",
     "wrap-flow",
 ];
 /// Nested unsettled derive reads a compiled body may add: the VM nests 64
@@ -59,41 +52,72 @@ const PLACED_ATTRS: &[&str] = &[
 /// [`crate::sharing::MAX_SHARED_DEPTH`] deep.
 const DERIVE_DEPTH: usize = 64 - crate::sharing::MAX_SHARED_DEPTH - 1;
 
-/// Whether an attribute's lowering reads its place, or binds an event.
+pub(super) fn placement_sensitive(a: &Attr) -> bool {
+    PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
+}
+
 fn placed(a: &Attr) -> bool {
-    PLACED_ATTRS.contains(&a.name.as_str())
-        || a.name.starts_with("navigation")
-        || contract_analyze::is_handler(&a.name, &a.value)
+    placement_sensitive(a) || contract_analyze::is_handler(&a.name, &a.value)
+}
+
+// A header reads status text as a bar item. Expansion preserves the authored
+// role span even through slots and calls inside other components.
+fn header_roles(expanded: &contract_syntax::Expanded) -> HashSet<Span> {
+    let mut roles = HashSet::new();
+    let mut stack = vec![(expanded.root.view.as_slice(), false)];
+    while let Some((nodes, header)) = stack.pop() {
+        for node in nodes {
+            let mut inside = header;
+            if let Node::Element { tag, attrs, .. } = node {
+                inside |= tag == "header";
+                if header {
+                    roles.extend(attrs.iter().filter(|a| a.name == "role").map(|a| a.span));
+                }
+            }
+            stack.extend(node.child_lists().map(|kids| (kids, inside)));
+        }
+    }
+    roles
+}
+
+pub(super) fn root_tag(view: &[Node], framed: bool) -> Option<&str> {
+    match view {
+        [Node::Element { tag, .. }]
+            if ROOTS.contains(&tag.as_str())
+                || (framed && matches!(tag.as_str(), "button" | "link")) =>
+        {
+            Some(tag)
+        }
+        [Node::WithStyle { body, .. }] if framed => root_tag(body, framed),
+        _ => None,
+    }
+}
+
+// A scroll needs the caller's bounds. Only an SVG root can supply SVG drawing context.
+pub(super) fn display_tag(tag: &str, in_svg: bool) -> bool {
+    if in_svg {
+        tag == "svg" || SVG_INNER_TAGS.contains(&tag)
+    } else {
+        ROOTS.contains(&tag) || matches!(tag, "image" | "hr")
+    }
 }
 
 /// Whether a declaration's own view can be lowered once, away from its uses. `classes`:
 /// whether a `class` may appear, which holds when no style brings a [`placed`] row.
 fn display_only(c: &Component, classes: bool) -> bool {
-    let Some(root_tag) = c.view.first().and_then(|root| {
-        (c.view.len() == 1)
-            .then(|| match root {
-                Node::Element { tag, .. } if ROOTS.contains(&tag.as_str()) => Some(tag.as_str()),
-                _ => None,
-            })
-            .flatten()
-    }) else {
+    let Some(root) = root_tag(&c.view, false) else {
         return false;
     };
-    let in_svg = root_tag == "svg";
+    let in_svg = root == "svg";
     Node::walk(&c.view).all(|n| match n {
-        Node::Element { tag, attrs, .. } => {
-            BODY_TAGS.contains(&tag.as_str())
-                && (in_svg || !SVG_INNER_TAGS.contains(&tag.as_str()))
-                && (!in_svg || tag == "svg" || SVG_INNER_TAGS.contains(&tag.as_str()))
-                && attrs.iter().all(|a| {
-                    a.name != "a11y-merge"
-                        && !placed(a)
-                        && (classes || a.name != "class")
-                        && !a.value.walk().any(|e| {
-                            matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
-                        })
-                })
-        }
+        Node::Element { tag, attrs, .. } => display_tag(tag, in_svg) && attrs.iter().all(|a| {
+            a.name != "a11y-merge"
+                && !placed(a)
+                && (classes || a.name != "class")
+                && !a.value.walk().any(
+                    |e| matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE),
+                )
+        }),
         // Build-time SVG vector baking (`exact-vector`) requires constant geometry and branch
         // selection; keep `<svg>` components with conditional children inlined so literal call
         // arguments fold before vector lowering.
@@ -665,6 +689,7 @@ pub(crate) fn prepare_with_expanded_tier(
         }
     }
     let keep_ids = needs_expanded_ids(file, expanded);
+    let header_roles = std::cell::LazyCell::new(|| header_roles(expanded));
     let classes = !file.styles.iter().any(|s| s.attrs.iter().any(placed));
     let style_map: BTreeMap<&str, &[Attr]> = file
         .styles
@@ -750,7 +775,9 @@ pub(crate) fn prepare_with_expanded_tier(
         } else if stateless && typed && display_only(c, classes) {
             Ok((false, BTreeSet::new()))
         } else if allow_frames {
-            crate::components_frames::framed_candidate(c, ct, classes)
+            crate::components_frames::framed_candidate(c, ct, classes, |span| {
+                header_roles.contains(&span)
+            })
         } else if !typed {
             Err("incomplete-or-action-prop-types")
         } else {

@@ -243,9 +243,7 @@ fn lower_with_census(
     (plan, capture.framing_census)
 }
 
-#[test]
-fn repeated_component_uses_the_default_only_for_an_omitted_prop() {
-    let source = r#"component App
+const BADGES: &str = r#"component App
   view
     column
       Badge()
@@ -255,14 +253,20 @@ component Badge(label: string = "New")
   view
     text label
 "#;
-    let lower = |src| lower_with_census(src, None, crate::ComponentTier::Frames, false).0;
-    let plan = lower(source);
+
+fn framed(src: &str) -> exact_plan::Plan {
+    lower_with_census(src, None, crate::ComponentTier::Frames, false).0
+}
+
+#[test]
+fn repeated_component_uses_the_default_only_for_an_omitted_prop() {
+    let plan = framed(BADGES);
     assert_eq!(plan.component_defs.len(), 1);
     assert_eq!(plan.component_uses.len(), 2);
-    let explicit = source
+    let explicit = BADGES
         .replace("Badge()", r#"Badge(label="New")"#)
         .replace(r#" = "New""#, "");
-    assert_eq!(plan, lower(&explicit));
+    assert_eq!(plan, framed(&explicit));
 }
 
 #[test]
@@ -329,6 +333,19 @@ component Field(id: string)
 }
 
 #[test]
+fn status_text_shares_only_outside_headers() {
+    let page = BADGES.replace("text label", r#"text label role="status""#);
+    let uses = |src| framed(src).component_uses.len();
+    assert_eq!(uses(&page), 2);
+    let mixed = page.replace(
+        "column",
+        "column\n      header\n        row\n          Badge()",
+    );
+    assert_eq!(uses(&mixed), 0);
+    assert_eq!(uses(&page.replace("text label", "row")), 0);
+}
+
+#[test]
 fn an_untyped_action_prop_called_with_no_arguments_is_shared() {
     let source = r#"component App
   state taps = 0
@@ -353,14 +370,13 @@ component Retry(label: string, retry: action)
         "  view\n    button press=retry",
         "  action tap\n    retry()\n  view\n    button press=tap",
     );
-    let lower = |src: &str| lower_with_census(src, None, crate::ComponentTier::Frames, false).0;
     for src in [source, &direct, &local] {
-        let plan = lower(src);
+        let plan = framed(src);
         assert_eq!(plan.component_defs.len(), 1);
         assert_eq!(plan.component_uses.len(), 2);
         assert_eq!(
             plan,
-            lower(&src.replace("retry: action", "retry: action()"))
+            framed(&src.replace("retry: action", "retry: action()"))
         );
     }
 
@@ -375,7 +391,7 @@ component Retry(label: string, retry: action)
             r#"    column
       Retry(label="C", retry=click)"#,
         );
-    let plan = lower(&mixed);
+    let plan = framed(&mixed);
     assert!(plan.takes_mouse_record());
     assert_eq!(plan.component_uses.len(), 2);
     assert!(plan
@@ -430,14 +446,13 @@ component Badge(label: string)
     row
       text(label, class=Wide)
 "#;
-    let lower = |src| lower_with_census(src, None, crate::ComponentTier::Frames, false).0;
-    assert_eq!(lower(source).component_defs.len(), 1);
+    assert_eq!(framed(source).component_defs.len(), 1);
     // Without an authored viewport the queries read a synthetic one on the root.
     let synthetic = source.replace(
         "  resource viewport = exactViewport() as shape Viewport\n",
         "",
     );
-    assert_eq!(lower(&synthetic).component_defs.len(), 1);
+    assert_eq!(framed(&synthetic).component_defs.len(), 1);
 }
 
 #[test]
