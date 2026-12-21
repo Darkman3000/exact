@@ -9,7 +9,7 @@
 //! - interactive controls (`button`, `link`, `input`) and inline `Node::WithStyle`
 
 use crate::components::component_inputs;
-use crate::components_admit::{display_tag, placement_sensitive, root_tag};
+use crate::components_admit::{ambient, display_tag, placement_sensitive, root_tag};
 use contract_syntax::{Attr, Component, Expanded, Expr, Node, Span, Stmt};
 use contract_types::{ComponentTypes, Ty};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +35,7 @@ pub(crate) fn framed_candidate<'a>(
     c: &'a Component,
     ct: &ComponentTypes,
     classes: bool,
-    in_header: impl Fn(Span) -> bool,
+    guarded: impl Fn(Span) -> bool,
 ) -> Result<(bool, BTreeSet<&'a str>), &'static str> {
     let mut untyped = BTreeSet::new();
     let mut action_props = BTreeMap::new();
@@ -94,15 +94,13 @@ pub(crate) fn framed_candidate<'a>(
                 }
                 if attrs.iter().any(|a| {
                     let placed = match (a.name.as_str(), &a.value) {
-                        ("role", Expr::Str(role, _)) if role == "status" && tag == "text" => in_header(a.span),
+                        ("role", Expr::Str(role, _)) if role == "status" && tag == "text" => {
+                            guarded(a.span)
+                        }
                         ("role", Expr::Str(role, _)) => !FRAMED_ROLES.contains(&role.as_str()),
                         _ => placement_sensitive(a),
                     };
-                    placed
-                        || (!classes && a.name == "class")
-                        || a.value.walk().any(|e| {
-                            matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
-                        })
+                    placed || ambient(a, classes)
                 }) {
                     return Err("placed-or-ambient-attr");
                 }

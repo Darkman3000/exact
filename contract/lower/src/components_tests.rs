@@ -333,15 +333,15 @@ component Field(id: string)
 }
 
 #[test]
-fn status_text_shares_only_outside_headers() {
+fn status_text_keeps_its_placement() {
     let page = BADGES.replace("text label", r#"text label role="status""#);
-    let uses = |src| framed(src).component_uses.len();
+    let uses = |src: &str| framed(src).component_uses.len();
     assert_eq!(uses(&page), 2);
-    let mixed = page.replace(
-        "column",
-        "column\n      header\n        row\n          Badge()",
-    );
-    assert_eq!(uses(&mixed), 0);
+    let button = r#"button appearance="none""#;
+    for parent in ["header", button, r#"column popover="auto""#] {
+        let mixed = format!("column\n      {parent}\n        row\n          Badge()");
+        assert_eq!(uses(&page.replace("column", &mixed)), 0, "{parent}");
+    }
     assert_eq!(uses(&page.replace("text label", "row")), 0);
 }
 

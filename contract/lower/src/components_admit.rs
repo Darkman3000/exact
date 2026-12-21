@@ -56,21 +56,29 @@ pub(super) fn placement_sensitive(a: &Attr) -> bool {
     PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
 }
 
+pub(super) fn ambient(a: &Attr, classes: bool) -> bool {
+    (!classes && a.name == "class")
+        || a.value
+            .walk()
+            .any(|e| matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE))
+}
+
 fn placed(a: &Attr) -> bool {
     placement_sensitive(a) || contract_analyze::is_handler(&a.name, &a.value)
 }
 
-// A header reads status text as a bar item. Expansion preserves the authored
-// role span even through slots and calls inside other components.
-fn header_roles(expanded: &contract_syntax::Expanded) -> HashSet<Span> {
+// Keep header readouts and native button checks in their caller. Expansion
+// preserves the authored role span through slots and nested components.
+fn placed_roles(expanded: &contract_syntax::Expanded) -> HashSet<Span> {
     let mut roles = HashSet::new();
     let mut stack = vec![(expanded.root.view.as_slice(), false)];
-    while let Some((nodes, header)) = stack.pop() {
+    while let Some((nodes, guarded)) = stack.pop() {
         for node in nodes {
-            let mut inside = header;
+            let mut inside = guarded;
             if let Node::Element { tag, attrs, .. } = node {
-                inside |= tag == "header";
-                if header {
+                inside |= matches!(tag.as_str(), "header" | "button")
+                    || contract_syntax::inline::is_popover(attrs);
+                if guarded {
                     roles.extend(attrs.iter().filter(|a| a.name == "role").map(|a| a.span));
                 }
             }
@@ -82,11 +90,9 @@ fn header_roles(expanded: &contract_syntax::Expanded) -> HashSet<Span> {
 
 pub(super) fn root_tag(view: &[Node], framed: bool) -> Option<&str> {
     match view {
-        [Node::Element { tag, .. }]
-            if ROOTS.contains(&tag.as_str())
-                || (framed && matches!(tag.as_str(), "button" | "link")) =>
-        {
-            Some(tag)
+        [Node::Element { tag, .. }] => {
+            let control = framed && matches!(tag.as_str(), "button" | "link");
+            (control || ROOTS.contains(&tag.as_str())).then_some(tag)
         }
         [Node::WithStyle { body, .. }] if framed => root_tag(body, framed),
         _ => None,
@@ -110,14 +116,12 @@ fn display_only(c: &Component, classes: bool) -> bool {
     };
     let in_svg = root == "svg";
     Node::walk(&c.view).all(|n| match n {
-        Node::Element { tag, attrs, .. } => display_tag(tag, in_svg) && attrs.iter().all(|a| {
-            a.name != "a11y-merge"
-                && !placed(a)
-                && (classes || a.name != "class")
-                && !a.value.walk().any(
-                    |e| matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE),
-                )
-        }),
+        Node::Element { tag, attrs, .. } => {
+            display_tag(tag, in_svg)
+                && attrs
+                    .iter()
+                    .all(|a| a.name != "a11y-merge" && !placed(a) && !ambient(a, classes))
+        }
         // Build-time SVG vector baking (`exact-vector`) requires constant geometry and branch
         // selection; keep `<svg>` components with conditional children inlined so literal call
         // arguments fold before vector lowering.
@@ -689,7 +693,8 @@ pub(crate) fn prepare_with_expanded_tier(
         }
     }
     let keep_ids = needs_expanded_ids(file, expanded);
-    let header_roles = std::cell::LazyCell::new(|| header_roles(expanded));
+    let roles = std::cell::LazyCell::new(|| placed_roles(expanded));
+    let guarded = |span| roles.contains(&span);
     let classes = !file.styles.iter().any(|s| s.attrs.iter().any(placed));
     let style_map: BTreeMap<&str, &[Attr]> = file
         .styles
@@ -775,9 +780,7 @@ pub(crate) fn prepare_with_expanded_tier(
         } else if stateless && typed && display_only(c, classes) {
             Ok((false, BTreeSet::new()))
         } else if allow_frames {
-            crate::components_frames::framed_candidate(c, ct, classes, |span| {
-                header_roles.contains(&span)
-            })
+            crate::components_frames::framed_candidate(c, ct, classes, guarded)
         } else if !typed {
             Err("incomplete-or-action-prop-types")
         } else {
