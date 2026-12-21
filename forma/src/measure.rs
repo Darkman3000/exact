@@ -541,7 +541,7 @@ fn finite(q: Quantity, text: &str) -> Result<Quantity, FoldError> {
     }
 }
 
-/// `a * b / c …`: at most one side of each a length.
+/// Dividing two pixel lengths cancels the units.
 fn product(items: &[Item], text: &str, names: &mut dyn Names) -> Result<Quantity, FoldError> {
     let mut out: Option<Quantity> = None;
     // The operator before the next operand; none before the first, and one
@@ -578,6 +578,7 @@ fn product(items: &[Item], text: &str, names: &mut dyn Names) -> Result<Quantity
                 (Quantity::Px(a), Quantity::Number(b), '*')
                 | (Quantity::Number(b), Quantity::Px(a), '*') => Quantity::Px(a * b),
                 (Quantity::Px(a), Quantity::Number(b), _) => Quantity::Px(a / b),
+                (Quantity::Px(a), Quantity::Px(b), '/') => Quantity::Number(a / b),
                 (Quantity::Base(r), Quantity::Number(b), '*')
                 | (Quantity::Number(b), Quantity::Base(r), '*') => based(r.times(b)),
                 (Quantity::Base(r), Quantity::Number(b), _) => based(r.over(b)),
