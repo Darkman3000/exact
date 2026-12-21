@@ -17,6 +17,9 @@ exact-gpu-device.workspace = true
 exact-gpu-wgpu = { workspace = true, optional = true }
 winit = "0.30.13"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_UI_Input_XboxController"] }
+
 # The Metal screen: `metal::run`, which a binary selects at build, and on a Mac
 # the screen `run` chooses for a game that gave its bundle.
 [target.'cfg(target_os = "macos")'.dependencies]

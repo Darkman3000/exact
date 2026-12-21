@@ -51,6 +51,7 @@ export const rules = {
     ],
     // Neither std nor signal-hook exposes the inherited SIGHUP disposition.
     'exact-game-native': [
+      'native/src/world/xinput.rs: #[allow(unsafe_code)] fn read(index: u32) -> Option<XINPUT_GAMEPAD>',
       'native/src/signals.rs: #[allow(unsafe_code)] fn hangup_ignored() -> std::io::Result<bool>',
     ],
     'exact-game-vector-swarm-contract-web': [
