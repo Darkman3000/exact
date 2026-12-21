@@ -1,0 +1,15 @@
+--- a/check.sh
++++ b/check.sh
+@@ -45,2 +45,3 @@
+ cd exact
++git fetch -q origin "$BASE"
+ git fetch -q origin "$PRODUCT"
+@@ -65,2 +66,8 @@
+ bun install --frozen-lockfile
++export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/pinned-browsers"
++node node_modules/playwright-core/cli.js install --with-deps chromium firefox webkit
++CHROME=$(node -p 'require("playwright-core").chromium.executablePath()')
++export CHROME
++"$CHROME" --version >>"$receipts/tools.txt"
++sha256sum "$CHROME" >>"$receipts/tools.txt"
+ cargo fetch --locked
