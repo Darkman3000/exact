@@ -255,7 +255,7 @@ where
             links,
             platform,
         )?;
-        host.palette.tint_images = true;
+        host.palette.native_surface = true;
         host.settle()?;
         Ok(host)
     }

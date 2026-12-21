@@ -247,7 +247,7 @@ pub fn paint_native(view: &View<'_>, surface: Surface, native: &mut impl Native)
 fn paint_surface(view: &View<'_>, surface: Option<Surface>, native: &mut impl Native) -> Painted {
     let palette = Palette {
         dark: surface.is_some_and(|s| s.dark),
-        tint_images: surface.is_some(),
+        native_surface: surface.is_some(),
         ..Palette::default()
     };
     let nav = Navigation::read(view.snapshot, view.companion, None, palette);
@@ -630,7 +630,7 @@ fn node<'scene, const HARDWARE: bool>(
         let [x, y, w, h] = crate::frame::image_box(fit, rect.w, rect.h, iw, ih).map(|n| n as f32);
         let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
         let clip = grid.clip(from.clip);
-        let tint = match (palette.tint_images, image.tint_role) {
+        let tint = match (palette.native_surface, image.tint_role) {
             (false, _) => None,
             (true, Some(id)) => ColourRole::of(id.into()).and_then(|r| palette.role(r)),
             (true, None) => image.tint.map(|pair| palette.pick(pair)),
@@ -659,7 +659,7 @@ fn node<'scene, const HARDWARE: bool>(
         Some(clip)
     };
     if kind.drawn_by_role() && !delegated {
-        let field = (kind == Kind::Field && from.surface.is_some()).then(|| (palette, label_ink()));
+        let field = (kind == Kind::Field && palette.native_surface).then(|| (palette, label_ink()));
         radii = face::<HARDWARE>(
             view, out, id, kind, rect, from.clip, alpha, flags, field, batch, native,
         );
@@ -770,8 +770,8 @@ fn node<'scene, const HARDWARE: bool>(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Palette {
     pub(crate) dark: bool,
-    /// A window applies each image’s tint. A basic picture keeps the supplied pixels.
-    pub(crate) tint_images: bool,
+    /// Windows honour image tints and authored field backgrounds. The panel draws its own frame.
+    pub(crate) native_surface: bool,
     pub(crate) styled: bool,
     pub(crate) accent: Option<[u32; 2]>,
     pub(crate) caret: Option<[u32; 2]>,
