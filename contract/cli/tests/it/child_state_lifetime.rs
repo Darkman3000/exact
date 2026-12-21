@@ -534,14 +534,15 @@ component Spinner
 #[test]
 fn a_childs_task_runs_once_per_instance() {
     let src = "component App
+  state show = true
+  action flip
+    show = !show
   view
     column
       Clock(id=\"a\", step=1)
-      Clock(id=\"b\", step=10)
-component Clock
-  props
-    id: string
-    step: number
+      if show
+        Clock(id=\"b\", step=10)
+component Clock(id: string, step: number):
   state n = 0
   action tick
     n = n + step
@@ -553,8 +554,13 @@ component Clock
     let mut r = boot(src);
     r.advance_timed(2_000.0);
     assert_eq!((text(&r, "a"), text(&r, "b")), ("2".into(), "20".into()));
-    r.advance_timed(3_000.0);
-    assert_eq!((text(&r, "a"), text(&r, "b")), ("3".into(), "30".into()));
+    r.act("flip", vec![]).unwrap();
+    r.advance_timed(3_500.0);
+    r.act("flip", vec![]).unwrap();
+    r.advance_timed(4_499.0);
+    assert_eq!((text(&r, "a"), text(&r, "b")), ("4".into(), "20".into()));
+    r.advance_timed(4_500.0);
+    assert_eq!(text(&r, "b"), "30");
 }
 
 #[test]
