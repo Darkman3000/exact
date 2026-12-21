@@ -85,9 +85,11 @@ fn migration_keeps_both_clock_warnings_across_depths() {
         defs.push_str(&format!("component Layer{i}:\n  view:\n    {chain}()\n"));
         chain = format!("Layer{i}");
     }
-    for (first, second) in [("Frame", "Layer30"), ("Layer30", "Frame")] {
+    for (first, second, name) in [("Frame", "Layer30", "state"), ("Layer30", "Frame", "task")] {
         let source = format!(
-            r#"component App:
+            r#"shape Size
+  size: number
+component App:
   view:
     column:
       if true:
@@ -107,7 +109,8 @@ component Frame:
   view:
     Clock(on=true)
 component Clock(on: bool):
-  task pulse when on:
+  state initial = on
+  task pulse mount:
     after(5, tick)
   action tick:
     let done = true
@@ -115,12 +118,18 @@ component Clock(on: bool):
     text("clock")
 {defs}"#
         );
-        let path = app.write("app.contract", &source);
-        let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+        let before = source.replace("active", name);
+        let path = app.write("app.contract", &before);
+        let edit = (path, before, contract::migrate_source(&source).unwrap());
+        let warnings = contract::CompileSession::new().migration_task_warnings(&app.0, [edit]);
         assert_eq!(warnings.len(), 2, "{warnings:?}");
-        for reason in ["place", "state"] {
-            let id = format!("[syntax-child-request-{reason}]");
-            assert!(warnings.iter().any(|w| w.contains(&id)), "{warnings:?}");
+        for (line, reason) in [(23, "state"), (24, "place")] {
+            let diagnostic =
+                format!("app.contract:{line}:3: warning [syntax-child-request-{reason}]");
+            assert!(
+                warnings.iter().any(|w| w.starts_with(&diagnostic)),
+                "{warnings:?}"
+            );
         }
     }
 }
