@@ -45,7 +45,7 @@ jobs:
           git archive "$PRIOR_CHECKS:.github/window-checks" appkit.py ts-tools.sh phone |
             tar -xf - -C "$RUNNER_TEMP/checks"
           d="$RUNNER_TEMP/checks/phone"
-          cp .github/original-apps/{pager.contract,row.contract,reporter.patch,sources.json,reported.py} "$d"
+          git archive "$GITHUB_SHA:.github/original-apps" | tar -xf - -C "$d"
           mkdir "$RUNNER_TEMP/results"
           git log -1 --format='%H %T' >"$RUNNER_TEMP/results/recipe"
           (cd "$d" && shasum -a256 ./*.{contract,patch,json,py} ../appkit.py) >"$RUNNER_TEMP/results/kit"
