@@ -299,6 +299,137 @@ fn split_slot_children(children: &[Node]) -> (Vec<Node>, BTreeMap<String, Vec<No
     (default_nodes, named)
 }
 
+const COMPONENT_DEPTH: u32 = 32;
+
+// A component can render a slot at different depths. Keep both limits from
+// prepare_use so an over-deep path cannot hide a shorter path to the same use.
+type Slots = BTreeSet<(Option<String>, u32, usize)>;
+pub(super) type Uses = BTreeMap<(usize, u32, usize), Slots>;
+
+/// Find components in regions that cannot own a timer (LLP 1191 S4b).
+pub fn misplaced_task_owners(file: &File) -> BTreeSet<String> {
+    let seen = std::cell::RefCell::default();
+    expand_with_sites(file, (false, Expansion::Migration(&seen)), None);
+    seen.into_inner()
+        .into_keys()
+        .map(|(i, _, _)| file.components[i].name.clone())
+        .collect()
+}
+
+// The first missing gate can be inside an otherwise permitted slot component.
+// Follow its fills in their caller's scope, including forwarded slots.
+pub(super) fn blocked_uses(nodes: &[Node], ctx: &Ctx<'_>, seen: &mut Uses) {
+    let mut slots = blocked_slots(nodes, ctx, seen, ctx.depth, ctx.site_depth);
+    let mut outer = ctx.fill.as_deref();
+    while let Some(fill) = outer {
+        for (name, depth, sites) in std::mem::take(&mut slots) {
+            if let Some(body) = name.map_or(Some(&fill.nodes), |n| fill.named.get(&n)) {
+                slots.extend(blocked_slots(body, ctx, seen, depth, sites));
+            }
+        }
+        outer = fill.outer.as_deref();
+    }
+}
+
+// A missing gate stays missing throughout the subtree. Share a view's slot
+// summary across uses, visiting only the fills actually rendered at each call.
+fn blocked_slots(
+    nodes: &[Node],
+    ctx: &Ctx<'_>,
+    seen: &mut Uses,
+    depth: u32,
+    sites: usize,
+) -> Slots {
+    let mut slots = Slots::new();
+    let mut pending: Vec<_> = nodes.iter().map(|n| (n, depth, sites)).collect();
+    let mut calls = BTreeSet::new();
+    while let Some((node, depth, sites)) = pending.pop() {
+        match node {
+            Node::Children { .. } => {
+                slots.insert((None, depth, sites));
+            }
+            Node::Slot { name, .. } => {
+                slots.insert((name.clone(), depth, sites));
+            }
+            Node::Use { name, children, .. } => {
+                // Two different paths through a fill can converge at the same use.
+                if !calls.insert((std::ptr::from_ref(node), depth, sites)) {
+                    continue;
+                }
+                let Some(&i) = ctx.component_index.get(name.as_str()) else {
+                    continue;
+                };
+                let c = &ctx.file.components[i];
+                let key = (i, depth, sites);
+                if !seen.contains_key(&key) {
+                    if depth > COMPONENT_DEPTH || needs_rename(ctx, &c.view, sites).is_none() {
+                        continue;
+                    }
+                    let rendered = blocked_slots(&c.view, ctx, seen, depth + 1, sites);
+                    seen.insert(key, rendered);
+                }
+                if c.slot {
+                    for (slot, depth, sites) in &seen[&key] {
+                        for fill in children {
+                            if let Node::Section {
+                                name, body, when, ..
+                            } = fill
+                            {
+                                if slot.as_ref() == Some(name) {
+                                    pending.extend(
+                                        body.iter().map(|n| {
+                                            (n, *depth, sites + usize::from(when.is_some()))
+                                        }),
+                                    );
+                                }
+                            } else if slot.is_none() {
+                                pending.push((fill, *depth, *sites));
+                            }
+                        }
+                    }
+                }
+            }
+            _ if sites < 256 => pending.extend(node.children().map(|n| (n, depth, sites + 1))),
+            _ => {}
+        }
+    }
+    slots
+}
+
+/// Inline a default `children` or named `@slot` fill in its own stack frame so
+/// `inline_nodes` stays well within the 2 MiB debug stack budget.
+#[inline(never)]
+pub(super) fn inline_fill(
+    slot_name: Option<&str>,
+    span: crate::Span,
+    ctx: &mut Ctx<'_>,
+    out: &mut Vec<Node>,
+) -> Result<(), SyntaxError> {
+    let Some(fill) = ctx.fill.clone() else {
+        let msg = match slot_name {
+            None => "`children` belongs in a component that declares `slot`".to_string(),
+            Some(name) => format!("`@{name}` belongs in a component that declares `slot {name}`"),
+        };
+        ctx.refuse("syntax-children-without-slot", msg, span);
+        return Ok(());
+    };
+    let Some(nodes) = slot_name.map_or(Some(&fill.nodes), |name| fill.named.get(name)) else {
+        return Ok(());
+    };
+    let hidden = ctx.provides.split_off(fill.provider_depth);
+    let outer_fill = std::mem::replace(&mut ctx.fill, fill.outer.clone());
+    let outer_instance = std::mem::replace(&mut ctx.instance, fill.instance);
+    let outer_path = std::mem::replace(&mut ctx.path, fill.path.clone());
+    let mut site = Subst::new(&fill.subst, ctx.records).with_value_only(&fill.value_only);
+    let body = inline_nodes(nodes, &mut site, ctx);
+    ctx.provides.extend(hidden);
+    ctx.fill = outer_fill;
+    ctx.instance = outer_instance;
+    ctx.path = outer_path;
+    out.extend(body?);
+    Ok(())
+}
+
 /// Check a use, lift the callee's declarations into the root, and rename
 /// its view apart: `None` when the use is refused.
 #[inline(never)]
@@ -316,7 +447,7 @@ fn prepare_use<'a>(
     else {
         unreachable!("prepare_use only receives uses")
     };
-    if ctx.depth > 32 {
+    if ctx.depth > COMPONENT_DEPTH {
         ctx.refuse(
             "syntax-inline-depth",
             format!("component `{name}` nests too deeply (a cycle?)"),
@@ -341,13 +472,7 @@ fn prepare_use<'a>(
     }
     // Renaming walks the child's authored tree while the caller's inline
     // frames remain live. Refuse an over-deep expansion before that walk.
-    let Some(rename) = needs_rename(
-        &c.view,
-        ctx.file,
-        &ctx.component_index,
-        ctx.discarded_slots,
-        ctx.site_depth,
-    ) else {
+    let Some(rename) = needs_rename(ctx, &c.view, ctx.site_depth) else {
         ctx.refuse(
             "syntax-inline-depth",
             "inlined views nest more than 256 sites deep",
@@ -1205,37 +1330,19 @@ fn renders_fill(nodes: &[Node], rendered: &BTreeSet<String>) -> bool {
     while let Some(node) = pending.pop() {
         match node {
             Node::Children { .. } | Node::Slot { .. } => return true,
-            Node::Element { children, .. }
-            | Node::Let { body: children, .. }
-            | Node::WithStyle { body: children, .. }
-            | Node::Section { body: children, .. } => pending.extend(children),
-            Node::When {
-                then, otherwise, ..
-            } => pending.extend(then.iter().chain(otherwise)),
-            Node::Each { body, .. } => pending.extend(body),
-            Node::Match { some, none, .. } => pending.extend(some.1.iter().chain(none)),
-            Node::MatchArms { arms, .. } => {
-                pending.extend(arms.iter().flat_map(|arm| arm.body.iter()))
-            }
             Node::Use { name, children, .. } => {
                 if !children.is_empty() && rendered.contains(name) {
                     pending.extend(children);
                 }
             }
-            Node::Empty(_) | Node::Hole(_) => {}
+            _ => pending.extend(node.children()),
         }
     }
     false
 }
 
 /// Return None if the view exceeds the remaining depth budget.
-fn needs_rename(
-    nodes: &[Node],
-    file: &crate::File,
-    component_index: &std::collections::HashMap<&str, usize>,
-    discarded_slots: &BTreeSet<String>,
-    parent_depth: usize,
-) -> Option<bool> {
+fn needs_rename(ctx: &Ctx<'_>, nodes: &[Node], parent_depth: usize) -> Option<bool> {
     let mut rename = false;
     let mut pending: Vec<_> = nodes.iter().map(|node| (node, parent_depth)).collect();
     while let Some((node, parent_depth)) = pending.pop() {
@@ -1248,48 +1355,27 @@ fn needs_rename(
             return None;
         }
         match node {
-            Node::Element { children, .. }
-            | Node::Let { body: children, .. }
-            | Node::WithStyle { body: children, .. }
-            | Node::Section { body: children, .. } => {
-                rename |= !matches!(node, Node::Element { .. });
-                pending.extend(children.iter().map(|child| (child, depth)));
-            }
-            Node::When {
-                then, otherwise, ..
-            } => {
-                pending.extend(then.iter().chain(otherwise).map(|child| (child, depth)));
-            }
-            Node::Each { body, .. } => {
-                rename = true;
-                pending.extend(body.iter().map(|child| (child, depth)));
-            }
-            Node::Match { some, none, .. } => {
-                rename = true;
-                pending.extend(some.1.iter().chain(none).map(|child| (child, depth)));
-            }
-            Node::MatchArms { arms, .. } => {
-                rename = true;
-                pending.extend(
-                    arms.iter()
-                        .flat_map(|arm| arm.body.iter())
-                        .map(|child| (child, depth)),
-                );
-            }
             // A discarded slot fill is neither renamed nor emitted. Count a
             // fill only when the callee renders it, including forwarded slots.
             Node::Use { name, children, .. } => {
-                rename |= !children.is_empty() && discarded_slots.contains(name);
-                if let Some(component) = component_index
-                    .get(name.as_str())
-                    .map(|&idx| &file.components[idx])
-                {
-                    if component.slot && !discarded_slots.contains(name) {
-                        pending.extend(children.iter().map(|child| (child, depth)));
-                    }
+                if ctx.discarded_slots.contains(name) {
+                    rename |= !children.is_empty();
+                } else if ctx.component_index.contains_key(name.as_str()) {
+                    pending.extend(children.iter().map(|child| (child, depth)));
                 }
             }
-            Node::Children { .. } | Node::Empty(_) | Node::Hole(_) | Node::Slot { .. } => {}
+            _ => {
+                rename |= matches!(
+                    node,
+                    Node::Let { .. }
+                        | Node::WithStyle { .. }
+                        | Node::Section { .. }
+                        | Node::Each { .. }
+                        | Node::Match { .. }
+                        | Node::MatchArms { .. }
+                );
+                pending.extend(node.children().map(|child| (child, depth)));
+            }
         }
     }
     Some(rename)

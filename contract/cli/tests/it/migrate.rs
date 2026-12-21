@@ -13,7 +13,7 @@ fn migrate(file: &std::path::Path) {
 }
 
 #[test]
-fn migration_distinguishes_a_conditional_mutation_from_a_misplaced_task() {
+fn migration_finds_nested_row_timers_but_keeps_the_conditional_timer() {
     let app = App::new("migrate-child-tasks");
     let source = r#"component App:
   view:
@@ -37,24 +37,65 @@ component Field:
 
 component Result:
   resource label = load() as shape string
+  task poll mount:
+    every(500, reload)
+  action reload:
+    refresh label
   view:
-    column:
-      text(label)
-      Clock()
+    Clock(label=label)
 
-component Clock:
+component Clock(label: string):
   state ticks = 0
   task refresh mount:
     every(1000, tick)
   action tick:
     ticks = ticks + 1
   view:
-    text(ticks.toString())
+    text(label + ticks.toString())
 "#;
     let path = app.write("app.contract", source);
     let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("`task poll`"), "{warnings:?}");
+    assert!(warnings[1].contains("`task refresh`"), "{warnings:?}");
+}
+
+#[test]
+fn migration_follows_a_shorter_use_of_the_same_component() {
+    let app = App::new("migrate-timer-depth");
+    let mut chain = "Frame".to_string();
+    let mut defs = String::new();
+    for i in 0..31 {
+        defs.push_str(&format!("component Layer{i}:\n  view:\n    {chain}()\n"));
+        chain = format!("Layer{i}");
+    }
+    for (first, second) in [("Frame", "Layer30"), ("Layer30", "Frame")] {
+        let source = format!(
+            r#"component App:
+  view:
+    for row in [1,2] key=row:
+      Panel()
+component Panel:
+  view:
+    column:
+      {first}()
+      {second}()
+component Frame:
+  view:
+    Clock()
+component Clock:
+  task pulse mount:
+    after(5, tick)
+  action tick:
+    let done = true
+  view:
+    text("clock")
+{defs}"#
+        );
+        let path = app.write("app.contract", &source);
+        let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
 }
 
 #[test]
