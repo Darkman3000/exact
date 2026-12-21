@@ -52,6 +52,13 @@ fn sharing_past_the_placement_budget_is_refused_not_dropped() {
         "a refused prop must not expand into unshared copies"
     );
 
+    // A refused parent above the row must leave the timer visible to migration.
+    let nested = source(3_000).replace("    text", "    column\n      text")
+        + "      for i in [1, 2] key=i\n        Clock()\ncomponent Clock\n  task tick mount\n    every(5, step)\n  action step\n    let done = true\n  view\n    text \"Clock\"\n";
+    let mut file = crate::parse(&nested).unwrap();
+    let (owners, _) = super::migration_task_uses(&mut file);
+    assert!(owners.contains("Clock"), "{owners:?}");
+
     // An unrelated large expression that never reads the computed prop is not
     // subject to the prop-sharing placement budget.
     let literals = vec!["1"; 4_096].join(", ");
