@@ -857,6 +857,7 @@ final class SessionView: SessionViewBase {
     var stepsRun = 0
     var missedSteps: [String] = []
     var timeouts: [[String: Any]] = []
+    var postedText: (step: String, refused: UInt64)?
 
     func executeNext(_ deadline: DispatchTime? = nil) {
       var localDeadline = deadline
@@ -873,6 +874,11 @@ final class SessionView: SessionViewBase {
           }
           DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(2)) { executeNext(limit) }
           return
+        }
+        if let posted = postedText.take(), macRefusedTexts(self) != posted.refused {
+          stepsRun -= 1
+          timingsMs.removeLast()
+          missedSteps.append(posted.step)
         }
         guard let rawStep = steps.popFirst() else { break }
         localDeadline = nil
@@ -894,7 +900,9 @@ final class SessionView: SessionViewBase {
           switch op {
           case "press": return timed { performAccessiblePress(id) }
           case "submit": return timed { deliverAppFieldSubmit(self, id) }
-          case "type": return timed { postScriptText(id, value ?? "") }
+          case "type":
+            postedText = (rawStep, macRefusedTexts(self))
+            return timed { postScriptText(id, value ?? "") }
           case "focus": return focusMacNodeById(id, notifyEngine: true)
           case "blur":
             _ = window?.makeFirstResponder(self)

@@ -440,6 +440,7 @@ final class Typist: ExactNativeInstance {
             "type:fixed:blocked",
             "type:label:blocked",
             "type:absent:blocked",
+            "type:day:garbage",
         ],
     );
     assert!(!probe_texts(&typed).contains(&"blocked"), "{typed}");
@@ -968,6 +969,7 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
     let source = r#"component App:
   state query = ""
   state sent = 0
+  state day = "2026-01-01"
   state rows = range(40)
   action edit(value: string):
     query = value
@@ -982,6 +984,7 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
         input value=query input=edit submit=send aria-label="Inert" testId="inert" width=120 height=24
       input value=query aria-label="Shown" testId="shown" width=120 height=24
       input value=query submit=send pointer-events="none" aria-label="Ghost" testId="ghost" width=120 height=24
+      input type="date" bind=day aria-label="Day" testId="day"
       text `echo:${query}` testId="echo"
       text `Sent ${sent}` testId="sent"
       list virtualized=true width="100%" height=200:
@@ -1023,6 +1026,18 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
     );
     assert_eq!(typed["script"]["steps"], 2, "{typed}");
     assert!(probe_texts(&typed).contains(&"echo:ok"), "{typed}");
+
+    // The engine reads a date after the post returns. A refusal adds no step or timing.
+    check_refusals(run, &["type:day:garbage", "type:day:2026-02-30"]);
+    let dated = run("type:day:garbage;type:day:2026-02-30;type:day:2026-03-04;type:query:ok");
+    assert_eq!(
+        dated["script"]["missed"],
+        serde_json::json!(["type:day:garbage", "type:day:2026-02-30"]),
+        "{dated}"
+    );
+    assert_eq!(dated["script"]["steps"], 2, "{dated}");
+    assert!(probe_texts(&dated).contains(&"2026-03-04"), "{dated}");
+    assert!(probe_texts(&dated).contains(&"echo:ok"), "{dated}");
 
     // The host checks for an enabled handler before the worker accepts the post.
     let refusals = [
