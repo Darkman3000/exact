@@ -819,7 +819,7 @@ final class SessionView: SessionViewBase {
     guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
       throw CocoaError(.fileWriteUnknown)
     }
-    content.cacheDisplay(in: content.bounds, to: rep)
+    cacheMacDisplay(self, content, rep)
     guard let png = rep.representation(using: .png, properties: [:]) else {
       throw CocoaError(.fileWriteUnknown)
     }

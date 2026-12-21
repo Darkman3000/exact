@@ -714,6 +714,13 @@ On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 
+For Sign in with Apple on iOS, declare `requires signin.apple` in the
+provider's `module.contract` and add `"signin.apple"` to `grants` in
+`app.json`. When the app links that provider, Exact requests the
+[Sign in with Apple entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.applesignin)
+with the value `["Default"]`. Enable the capability for the app ID and
+use a provisioning profile that includes it when signing for a device.
+
 For these local iOS providers, use the bare grant in both `module.contract`
 and `app.json`. Put the purpose text in `apple.permissions`.
 
@@ -873,8 +880,7 @@ packages the current app. Launch the new artifact to exercise the change.
 
 This applies to eligible standalone Apple development builds and the
 Android host classes. Apple release builds and some host combinations
-retain the full build. See [LLP 1172.008.002](../llp/1172.008.002-reusing-the-native-host.rfc.md)
-for the measured scope.
+retain the full build.
 
 The [Stocktake example](../apps/stocktake/README.md) uses one shared Swift
 provider per module and two Android modules with the same external library.
