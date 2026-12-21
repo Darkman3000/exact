@@ -17,7 +17,7 @@ mod analysis;
 mod calls;
 #[path = "expr_finite.rs"]
 mod finite_eval;
-pub(crate) use finite_eval::DeriveFacts;
+pub(crate) use finite_eval::{DeriveFacts, StyleType};
 #[path = "expr_print.rs"]
 mod printer;
 #[path = "expr_script.rs"]
@@ -304,8 +304,7 @@ impl Scope {
 struct Entry {
     js: String,
     template: Option<Box<finite_eval::Template>>,
-    unbounded_text: bool,
-    record_type: Option<TypesId>,
+    style_type: Option<StyleType>,
     condition_key: Option<String>,
     condition_taken: Option<bool>,
     subject: Option<std::rc::Rc<printer::Subject>>,
@@ -500,7 +499,7 @@ fn lower_checked(
     }
     let mut joins: Vec<Join> = vec![];
     // Open callbacks remember the caller's stack and the start of their statements.
-    let mut callbacks: Vec<(usize, Vec<Entry>, String, usize)> = vec![];
+    let mut callbacks: Vec<(usize, Vec<Entry>, String, usize, bool)> = vec![];
     let transactional = scope.turns || transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
     let ops = crate::plan::decode(plan, code).map_err(|e| format!("{e:?}"))?;
@@ -569,7 +568,7 @@ fn lower_checked(
                             format!("(()=>{{{}}})()", condition.branch(&yes, &no))
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
-                        result.record_type = yes.record_type.or(no.record_type);
+                        result.style_type = yes.style_type.or(no.style_type);
                         result.needs_resource_projection =
                             yes.needs_resource_projection || no.needs_resource_projection;
                         if staged {
@@ -600,10 +599,11 @@ fn lower_checked(
                     statements.push_str(&condition.branch(&yes_statements, &no_statements));
                 }
             } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
-                let (_, caller, call, start) = callbacks.pop().unwrap();
+                let (_, caller, call, start, filter) = callbacks.pop().unwrap();
                 let body = pop(&mut stack)?;
                 let at = locals.len() - 2;
                 reject_if(!stack.is_empty(), "callback result")?;
+                let style_type = if filter { &locals[at] } else { &body }.style_type;
                 locals.truncate(at);
                 stack = caller;
                 let result = if !scope.page
@@ -620,7 +620,7 @@ fn lower_checked(
                     statements.push_str(&format!("var {result}={call};"));
                     result
                 };
-                stack.push(entry(result, false));
+                stack.push(entry(result, false).typed(style_type));
             } else {
                 break;
             }
@@ -755,7 +755,8 @@ fn lower_checked(
                     None
                 }
                 Opcode::Map | Opcode::Filter => {
-                    let list = pop(&mut stack)?.js;
+                    let source = pop(&mut stack)?;
+                    let list = source.js;
                     // A materialized range must keep its original evaluation point.
                     let call = if scope.page {
                         format!("$each({list},{},", i.op == Opcode::Filter)
@@ -773,13 +774,14 @@ fn lower_checked(
                         format!("{list}.map(")
                     };
                     let at = locals.len();
-                    locals.push(entry(format!("a{at}"), false));
+                    locals.push(entry(format!("a{at}"), false).typed(source.style_type));
                     locals.push(entry(format!("a{}", at + 1), true));
                     callbacks.push((
                         id as usize,
                         std::mem::take(&mut stack),
                         call,
                         statements.len(),
+                        i.op == Opcode::Filter,
                     ));
                     None
                 }
@@ -940,6 +942,7 @@ fn lower_checked(
                     }
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
                     let mut list = entry(format!("[{}]", items.join(",")), false);
+                    list.style_type = values.iter().find_map(|v| v.style_type);
                     if scope.page && n > 0 {
                         list.js = format!("pageValue({})", list.js);
                         materialize(format!("$v{}", i.pc), &mut list, &mut statements);
@@ -1123,7 +1126,6 @@ fn lower_checked(
                     };
                     if scope.numeric_style.is_some() && i.op == Opcode::Concat {
                         value.template = finite_eval::Template::join(&args[0], &args[1]);
-                        value.unbounded_text = value.template.is_none();
                     }
                     if scope.credential_alternatives.is_some() && i.op == Opcode::Concat {
                         value =
@@ -1155,13 +1157,7 @@ fn lower_checked(
                     {
                         return Err("resource failure message is host-specific".into());
                     }
-                    let mut printed = Entry {
-                        projection: Some((record.js.clone(), id)),
-                        ..entry(format!("{}[{id}]", record.js), false)
-                    };
-                    if let Some(ty) = record.record_type {
-                        printed.set_style_type(plan, plan.field_type(ty, id as usize));
-                    }
+                    let printed = record.project(plan, id);
                     let project = record.value.is_some() || scope.credential_alternatives.is_some();
                     Some(if project {
                         alternatives::attach(printed, alternatives::field(&record, id as usize))
@@ -1191,7 +1187,7 @@ fn lower_checked(
                 }
                 Opcode::Call if scope.numeric_style.is_some() && id == Stdlib::ToString as u32 => {
                     let arg = pop(&mut stack)?;
-                    Some(finite_eval::Template::slot(arg.js))
+                    Some(finite_eval::Template::slot(arg))
                 }
                 Opcode::Call if scope.timer_clock && id == Stdlib::PerformanceNow as u32 => {
                     Some(entry("$clockAt".into(), true))
@@ -1430,7 +1426,7 @@ fn lower_checked(
         };
         if let Some(mut next) = next {
             if scope.numeric_style.is_some() || scope.svg_length.is_some() {
-                next.set_style_type(plan, finite_eval::input_type(plan, scope, i));
+                next.style_input(plan, scope, i);
             }
             if ordered && i.op == Opcode::LoadDerive && crate::derive::read_may_refuse(plan, id) {
                 materialize(format!("$v{}", i.pc), &mut next, &mut statements);

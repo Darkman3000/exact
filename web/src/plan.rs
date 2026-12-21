@@ -245,6 +245,7 @@ pub(crate) struct Facts {
     pub(crate) inline_finite_conditions_seed: Cell<bool>,
     pub(crate) shapes: OnceCell<crate::shapes::Shapes>,
     pub(crate) live_rows: RefCell<crate::projection::nodes::LiveRows>,
+    pub(crate) style_subjects: Rc<RefCell<HashMap<RegionsId, Option<crate::expr::StyleType>>>>,
     pub(crate) expr_helpers: Cell<crate::expr::Helpers>,
     pub(crate) expr_finite: Cell<bool>,
     pub(crate) list_maximum: Cell<bool>,

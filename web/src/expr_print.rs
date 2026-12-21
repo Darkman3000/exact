@@ -1,5 +1,6 @@
 use super::{
     call_form, entry, known, opcode, Checked, Condition, Disposition, Entry, Helper, Scope,
+    StyleType,
 };
 use crate::plan::Plan;
 use crate::resource::{comma, guarded, quote};
@@ -170,6 +171,7 @@ pub(super) fn merge_entries(
                 test.select(yes_js, no_js)
             };
             *no = Entry {
+                style_type: yes.style_type.or(no.style_type),
                 option: yes.option || no.option,
                 needs_resource_projection: no.needs_resource_projection,
                 ..entry(js, yes.scalar && no.scalar)
@@ -496,15 +498,18 @@ pub(super) fn call(
     }
     let text = |i: usize| args[i].value.as_ref()?.as_str();
     check_format(f, text)?;
-    let lists = [
-        Stdlib::Concat,
-        Stdlib::Flat,
-        Stdlib::Slice,
-        Stdlib::Split,
-        Stdlib::Range,
-        Stdlib::SortBy,
-    ];
+    use Stdlib::{At, Concat, First, Flat, Range, Slice, SortBy, Split};
     let (disposition, helper) = call_form(f, text);
+    let list = matches!(f, Concat | Flat | Slice | Split | Range | SortBy);
+    let style_type = match f {
+        First | At | Flat | Slice | SortBy => args[0].style_type,
+        Concat => args[0].style_type.or(args[1].style_type),
+        _ => match f.returns() {
+            "string" | "list<string>" | "option<string>" => Some(StyleType::Text),
+            "number" | "list<number>" | "option<number>" => Some(StyleType::Number),
+            _ => None,
+        },
+    };
     let mut value = match disposition {
         Disposition::Lowered(_) if f == Stdlib::ToString && args[0].needs_resource_projection => {
             Err("resource text needs a scalar projection".into())
@@ -517,7 +522,7 @@ pub(super) fn call(
             let option = optional_result(f);
             Ok(Entry {
                 option,
-                ..entry(print(form, &args), !option && !lists.contains(&f))
+                ..entry(print(form, &args), !option && !list)
             })
         }
         Disposition::Elsewhere(_) if f == Stdlib::QuerySelectorAll => {
@@ -530,7 +535,7 @@ pub(super) fn call(
         }
         _ => Err(format!("resource standard function:{f:?}")),
     }?;
-    value.unbounded_text = f.returns() == "string";
+    value.style_type = style_type;
     // The escape helper checks expansion before allocating its output on every path.
     if ordered && f == Stdlib::EscapeHtml {
         *traps = true;

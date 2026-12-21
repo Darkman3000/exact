@@ -10,49 +10,81 @@ use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{Code, Opcode, TypeKind, TypesId, Value};
 use std::collections::{BTreeMap, HashMap};
 
-impl Entry {
-    pub(super) fn set_style_type(&mut self, plan: &Plan, ty: Option<TypesId>) {
-        let Some(ty) = ty else { return };
-        let row = plan.type_(ty);
-        let ty = row
-            .elem
-            .filter(|_| row.kind == TypeKind::Option)
-            .unwrap_or(ty);
-        match plan.type_(ty).kind {
-            TypeKind::Record => self.record_type = Some(ty),
-            TypeKind::String if self.template.is_none() => self.unbounded_text = true,
-            _ => {}
-        }
+/// Lists and options expose the same payload through a row, a match
+/// or a selection. A map takes its payload from the callback result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StyleType {
+    Record(TypesId),
+    Text,
+    Number,
+}
+
+fn payload(plan: &Plan, mut ty: TypesId) -> Option<StyleType> {
+    while let Some(inner) = plan.type_(ty).elem {
+        ty = inner;
+    }
+    match plan.type_(ty).kind {
+        TypeKind::Record => Some(StyleType::Record(ty)),
+        TypeKind::String => Some(StyleType::Text),
+        TypeKind::Number => Some(StyleType::Number),
+        _ => None,
     }
 }
 
-/// A row or match arm reads the payload of its enclosing collection or option.
-pub(super) fn input_type(plan: &Plan, scope: &Scope, op: &Instruction) -> Option<TypesId> {
-    let declared = |read: &Instruction| {
-        let id = read.args[0] as usize;
-        Some(match read.op {
-            Opcode::LoadResource => plan.resources[id].ty,
-            Opcode::LoadSlot => plan.slots[id].ty,
-            Opcode::LoadDerive => plan.derives[id].ty,
-            Opcode::Record => TypesId(id as u32),
-            _ => return None,
-        })
-    };
-    if !matches!(op.op, Opcode::LoadItem | Opcode::LoadBound) {
-        return declared(op);
+impl Entry {
+    pub(super) fn typed(mut self, ty: Option<StyleType>) -> Self {
+        self.style_type = ty;
+        self
     }
-    let region = plan.region(scope.frame_region(op.args[0])?);
-    let mut ops = instructions(plan.code(region.subject));
-    let mut ty = declared(&ops.next()?.ok()?)?;
-    for op in ops {
-        let op = op.ok()?;
-        match op.op {
-            Opcode::Field => ty = plan.field_type(ty, op.args[0] as usize)?,
-            Opcode::Return => return plan.type_(ty).elem,
-            _ => return None,
+
+    pub(super) fn project(&self, plan: &Plan, id: u32) -> Self {
+        let mut field = entry(format!("{}[{id}]", self.js), false);
+        field.projection = Some((self.js.clone(), id));
+        if let Some(StyleType::Record(ty)) = self.style_type {
+            let ty = plan.field_type(ty, id as usize);
+            field.style_type = ty.and_then(|t| payload(plan, t));
         }
+        field
     }
-    None
+
+    pub(super) fn style_input(&mut self, plan: &Plan, scope: &Scope, op: &Instruction) {
+        use Opcode as O;
+        let id = op.args[0] as usize;
+        self.style_type = match op.op {
+            O::LoadResource => payload(plan, plan.resources[id].ty),
+            O::LoadSlot => payload(plan, plan.slots[id].ty),
+            O::LoadDerive => payload(plan, plan.derives[id].ty),
+            O::Record => Some(StyleType::Record(TypesId(id as u32))),
+            O::LoadItem | O::LoadBound => subject_type(plan, scope, op.args[0]),
+            O::Number | O::LoadIndex | O::Add | O::Sub | O::Mul | O::Div | O::Rem | O::Neg => {
+                Some(StyleType::Number)
+            }
+            O::Str | O::Concat => Some(StyleType::Text),
+            _ => return,
+        };
+    }
+}
+
+fn subject_type(plan: &Plan, scope: &Scope, depth: u64) -> Option<StyleType> {
+    let region = scope.frame_region(depth)?;
+    let cache = &plan.facts.style_subjects;
+    if let Some(ty) = cache.borrow().get(&region) {
+        return *ty;
+    }
+    // Read the subject in its outer scope. Its helpers belong only to the
+    // real emission, and repeated reads of an outer row share this probe.
+    let mut probe = plan.unselected();
+    probe.facts.style_subjects.clone_from(cache);
+    probe.facts.derive_cache.set(plan.facts.derive_cache.get());
+    let mut outer = scope.clone().probe();
+    outer.shift += depth as u32 + 1;
+    outer.range_reads = None;
+    let code = plan.region(region).subject;
+    let ty = lower_checked(&probe, code, &outer, None, &mut false, None)
+        .ok()
+        .and_then(|v| v.style_type);
+    cache.borrow_mut().insert(region, ty);
+    ty
 }
 
 pub(super) fn concat_choices(left: &Entry, right: &Entry, scope: &Scope) -> Checked<Option<Entry>> {
@@ -114,14 +146,21 @@ pub(super) fn concat_choices(left: &Entry, right: &Entry, scope: &Scope) -> Chec
 pub(super) struct Template {
     shape: String,
     slots: Vec<String>,
+    untyped: bool,
 }
 
 impl Template {
-    pub(super) fn slot(js: String) -> Entry {
+    pub(super) fn slot(arg: Entry) -> Entry {
+        if arg.style_type == Some(StyleType::Text) {
+            return arg;
+        }
+        let js = arg.js;
         Entry {
+            style_type: Some(StyleType::Text),
             template: Some(Box::new(Self {
                 shape: "#".into(),
                 slots: vec![js.clone()],
+                untyped: arg.style_type.is_none(),
             })),
             ..super::entry(format!("String({js})"), true)
         }
@@ -137,6 +176,7 @@ impl Template {
                 Box::new(Self {
                     shape: text.into(),
                     slots: vec![],
+                    untyped: false,
                 })
             })
         };
@@ -144,6 +184,7 @@ impl Template {
         let next = part(right)?;
         result.shape.push_str(&next.shape);
         result.slots.extend(next.slots);
+        result.untyped |= next.untyped;
         Some(result)
     }
 
@@ -182,14 +223,15 @@ impl Template {
     }
 }
 
-fn checked_number(js: &str, prop: &str, signed: bool) -> String {
-    checked_in(js, prop, if signed { "" } else { "||v<0" })
-}
-
-fn checked_in(js: &str, prop: &str, domain: &str) -> String {
-    format!(
-        "((v)=>{{if(!Number.isFinite(v){domain})throw Error('Invalid {prop}');return v}})({js})"
-    )
+fn checked_in(value: &Entry, js: &str, prop: &str, domain: &str) -> String {
+    // A turn catches the throw to restore state. Report an untyped read after rollback.
+    let untyped_slot = value.template.as_ref().is_some_and(|t| t.untyped);
+    let failure = if value.style_type.is_none() || untyped_slot {
+        format!("{{const e=Error('Invalid {prop}. Bind a number or choose literal lengths');queueMicrotask(()=>reportError(e));throw e}}")
+    } else {
+        format!("throw Error('Invalid {prop}');")
+    };
+    format!("((v)=>{{if(!Number.isFinite(v){domain}){failure}return v}})({js})")
 }
 
 fn numeric_css(
@@ -200,7 +242,7 @@ fn numeric_css(
 ) -> Checked<String> {
     use exact_kernel_style::StyleId::*;
     let prop = crate::projection::styles::css_name(id);
-    let checked = |js: &str, signed: bool| checked_number(js, prop, signed);
+    let checked = |js: &str, signed| checked_in(value, js, prop, if signed { "" } else { "||v<0" });
     let mut css = format!("'{prop}:'");
     let length_template = value
         .template
@@ -287,7 +329,7 @@ fn numeric_css(
         for (slot, prefix) in template.slots.iter().zip(&mut parts) {
             let before = prefix.strip_suffix(['+', '-']).unwrap_or(prefix);
             let number = if math && before.trim_end().ends_with('/') {
-                checked_in(slot, prop, "||v<=0")
+                checked_in(value, slot, prop, "||v<=0")
             } else {
                 checked(slot, signed)
             };
@@ -433,6 +475,7 @@ pub(super) fn finite_lower(
         cx: &mut VisitCx<'_, '_>,
         map: &mut impl FnMut(&Value) -> Checked<String>,
     ) -> Checked<String> {
+        let numeric = value.style_type != Some(StyleType::Text) || value.template.is_some();
         if let Some((condition, yes, no)) = value.choice.as_deref() {
             let cond_key = condition.key().to_owned();
             if let Some(taken) = condition.taken {
@@ -477,15 +520,16 @@ pub(super) fn finite_lower(
                 map(&Value::str(cx.plan.str(name)))?;
             }
             Ok(String::new())
-        } else if let Some(id) = cx.scope.svg_length.filter(|_| !value.unbounded_text) {
+        } else if let Some(id) = cx.scope.svg_length.filter(|_| numeric) {
             use exact_kernel_style::StyleId::{X, Y};
             *cx.traps = true;
-            Ok(checked_number(
+            Ok(checked_in(
+                value,
                 &value.js,
                 crate::projection::styles::css_name(id),
-                matches!(id, X | Y),
+                if matches!(id, X | Y) { "" } else { "||v<0" },
             ))
-        } else if let Some(id) = cx.scope.numeric_style.filter(|_| !value.unbounded_text) {
+        } else if let Some(id) = cx.scope.numeric_style.filter(|_| numeric) {
             *cx.traps = true;
             numeric_css(id, value, dimension, map)
         } else if let Some((id, reset)) = &cx.scope.swatch {

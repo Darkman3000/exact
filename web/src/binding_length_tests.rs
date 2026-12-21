@@ -83,6 +83,119 @@ component App:
 }
 
 #[test]
+fn computed_rows_keep_the_field_type_at_live_lengths() {
+    let app = r#"type Item = { id: number, size: string }
+type Group = { id: number, rows: Item[] }
+component App:
+  state items = [Item(id=1, size="50%")]
+  state groups = [Group(id=1, rows=[])]
+  state shown = false
+  action reveal:
+    groups = [Group(id=1, rows=items)]
+    items = [Item(id=2, size="75%")]
+    shown = true
+  view:
+    column:
+      button "Reveal" press=reveal
+      if shown:
+"#;
+    let check = |view: &str| {
+        let source = format!("{app}        {}\n", view.replace('\n', "\n        "));
+        let numeric = source
+            .replace("size: string", "size: number")
+            .replace("\"50%\"", "50")
+            .replace("\"75%\"", "75")
+            .replace("\"0%\"", "0");
+        let (_temp, request) = fixture(&numeric);
+        let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{view}: {e:?}"));
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(!html.contains("reportError("), "{view}");
+        let (_temp, request) = fixture(&source);
+        let range = refused(&request, "replace the unbounded result with literal arms")
+            .range
+            .unwrap();
+        assert_eq!(&source[range.start..range.end], "width", "{view}");
+    };
+    check("for group in groups key=group.id:\n  for row in group.rows key=row.id:\n    column width=row.size");
+    check(r#"column width=(first(items.map(row => row.size)) ?? "0%")"#);
+    check(r#"column width=`${(first(items)?.size ?? "0%").toString()}px`"#);
+    check(
+        r#"for row in items.slice(0, 1) key=row.id:
+  svg:
+    defs:
+      pattern id="tile" width=row.size height=10 patternUnits="userSpaceOnUse":
+        rect width=5 height=5"#,
+    );
+    for list in [
+        "items.filter(i => i.id > 0)",
+        "items.map(i => i)",
+        "items.map(i => Item(id=i.id, size=i.size))",
+        "items.slice(0, 1)",
+        "(shown ? items : [])",
+    ] {
+        check(&format!(
+            "for row in {list} key=row.id:\n  column width=row.size"
+        ));
+    }
+    for item in ["first(items)", "items.at(0)", "items.find(i => i.id > 0)"] {
+        check(&format!(r#"column width=({item}?.size ?? "0%")"#));
+        check(&format!(
+            "match {item}:\n  some(row):\n    column width=row.size\n  none:\n    text \"Empty\""
+        ));
+        check(&format!(
+            r#"column width=(match {item} {{ case some(row) => row.size, case none => "0%" }})"#
+        ));
+    }
+}
+
+#[test]
+fn a_length_without_a_declared_field_type_reports_rollback() {
+    use crate::component_factories::component_dom;
+    let app = r#"routes nav:
+  home "/" render=build
+component App:
+  state shown = false
+  action reveal:
+    shown = true
+  view:
+    column:
+      button "Reveal" press=reveal
+      if shown:
+"#;
+    for view in [
+        r#"text "Visible" width=(first(stack(nav))?.name ?? "0%")"#,
+        r#"match first(stack(nav)):
+          some(row):
+            text "Visible" width=`${row.name.toString()}px`
+          none:
+            text "Empty""#,
+    ] {
+        let (_temp, mut request) = fixture(&format!("{app}        {view}\n"));
+        request.development = false;
+        let site = crate::prepare(&request).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        let js = component_dom::extract_scripts(html).replacen(
+            "(()=>{",
+            "(()=>{const location=new URL('https://example.org/'),history={replaceState(){}};",
+            1,
+        );
+        component_dom::run(
+            &js,
+            r#"
+const errors = [];
+globalThis.reportError = e => errors.push(e.message);
+buttons(root)[0].onclick(ev());
+if (walk(root).includes('Visible')) throw Error('committed an invalid width');
+queueMicrotask(() => {
+  if (errors.length !== 1 || !errors[0].includes('Invalid width. Bind a number'))
+    throw Error('missing width diagnostic: ' + errors);
+});
+"#,
+        );
+    }
+}
+
+#[test]
 fn a_windowed_row_reaches_live_length_selection() {
     for virtualized in [false, true] {
         let compiled = contract::compile(&format!(
