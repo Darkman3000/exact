@@ -111,8 +111,8 @@ pub(crate) fn emit(
     // A worker refuses a date or time it cannot read before queueing it. The probe script
     // judges a `type` step by this count once the worker has settled. Only an app with a date
     // input links the count; the declaration above goes unused in other worker apps.
-    swift_sources!(swift; selected.worker_engine && selected.archive_plan.date_picker => [r#"@MainActor func macRefusedTexts(_ host: SessionView) -> UInt64 { host.session.map { exact_worker_refused_texts($0) } ?? 0 }
-"#] else "@inline(__always) func macRefusedTexts(_ host: SessionView) -> UInt64 { 0 }\n");
+    swift_sources!(swift; selected.worker_engine && selected.archive_plan.date_picker => [r#"@MainActor func macRefusedTexts(_ host: SessionView) -> UInt64? { host.session.map { exact_worker_refused_texts($0) } }
+"#] else "@inline(__always) func macRefusedTexts(_ host: SessionView) -> UInt64? { nil }\n");
     let store = selected.archive_plan.mac_store.is_some();
     writeln!(swift, "let macOpensStore = {store}").unwrap();
     let calls = selected.archive_plan.ibex_carrier || store;
