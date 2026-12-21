@@ -231,6 +231,9 @@ internal class ExactFieldHost(
                 setTarget(inactive)
             }
 
+            override fun performContextMenuAction(id: Int): Boolean =
+                connection === this && isFocused && isEnabled && keyListener != null && super.performContextMenuAction(id)
+
             override fun beginBatchEdit() = super.beginBatchEdit().also { if (it) depth++ }
 
             override fun endBatchEdit() = super.endBatchEdit().also {
