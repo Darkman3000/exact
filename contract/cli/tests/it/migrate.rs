@@ -15,7 +15,9 @@ fn migrate(file: &std::path::Path) {
 #[test]
 fn migration_reports_each_nested_row_task_but_keeps_the_conditional_timer() {
     let app = App::new("migrate-child-tasks");
-    let source = r#"component App:
+    let source = r#"shape Count
+  total: number
+component App:
   view:
     if true:
       Field()
@@ -57,10 +59,20 @@ component Clock:
     text(ticks.toString())
 "#;
     let path = app.write("app.contract", source);
-    let warnings = contract::CompileSession::new().migration_task_warnings(&path, []);
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
-    assert!(warnings[0].contains("`task expire`"), "{warnings:?}");
-    assert!(warnings[1].contains("`task refresh`"), "{warnings:?}");
+    let after = contract::migrate_source(source).unwrap();
+    for (input, offset) in [(app.0.as_path(), 0), (path.as_path(), 1)] {
+        let edit = (path.clone(), source.to_owned(), after.clone());
+        let warnings = contract::CompileSession::new().migration_task_warnings(input, [edit]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for (i, line, name) in [(0, 25, "expire"), (1, 37, "refresh")] {
+            let at = format!("app.contract:{}:3:", line + offset);
+            assert!(warnings[i].starts_with(&at), "{warnings:?}");
+            assert!(
+                warnings[i].contains(&format!("`task {name}`")),
+                "{warnings:?}"
+            );
+        }
+    }
 }
 
 #[test]
