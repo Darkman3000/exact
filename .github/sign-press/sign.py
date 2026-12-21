@@ -57,6 +57,8 @@ def prepare():
     run("xcode", "xcodebuild", "-version")
     run("simulator-sdk", "xcrun", "-sdk", "iphonesimulator", "--show-sdk-version")
     run("rustc", "rustc", "-Vv")
+    run("fetch", "cargo", "fetch", "--locked")
+    run("metadata", "cargo", "metadata", "--locked", "--offline", "--format-version", "1")
     run("tools", "cargo", "build", "--locked", "--release", "-p", "exact-cli", "-p", "exact-apple-tool")
     cli, apple = (SDK/"target/release"/f for f in ("exact", "exact-apple-tool"))
     record("tools-built", {str(p):sha(p) for p in (cli,apple)})
