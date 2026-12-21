@@ -254,19 +254,10 @@ extension ExactMacAppDelegate {
         else { fatalError("removing the second rotation did not restore the first") }
       }
       let rise = toast.animation(forKey: "exact.keyframe.0.transform.translation.y")
-      let zoom = "exact.keyframe.0.transform.scale"
-      for axis in ["x", "y"] {
-        let pin = toast.animation(forKey: "\(zoom).\(axis)") as? CAKeyframeAnimation
-        if reduced {
-          precondition(pin == nil, "reduced motion played a scale")
-        } else {
-          precondition(pin?.keyPath == "transform" && pin?.isAdditive == true)
-          precondition(pin?.values as? [Double] == [0.5, 1], "scale must be relative to placement")
-          precondition(pin?.valueFunction?.name == (axis == "x" ? .scaleX : .scaleY))
-        }
-      }
       if reduced {
-        guard spin == nil && rise == nil else { fatalError("reduced motion played transforms") }
+        guard spin == nil, rise == nil,
+          toast.animationKeys()?.contains(where: { $0.contains("transform.scale") }) != true
+        else { fatalError("reduced motion played transforms") }
       } else {
         let pins = ["1.0", "-1.0"].map { spinner.animation(forKey: "\(turn).\($0)") }
         guard let spin, spin.isAdditive, spin.repeatCount == .infinity, !spin.isRemovedOnCompletion,
@@ -283,6 +274,7 @@ extension ExactMacAppDelegate {
             "missing planar keyframe transforms: \(String(describing: spinner.animationKeys())) \(String(describing: toast.animationKeys())) \(String(describing: spin?.values)) \(String(describing: (rise as? CAKeyframeAnimation)?.values))"
           )
         }
+        checkToast(toast, rise.beginTime, texture.device)
         // In-process presentation composes additive transforms differently
         // from the window server, so check the order the window server
         // applies: move the centre to the origin, turn, move it back.
@@ -316,7 +308,8 @@ extension ExactMacAppDelegate {
       }
       let start = park.frame
       let target = lake.frame
-      guard let liveOpacity = face.presentation()?.opacity else { fatalError("no visible badge") }
+      guard let live = face.presentation() else { fatalError("no visible badge") }
+      let liveOpacity = live.opacity
       if !reduced {
         guard let sampled, abs(sampled - liveOpacity) < 0.01,
           liveOpacity > 0.2, liveOpacity < 0.4, badge === view("badge"),
@@ -326,7 +319,8 @@ extension ExactMacAppDelegate {
       guard let stripe = view("stripe"), stripe.convert(stripe.bounds, to: badge).minY == 0 else {
         fatalError("missing top stripe")
       }
-      let livePosition = face.position
+      let livePosition = live.position
+      let liveScale = live.affineTransform().a
       precondition(host.performAccessiblePress(remove.key))
       wait("departing badge") { view("badge") == nil && view("removeBadge") == nil }
       checkOverride()
@@ -353,8 +347,11 @@ extension ExactMacAppDelegate {
         else { fatalError("exit rotations added together") }
         root.timeOffset += 0.15
         present()
-        guard let halfway = exit.presentation()?.opacity, halfway > 0, halfway < from
+        guard let middle = exit.presentation(), middle.opacity > 0, middle.opacity < from
         else { fatalError("no intermediate exit") }
+        let pose = middle.affineTransform()
+        let expected = 0.25 + (liveScale - 0.25) * CGFloat(middle.opacity / from)
+        precondition(abs(hypot(pose.a, pose.b) - expected) < 0.01, "exit scale jumped")
         let paused = root.timeOffset
         let base = root.beginTime
         root.beginTime = CACurrentMediaTime() - paused
@@ -672,5 +669,59 @@ extension ExactMacAppDelegate {
           && abs(frame(detail).width - detailWidth / 2) <= 0.5
       }
     }
+  }
+}
+
+// The toast can sit below the clip. Render its layer animations in isolation
+// because the presentation transform can compose additive matrices in a
+// different order from the compositor.
+@MainActor private func checkToast(_ toast: CALayer, _ start: Double, _ device: MTLDevice) {
+  let side = 64
+  let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+    pixelFormat: .bgra8Unorm, width: side, height: side, mipmapped: false)
+  descriptor.usage = [.renderTarget, .shaderRead, .shaderWrite]
+  guard let queue = device.makeCommandQueue(),
+    let texture = device.makeTexture(descriptor: descriptor)
+  else { fatalError("missing toast render target") }
+  let renderer = CARenderer(mtlTexture: texture, options: [kCARendererMetalCommandQueue: queue])
+  let root = CALayer()
+  root.frame = CGRect(x: 0, y: 0, width: side, height: side)
+  root.backgroundColor = NSColor.black.cgColor
+  root.speed = 0
+  let box = CALayer()
+  box.bounds = toast.bounds
+  box.anchorPoint = toast.anchorPoint
+  box.transform = toast.transform
+  box.position = CGPoint(x: 12, y: 24.5)
+  box.backgroundColor = NSColor.white.cgColor
+  root.addSublayer(box)
+  renderer.layer = root
+  renderer.bounds = root.bounds
+  defer { renderer.layer = nil }
+  for key in toast.animationKeys() ?? [] where key.hasPrefix("exact.keyframe.") {
+    box.add(toast.animation(forKey: key)!, forKey: key)
+  }
+  // ease-out at a quarter, half and the end of 200 ms.
+  for (time, progress) in [(0.05, 0.378), (0.1, 0.685), (0.2, 1.0)] {
+    root.timeOffset = start + time
+    CATransaction.flush()
+    renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+    renderer.addUpdate(root.bounds)
+    renderer.render()
+    renderer.endFrame()
+    let fence = queue.makeCommandBuffer()!
+    fence.commit()
+    fence.waitUntilCompleted()
+    var pixels = [UInt8](repeating: 0, count: side * side * 4)
+    texture.getBytes(
+      &pixels, bytesPerRow: side * 4, from: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0)
+    var ink = CGRect.null
+    for i in 0..<(side * side) where pixels[i * 4] > 50 {
+      ink = ink.union(CGRect(x: i % side, y: i / side, width: 1, height: 1))
+    }
+    let scale = 0.25 + 0.25 * progress
+    guard abs(ink.width - 80 * scale) <= 1.5, abs(ink.height - 30 * scale) <= 1.5,
+      abs(ink.midX - 32) <= 0.5, abs(ink.midY - (32 + 8 * (1 - progress))) <= 0.5
+    else { fatalError("toast after \(time) seconds drew at \(ink)") }
   }
 }

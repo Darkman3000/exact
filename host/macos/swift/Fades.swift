@@ -4,7 +4,8 @@
   /// Transform tracks add to the static transform the laid-out frame holds.
   typealias Track = (path: String, value: (MotionStopSpec) -> Double?)
   struct Basis: Equatable {
-    let reduced: Bool, opacity, w, h, angle, x, y, scale: Float
+    let reduced: Bool, opacity, w, h, angle, x, y: Float
+    var scale: Float
   }
 
   typealias Clock = (start: Double, pause: Double?)
@@ -49,7 +50,7 @@
       while let item = parent, !retiring.contains(ObjectIdentifier(item)) {
         parent = item.superview
       }
-      if parent == nil { depart(layer, old.exit, old.basis, scale: host.textScale) }
+      if parent == nil { depart(layer, old, scale: host.textScale) }
     }
   }
 
@@ -106,6 +107,7 @@
   ) {
     let channels: [Track] = [
       ("opacity", { $0.opacity.map(Double.init) }),
+      ("transform", { $0.rotate.map { Double($0 - b.angle) * .pi / 180 } }),
       // The frame already includes the authored scale. A collapsed view has no visible track.
       (
         "transform.scale",
@@ -114,7 +116,6 @@
           return Double(scale) / Double(b.scale)
         }
       ),
-      ("transform", { $0.rotate.map { Double($0 - b.angle) * .pi / 180 } }),
       ("transform.translation.x", { $0.translate.map { Double($0.0 + $0.2 * b.w - b.x) } }),
       ("transform.translation.y", { $0.translate.map { Double($0.1 + $0.3 * b.h - b.y) } }),
     ]
@@ -136,30 +137,36 @@
     let scaling = track.path == "transform.scale"
     let path = scaling ? "transform" : track.path
     let resting = path == "opacity" ? Double(layer.opacity) : (scaling ? 1 : 0)
-    // AppKit anchors a layer at its origin. Scale and turn about the centre instead.
-    // The window server applies each additive whole matrix after the last.
+    // AppKit anchors the layer at its origin. The offset to its centre
+    // includes the scale and rotation already applied during placement.
     func add(_ anim: CAKeyframeAnimation) {
       anim.isAdditive = path != "opacity"
       guard path == "transform" else { return layer.add(anim, forKey: key) }
-      let (w, h) = (layer.bounds.width / 2, layer.bounds.height / 2)
-      func offset(_ sign: CGFloat) {
-        let pin = anim.copy() as! CAKeyframeAnimation
-        let move = NSValue(caTransform3D: CATransform3DMakeTranslation(sign * w, sign * h, 0))
-        pin.valueFunction = nil
-        pin.values = anim.values?.map { _ in move }
-        layer.add(pin, forKey: "\(key).\(sign)")
-      }
-      offset(-1)
+      let size = layer.bounds.size.applying(layer.affineTransform())
+      let (w, h) = (size.width / 2, size.height / 2)
       if scaling {
+        // Apply scale after rotation. Move the origin on the same clock so
+        // the presentation layer and the rendered image agree on the centre.
+        let move = anim.copy() as! CAKeyframeAnimation
+        move.keyPath = "position"
+        move.values = (anim.values as! [Double]).map { s in
+          NSValue(point: CGPoint(x: (1 - s) * w, y: (1 - s) * h))
+        }
+        layer.add(move, forKey: "\(key).position")
         for (axis, function) in [("x", CAValueFunctionName.scaleX), ("y", .scaleY)] {
           anim.valueFunction = CAValueFunction(name: function)
           layer.add(anim, forKey: "\(key).\(axis)")
         }
-      } else {
-        anim.valueFunction = CAValueFunction(name: .rotateZ)
-        layer.add(anim, forKey: key)
+        return
       }
-      offset(1)
+      // The window server applies each additive matrix after the last.
+      anim.valueFunction = CAValueFunction(name: .rotateZ)
+      for sign: CGFloat in [-1, 0, 1] {
+        let pin = sign == 0 ? anim : anim.copy() as! CAKeyframeAnimation
+        let move = NSValue(caTransform3D: CATransform3DMakeTranslation(sign * w, sign * h, 0))
+        if sign != 0 { (pin.valueFunction, pin.values) = (nil, anim.values?.map { _ in move }) }
+        layer.add(pin, forKey: sign == 0 ? key : "\(key).\(sign)")
+      }
     }
     let delay = Double(spec.delayMs) / 1000 - elapsed
     let duration = Double(spec.durationMs) / 1000
@@ -204,15 +211,42 @@
     add(anim)
   }
 
+  private func exitBasis(_ state: State, _ live: CALayer, _ parent: CALayer) -> Basis {
+    var basis = state.basis
+    guard state.exit.contains(where: { $0.stops.contains { $0.scale != nil } }) else {
+      return basis
+    }
+    // The snapshot includes the displayed scale. Its matrix gives the
+    // magnitude, but a negative scale and a half turn look identical.
+    var sign = basis.scale
+    if let i = state.enter.lastIndex(where: { $0.stops.contains { $0.scale != nil } }) {
+      let clock = state.clocks[i]
+      let spec = state.enter[i]
+      let elapsed =
+        clock.pause ?? (parent.convertTime(CACurrentMediaTime(), from: nil) - clock.start)
+      if let p = Self.directedProgress(spec, atLocalTime: elapsed) {
+        sign =
+          sampleTrack(
+            spec: spec, progress: p, resting: basis.scale, extract: { $0.scale },
+            lerp: { $0 + ($1 - $0) * Float($2) }) ?? basis.scale
+      }
+    }
+    let pose = live.affineTransform()
+    basis.scale = copysign(Float(hypot(pose.a, pose.b)), sign)
+    return basis
+  }
+
   // Only the image outlives the view. An exiting card neither receives
   // events nor remains in AppKit's accessibility tree.
-  private func depart(_ source: CALayer, _ specs: [MotionAnimSpec], _ b: Basis, scale: CGFloat) {
+  private func depart(_ source: CALayer, _ state: State, scale: CGFloat) {
+    let specs = state.exit
     let visible = specs.contains {
       Double($0.durationMs) * Double($0.iterations) + Double($0.delayMs) > 0
     }
     let live = source.presentation() ?? source
     let bounds = source.bounds
     guard visible, let parent = source.superlayer, !bounds.isEmpty else { return }
+    let basis = exitBasis(state, live, parent)
     let factor = min(scale, 2048 / max(bounds.width, bounds.height))
     guard
       let context = macBitmapContext(
@@ -243,7 +277,7 @@
     CATransaction.begin()
     CATransaction.setCompletionBlock { [weak ghost] in ghost?.removeFromSuperlayer() }
     let now = parent.convertTime(CACurrentMediaTime(), from: nil)
-    play(specs, ghost, b, now)
+    play(specs, ghost, basis, now)
     CATransaction.commit()
   }
 }

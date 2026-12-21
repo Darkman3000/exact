@@ -1173,9 +1173,9 @@ fn exercise_collection_sides(worker: bool) {
         "Collection",
         r#"
 keyframes appear:
-  from opacity=0
+  from opacity=0 scale=0.5
 keyframes vanish:
-  to opacity=0 translate="0% 50%"
+  to opacity=0 translate="0% 50%" scale=0.25
 keyframes spin:
   from rotate="0deg"
   to rotate="360deg"
