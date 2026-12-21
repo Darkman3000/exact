@@ -1,17 +1,8 @@
 use super::*;
 use std::process::Command;
 
-#[test]
-#[ignore = "requires ANDROID_HOME, JAVA_HOME and Android build tools"]
-fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
-    let scratch = tempfile::tempdir().unwrap();
-    let stage = scratch.path().join("hybrid stage");
-    fs::create_dir_all(stage.join("dex")).unwrap();
+fn prepare_stage(sdk: &Sdk, stage: &Path) {
     fs::create_dir_all(stage.join("unstripped")).unwrap();
-    let mut sdk = Sdk::for_verification(None).unwrap();
-    if cfg!(unix) {
-        sdk.zip = sdk.aapt2.with_file_name("aapt");
-    }
     let ndk = sdk.strip.parent().unwrap().parent().unwrap();
     fs::copy(
         ndk.join("sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"),
@@ -28,7 +19,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     )
     .unwrap();
     assert!(Command::new(&sdk.aapt2)
-        .current_dir(&stage)
+        .current_dir(stage)
         .args([
             "link",
             "--manifest",
@@ -43,6 +34,20 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         .status()
         .unwrap()
         .success());
+}
+
+#[test]
+#[ignore = "requires ANDROID_HOME, JAVA_HOME and Android build tools"]
+fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
+    let scratch = tempfile::tempdir().unwrap();
+    let stage = scratch.path().join("hybrid stage");
+    fs::create_dir_all(stage.join("dex")).unwrap();
+    let mut sdk = Sdk::for_verification(None).unwrap();
+    if cfg!(unix) {
+        sdk.zip = sdk.aapt2.with_file_name("aapt");
+    }
+    prepare_stage(&sdk, &stage);
+    let bytes = crate::hybrid_verify_tests::minimal_plan_bytes();
     let original = fs::read(stage.join("unsigned.apk")).unwrap();
     let lib = "lib/arm64-v8a/libexact_android.so";
     for name in [
@@ -210,9 +215,8 @@ fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
 fn windows_prepares_dex_from_host_jars_in_private_storage() {
     let tmp = tempfile::tempdir().unwrap();
     let stage = tmp.path().join("host pack");
-    fs::create_dir_all(stage.join("unstripped")).unwrap();
-    fs::write(stage.join(crate::STAGED_HOST), b"host").unwrap();
     let sdk = Sdk::for_verification(None).unwrap();
+    prepare_stage(&sdk, &stage);
     for (jar, class) in [
         ("app-classes.jar", "Activity"),
         ("kotlin-stdlib.jar", "Runtime"),
@@ -239,15 +243,32 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
         )
         .unwrap();
     }
+    let assemble_stage = |dir: &Path| {
+        fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")).unwrap();
+        assemble(&sdk, &stage, dir, None)
+    };
     let scratch = tempfile::tempdir().unwrap();
-    let source = dex_source(&sdk, &stage, scratch.path()).unwrap();
-    stage_payload(&stage, scratch.path(), &source).unwrap();
+    assemble_stage(scratch.path()).unwrap();
     let bytes = fs::read(scratch.path().join("payload/classes.dex")).unwrap();
     assert!(bytes.starts_with(b"dex\n"));
+    // DEX 039 alone does not distinguish API 29 from higher minimums.
+    let marker = bytes
+        .split(|&b| b == 0)
+        .find_map(|s| {
+            let start = s.windows(4).position(|w| w == b"~~D8")?;
+            serde_json::from_slice::<serde_json::Value>(&s[start + 4..]).ok()
+        })
+        .expect("D8 compiler marker");
+    assert_eq!(marker["min-api"], 29);
     for name in [b"LActivity;".as_slice(), b"LRuntime;"] {
         assert!(bytes.windows(name.len()).any(|w| w == name));
     }
     assert!(!stage.join("dex").exists());
+    fs::create_dir(stage.join("dex")).unwrap();
+    let incomplete = tempfile::tempdir().unwrap();
+    let error = assemble_stage(incomplete.path()).unwrap_err();
+    assert!(error.contains("contiguous"), "{error}");
+    fs::remove_dir(stage.join("dex")).unwrap();
     fs::write(stage.join("app-classes.jar"), b"not a jar").unwrap();
     let other = tempfile::tempdir().unwrap();
     let error = dex_source(&sdk, &stage, other.path()).unwrap_err();
