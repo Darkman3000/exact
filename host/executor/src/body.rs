@@ -632,65 +632,41 @@ pub(super) fn size(
     }
 }
 
-/// At most `cap` bytes of the file, in chunks through the opened
-/// descriptor, stopping between chunks once the request has ended. `Err(None)`
-/// when the file holds more than `cap` (it grew, or was replaced). `exact`:
-/// `cap` is the stat's size, which the async core charged (LLP 1120 D5), and
-/// the buffer is allocated once at that size and one byte, never more.
-pub(super) fn read_at_most(
+/// Read exactly the bytes charged by the async core (LLP 1120 D5).
+/// Probe one byte further to detect growth after sizing.
+pub(super) fn read_sized(
     roots: Roots<'_>,
     grants: &str,
     scope: Option<&str>,
     path: &str,
-    cap: u64,
-    exact: bool,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<u8>, Option<Outcome>> {
-    let (grants, directories) = open_for(roots, grants, scope, path).map_err(Some)?;
-    let bytes = {
-        use std::io::Read;
-        let mut file = directories
-            .open_file(&grants, path)
-            .map_err(|e| Some(named(path, e)))?
-            .take(cap + 1);
-        let mut bytes = if exact {
-            Vec::with_capacity(cap as usize + 1)
-        } else {
-            Vec::new()
-        };
-        loop {
-            if cancel.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(Some(refused(format!(
-                    "exactBodyFrom {path}: the request ended"
-                ))));
-            }
-            let at = bytes.len();
-            let end = if exact {
-                (at + CHUNK).min(cap as usize + 1)
-            } else {
-                at + CHUNK
-            };
-            bytes.resize(end, 0);
-            let n = loop {
-                match file.read(&mut bytes[at..]) {
-                    Ok(n) => break n,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(e) => {
-                        return Err(Some(refused(format!(
-                            "exactBodyFrom {path}: filesystem: {e}"
-                        ))))
-                    }
-                }
-            };
-            bytes.truncate(at + n);
-            if n == 0 {
-                break bytes;
-            }
+    size: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Outcome> {
+    use std::io::Read;
+    let (grants, directories) = open_for(roots, grants, scope, path)?;
+    let mut file = directories
+        .open_file(&grants, path)
+        .map_err(|e| named(path, e))?;
+    let mut bytes = vec![0; size as usize + 1];
+    let mut at = 0;
+    while at < bytes.len() {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(refused(format!("exactBodyFrom {path}: the request ended")));
         }
-    };
-    if bytes.len() as u64 > cap {
-        return Err(None);
+        let end = (at + CHUNK).min(bytes.len());
+        match file.read(&mut bytes[at..end]) {
+            Ok(0) => break,
+            Ok(n) => at += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(refused(format!("exactBodyFrom {path}: filesystem: {e}"))),
+        }
     }
+    if at as u64 != size {
+        return Err(refused(format!(
+            "exactBodyFrom {path}: the file changed while it was read"
+        )));
+    }
+    bytes.truncate(at);
     Ok(bytes)
 }
 

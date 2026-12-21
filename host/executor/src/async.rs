@@ -289,8 +289,8 @@ enum Event {
     Protocol(usize, String, String),
     /// A sizing reader's answer.
     Sized(Run, Result<u64, Outcome>),
-    /// A reader's upload and destination, or why not (`None`: it grew past its charge).
-    Read(Run, Result<PreparedUpload, Option<Outcome>>),
+    /// A reader's upload and destination, or the failure that prevented the upload.
+    Read(Run, Result<PreparedUpload, Outcome>),
     /// A prepared file body's first hop, or a redirect's next hop.
     Hop(Run, String, Box<dyn FnOnce() + Send>),
 }

@@ -923,6 +923,41 @@ fn a_panicking_transport_releases_its_physical_hold_and_the_lane_survives() {
 }
 
 #[test]
+fn a_resized_file_is_refused_before_the_upload_starts() {
+    let _turn = one_at_a_time();
+    let files = Files::new();
+    let script = Arc::new(Script::default());
+    let (core, woke) = core(
+        &script,
+        "net.fetch https://*.example.test\nfs.read app:/tmp",
+    );
+    core.set_app_roots(files.roots());
+    for len in [2, 4] {
+        let file = std::fs::File::create(files.0.join("tmp/file")).unwrap();
+        file.set_len(3).unwrap();
+        let machine = core.machine.as_ref().unwrap();
+        *machine.reader_hook.lock().unwrap() = Some(Arc::new(move |at, _| {
+            if at == asynch::ReaderPhase::Read {
+                file.set_len(len).unwrap();
+            }
+            Ok(())
+        }));
+        script.refuse_next.store(true, Ordering::SeqCst);
+        let request = upload("https://a.example.test/", "app:/tmp/file", 1024);
+        core.run(job(1, request), None).unwrap();
+        let outcome = &collect(&core, &woke, 1)[0].1;
+        assert!(
+            script.refuse_next.load(Ordering::SeqCst),
+            "transport started after resize to {len}: {outcome:?}"
+        );
+        assert!(
+            matches!(outcome, Outcome::Failed { kind: FailureKind::Refused, message } if message.contains("file changed"))
+        );
+        eventually(|| bytes(&core) == [0, 0]);
+    }
+}
+
+#[test]
 fn reader_spawn_failure_and_panics_settle_and_release_the_lane() {
     use asynch::ReaderPhase;
     let _turn = one_at_a_time();

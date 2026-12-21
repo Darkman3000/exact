@@ -146,20 +146,12 @@ impl Machine {
                 if let Some(size) = size {
                     #[cfg(test)]
                     m.reader_phase(ReaderPhase::Read, run)?;
-                    let read = body::read_at_most(
-                        roots,
-                        &app,
-                        scope.as_deref(),
-                        &path,
-                        size,
-                        true,
-                        &cancel,
-                    )
-                    .and_then(|bytes| {
-                        m.body_destination(lane, run, &probe, &abort)
-                            .map(|destination| PreparedUpload { bytes, destination })
-                            .map_err(Some)
-                    });
+                    let read =
+                        body::read_sized(roots, &app, scope.as_deref(), &path, size, &cancel)
+                            .and_then(|bytes| {
+                                m.body_destination(lane, run, &probe, &abort)
+                                    .map(|destination| PreparedUpload { bytes, destination })
+                            });
                     #[cfg(test)]
                     m.reader_phase(ReaderPhase::Finished(cancel.load(Ordering::Acquire)), run)?;
                     if read.is_ok()
@@ -315,25 +307,11 @@ impl Machine {
         state: &mut State,
         lane: usize,
         run: Run,
-        read: Result<PreparedUpload, Option<Outcome>>,
+        read: Result<PreparedUpload, Outcome>,
     ) -> Option<After> {
         let PreparedUpload { bytes, destination } = match read {
             Ok(prepared) => prepared,
-            Err(e) => {
-                // The reader claimed it.
-                let path = state
-                    .book
-                    .files
-                    .get(&run)
-                    .and_then(|f| f.request.body_from.clone());
-                let outcome = e.unwrap_or_else(|| {
-                    body_refused(format!(
-                        "exactBodyFrom {}: the file changed while it was read",
-                        path.unwrap_or_default()
-                    ))
-                });
-                return Some(self.settled(state, run, outcome));
-            }
+            Err(outcome) => return Some(self.settled(state, run, outcome)),
         };
         let open =
             find(&mut state.running, run).is_some_and(|r| !r.terminal && r.claim == Claim::None);
