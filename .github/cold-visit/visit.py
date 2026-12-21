@@ -1,7 +1,7 @@
 """Film #4213 on the reported phone and OS. This test never edits an Exact app."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-import hashlib, json, os, plistlib, shutil, signal, subprocess as sp, time, traceback, uuid
+import hashlib, json, os, plistlib, shutil, signal, subprocess as sp, sys, time, traceback, uuid
 from pathlib import Path
 from threading import Event
 from receipts import live, logged, read, sha, write
@@ -11,7 +11,10 @@ HERE = Path(__file__).resolve().parent
 PHONE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 ID = "org.example.glassvisit"
 GAUGE_ID = "org.example.measureturn"
-VISITS = ["reported-base", "reported-fix", "main-base", "main-fix", "two-fix", "two-base"]
+
+
+def digest(files):
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
 def tree(bundle):
@@ -20,25 +23,23 @@ def tree(bundle):
         assert not p.is_symlink(), p
         if p.is_file():
             files[p.relative_to(bundle).as_posix()] = sha(p)
-    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    return digest(files)
 
 
-def unpack(name, pins, folder, dest):
-    series, cell = name.split("-")
-    source = folder / series
-    pin = pins[series]
-    version = pin["cells"][cell]
-    assert (source / "recipe").read_text().split()[0] == pin["recipe"]
-    assert (source / cell / "input").read_text().split()[:2] == [version["commit"], version["tree"]]
-    archive = source / cell / version["file"]
-    assert sha(archive) == version["package"]
+def unpack(pins, arm, case):
+    source = HERE / "products" / arm
+    version = pins["versions"][arm]
+    assert tree(source) == version["contents"]
+    assert (source / "recipe").read_text().split() == pins["build"]
+    assert (source / "product").read_text().split() == version["product"]
+    dest = HERE / arm
     dest.mkdir()
-    if archive.suffix == ".zip":
-        read("unzip", "-q", archive, "-d", dest)
-    else:
-        read("tar", "-xzf", archive, "-C", dest)
+    read("unzip", "-q", source / case / "app.zip", "-d", dest)
     app, = dest.iterdir()
-    assert app.name == "FirstSave.app" and tree(app) == version["bundle"]
+    manifest = json.loads((source / case / "app.json").read_text())
+    files = {Path(k).relative_to(app.name).as_posix(): v["sha256"]
+             for k, v in manifest["members"].items() if "sha256" in v}
+    assert app.name == "FirstSave.app" and digest(files) == tree(app)
     read("codesign", "--verify", "--strict", app)
     return app
 
@@ -185,15 +186,19 @@ def main():
     out = HERE.parent / "cold-results"
     out.mkdir()
     pins = json.loads((HERE / "pins.json").read_text())
-    write(out / "plan.json", dict(pins=pins, recipe=read("git", "log", "-1", "--format=%H %T"),
+    case, = sys.argv[1:]
+    visits = pins["order"][case]
+    write(out / "plan.json", dict(case=case, pins=pins, recipe=read("git", "log", "-1", "--format=%H %T"),
           sources={p.name: sha(p) for p in HERE.iterdir() if p.suffix in {".py", ".swift"}},
           mac=read("sw_vers"), arch=read("uname", "-m"), xcode=read("xcodebuild", "-version"),
-          free=shutil.disk_usage(HERE).free, order=VISITS))
-    apps = {name: unpack(name, pins, HERE / "products", HERE / name) for name in VISITS}
+          free=shutil.disk_usage(HERE).free, order=visits))
+    apps = {name: unpack(pins, name, case) for name in visits}
     gauge = turn_app()
     common = ["xcodebuild", "-project", HERE / "Observe.xcodeproj", "-scheme", "Observe",
               "-derivedDataPath", HERE / "tests", "-jobs", "1", "-parallel-testing-enabled", "NO",
               "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO"]
+    if case == "menu-plain":
+        common.append("SWIFT_ACTIVE_COMPILATION_CONDITIONS=MENU")
     logged(out / "compile.log", *common, "-destination", "generic/platform=iOS Simulator",
            "build-for-testing", timeout=300)
     rid = runtime(out)
@@ -201,7 +206,7 @@ def main():
     failures = []
     with fresh_phone(out / "template", rid, used) as template:
         logged(out / "shutdown.log", *SIM, "shutdown", template, timeout=300)
-        for name in VISITS:
+        for name in visits:
             print(name, flush=True)
             try:
                 folder = out / name

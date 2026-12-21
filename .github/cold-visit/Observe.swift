@@ -64,6 +64,7 @@ final class Observe: XCTestCase {
     } else {
       app.launch()
     }
+    capture("opened")
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
     mark("foreground")
     capture("launched")
@@ -83,6 +84,15 @@ final class Observe: XCTestCase {
       XCTAssertTrue(button.isHittable)
       mark("tap", ["id": name, "title": button.label, "frame": rect(button)])
       button.tap()
+      #if MENU
+        let label = NSPredicate(format: "label == %@", "Save this copy")
+        let item = app.descendants(matching: .any).matching(label).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 8), app.debugDescription)
+        capture("menu-" + name)
+        XCTAssertTrue(item.isHittable)
+        mark("choose", ["title": item.label, "frame": rect(item)])
+        item.tap()
+      #endif
       let receipt = "Saved \(i + 1)"
       XCTAssertTrue(app.staticTexts[receipt].waitForExistence(timeout: 5))
       mark(receipt)

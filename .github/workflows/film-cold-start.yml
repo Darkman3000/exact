@@ -1,13 +1,18 @@
-name: Cold starts from landscape
+name: FirstSave on iOS 26.3.1
 on:
   push:
-    branches: [review/glass-cold-visit]
+    branches: [checks/first-save-starts-056e3a]
     paths: ['.github/cold-visit/**', .github/workflows/film-cold-start.yml]
 permissions:
   actions: read
 jobs:
   phone:
     if: github.repository == 'expo/exact'
+    name: ${{ matrix.case }}
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [press-glass, menu-plain, press-plain, press-filled]
     runs-on: macos-26
     timeout-minutes: 170
     env:
@@ -30,32 +35,21 @@ jobs:
           cp -R apple/tool/tests/dialog_access/Observe.xcodeproj "$d/"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: '17357555319'
-          run-id: 50603015687
-          merge-multiple: true
-          path: ${{ runner.temp }}/visit/products/main
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: '17356120375'
-          run-id: 50598419268
-          merge-multiple: true
-          path: ${{ runner.temp }}/visit/products/reported
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: '17355597031'
-          run-id: 50597670238
-          merge-multiple: true
-          path: ${{ runner.temp }}/visit/products/two
+          artifact-ids: 17488385709,17485855310,17483566384
+          run-id: 50899057909
+          path: ${{ runner.temp }}/visit/products
           github-token: ${{ github.token }}
       - name: Film the first frame on iOS 26.3.1
-        run: python3 -u "$RUNNER_TEMP/visit/visit.py"
+        env:
+          SCREEN: ${{ matrix.case }}
+        run: python3 -u "$RUNNER_TEMP/visit/visit.py" "$SCREEN"
+      - name: Check Swift style
+        run: xcrun swift-format lint --strict "$RUNNER_TEMP/visit/Observe.swift"
       - name: Keep each visit, including failed cases
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: cold-starts
+          name: ${{ matrix.case }}
           path: ${{ runner.temp }}/cold-results
           retention-days: 5
           if-no-files-found: error
