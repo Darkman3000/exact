@@ -5,8 +5,8 @@ use crate::control_emission::choose;
 use crate::diagnostic::reject_if;
 use crate::events::Template;
 use crate::lowering::{lower, parameters, Expr, Stage};
-use crate::plan::Plan;
 use crate::projection::props::{disposition, Disposition};
+use crate::{bindings, plan::Plan};
 use exact_kernel_style::{NodeType, PropId};
 use exact_plan::{
     bytecode::Instruction, BindingKind, Code, EventKind, HandlersId, NodesId, Opcode, Operand,
@@ -84,48 +84,40 @@ pub(crate) struct Active {
     controls: BTreeMap<u32, Option<String>>,
 }
 
-/// Whether the small script can carry every turn of a plan whose text inputs the control writer owns.
-pub(crate) fn admits_text_plan(plan: &Plan) -> bool {
-    let form = form(plan);
-    if !(form || plan.regions.is_empty())
-        || !plan.timers.is_empty()
-        || !plan.resources.is_empty()
-        || plan.router.is_some()
-        || !plan.fetches.is_empty()
-        || !plan.mutations.is_empty()
-    {
+/// Check the small writer before selecting transactions for controls or record fields.
+pub(crate) fn admits_scalar_plan(plan: &Plan) -> bool {
+    if !plan.timers.is_empty() || plan.router.is_some() || !plan.fetches.is_empty() {
         return false;
     }
+    let form = form(plan);
     let mut probe = Active::default();
     let mut census = crate::census::Census::default();
-    for (site, node) in plan.nodes.iter().enumerate() {
-        if node.node_type == NodeType::TextInput as u8 {
-            if crate::projection::props::has_prop(plan, site, PropId::Editable) {
-                return false;
+    (form || plan.regions.is_empty())
+        && plan.nodes.iter().enumerate().all(|(site, node)| {
+            if node.node_type == NodeType::TextInput as u8 {
+                let field = |e| matches!(e, EventKind::Input | EventKind::Change);
+                if crate::projection::props::has_prop(plan, site, PropId::Editable)
+                    || !form && !plan.events(&node).all(field)
+                {
+                    return false;
+                }
             }
-            if node.handlers.iter().any(|id| {
-                let event = plan.handler(id).event;
-                !(matches!(event, EventKind::Input | EventKind::Change)
-                    || form && event == EventKind::Submit)
-            }) {
-                return false;
+            // A direct form already passed the same probe.
+            if !form {
+                probe.node(plan, NodesId(site as u32), "", false, false, &mut census);
             }
-        }
-        probe.node(plan, NodesId(site as u32), "", false, form, &mut census);
-        if !census.refusals.is_empty() {
-            return false;
-        }
-    }
-    true
+            census.refusals.is_empty()
+        })
 }
 
 pub(crate) fn numeric(plan: &Plan, ty: TypesId) -> bool {
+    is_or_wraps(plan, ty, TypeKind::Number)
+}
+
+pub(crate) fn is_or_wraps(plan: &Plan, ty: TypesId, kind: TypeKind) -> bool {
     let ty = plan.type_(ty);
-    ty.kind == TypeKind::Number
-        || ty.kind == TypeKind::Option
-            && ty
-                .elem
-                .is_some_and(|elem| plan.type_(elem).kind == TypeKind::Number)
+    ty.kind == kind
+        || ty.kind == TypeKind::Option && ty.elem.is_some_and(|elem| plan.type_(elem).kind == kind)
 }
 
 fn handles_blur(plan: &Plan) -> bool {
@@ -199,7 +191,7 @@ pub(crate) fn form(plan: &Plan) -> bool {
         }
         let mut active = Active::default();
         let mut census = crate::census::Census::default();
-        for (id, node) in plan.nodes.iter().enumerate() {
+        plan.nodes.iter().enumerate().all(|(id, node)| {
             let events = || plan.events(&node);
             if !events().all(|event| match event {
                 EventKind::Press => crate::projection::nodes::plan_element(plan, &node)
@@ -214,11 +206,8 @@ pub(crate) fn form(plan: &Plan) -> bool {
                 return false;
             }
             let marked = active.node(plan, NodesId(id as u32), "", false, true, &mut census);
-            if !census.refusals.is_empty() || marked && node.arm.is_some() {
-                return false;
-            }
-        }
-        true
+            census.refusals.is_empty() && (!marked || node.arm.is_none())
+        })
     })
 }
 
@@ -253,7 +242,7 @@ impl Active {
             let binding = plan.binding(id);
             if crate::projection::props::inert_binding(&binding)
                 || crate::projection::props::dataset(&binding)
-                || crate::bindings::fixed_style(plan, &binding)
+                || bindings::fixed_style(plan, &binding)
             {
                 census.record(format!("binding {}", id.0), "markup");
                 continue;
@@ -324,6 +313,7 @@ impl Active {
         let body = match lower(plan, binding.expr) {
             Ok(body) => body,
             Err(_) if !reads_state(plan, binding.expr) => return Ok(None),
+            Err(_) if bindings::fixed_value(plan, binding.expr).is_some() => return Ok(None),
             Err(why) => return Err(crate::lowering::refusals(plan, binding.expr, why)),
         };
         let mut slots = BTreeSet::new();
@@ -1178,7 +1168,7 @@ pub(crate) fn changing_regions(plan: &Plan) -> bool {
                 }
                 Opcode::LoadSlot
                     if plan.router != Some(exact_plan::SlotsId(id))
-                        && !crate::bindings::fixed_slot(plan, id) =>
+                        && !bindings::fixed_slot(plan, id) =>
                 {
                     return true
                 }

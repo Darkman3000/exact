@@ -29,29 +29,18 @@ pub(crate) fn live_length(plan: &Plan, binding: &exact_plan::BindingsRow) -> boo
 
 fn changing_slots<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<u32> {
     plan.facts.changing_slots.get_or_init(|| {
-        let scheduled = plan
-            .timers
-            .iter()
-            .map(|timer| timer.action)
-            .chain(plan.mutations.iter().filter_map(|mutation| mutation.then))
-            .flat_map(|action| plan.action(action).writes.iter())
-            .map(|write| plan.write(write).slot);
-        // Resource values have their own table. Mutation replies also write a slot.
-        let delivered = plan.mutations.iter().map(|mutation| mutation.slot);
-        crate::active::writable(plan)
-            .iter()
-            .copied()
-            .chain(
-                scheduled
-                    .chain(delivered)
-                    .chain(
-                        [plan.router, plan.locale, plan.format]
-                            .into_iter()
-                            .flatten(),
-                    )
-                    .map(|slot| slot.0),
-            )
-            .collect()
+        let mut slots = crate::active::writable(plan).clone();
+        let builtins = [plan.router, plan.locale, plan.format];
+        slots.extend(builtins.into_iter().flatten().map(|s| s.0));
+        let writes = |id| plan.action(id).writes.iter().map(|w| plan.write(w).slot.0);
+        for timer in plan.timers.iter() {
+            slots.extend(writes(timer.action));
+        }
+        for reply in &plan.mutations {
+            slots.insert(reply.slot.0);
+            slots.extend(reply.then.into_iter().flat_map(writes));
+        }
+        slots
     })
 }
 

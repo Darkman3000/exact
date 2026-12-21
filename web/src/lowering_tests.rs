@@ -49,3 +49,19 @@ fn seeded_live_sine_is_still_refused() {
     let error = build(&source).unwrap_err();
     assert!(error.contains("Call lowering (Sin)"), "{error}");
 }
+
+#[test]
+fn optional_record_labels_need_a_script_only_when_writable() {
+    let source = r#"type Tab = { reason: string }
+component App:
+  state tab = some(Tab(reason="Browser"))
+  action clear:
+    tab = none
+  view:
+    button (tab?.reason ?? "None") press=clear"#;
+    for (handler, live) in [("", false), (" press=clear", true)] {
+        let html = build(&source.replace(" press=clear", handler)).unwrap();
+        assert!(html.contains(">Browser<"));
+        assert_eq!(html.contains("<script"), live);
+    }
+}

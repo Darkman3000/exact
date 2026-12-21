@@ -8,7 +8,7 @@ use crate::projection::props;
 use crate::tx_opt::is_unconditional_static_keep as keep_static;
 use crate::{active, census::Census, plan::Plan, projection::Page, routes::plain_link};
 use exact_kernel_style::{NodeType, PropId, StyleId};
-use exact_plan::{ArmsId, BindingKind, Code, NodesId};
+use exact_plan::{ArmsId, BindingKind, Code, NodesId, SlotsRow, TypeKind};
 type Checked<T> = Result<T, String>;
 #[path = "range-rows.rs"]
 pub(crate) mod range_rows;
@@ -51,6 +51,9 @@ fn extended_events(plan: &Plan) -> bool {
     )
 }
 fn independent_turns(plan: &Plan) -> bool {
+    let record = |s: &SlotsRow| active::is_or_wraps(plan, s.ty, TypeKind::Record);
+    let standalone_record =
+        || plan.router.is_none() && plan.resources.is_empty() && plan.slots.iter().any(record);
     !plan.component_defs.is_empty() && crate::projection::nodes::turns(plan)
         || crate::texts::enabled(plan)
         || plan.takes_mouse_record()
@@ -66,10 +69,10 @@ fn independent_turns(plan: &Plan) -> bool {
         || props::live(plan)
         || !crate::wall_time::elements(plan).is_empty()
         || crate::projection::nodes::discrete_control(plan)
-        || crate::projection::nodes::controlled(plan)
+        || (crate::projection::nodes::controlled(plan) || standalone_record())
             && (!plan.resources.is_empty()
                 || (!plan.handlers.is_empty() || !plan.timers.is_empty())
-                    && !crate::active::admits_text_plan(plan))
+                    && !active::admits_scalar_plan(plan))
         || crate::commands::enabled(plan)
         || plan
             .view_handlers()
