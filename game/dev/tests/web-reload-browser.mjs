@@ -758,7 +758,7 @@ try {
     style.textContent = `
       canvas { margin-left:40px; max-width:640px; position:relative; z-index:1; transform-origin:0 0 }
       @media(max-width:700px) { canvas { transform:scale(.5) } }
-      .zoom canvas { transform:scale(.5) }`;
+      .zoom canvas { transform:scale(.5); opacity:0; filter:blur(2px); clip-path:inset(1px) }`;
     document.head.append(style);
     const canvas = document.querySelector('canvas');
     canvas.style.cssText = 'width:100%;max-width:640px;height:360px;margin:auto';
@@ -784,8 +784,12 @@ try {
   for (const zoom of [true, false]) {
     await hud.evaluate(on => document.body.classList.toggle('zoom', on), zoom);
     await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-    const widths = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect().width));
-    assert.deepEqual(widths, zoom ? [160, 160] : [320, 320]);
+    const [input, picture] = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c => {
+      const { opacity, filter, clipPath } = getComputedStyle(c);
+      return [c.getBoundingClientRect().width, opacity, filter, clipPath];
+    }));
+    assert.deepEqual(input, zoom ? [160, '0', 'blur(2px)', 'inset(1px)'] : [320, '1', 'none', 'none']);
+    assert.deepEqual(picture, input);
   }
   for (const scale of [0, 1]) {
     await hud.evaluate(k => { document.querySelector('canvas').style.transform = 'scale(' + k + ')'; }, scale);

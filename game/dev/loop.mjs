@@ -816,9 +816,12 @@ export function createWebBuildLoop({
         timings[key] = (timings[key] ?? 0) + (result?.[key] ?? Math.round(performance.now() - started));
         // An edit can reach disk before the first watch notification, even on success.
         if (initialDigest && !pending && !signal?.aborted) {
-          stage = 'snapshot';
-          pending = capture().digest !== initialDigest;
-          stage = part;
+          try {
+            pending = capture().digest !== initialDigest;
+          } catch {
+            // A rename may interrupt this check. A fresh snapshot reports a persistent error.
+            pending = true;
+          }
         }
       }
     }

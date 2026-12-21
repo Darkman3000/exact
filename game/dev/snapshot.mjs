@@ -25,12 +25,12 @@ function collectTree(root, mode, output, dir = root, out = new Map()) {
     if (rel === output) continue;
     if (mode !== 'existing' && (rel === '.git' || rel === 'node_modules' || entry.name === '.DS_Store')) continue;
     const lower = rel.toLowerCase();
-    const known = lower === 'engine' || lower === 'target' || (mode === 'preview' && lower === 'page.mjs');
+    const known = lower === 'engine' || lower === 'target' || (mode === 'web' && lower === 'page.mjs');
     const reserved = known && rel !== lower && fs.lstatSync(join(root, lower), { throwIfNoEntry: false })?.ino === fs.lstatSync(full).ino ? lower : rel;
     if (reserved === 'engine' || reserved === 'target') continue;
-    if (mode === 'preview' && reserved === 'page.mjs' && !entry.isFile()) throw new Error('page.mjs must be an ordinary file');
+    if (mode === 'web' && reserved === 'page.mjs' && !entry.isFile()) throw new Error('page.mjs must be an ordinary file');
     if (entry.isDirectory()) {
-      if (mode === 'preview' && ignoredPreview(rel + '/')) continue;
+      if ((mode === 'web' || mode === 'native') && ignoredPreview(rel + '/')) continue;
       if (mode === 'delivery') out.set(rel + '/', Buffer.alloc(0));
       collectTree(root, mode, output, full, out);
       if (mode === 'existing') out.set(rel, 'directory');
@@ -73,7 +73,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   const target = join(srcDir, 'target');
   const output = fs.existsSync(target) ? relative(fs.realpathSync(srcDir), fs.realpathSync(target)).split(sep).join('/') : null;
   if (output === '' || (output && !fs.statSync(target).isDirectory())) throw new Error('target must be a separate Cargo output directory');
-  const files = collectTree(srcDir, delivery ? 'delivery' : 'preview', output);
+  const files = collectTree(srcDir, delivery ? 'delivery' : descriptor === undefined ? 'native' : 'web', output);
   const engineRoot = fs.realpathSync(game.engine);
 
   if (!game.own) {

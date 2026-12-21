@@ -47,25 +47,35 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
   test.each([
     ['successful', 'compile'], ['failed', 'compile'],
     ['successful', 'schema'], ['failed', 'schema'],
-  ])('a startup edit supersedes a %s %s before notification', async (outcome, part) => {
+    ['interrupted', 'compile'],
+  ])('a startup edit supersedes the %s %s before notification', async (outcome, part) => {
     const game = fakeGame(makeTemp('startup-edit-'));
     const cacheRoot = makeTemp('exact-loop-start-');
     const path = part === 'compile' ? 'src/lib.rs' : 'examples/schema.rs';
     mkdirSync(join(game.dir, 'examples'), { recursive: true });
     writeFileSync(join(game.dir, path), 'first');
     const events = [];
+    let interrupt = false;
     function build(stage, snapshotDir) {
       const source = readFileSync(join(snapshotDir, path), 'utf8');
       events.push([stage, source]);
       if (stage === part && source === 'first') {
         writeFileSync(join(game.dir, path), 'fixed');
+        interrupt = outcome === 'interrupted';
         if (outcome === 'failed') return { ok: false, stderr: 'obsolete build' };
       }
       return { ok: true, artifactPath: join(snapshotDir, path), schemaSource: source };
     }
     const loop = createWebBuildLoop({
       game, cacheRoot,
-      webServer: { broadcast: name => events.push(name) },
+      webServer: {
+        broadcast: name => events.push(name),
+        get pageInputs() {
+          if (!interrupt) return;
+          interrupt = false;
+          throw new Error('file renamed while inspecting the first edit');
+        },
+      },
       compileWasm: async ({ snapshotDir }) => build('compile', snapshotDir),
       generateSchema: async ({ snapshotDir }) => build('schema', snapshotDir),
     });
@@ -147,6 +157,7 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     captureSnapshot(game, snap, launch);
     writeFileSync(join(game.dir, 'other.mjs'), 'export default { keys: { KeyT: "turn" } };');
     symlinkSync('other.mjs', join(game.dir, 'page.mjs'));
+    expect(captureSnapshot(game, snap).page).toBeUndefined();
     expect(() => captureSnapshot(game, snap, launch)).toThrow(/page.mjs.*ordinary file/);
     await expect(loadPageShellOptions(game.dir)).rejects.toThrow(/page.mjs.*ordinary file/);
   });

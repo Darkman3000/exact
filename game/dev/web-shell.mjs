@@ -192,7 +192,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     view.canvas.style.width = authorCanvas.offsetWidth + 'px';
     view.canvas.style.height = authorCanvas.offsetHeight + 'px';
     const style = getComputedStyle(authorCanvas);
-    for (const key of ['zIndex', 'transform', 'transformOrigin', 'scale', 'rotate', 'translate']) view.canvas.style[key] = style[key];
+    for (const key of ['opacity', 'filter', 'clipPath', 'visibility', 'zIndex', 'transform', 'transformOrigin', 'scale', 'rotate', 'translate']) view.canvas.style[key] = style[key];
     const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
