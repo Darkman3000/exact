@@ -30,12 +30,10 @@ pub use picture::PicturePreview;
 mod win32;
 #[cfg(all(windows, any(feature = "files", feature = "player", feature = "chat")))]
 pub use choose::choose;
-#[cfg(windows)]
-pub use win32::draw_frame;
 #[cfg(all(windows, feature = "quads"))]
 pub use win32::run_animated;
 #[cfg(windows)]
-pub use win32::{run, run_program, run_with_calls, with_window};
+pub use win32::{draw_frame, run, run_program, run_with_calls, with_window};
 
 #[cfg(all(windows, feature = "directwrite"))]
 mod labels;
