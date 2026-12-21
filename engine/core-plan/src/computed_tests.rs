@@ -155,3 +155,35 @@ fn open_line_height_rejects_unitless_text_without_publishing() {
             .unwrap();
     }
 }
+
+#[test]
+fn dimension_checks_agree_with_mounted_readers_and_respect_the_link() {
+    let source = r#"component App
+  state wide = true
+  state side = 8
+  view
+    column width=(wide ? 48 : 24) height=(side)
+      svg viewBox="0 0 48 48"
+        rect width=(side) height=(wide ? 16 : 8)
+      text "Hint" line-height=(wide ? 22 : 18)
+"#;
+    let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let unit = *DYNAMIC.styles.unwrap();
+    let mut checked = 0;
+    for b in plan.bindings.iter().filter(|b| {
+        matches!(
+            b.style_id(),
+            Some(vocab::StyleId::Width | vocab::StyleId::Height | vocab::StyleId::LineHeight)
+        )
+    }) {
+        let mounted = unit.prepare(&plan, &b, false);
+        assert_eq!(unit.accepts(&plan, &b, false), mounted.is_some());
+        let refused = StyleUnit {
+            bind: Some(|_, _, _| None),
+            ..unit
+        };
+        assert!(!refused.accepts(&plan, &b, false));
+        checked += 1;
+    }
+    assert!(checked >= 5);
+}

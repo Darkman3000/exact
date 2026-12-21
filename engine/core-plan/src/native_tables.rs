@@ -163,19 +163,15 @@ pub fn key_listeners(plan: &Plan) -> KeyListeners {
 
 /// An SVG rectangle can resize without changing any layout box.
 pub fn rectangle_dimension(plan: &Plan, binding: &BindingsRow) -> bool {
+    use exact_schema::StyleId::{self, Height, Width};
+    let Some(id @ (Width | Height)) = StyleId::from_bit(binding.id.into()) else {
+        return false;
+    };
     cfg!(any(not(exact_core_product), exact_vectors))
-        && matches!(
-            exact_schema::StyleId::from_bit(binding.id.into()),
-            Some(exact_schema::StyleId::Width | exact_schema::StyleId::Height)
-        )
         && plan.nodes.iter().any(|node| {
             node.node_type == NodeType::SvgRect as u8
-                && node.bindings.iter().any(|id| {
-                    let row = plan.binding(id);
-                    row.kind == BindingKind::Style
-                        && row.id == binding.id
-                        && row.expr == binding.expr
-                })
+                && node_bindings(plan, &node)
+                    .any(|row| row.is_style(id) && row.expr == binding.expr)
         })
 }
 

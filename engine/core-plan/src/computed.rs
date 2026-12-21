@@ -2,6 +2,7 @@
 //! bindings parse their evaluated values at runtime.
 use crate::code::guarded_values;
 use crate::sites::{node_bindings, BindingKey};
+use crate::vocab::StyleId;
 use alloc::collections::BTreeMap;
 use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec::Vec};
 use exact_core::{
@@ -144,9 +145,24 @@ impl StyleUnit {
         }
     }
 
+    // Width and height use the same scalar grammar with or without drawing.
+    // Only mounting needs to find SVG rectangles and track their side rows.
+    pub(crate) fn accepts(&self, p: &Plan, b: &BindingsRow, paint: bool) -> bool {
+        #[cfg(not(exact_core_product))]
+        if !paint
+            && matches!(b.style_id(), Some(StyleId::Width | StyleId::Height))
+            && self
+                .bind
+                .is_some_and(|f| core::ptr::fn_addr_eq(f, bind_painted_style as Bind))
+        {
+            return bind_scalar_style(p, b, self.parse).is_some();
+        }
+        self.prepare(p, b, paint).is_some()
+    }
+
     pub(crate) fn prepare(&self, p: &Plan, b: &BindingsRow, paint: bool) -> Option<Binding> {
         let bind = (if paint { self.paint?.bind } else { self.bind })?;
-        if !paint && b.id == crate::vocab::StyleId::LineHeight as u16 {
+        if !paint && b.id == StyleId::LineHeight as u16 {
             if let Some(readers) = self.line_height {
                 return (readers.prepare)(self, p, b);
             }
@@ -584,7 +600,6 @@ fn parse_scalar(
     parse_colour: Option<fn(&str) -> Option<StyleValue>>,
 ) -> Option<Declaration> {
     use crate::paint::{PaintField as F, PaintOp, ScopeColor, Tint, VectorColor};
-    use crate::vocab::StyleId;
     use Declaration::{Clear, Paint, Set};
 
     let text = || value.as_str().map(str::trim);
@@ -1046,7 +1061,7 @@ pub(super) fn declared_solvers<const SELECT: u32>(p: &Plan) -> (bool, bool) {
 /// rows. No direction is a row.
 pub fn flex_columns(p: &Plan) -> bool {
     let row = |v: &Value| matches!(v.as_str(), Some("row" | "row-reverse"));
-    let direction = crate::vocab::StyleId::FlexDirection as u16;
+    let direction = StyleId::FlexDirection as u16;
     let kind = exact_plan::BindingKind::Style;
     crate::lists::uses_window(p)
         || p.nodes.iter().any(|node| {
@@ -1085,7 +1100,7 @@ fn node_display<const SELECT: u32>(
     node: &exact_plan::NodesRow,
     word: &mut impl FnMut(&str),
 ) -> Option<()> {
-    let display = crate::vocab::StyleId::Display as u16;
+    let display = StyleId::Display as u16;
     for b in node_bindings(p, node) {
         if b.kind != exact_plan::BindingKind::Style || b.id != display {
             continue;

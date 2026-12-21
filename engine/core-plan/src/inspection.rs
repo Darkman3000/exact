@@ -640,7 +640,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && (style.is_some_and(|prop| {
                             closed || crate::computed::open_style_supported(prop)
                         }) || paint)
-                        && styles.and_then(|unit| unit.prepare(p, &b, paint)).is_some();
+                        && styles.is_some_and(|unit| unit.accepts(p, &b, paint));
                     has_computed |= c.computed;
                     if c.computed && block {
                         has_block = true;
@@ -702,7 +702,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 })
                 .is_some()
                     || (code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_none()
-                        && unit.prepare(p, &b, true).is_some());
+                        && unit.accepts(p, &b, true));
                 c.border = u8::from(explicit) << side;
             }
         }
