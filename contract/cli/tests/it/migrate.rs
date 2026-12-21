@@ -59,6 +59,14 @@ component Result:
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
 
+    let before = format!("shape Count\n  total: number\n{clock}");
+    let after = contract::migrate_source(&before).unwrap();
+    for (input, line) in [(app.0.as_path(), 5), (path.as_path(), 6)] {
+        let edit = (path.clone(), before.clone(), after.clone());
+        let notes = session.migration_task_warnings(input, [edit]);
+        assert!(notes[0].starts_with(&format!("clock.contract:{line}:3:")), "{notes:?}");
+    }
+
     // Migrating the clock first must find the same row without changing its importer.
     let older = source.replace("if true:", "if true and true:");
     let older = older.replace(
