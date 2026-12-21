@@ -61,6 +61,14 @@ component Result:
 
     // Migrating the clock first must find the same row without changing its importer.
     let older = source.replace("if true:", "if true and true:");
+    let older = older.replace(
+        "button(\"Save\", press=save)",
+        "button \"Save\" press=save scale=0 -exact-press-scale=0.5",
+    );
+    assert_eq!(
+        contract::migrate_source(&older).unwrap_err()[0].id,
+        "syntax-migrate-press"
+    );
     app.write("app.contract", &older);
     assert_eq!(session.migration_task_warnings(&path, []), warnings);
     assert_eq!(std::fs::read_to_string(&entry).unwrap(), older);

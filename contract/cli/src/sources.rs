@@ -806,22 +806,21 @@ impl Loader<'_, '_> {
         // is still loaded and checked, unless the file's declarations
         // cannot be told apart.
         let origin = &self.sources.origins[source_id as usize];
-        let parse = |text: &str| {
-            contract_syntax::parse_source_partial_raw(text, source_id).map(|file| (file, None))
-        };
         let mut parsed = match self.cx.cache.as_deref_mut() {
             Some(cache) => cache
                 .parse_unit(&mut self.file_load, path, src, source_id)
                 .map(|(file, summary)| (file, Some(summary))),
-            None => parse(src),
-        };
-        // The timer checklist can reach its file through older app syntax.
-        // Keep the translated tree out of the original file's cache entry.
-        let target = self.cx.migration_target.as_deref();
-        if parsed.is_err() && *origin == Origin::App && target.is_some_and(|file| file != path) {
-            if let Ok(after) = contract_syntax::migrate::migrate(src) {
-                parsed = parse(&after);
+            None => {
+                contract_syntax::parse_source_partial_raw(src, source_id).map(|file| (file, None))
             }
+        };
+        // Never cache a recovered importer under its original bytes.
+        let target = self.cx.migration_target.as_deref();
+        if *origin == Origin::App && target.is_some_and(|t| t != path) {
+            parsed = parsed.or_else(|partial| {
+                contract_syntax::migrate::recover_importer(src, source_id, partial)
+                    .map(|file| (file, None))
+            });
         }
         let (mut file, cached_summary) = match parsed {
             Ok(unit) => unit,

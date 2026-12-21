@@ -1,7 +1,7 @@
 //! Source-preserving edits for retired Contract spellings. The parser identifies
 //! each construct; comments, literals and user-declared functions stay unchanged.
 
-use crate::{Span, SyntaxError};
+use crate::{File, Partial, Span, SyntaxError};
 
 mod press;
 
@@ -18,6 +18,16 @@ impl Edit {
             end,
             text: text.into(),
         }
+    }
+}
+
+/// Recover the importer's view for the task checklist before unrelated style
+/// repairs. The converted spans belong to this walk only.
+pub fn recover_importer(src: &str, source_id: u32, partial: Partial) -> Result<File, Partial> {
+    if partial.errors.iter().any(|e| is_slate_legacy(e.id)) {
+        crate::parse_source_partial_raw(&crate::fmt_slate::rewrite_legacy(src), source_id)
+    } else {
+        Err(partial)
     }
 }
 
