@@ -1213,3 +1213,54 @@ component Label(shown: bool)
     .unwrap();
     assert!(!super::expand(&file).unwrap().decided_arms);
 }
+
+#[test]
+fn placement_reuses_forwarded_children_beside_presentation_elements() {
+    let file = crate::parse(
+        r#"component App:
+  view:
+    for row in [1] key=row:
+      Frame():
+        Clock()
+component Frame:
+  slot
+  view:
+    column:
+      Cell():
+        children
+        text("A")
+      Cell():
+        column:
+          text("B")
+        children
+      Cell():
+        column:
+          Other()
+component Cell:
+  slot
+  view:
+    column:
+      children
+component Clock:
+  view:
+    text("Tick")
+component Other:
+  view:
+    text("Tock")
+"#,
+    )
+    .unwrap();
+    let mode = super::Expansion::Migration(Default::default());
+    let (result, errors) = super::expand_with_sites(&file, (false, mode), None);
+    assert!(errors.is_empty(), "{errors:?}");
+    let uses = |name| {
+        result
+            .instances
+            .iter()
+            .filter(|i| i.component == name)
+            .count()
+    };
+    assert_eq!(uses("Clock"), 1);
+    assert_eq!(uses("Other"), 1);
+    assert_eq!(uses("Cell"), 2);
+}

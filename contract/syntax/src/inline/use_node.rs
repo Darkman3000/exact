@@ -337,17 +337,30 @@ fn prepare_use<'a>(
     }
     // A row, optional match or tab rules out every descendant timer.
     // Only a different slot fill can then expose different declarations.
-    let placement_only = matches!(ctx.mode, Expansion::Migration(_)) && ctx.gates.contains(&None);
-    if let Expansion::Migration(seen) = &mut ctx.mode {
-        let (site, caller) = match children.as_slice() {
-            [] => (c.span, None),
-            [Node::Children { .. }] => (c.span, Some(ctx.instance)),
-            _ => (*span, Some(ctx.instance)),
-        };
-        if placement_only && !seen.insert((site, caller, ctx.depth, ctx.site_depth)) {
-            return None;
+    let placement_only = match &mut ctx.mode {
+        Expansion::Migration(seen) if ctx.gates.contains(&None) => {
+            // Display elements alone cannot introduce a component or forward a slot.
+            let mut site = c.span;
+            let mut caller = None;
+            for node in children {
+                match node {
+                    Node::Children { .. } => caller = Some(ctx.instance),
+                    Node::Element { children, .. }
+                        if Node::walk(children).all(|n| matches!(n, Node::Element { .. })) => {}
+                    _ => {
+                        site = *span;
+                        caller = Some(ctx.instance);
+                        break;
+                    }
+                }
+            }
+            if !seen.insert((site, caller, ctx.depth, ctx.site_depth)) {
+                return None;
+            }
+            true
         }
-    }
+        _ => false,
+    };
     // Check depth before renaming with the caller's frames still live.
     let Some(rename) = needs_rename(
         &c.view,
