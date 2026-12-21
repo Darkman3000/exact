@@ -142,6 +142,37 @@ pub(crate) fn role_inputs(plan: &Plan, site: NodesId) -> impl Iterator<Item = Co
     roles.into_iter().map(|(_, code)| code)
 }
 
+/// Use the decision that wrote aria-hidden on every rendered instance.
+pub(crate) fn decorative(plan: &Plan, site: usize, initial: Option<bool>) -> bool {
+    let id = NodesId(site as u32);
+    let node = plan.node(id);
+    if let Some(hidden) = initial {
+        if !hidden {
+            return false;
+        }
+        let source = crate::plan::first_prop(plan, &node, PropId::ImageSource);
+        let changing = source
+            .into_iter()
+            .map(|b| b.expr)
+            .chain(role_inputs(plan, id))
+            .any(|code| crate::active::depends(plan, code));
+        if !changing {
+            return true;
+        }
+    }
+    // Unmounted rows and changing bindings also need the live emitter's
+    // decision. Keep the probe's expression helpers out of the publication.
+    let probe = plan.unselected();
+    let mut scope = Scope::at_arm(&probe, node.arm);
+    scope.finite_items = true;
+    scope.string_choices = true;
+    symbol_control(&probe, id)
+        .live(&probe, &scope)
+        .is_ok_and(|hidden| hidden.as_deref() == Some("true"))
+        && crate::projection::nodes::plan_element_in(&probe, &node, Some(&scope))
+            .is_ok_and(|(tag, _)| tag == "svg")
+}
+
 impl SymbolControl {
     pub(crate) fn initial(self, runner: &DevStyleSnapshot, node: SsrNode<'_>) -> bool {
         match self {
@@ -197,23 +228,26 @@ pub(crate) struct Symbol {
     mask: Option<String>,
 }
 
+pub(crate) fn hide_when_empty(plan: &Plan, site: usize) -> bool {
+    !has_prop(plan, site, PropId::AccessibilityRole)
+        && !has_prop(plan, site, PropId::AccessibilityElementsHidden)
+}
+
 impl Symbol {
     pub(crate) fn attributes(
         &self,
         plan: &Plan,
         site: usize,
-        runner: &DevStyleSnapshot,
+        decorative: bool,
         node: SsrNode<'_>,
     ) -> String {
         let role = has_prop(plan, site, PropId::AccessibilityRole);
         let props = node.props;
-        let decorative = symbol_control(plan, NodesId(site as u32)).initial(runner, node);
         let empty_label = has_prop(plan, site, PropId::AccessibilityLabel)
             && props
                 .str(PropId::AccessibilityLabel)
                 .is_none_or(str::is_empty)
-            && !role
-            && !has_prop(plan, site, PropId::AccessibilityElementsHidden);
+            && hide_when_empty(plan, site);
         let mark = props
             .str(PropId::ImageSource)
             .and_then(|source| crate::grouped::symbol_mark(plan, site, source))
@@ -222,7 +256,7 @@ impl Symbol {
         let mask = self
             .mask
             .as_ref()
-            .map(|m| format!(" mask=\"{}\"", escape(m)))
+            .map(|m| super::html_attribute("mask", m))
             .unwrap_or_default();
         format!(
             " viewBox=\"{}\" width=\"1em\" height=\"1em\"{mask}{}{}{mark}",
@@ -324,14 +358,7 @@ pub(crate) fn symbol(plan: &Plan, source: &str) -> Result<Symbol, String> {
 /// A design with portable icons can construct icon names from live data.
 /// Literal sources still go through the static symbol and URL checks.
 pub(crate) fn dynamic(plan: &Plan, code: exact_plan::Code) -> bool {
-    !plan.icons.is_empty()
-        && !matches!(
-            crate::lowering::lower(plan, code),
-            Ok(crate::lowering::Body {
-                value: crate::lowering::Expr::Text(_),
-                ..
-            })
-        )
+    !plan.icons.is_empty() && !matches!(crate::lowering::text(plan, code), Ok(Some(_)))
 }
 
 pub(super) fn live_source(

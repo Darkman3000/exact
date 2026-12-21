@@ -120,6 +120,95 @@ where
         self.modifiers &= !Held::bit(code).unwrap_or(0);
     }
 
+    #[cfg(feature = "paired-arrows")]
+    fn arrow_owner(&self, name: &str, grid: Option<&str>) -> Option<(u32, u32, u64)> {
+        let node = self.live_focus()?;
+        if let Some(id) = grid {
+            let target = self.companion.nodes.get(&node)?;
+            if target.id.as_deref() != Some(id) && target.test_id.as_deref() != Some(id) {
+                return None;
+            }
+        }
+        if self.editable(node)
+            || self.inert(node)
+            || !self.companion.open_modals.is_empty()
+            || self.answers(name, Held::default(), false).is_some()
+        {
+            return None;
+        }
+        Some((
+            node,
+            self.snapshot.item(node)?.node.generation,
+            self.deliveries,
+        ))
+    }
+
+    /// On a permanent root listener, take the first arrow and poll once
+    /// before presenting. Return None to keep ordinary dispatch.
+    #[cfg(feature = "paired-arrows")]
+    pub fn sample_arrow(
+        &mut self,
+        name: &str,
+        next: impl FnOnce() -> bool,
+    ) -> Result<Option<After>, String> {
+        self.sample_navigation(name, None, || next().then_some(name))
+            .map(|result| result.map(|(after, _)| after))
+    }
+
+    /// Sample one more key before presentation. Return the final dispatch
+    /// result and whether to remove the polled message from the queue.
+    /// A grid owns a stable focus target and updates its cursor synchronously.
+    #[cfg(feature = "paired-arrows")]
+    pub fn sample_navigation<'a>(
+        &mut self,
+        name: &str,
+        grid: Option<&str>,
+        next: impl FnOnce() -> Option<&'a str>,
+    ) -> Result<Option<(After, bool)>, String> {
+        let arrows = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+        let jump = grid.is_some() && matches!(name, "Home" | "End");
+        if !(jump || arrows.contains(&name))
+            || self.stale()
+            || self.deadline().is_some()
+            || self.unanswered() != 0
+            || self.pointer_pressed()
+        {
+            return Ok(None);
+        }
+        let Some(owner) = self.arrow_owner(name, grid) else {
+            return Ok(None);
+        };
+        if jump
+            && arrows
+                .iter()
+                .any(|k| self.answers(k, Held::default(), false).is_some())
+        {
+            return Ok(None);
+        }
+        // A fast reply to this step must not overtake a key already
+        // ahead of its wake in the window queue.
+        self.defer_replies = true;
+        let first = self.stroke(name, Held::default(), false);
+        self.defer_replies = false;
+        let after = first?;
+        let second = (after == After::Stay && self.prevented)
+            .then(next)
+            .flatten()
+            .filter(|key| *key == name && !jump || jump && arrows.contains(key));
+        if let Some(key) = second {
+            if self.deadline().is_none()
+                && (grid.is_none() || self.unanswered() == 0)
+                && Some(owner) == self.arrow_owner(key, grid)
+            {
+                return Ok(Some((self.stroke(key, Held::default(), false)?, true)));
+            }
+        }
+        self.settle()?;
+        // Matching arrows in a collection retire together on focus loss.
+        // A rejected grid key keeps its original frame for normal dispatch.
+        Ok(Some((after, grid.is_none() && second.is_some())))
+    }
+
     /// A keyboard key (`KeyboardEvent.key`) and its modifiers act on the presented frame.
     /// An open menu takes Escape, Browser Back and Alt+Left before these steps.
     ///
@@ -134,6 +223,10 @@ where
     ///    Escape dismisses an open dialog. The Back key, and Alt with the left arrow, go
     ///    one step back. The arrows, Page Up, Page Down, Home and End scroll.
     pub fn stroke(&mut self, name: &str, held: Held, repeat: bool) -> Result<After, String> {
+        #[cfg(feature = "slider")]
+        if self.slider_key(name, held, repeat)? {
+            return Ok(self.after());
+        }
         let back = name == "BrowserBack" || (name == "ArrowLeft" && held.alt && !held.control);
         if (back || name == "Escape") && self.menu_back(repeat) {
             return Ok(self.after());

@@ -1,4 +1,4 @@
-use crate::control_emission::pick;
+use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use crate::{expr::Scope, mode::dom_parent, plan::Plan};
 use exact_plan::bytecode::{instructions, Instruction};
@@ -41,9 +41,7 @@ pub(super) fn entry_tabs(plan: &Plan, id: RegionsId) -> Option<Option<RegionsId>
 // its subject uses, including any intervening loops or conditionals.
 pub(super) fn entry_frame(plan: &Plan, id: RegionsId) -> Option<Option<(RegionsId, u64)>> {
     let stack = plan.region(id);
-    if stack.kind != RegionKind::Each || !item_key(plan, stack.key) {
-        return None;
-    }
+    (stack.kind == RegionKind::Each && item_key(plan, stack.key)).then_some(())?;
     if router_projection(plan, stack.subject, Opcode::Call, Stdlib::Stack as u64) {
         return Some(None);
     }
@@ -94,9 +92,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 }
 
 pub(crate) fn frame(plan: &Plan, code: Code, scope: &Scope) -> Option<u64> {
-    if !enabled(plan) {
-        return None;
-    }
+    enabled(plan).then_some(())?;
     let depth = entry_depth(plan, code)?;
     entries(plan, scope.frame_region(depth)?, true)?;
     Some(depth + u64::from(scope.shift()))
@@ -345,11 +341,7 @@ pub(crate) fn scroll_session(
         (
             {
                 let literal = !split && !retained;
-                let name = if literal {
-                    "routeScrollQuery"
-                } else {
-                    "scrollers"
-                };
+                let name = choose(literal, "routeScrollQuery", "scrollers");
                 let selector = scroll_selector(plan, kinds, literal);
                 let runtime = crate::control_emission::parts(
                     &format!("const {name}='{selector}';{SCROLL_RUNTIME}"),

@@ -71,7 +71,7 @@ pub(crate) const DYNAMIC: Links = Links {
         paint: Some(
             const {
                 &paint::dynamic_bound_with::<{ UNREAD_ROWS | GUARD_CALLS }>()
-                    .with_rotation::<true, true>()
+                    .rotation_checks::<{ presentation::ROTATION_GUARDS }, true>()
                     .with_scale_origin()
             },
         ),

@@ -410,10 +410,14 @@ macro_rules! native_readers {
             pub(crate) media_time: bool,
             #[cfg(feature = "desktop-audio")]
             pub(crate) media_seek: bool,
+            #[cfg(feature = "desktop-audio")]
+            pub(crate) media_volume: bool,
             #[cfg(feature = "text-export")]
             pub(crate) text_export: bool,
             #[cfg(feature = "range-text")]
             pub(crate) range_text: bool,
+            #[cfg(feature = "before-unload")]
+            pub(crate) before_unload: bool,
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
@@ -445,10 +449,14 @@ macro_rules! native_readers {
                     media_time: false,
                     #[cfg(feature = "desktop-audio")]
                     media_seek: false,
+                    #[cfg(feature = "desktop-audio")]
+                    media_volume: false,
                     #[cfg(feature = "text-export")]
                     text_export: false,
                     #[cfg(feature = "range-text")]
                     range_text: false,
+                    #[cfg(feature = "before-unload")]
+                    before_unload: false,
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
@@ -562,6 +570,13 @@ impl NativeTables {
         self
     }
 
+    /// The presenter applies volume and muted to its own decoder.
+    #[cfg(feature = "desktop-audio")]
+    pub const fn with_media_volume(mut self, enabled: bool) -> Self {
+        self.media_volume = enabled && self.desktop_audio;
+        self
+    }
+
     /// A picker for one text snapshot. This never admits a file source.
     #[cfg(feature = "text-export")]
     pub const fn with_text_export(mut self) -> Self {
@@ -572,6 +587,12 @@ impl NativeTables {
     #[cfg(feature = "range-text")]
     pub const fn with_range_text(mut self) -> Self {
         self.range_text = true;
+        self
+    }
+
+    #[cfg(feature = "before-unload")]
+    pub const fn with_before_unload(mut self) -> Self {
+        self.before_unload = true;
         self
     }
 
@@ -1296,10 +1317,11 @@ pub(crate) fn desktop_media(plan: &Plan, n: &exact_plan::NodesRow, tables: &Nati
     (tables.desktop_video || is_audio(plan, n))
         && node_bindings(plan, &n).all(|b| {
             b.kind != BindingKind::Prop
-                || matches!(
-                    crate::vocab::PropId::from_wire(b.id),
-                    Some(SemanticTag | Src | Paused | Id | TestId)
-                )
+                || match crate::vocab::PropId::from_wire(b.id) {
+                    Some(SemanticTag | Src | Paused | Id | TestId) => true,
+                    Some(Volume | Muted) => tables.media_volume,
+                    _ => false,
+                }
         })
         && n.handlers.iter().all(|id| match plan.handler(id).event {
             Ended | Error => true,

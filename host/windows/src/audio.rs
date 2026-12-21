@@ -119,6 +119,7 @@ const SECOND: i64 = 10_000_000;
 struct Seeks {
     targets: VecDeque<i64>,
     started: Option<Instant>,
+    landed: bool,
     epoch: u64,
 }
 
@@ -131,13 +132,31 @@ pub struct State {
     sent: Clock,
     seeks: Seeks,
     pub video: bool,
+    validated: bool,
+    volume: Option<f64>,
     pub minimized: bool,
     picture: Option<display::Picture>,
+    readers: Option<Arc<()>>,
     finished: bool,
     live: bool,
 }
 
 impl State {
+    pub fn update_playback(&mut self, next: Option<&AudioTrack>, volume: Option<f64>) -> bool {
+        let changed = self.volume != volume;
+        self.volume = volume;
+        self.update(next) || changed
+    }
+
+    pub fn playback(&self, load: u64) -> Option<(bool, Option<f64>, bool)> {
+        let track = self.track.as_ref()?;
+        (load == self.load && !self.finished).then_some((track.paused, self.volume, self.validated))
+    }
+
+    pub fn validated(&mut self, load: u64) -> bool {
+        self.video && self.playback(load).is_some() && !std::mem::replace(&mut self.validated, true)
+    }
+
     pub fn update(&mut self, next: Option<&AudioTrack>) -> bool {
         if self.track.as_ref() == next {
             return false;
@@ -149,7 +168,9 @@ impl State {
             self.live = false;
         }
         if !same || self.finished {
+            self.readers = None;
             self.load += 1;
+            self.validated = false;
             self.finished = false;
             self.event = None;
             self.latest = Clock::default();
@@ -159,6 +180,13 @@ impl State {
         }
         self.track = next.cloned();
         true
+    }
+
+    pub fn reader(&mut self, load: u64) -> Weak<()> {
+        if self.load != load || self.finished || self.track.is_none() {
+            return Weak::new();
+        }
+        Arc::downgrade(self.readers.get_or_insert_with(Default::default))
     }
 
     pub fn wants_frame(&self, load: u64) -> bool {
@@ -241,6 +269,7 @@ impl State {
             return false;
         }
         self.latest.position = ticks.max(0) / SECOND;
+        self.seeks.landed = true;
         true
     }
 
@@ -274,7 +303,11 @@ impl State {
                 self.sent.duration as f64 / SECOND as f64,
             ));
         }
-        if self.sent.position != self.latest.position {
+        if self.seeks.started.is_some() || !self.seeks.targets.is_empty() {
+            return None;
+        }
+        // A paused seek can finish on the same second without another position sample.
+        if std::mem::take(&mut self.seeks.landed) || self.sent.position != self.latest.position {
             self.sent.position = self.latest.position;
             return Some(AudioEvent::TimeUpdate(self.sent.position as f64));
         }
@@ -285,6 +318,7 @@ impl State {
         if self.load != load || self.finished || self.track.is_none() {
             return false;
         }
+        self.readers = None;
         self.finished = true;
         self.seeks = Seeks::default();
         self.event = Some(event);

@@ -342,7 +342,15 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
   return revision == 9 && view.views[node] is UIScrollView ? view.terms : nil
 }
 
-typealias ViewportScrollBase = UIScrollView
+// UIKit can choose either edge inside the frame setter when travel returns.
+class ViewportScrollBase: UIScrollView {
+  var chooseEnd: Bool?
+  override var frame: CGRect {
+    didSet {
+      if let chooseEnd { contentOffset.x = chooseEnd ? contentSize.width - bounds.width : 0 }
+    }
+  }
+}
 struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 final class SessionView: UIView {
   var modals = ProbeSheets()
@@ -1208,6 +1216,13 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         .unwrap()
         .0;
     let probe = include_str!("navigation/HeaderSearchOrigin.swift");
+    let bounds = include_str!("../../swift/Style.swift")
+        .split_once("final class SceneScroll: SceneScrollBase {")
+        .unwrap()
+        .1
+        .split_once("  override func layoutSubviews()")
+        .unwrap()
+        .0;
     use fold_seeds::{CLOCK, STRIPS};
     let reports = include_str!("../../swift/Reports.swift");
     let axis = &reports[reports.find("struct ScrollOrigins").unwrap()
@@ -1260,7 +1275,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     };
     fs::write(
         &harness_path,
-        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\n{STRIPS}\n{CLOCK}\n{sheets}\n{title}\n{chain}\n{sidebar}\n{anim}\nprivate let hasHingeSDK = {hinge}\n"),
+        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\nclass MountedScroll: ViewportScroll {{{bounds}}}\n{STRIPS}\n{CLOCK}\n{sheets}\n{title}\n{chain}\n{sidebar}\n{anim}\nprivate let hasHingeSDK = {hinge}\n"),
     )
     .unwrap();
     let compile = |fold: &Path, out: &Path| {
@@ -1351,6 +1366,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         "if followTop && shift.y == 0 {",
     );
     let viewport_seeds = fold_seeds::viewport_seeds(&viewport_seed);
+    let animated = fold_seeds::animated_scroll_seeds(&viewport_seed);
     let end_bin = viewport_seed(
         "lost_end",
         "prior.bottom ? !live.bottom",
@@ -1421,6 +1437,9 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let stdout = check(&bin, &["S1_FOLD_HOST_SIM_PASSED"]);
     eprintln!("s1_fold_host stdout:\n{stdout}");
     let has_ios_27_1 = stdout.contains("IOS_27_1_APIS_EXECUTED=true");
+    if stdout.contains("ANIMATED_SCROLL_EXECUTED") {
+        seeds.extend(animated);
+    }
     let markers = ["DIRECT_ROWS_PASSED", "FOLD_APPLIER_PASSED"];
     let required = if has_ios_27_1 { 2 } else { 1 };
     check(&applier_bin, &markers[..required]);

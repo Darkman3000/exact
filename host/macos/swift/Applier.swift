@@ -1152,7 +1152,7 @@ extension SessionView {
         decoration: clampInfo.decoration, spacing: clampInfo.spacing,
         lineHeight: clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil,
         clamp: effectiveClamp, ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace,
-        paint: snapshot.row(id, .paint), runs: runs)
+        paint: snapshot.row(id, .paint), runs: runs, insets: macFieldInsets(snapshot, id))
       guard let linkText else {
         textView.syncMacIdentifier(identifier ?? "")
         MacParagraph.configure(self, textView, snapshot, id, !inert && !disabled, pointerNone)
@@ -1450,7 +1450,8 @@ struct MacUpdateFonts {
   ) -> NSFont {
     let heading: ExactSceneHeading? = snapshot.row(id, .heading)
     let size = CGFloat(heading?.size ?? snapshot.font(id) ?? Float(NSFont.systemFontSize))
-    let weight = row?.weight ?? heading?.weight ?? 0
+    let authoredHeading = macosHasHeading && row?.own_weight == 1 ? heading?.weight : nil
+    let weight = authoredHeading ?? row?.weight ?? heading?.weight ?? 0
     let (family, slant, numeric) = (style?.family ?? 0, style?.slant ?? 0, style?.numeric ?? 0)
     return resolveMacCustomFont(host, family, size, weight, slant, numeric)
       ?? resolve(size: size, weight: weight, slant: slant, numeric: numeric, family: family)

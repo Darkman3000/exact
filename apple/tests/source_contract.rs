@@ -51,24 +51,21 @@ fn applier_and_swift_stay_within_their_ceilings() {
     let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
     let applier = limits["applier_lines"].as_integer().unwrap() as usize;
     let swift = limits["swift_lines"].as_integer().unwrap() as usize;
-    let files: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "swift"))
-        .collect();
-    let applier_lines: usize = files
-        .iter()
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_none_or(|name| !NON_APPLIER.contains(&name))
-        })
-        .map(|p| fs::read_to_string(p).unwrap().lines().count())
-        .sum();
-    let swift_lines: usize = files
-        .iter()
-        .map(|p| fs::read_to_string(p).unwrap().lines().count())
-        .sum();
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
+    let mut swift_lines = 0;
+    let mut applier_lines = 0;
+    for file in fs::read_dir(host).unwrap() {
+        let path = file.unwrap().path();
+        if !path.extension().is_some_and(|ext| ext == "swift") {
+            continue;
+        }
+        let lines = fs::read_to_string(&path).unwrap().lines().count();
+        swift_lines += lines;
+        let name = path.file_name().and_then(|n| n.to_str());
+        if name.is_none_or(|n| !NON_APPLIER.contains(&n)) {
+            applier_lines += lines;
+        }
+    }
     assert!(
         applier_lines <= applier,
         "applier has {applier_lines} lines, ceiling {applier}"
@@ -481,6 +478,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "SessionChain.swift",
         "NativeChain.swift",
         "ViewGeometry.swift",
+        "ScrollGeometry.swift",
     ] {
         assert!(
             host.join(reader).is_file(),
@@ -490,6 +488,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
     }
     for presenter in [
         "Chrome.swift",
+        "Viewport.swift",
         "Style.swift",
         "Button.swift",
         "Href.swift",
@@ -585,6 +584,14 @@ fn chat_list_recycling_ime_keyboard_and_live_region_guards_hold() {
             "W1 seed check for {name}:{needle}"
         );
     }
+}
+
+#[test]
+fn bundled_plan_requests_safe_mapping() {
+    let applier = include_str!("../swift/Applier.swift");
+    let (_, loader) = applier.split_once("func loadBundledPlan()").unwrap();
+    let (body, _) = loader.split_once("\n}").unwrap();
+    assert!(body.contains("Data(contentsOf: url, options: .mappedIfSafe)"));
 }
 
 #[test]
@@ -1312,7 +1319,7 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     let (waiting, _) = dismiss.split_once("let visibleView =").unwrap();
     assert!(waiting.contains("|| dismissing != nil"));
     assert!(waiting.contains("dismissing?.transitionCoordinator"));
-    assert!(waiting.contains("waitAndRetry(coordinator)\n      return"));
+    assert!(waiting.contains("return waitAndRetry(coordinator)"));
     assert!(applier.contains(
         "alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { retry() } }"
     ));
@@ -1322,24 +1329,19 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
 #[test]
 fn scene_activity_preserves_url_components_and_window_precedence() {
     let delegate = include_str!("../swift/App.swift");
-    let start = delegate.find("private func activityLocation(").unwrap();
-    let end = start + delegate[start..].find("\n  }\n").unwrap() + "\n  }".len();
-    let method = &delegate[start..end];
-    let fields = &delegate[delegate.find("private var nextSessionId").unwrap()
-        ..delegate.find("func sharedExactApp(").unwrap()];
-    let connect = &delegate[delegate
-        .find("let activity = options.userActivities.first")
-        .unwrap()
-        ..delegate.find("prepareAppTransport(controller)").unwrap()];
-    let start = delegate
-        .find("private func supportsWindowRestoration")
-        .unwrap();
-    let end = start + delegate[start..].find("\n}").unwrap() + "\n}".len();
-    let fallback = &delegate[start..end];
-    let support = include_str!("../swift/WindowHost.swift")
-        .lines()
-        .find(|line| line.contains("func supportsWindowRestoration("))
-        .unwrap();
+    let window = include_str!("../swift/WindowHost.swift");
+    let part = |source: &'static str, from: &str, to: &str| {
+        let tail = &source[source.find(from).unwrap()..];
+        &tail[..tail.find(to).unwrap()]
+    };
+    let app = |from, to| part(delegate, from, to);
+    let method = |source, from| part(source, from, "\n  }").to_owned() + "\n  }";
+    let fields = app("private var nextSessionId", "func sharedExactApp");
+    let scene = app("willConnectTo session:", "prepareAppTransport(");
+    let connect = scene.split_once('{').unwrap().1;
+    let fallback = app("private func supportsWindowRestoration", "\n");
+    let support = part(window, "func supportsWindowRestoration", "\n");
+    let export = method(window, "func exportRestorationActivity");
     let probe = r#"
 import Foundation
 var cli: String?
@@ -1367,17 +1369,30 @@ final class ScreenController: UIViewController {
   var isPrimaryScene = false
   var restorationActivity: NSUserActivity?
 }
+struct Window { let rootViewController: UIViewController? }
+struct SessionView { let window: Window?; let session: UnsafePointer<UInt8>? }
+struct WindowHost {
+  let committedTargetId: String? = nil
+  func exact_session_export_nav(_ ptr: UnsafePointer<UInt8>, _ count: inout Int) -> UnsafePointer<UInt8>? {
+    count = 1
+    return ptr
+  }
+  EXPORT
+}
 struct Scene {
   func sceneLocation(_ controller: ScreenController, _ raw: String, _ count: Int) -> String? {
     count > 1 || raw.hasPrefix("callback:") ? nil : raw
   }
-  func connect(_ urls: [String] = [], _ activity: NSUserActivity? = nil, saved: Bool = true) {
+  func connect(_ urls: [String] = [], _ activity: NSUserActivity? = nil,
+               saved: NSUserActivity? = NSUserActivity(activityType: "saved"),
+               check: (ScreenController) -> Void = { _ in }) {
     let scene: Any = UIWindowScene()
-    let session = Session(stateRestorationActivity: saved ? NSUserActivity(activityType: "saved") : nil)
+    let session = Session(stateRestorationActivity: saved)
     let options = Options(userActivities: [activity].compactMap { $0 },
                           urlContexts: urls.map { Context(url: URL(string: $0)!) })
     CONNECT
-    print(controller.location, saved && controller.restorationActivity === session.stateRestorationActivity)
+    print(controller.location, saved != nil && controller.restorationActivity === saved)
+    check(controller)
   }
   METHOD
   func check() {
@@ -1397,8 +1412,18 @@ struct Scene {
     cli = "exact3:///cli"
     UIApplication.shared.delegate = AppDelegate()
     connect(["exact3:///context"], activity)
-    connect()
-    connect([], activity)
+    func roundTrip(_ screen: ScreenController) {
+      let saved = withUnsafePointer(to: UInt8(7)) {
+        let view = SessionView(window: Window(rootViewController: screen), session: $0)
+        return WindowHost().exportRestorationActivity(view)!
+      }
+      connect(saved: saved) {
+        print($0.rootedLaunch, $0.isPrimaryScene, saved.requiredUserInfoKeys == ["nav", "rooted"])
+      }
+      if screen.rootedLaunch { connect(["exact3:///"], saved: saved) { print($0.rootedLaunch) } }
+    }
+    connect(check: roundTrip)
+    connect([], activity, check: roundTrip)
     activity.userInfo = nil
     connect([], activity)
     connect(["callback:///done"])
@@ -1413,18 +1438,19 @@ struct Scene {
     cli = ""
     UIApplication.shared.delegate = AppDelegate()
     connect()
-    connect(saved: false)
-    connect(["exact3:///"], saved: false)
-    connect(["callback:///done"], saved: false)
+    connect(saved: nil)
+    connect(["exact3:///"], saved: nil)
+    connect(["callback:///done"], saved: nil)
   }
 }
 Scene().check()
 print(supportsWindowRestoration(UIViewController()))
 "#;
     let probe = probe
-        .replace("METHOD", method)
+        .replace("METHOD", &method(delegate, "private func activityLocation"))
         .replace("FIELDS", fields)
         .replace("SUPPORT", support)
+        .replace("EXPORT", &export)
         .replace("FALLBACK", fallback)
         .replace("CONNECT", connect);
     let result = std::process::Command::new("xcrun")
@@ -1436,11 +1462,9 @@ print(supportsWindowRestoration(UIViewController()))
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let output = String::from_utf8(result.stdout).unwrap();
     assert_eq!(
-        String::from_utf8(result.stdout)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
+        output.lines().collect::<Vec<_>>(),
         [
             "none",
             "/workflows/r#job-j",
@@ -1450,7 +1474,13 @@ print(supportsWindowRestoration(UIViewController()))
             "/window?x=2#state",
             "exact3:///context false",
             "exact3:/// true",
+            "exact3:/// true",
+            "false true true",
             "/window?x=2#state false",
+            "exact3:/// true",
+            "true false true",
+            "exact3:/// false",
+            "false",
             "/ false",
             "exact3:/// true",
             "exact3:/// true",

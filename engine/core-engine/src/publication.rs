@@ -8,6 +8,10 @@ use exact_scene::{Font, Item, Kind, Node, Tables, Text, TextColour, TextStyle};
 
 mod structure;
 
+pub(super) fn hidden_label(kind: Kind, site: Site) -> bool {
+    kind == Kind::Box && site.node_type == NodeType::Text as u8
+}
+
 pub(super) struct Sites<const SELECT: u32> {
     authored: Vec<(Kind, Site)>,
     clips: Option<&'static exact_core_plan::ClipUnit>,
@@ -364,7 +368,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let site_pair = self.site(core, host.row.id).ok_or("missing mounted site")?;
             #[cfg(exact_native)]
             if let Some(tree) = &mut navigation {
-                tree.node(&host, site_pair.1, &self.plan)?;
+                tree.node(&host, site_pair, &self.plan)?;
             }
             #[cfg(exact_native)]
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
@@ -608,7 +612,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let host = HostRow::update(node, row, children).map_err(fault)?;
             #[cfg(exact_native)]
             if let Some(nav) = &mut next.nav {
-                let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
+                let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
                 let update =
                     crate::native::Navigation::extract(node, &host.row, site, &self.plan, None)?;
                 nav.apply(node, update);
@@ -804,10 +808,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             host.generation
         };
         let record = |flags| Node::new(node, generation, kind as u32, flags, x, y, width, height);
-        if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 }
-            && kind == Kind::Box
-            && site.node_type == NodeType::Text as u8
-        {
+        if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 } && hidden_label(kind, site) {
             return finish(record(exact_scene::flag::AUTHOREDINERT), host.children);
         }
         if cfg!(exact_text_root) {
@@ -849,7 +850,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                     exact_scene::FieldInsets::new(node, top, right, bottom, left),
                 );
             }
-            if kind == Kind::Box && SELECT & exact_core_plan::STYLED != 0 {
+            if kind == Kind::Box && SELECT & exact_core_plan::STYLE_MASK != 0 {
                 helpers::mount_view_reader(core, row.id, node, sides);
             }
             if let Some(tables) = linked {
@@ -869,7 +870,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
             }
         }
-        let computed_style = (SELECT & exact_core_plan::STYLED != 0)
+        let computed_style = (SELECT & exact_core_plan::STYLE_MASK != 0)
             .then(|| core.computed_style(row.id))
             .flatten();
         #[cfg(feature = "development")]
@@ -978,7 +979,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 if !text && csite.node_type != NodeType::Image as u8 {
                     continue;
                 }
-                let cstyle = (SELECT & exact_core_plan::STYLED != 0)
+                let cstyle = (SELECT & exact_core_plan::STYLE_MASK != 0)
                     .then(|| core.computed_style(cid))
                     .flatten();
                 if cstyle
@@ -1131,6 +1132,16 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             _ => (flags, (0, 0)),
         };
+        #[cfg(all(feature = "painted-range", not(any(exact_native, exact_core_no_std))))]
+        if kind == Kind::Range {
+            use crate::forms::FormState;
+            if let Some(FormState::Range {
+                value, min, max, ..
+            }) = FormState::read(kind, &row.properties)
+            {
+                crate::carried::range_position(value, min, max, &mut state);
+            }
+        }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::CARRIED != 0 {
             if let Some(fc) =

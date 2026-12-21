@@ -801,17 +801,16 @@ fn duo_page_sheet_keeps_the_document_allocation() -> Result<()> {
     for (index, state) in states.iter().enumerate() {
         let labels = state["labels"].as_array().unwrap();
         let check_size = |title: &str, bounds: &super::Value| {
-            let value = labels
+            let (width, height) = labels
                 .iter()
-                .filter_map(|l| l["text"].as_str())
-                .find_map(|s| s.strip_prefix(title))
-                .unwrap();
-            let (width, height) = value.split_once(" × ").unwrap();
+                .filter_map(|l| l["text"].as_str()?.strip_prefix(title))
+                .find_map(|s| s.split_once(" × "))
+                .unwrap_or_else(|| panic!("step {index} missing {title}dimensions"));
             for (axis, text) in [(2, width), (3, height)] {
                 let expected = bounds[axis].as_f64().unwrap();
                 assert!(
                     (text.parse::<f64>().unwrap() - expected).abs() <= 0.5,
-                    "step {index} {title}{value} vs {bounds}"
+                    "step {index} {title}{width} × {height} vs {bounds}"
                 );
             }
         };
@@ -958,12 +957,12 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
                 let bottom = state["windowBottom"].as_f64().unwrap();
                 let local = state["sheetBottom"].as_f64().unwrap();
                 let page = state["sheetBounds"][3].as_f64().unwrap();
-                let scroll = state["sheetScrollFrame"][3].as_f64().unwrap();
+                let content_height = state["sheetGuide"][3].as_f64().unwrap();
                 assert!(
                     (page - bottom - 300.).abs() <= 0.5,
                     "step {index}: {page}, {bottom}"
                 );
-                assert!((scroll + local - page).abs() <= 0.5);
+                assert!((content_height + local - page).abs() <= 0.5);
                 assert!(state["undimmed"].is_string());
                 assert_eq!(state["undimmed"], state["firstStop"]);
                 let reported = labels
@@ -976,7 +975,7 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
                             .ok()
                     })
                     .unwrap();
-                assert!((reported - scroll).abs() <= 0.5);
+                assert!((reported - content_height).abs() <= 0.5);
                 assert_eq!(state["hits"][behind], behind);
             } else {
                 assert!(state["undimmed"].is_null());

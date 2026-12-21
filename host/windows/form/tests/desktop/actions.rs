@@ -92,10 +92,13 @@ pub(super) unsafe fn check_save(
             })
             .unwrap_or_else(|| panic!("missing {shortcut}"))
     };
+    let new = command(file, "\tCtrl+N");
     let open = command(file, "\tCtrl+O");
     let write = command(file, "\tCtrl+S");
     let branch = command(file, "\tCtrl+Shift+S");
     let close = command(file, "\tCtrl+W");
+    assert_eq!(new, u32::from(VK_N.0));
+    assert!(![open, write, branch, close].contains(&new));
     assert!(![open, write, close].contains(&branch));
     reflow::press_key(window, note, VK_S, true, true, 0x40000002)?;
     assert!(!window.picker.active());
@@ -156,9 +159,60 @@ pub(super) unsafe fn check_save(
         )
     };
     let store = note.store();
+    #[cfg(feature = "format-bar")]
+    {
+        store.select_span(1..3)?;
+        let button = |label| FindWindowExW(Some(window.hwnd), None, w!("Button"), label).unwrap();
+        let bold = button(w!("Bold"));
+        let italic = button(w!("Italic"));
+        let code = button(w!("Code"));
+        for (target, expected) in [(bold, "A**BC**"), (italic, "A*BC*"), (code, "A`BC`")] {
+            assert!(IsWindowVisible(target).as_bool());
+            reflow::press_key(window, note, VK_TAB, false, false, 1)?;
+            assert_eq!(GetFocus(), bold);
+            let _ = SetFocus(Some(target));
+            SendMessageW(target, BM_CLICK, None, None);
+            assert_eq!(GetFocus(), note.hwnd);
+            assert_eq!(store.value()?, expected);
+            assert_eq!(store.selected_text()?, "BC");
+            reflow::press_key(window, note, VK_Z, true, false, 1)?;
+            assert_eq!(store.value()?, "ABC");
+            assert_eq!(store.selection(), 1..3);
+            for saved in [expected, "ABC"] {
+                let Some(Event::Edit(edit)) = input.next() else {
+                    panic!("missing toolbar edit or undo")
+                };
+                form.edit(edit).unwrap();
+                saves.write(form, false);
+                assert_eq!(fs::read_to_string(path).unwrap(), saved);
+            }
+        }
+        window.tab(Some(note.hwnd), false)?;
+        store.select_span(0..1)?;
+        SendMessageW(bold, BM_CLICK, None, None);
+        assert_eq!(store.value()?, "ABC", "format applied to a new selection");
+        assert!(input.next().is_none());
+        assert_eq!(GetFocus(), note.hwnd);
+        let view = Viewport::read(window.hwnd)?;
+        let area = note.area.get();
+        let small = RECT {
+            right: area.left + 1,
+            ..area
+        };
+        let large = Viewport {
+            text_scale: 2.,
+            ..view
+        };
+        window.tab(Some(note.hwnd), false)?;
+        assert_eq!(window.fit_toolbar(large, small)?, small);
+        assert_eq!(GetFocus(), note.hwnd);
+        assert!(!IsWindowVisible(bold).as_bool());
+        let restored = window.fit_toolbar(view, area)?;
+        assert!(restored.top > area.top);
+        assert!(IsWindowVisible(bold).as_bool());
+    }
     store.select_span(0..1)?;
     prepare()?;
-    assert_eq!(GetMenuItemCount(Some(format)), 6);
     let bold = command(format, "\tCtrl+B");
     let apply = || window.handle(window.hwnd, WM_COMMAND, WPARAM(bold as usize), LPARAM(0));
     store.select_span(1..3)?;
@@ -186,6 +240,60 @@ pub(super) unsafe fn check_save(
         panic!("missing undo before Save As")
     };
     form.edit(undo).unwrap();
+    for (label, prefix) in [
+        ("Heading &1", "# "),
+        ("Heading &2", "## "),
+        ("Heading &3", "### "),
+        ("B&ulleted list", "- "),
+        ("&Numbered list", "1. "),
+        ("Block &quote", "> "),
+    ] {
+        prepare()?;
+        let id = command(format, label);
+        window.handle(window.hwnd, WM_COMMAND, WPARAM(id as usize), LPARAM(0))?;
+        assert_eq!(store.value()?, format!("{prefix}ABC"));
+        assert_eq!(store.selected_text()?, "BC");
+        reflow::press_key(window, note, VK_Z, true, false, 1)?;
+        assert_eq!(store.value()?, "ABC");
+        assert_eq!(store.selection(), 1..3);
+        for _ in 0..2 {
+            let Some(Event::Edit(edit)) = input.next() else {
+                panic!("missing paragraph edit or undo for {label}")
+            };
+            form.edit(edit).unwrap();
+        }
+        assert!(input.next().is_none());
+    }
+    let go = command(search, "\tCtrl+G");
+    assert_eq!(go, u32::from(VK_G.0));
+    let next = command(search, "\tCtrl+Page Down");
+    let previous = command(search, "\tCtrl+Page Up");
+    store.insert("BC\n## D\n# E")?;
+    note.finish_input(window)?;
+    window.handle(window.hwnd, WM_COMMAND, WPARAM(next as usize), LPARAM(0))?;
+    assert_eq!(store.selection(), 7..7);
+    reflow::press_key(window, note, VK_NEXT, true, false, 1)?;
+    reflow::press_key(window, note, VK_NEXT, true, false, 0x40000002)?;
+    assert_eq!(store.selection(), 11..11);
+    window.handle(
+        window.hwnd,
+        WM_COMMAND,
+        WPARAM(previous as usize),
+        LPARAM(0),
+    )?;
+    assert_eq!(store.selection(), 7..7);
+    reflow::press_key(window, note, VK_PRIOR, true, false, 1)?;
+    assert_eq!(store.selection(), 11..11);
+    check_outline(window, note)?;
+    reflow::press_key(window, note, VK_Z, true, false, 1)?;
+    assert_eq!(store.value()?, "ABC");
+    for _ in 0..2 {
+        let Some(Event::Edit(edit)) = input.next() else {
+            panic!("missing insertion or undo")
+        };
+        form.edit(edit).unwrap();
+    }
+    assert!(input.next().is_none(), "navigation edited the note");
     saves.changed();
     assert!(saves.wait().is_some(), "autosave stayed disabled");
     let taken = path.with_file_name("Occupied.md");
@@ -212,6 +320,60 @@ pub(super) unsafe fn check_save(
     assert!(window.closing());
     window.finish_close()?;
     assert!(events.try_iter().any(|e| matches!(e, Event::Close)));
+    Ok(())
+}
+
+#[cfg(feature = "documents")]
+unsafe fn check_outline(window: &Window, note: &Control) -> Result<()> {
+    use windows::Win32::UI::Controls::{LVM_GETITEMCOUNT, LVM_GETNEXTITEM, LVNI_SELECTED};
+    let store = note.store();
+    let key = |key: VIRTUAL_KEY| MSG {
+        hwnd: GetFocus(),
+        message: WM_KEYDOWN,
+        wParam: WPARAM(key.0 as usize),
+        lParam: LPARAM(1),
+        ..Default::default()
+    };
+    let open = || -> Result<()> {
+        reflow::press_key(window, note, VK_G, true, false, 1)?;
+        let list = GetFocus();
+        assert_ne!(list, note.hwnd);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut msg = MSG::default();
+        while SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 != 2 {
+            assert!(std::time::Instant::now() < end, "outline did not open");
+            if PeekMessageW(&mut msg, Some(window.hwnd), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            } else {
+                MsgWaitForMultipleObjectsEx(None, 100, QS_TIMER, MWMO_INPUTAVAILABLE);
+            }
+        }
+        assert_eq!(
+            SendMessageW(
+                list,
+                LVM_GETNEXTITEM,
+                Some(WPARAM(usize::MAX)),
+                Some(LPARAM(LVNI_SELECTED as isize))
+            )
+            .0,
+            1
+        );
+        assert!(window.outline_key(&key(VK_HOME))?);
+        Ok(())
+    };
+    open()?;
+    assert!(window.outline_key(&key(VK_ESCAPE))?);
+    assert_eq!(GetFocus(), note.hwnd);
+    assert_eq!(store.selection(), 11..11);
+    open()?;
+    store.select_span(3..3)?;
+    assert!(window.outline_key(&key(VK_RETURN))?);
+    assert_eq!(store.selection(), 3..3);
+    store.select_span(11..11)?;
+    open()?;
+    assert!(window.outline_key(&key(VK_RETURN))?);
+    assert_eq!(GetFocus(), note.hwnd);
+    assert_eq!(store.selection(), 7..7);
     Ok(())
 }
 

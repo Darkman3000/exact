@@ -112,6 +112,7 @@ pub struct LocalCall {
 struct Invocation {
     engine: IbexEngine,
     host: Rc<RefCell<Host>>,
+    target: Option<String>,
     source: String,
     result: Option<Shape>,
     exports: usize,
@@ -144,7 +145,25 @@ impl Drop for Invocation {
 
 impl IbexAppCarrier {
     pub fn start_local_call(&self, source: &str, args: &[u8]) -> LocalCall {
-        let mut call = match Invocation::start(self, source, args) {
+        self.start_issued(None, source, args)
+    }
+
+    /// Start an [`exact_engine_api::Call`] as a local call. As with [`IbexAppCarrier::answer`],
+    /// only a call issued for a mutation an action `send`s may send `exact:http` requests.
+    pub fn start_local_answer<C>(
+        &self,
+        call: &exact_engine_api::Call<C>,
+        kind: exact_engine_api::Kind,
+    ) -> LocalCall {
+        self.start_issued(
+            super::one_shot(Some((&call.target, kind))),
+            &call.source,
+            &call.args,
+        )
+    }
+
+    fn start_issued(&self, target: Option<&str>, source: &str, args: &[u8]) -> LocalCall {
+        let mut call = match Invocation::start(self, target, source, args) {
             Ok(invocation) => LocalCall {
                 running: Some(Box::new(invocation)),
                 reply: None,
@@ -250,10 +269,17 @@ impl Host {
 }
 
 impl Invocation {
-    fn start(carrier: &IbexAppCarrier, source: &str, args: &[u8]) -> Result<Self, RuntimeFault> {
+    fn start(
+        carrier: &IbexAppCarrier,
+        target: Option<&str>,
+        source: &str,
+        args: &[u8],
+    ) -> Result<Self, RuntimeFault> {
         let signature = carrier.local_signature(source, args)?;
         let host = Host::open(carrier)?;
-        let mut engine = IbexEngine::new(carrier.engine.config.clone())?.with_turn_host();
+        let mut engine = carrier
+            .engine_for(carrier.engine.config.clone())?
+            .with_turn_host();
         let _bound = engine.turn_host.as_ref().unwrap().bind(host.clone());
         let prelude = engine.host_state.clone();
         // Each call's engine is opened alike, so what one kept of the module serves the next.
@@ -271,11 +297,17 @@ impl Invocation {
         let vm = engine.pooled_vm.as_mut().unwrap();
         let exports = vm.push_root(initial);
         let params = decode_plan_bytes_args_to_vm(vm, args, Some(&signature.args))?;
-        let ret = Host::invoke(vm, &engine.config, exports, source, params)?;
+        let ret = {
+            let _gate = engine.http_gate(target, source);
+            let vm = engine.pooled_vm.as_mut().unwrap();
+            Host::invoke(vm, &engine.config, exports, source, params)?
+        };
+        let vm = engine.pooled_vm.as_mut().unwrap();
         let promise = vm.push_root(ret);
         Ok(Self {
             engine,
             host,
+            target: carrier.install_http.as_ref().and(target).map(Into::into),
             source: source.into(),
             result: signature.result.clone(),
             exports,
@@ -286,6 +318,7 @@ impl Invocation {
 
     fn pump(&mut self) -> Result<Option<Vec<u8>>, RuntimeFault> {
         let engine = &mut self.engine;
+        let _gate = engine.http_gate(self.target.as_deref(), &self.source);
         let _bound = engine.turn_host.as_ref().unwrap().bind(self.host.clone());
         let deadline = engine.deadline();
         let vm = engine.pooled_vm.as_mut().unwrap();
@@ -364,6 +397,101 @@ impl Host {
 fn thrown(vm: &mut Vm, e: JsValue, config: &crate::EngineConfig) -> RuntimeFault {
     let facts = exc_facts(vm, e);
     exc_fault(config, facts)
+}
+
+// Only the hostless runner supplies immediate replies. Keep the adapter out
+// of mobile builds so it cannot affect code generation for native providers.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod immediate {
+    use super::*;
+
+    // Match every request as it arrives. The enclosing promise can settle before
+    // the next poll, so only delivery can wait for the pump.
+    struct Immediate<F> {
+        host: Rc<RefCell<Host>>,
+        answer: Rc<F>,
+        ready: std::collections::VecDeque<(u64, Result<Vec<u8>, String>)>,
+    }
+
+    impl<F: Fn(LocalRequest) -> Result<Vec<u8>, String>> TurnHost for Immediate<F> {
+        fn request(&mut self, op: &str, text: &str) -> Result<String, String> {
+            let mut host = self.host.borrow_mut();
+            if op == "poll" {
+                if let Some((id, answer)) = self.ready.pop_front() {
+                    host.complete(id, answer)?;
+                }
+            }
+            let reply = host.request(op, text)?;
+            if let Some(request) = host.requests.pop() {
+                self.ready.push_back((request.id, (self.answer)(request)));
+            }
+            Ok(reply)
+        }
+    }
+
+    impl IbexAppCarrier {
+        fn invoke_immediate(
+            &mut self,
+            source: &str,
+            args: &[u8],
+            answer: Rc<impl Fn(LocalRequest) -> Result<Vec<u8>, String> + 'static>,
+        ) -> Result<Vec<u8>, RuntimeFault> {
+            let turn = crate::TurnCall {
+                host: Rc::new(RefCell::new(Immediate {
+                    host: Host::open(self)?,
+                    answer,
+                    ready: Default::default(),
+                })),
+                pump: "__exactLocalPump".into(),
+                entropy_seed: None,
+            };
+            let signature = self.local_signature(source, args)?.clone();
+            let _bound = self
+                .engine
+                .turn_host
+                .as_ref()
+                .unwrap()
+                .bind(turn.host.clone());
+            self.engine.replace_retired_runtime();
+            self.engine
+                .exec_rooted(
+                    crate::ModuleRef::Carrier(&self.bytecode),
+                    source,
+                    crate::ArgsInput::ValidatedBytes(args),
+                    Some(&signature),
+                    |_| Ok(Vec::new()),
+                    Some(&turn),
+                    None,
+                )
+                .map(|outcome| outcome.value_bytes)
+        }
+    }
+
+    impl crate::IbexCarrierWorker {
+        /// Run a worker whose local operations can all be answered at issue time.
+        pub fn start_with_local_replies(
+            plan_bytes: Vec<u8>,
+            ibc_bytes: Vec<u8>,
+            config: crate::EngineConfig,
+            thread_name: &str,
+            answer: impl Fn(LocalRequest) -> Result<Vec<u8>, String> + Send + 'static,
+        ) -> Result<Self, String> {
+            Self::spawn(
+                plan_bytes,
+                ibc_bytes,
+                config,
+                thread_name,
+                move |mut carrier| {
+                    carrier.engine = carrier.engine.with_turn_host();
+                    let answer = Rc::new(answer);
+                    move |source: &str, args: &[u8]| {
+                        let result = carrier.invoke_immediate(source, args, answer.clone());
+                        Reply::Called(result.map_err(|fault| fault.to_call_failure(source)))
+                    }
+                },
+            )
+        }
+    }
 }
 
 #[cfg(test)]
@@ -467,7 +595,7 @@ mod tests {
     fn numeric_reply_needs_no_host_access() {
         let c = open("export function run(id: number) { return id; }");
         let args = Value::list(vec![Value::Number(1.)]).to_bytes();
-        let mut job = Invocation::start(&c, "run", &args).unwrap();
+        let mut job = Invocation::start(&c, None, "run", &args).unwrap();
         let host = job.host.clone();
         let _held = host.borrow_mut();
         assert!(job.pump().unwrap().is_some());

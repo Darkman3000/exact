@@ -5,6 +5,7 @@ pub const CLOCK: &str = include_str!("FoldClock.swift");
 pub const STRIPS: &str = concat!(
     include_str!("../../../swift/ScrollPositionAxes.swift"),
     include_str!("../../../swift/ScrollPosition.swift"),
+    include_str!("../../../swift/Reveal.swift"),
     include_str!("../ScrollPositionScene.swift"),
     include_str!("InsetStrips.swift"),
     include_str!("CompactStrip.swift"),
@@ -12,7 +13,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 70] {
+) -> [(PathBuf, &'static str, bool); 86] {
     [
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
@@ -242,8 +243,8 @@ pub fn viewport_seeds(
         ),
         (
             "fitted_strip",
-            "if leavingFit && canRestoreStrip",
-            "if leavingFit && false",
+            "bounds.width >= contentSize.width && newValue.width",
+            "bounds.width > contentSize.width && newValue.width",
             "sidebar resize expected 0.0",
         ),
         (
@@ -278,8 +279,8 @@ pub fn viewport_seeds(
         ),
         (
             "fitting_inspector",
-            "let clamped = prior.atBottom",
-            "let clamped = prior.bottom",
+            "clamped || atExpected",
+            "!(prior.top && prior.atBottom) && (clamped || atExpected)",
             "a fitting inspector lost the reader",
         ),
         (
@@ -313,6 +314,96 @@ pub fn viewport_seeds(
             "an append during resize restored the previous reader",
         ),
         (
+            "return_drag",
+            "moved(old.y",
+            "!scroll.isDragging && moved(old.y",
+            "returned to clamp during dragging",
+        ),
+        (
+            "return_glide",
+            "moved(old.y",
+            "!scroll.isDecelerating && moved(old.y",
+            "returned to clamp during decelerating",
+        ),
+        (
+            "return_bounce",
+            "moved(old.y, current.y, -inset.top, size.height + inset.bottom - port.height)",
+            "true",
+            "edge bounce replaced the saved row",
+        ),
+        (
+            "return_tracking",
+            "scroll.readerIsMoving,",
+            "(inspector && scroll.isTracking) || scroll.readerIsMoving,",
+            "returned to clamp during tracking",
+        ),
+        (
+            "return_detached",
+            "views[id] === scroll",
+            "true",
+            "a detached list replaced the saved row",
+        ),
+        (
+            "swipe_window",
+            "bounds.width >= contentSize.width && newValue.width",
+            "bounds.width == contentSize.width && newValue.width",
+            "compact gallery at width 382.0 expected 190.0, got 276.0",
+        ),
+        (
+            "relative_strip",
+            "before.x == after.x ? 0 : 1",
+            "0",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "relative_inspector",
+            "if axes != 0 { acceptScrollPosition",
+            "if axes != 0 && scrollInsets.inspectorReader?.id != id { acceptScrollPosition",
+            "relative command restored the old inspector row",
+        ),
+        (
+            "relative_bounce",
+            "let before = clamp(current)",
+            "let before = current",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "relative_axes",
+            "id: id, axes: axes)",
+            "id: id, axes: 3)",
+            "horizontal scrollBy lost the pending window position",
+        ),
+        (
+            "swipe_drag",
+            "if strip && moved(old.x",
+            "if strip && !scroll.isDragging && moved(old.x",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "swipe_glide",
+            "if strip && moved(old.x",
+            "if strip && !scroll.isDecelerating && moved(old.x",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "swipe_bounce",
+            "if strip && moved(old.x, current.x, -inset.left, size.width + inset.right - port.width)",
+            "if strip",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "swipe_tracking",
+            "scroll.readerIsMoving,",
+            "(strip && scroll.isTracking) || scroll.readerIsMoving,",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "swipe_report",
+            "if sides != stripInsets || contentInsetAdjustmentBehavior != .automatic",
+            "if true",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
             "handoff_inspector",
             "&& route.flatMap({ entryByNode[$0] })?.column == 3",
             "",
@@ -329,6 +420,12 @@ pub fn viewport_seeds(
             "clamped || atExpected",
             "clamped || (atExpected && scroll.contentInsetAdjustmentBehavior != .always)",
             "native clearance 34.0 left",
+        ),
+        (
+            "early_clearance",
+            "let atExpected = abs(distance",
+            "let atExpected = !resized && abs(distance",
+            "clearance before resize expected 69.0, got 0.0",
         ),
         (
             "interior_inspector",
@@ -357,7 +454,7 @@ pub fn viewport_seeds(
         (
             "pixel_interior",
             "abs(distance - reader.expected) < tolerance",
-            "abs(distance - reader.expected) <= 0.5",
+            "abs(distance - reader.expected) <= (resized ? tolerance : 0.5)",
             "lost a one-pixel move to 6.",
         ),
         (
@@ -413,6 +510,32 @@ pub fn viewport_seeds(
             "guard let held = saved else",
             "guard let held = saved, resized else",
             "an inset did not recover travel from a fitting list",
+        ),
+    ]
+    .map(|(name, old, new, expected)| (compile(name, old, new), expected, false))
+}
+
+pub fn animated_scroll_seeds(
+    compile: &dyn Fn(&str, &str, &str) -> PathBuf,
+) -> [(PathBuf, &'static str, bool); 3] {
+    [
+        (
+            "animated_row",
+            "scroll.readerIsMoving,",
+            "scroll.isDragging || scroll.isDecelerating || (strip && scroll.readerIsMoving),",
+            "smooth reveal restored the old inspector row",
+        ),
+        (
+            "animated_card",
+            "scroll.readerIsMoving,",
+            "scroll.isDragging || scroll.isDecelerating || (inspector && scroll.readerIsMoving),",
+            "compact gallery at width 375.0 expected 283.0, got 190.0",
+        ),
+        (
+            "animated_resize",
+            "!isTracking && !readerIsMoving",
+            "!isTracking && !isDragging && !isDecelerating",
+            "compact gallery at width 375.0 expected 111.0, got 190.0",
         ),
     ]
     .map(|(name, old, new, expected)| (compile(name, old, new), expected, false))

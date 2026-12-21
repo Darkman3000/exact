@@ -21,6 +21,10 @@ BUNDLETOOL = "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29"
 LIB = "lib/arm64-v8a/libexact_android.so"
 SURFACE = "lib/arm64-v8a/libexact_surface.so"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
+DOMAINS = "com.apple.developer.associated-domains"
+APPLE_SIGN_IN = "com.apple.developer.applesignin"
+KEYCHAIN = "keychain-access-groups"
+EXPRESSION_RECORD = "linked-expressions.json"
 
 
 def check(condition, message):
@@ -139,14 +143,22 @@ def seal(root, meta):
     return digest(data)
 
 
+def reject_extra_files(extra):
+    if extra:
+        raise ValueError(f"Unexpected worker file {min(extra)!r}. Prepare a fresh input without it.")
+
+
 def verify(root, approval):
     files = inventory(root)
     check(files.pop("input.json", {}).get("sha256") == approval, "worker approval mismatch")
     data = (root / "input.json").read_bytes()
     check(digest(data) == approval, "worker manifest changed")
     record = json.loads(data)
-    check(type(record["schema"]) is int and record["schema"] == 1 and record["files"] == files,
-          "worker contents changed")
+    check(type(record["schema"]) is int and record["schema"] == 1
+          and isinstance(record["files"], dict), "invalid worker manifest")
+    if record["files"] != files:
+        reject_extra_files(files.keys() - record["files"].keys())
+        raise ValueError("worker contents changed")
     return record
 
 
@@ -279,7 +291,7 @@ def android_product(root, meta):
     world = meta.get("world")
     required = {"base.zip", *(symbol_path(lib) for lib in android_libraries(world).values())}
     check(required <= files, "expected base.zip and arm64 symbols")
-    check(files <= required | {"symbols/mapping.txt"}, "extra worker files")
+    reject_extra_files(files - required - {"symbols/mapping.txt"})
     check("-" not in meta["id"], "invalid Android application ID")
     measured = android_input(root, world)
     check(all(meta[key] == value for key, value in measured.items()), "worker plan or native mismatch")
@@ -398,21 +410,38 @@ def profile_grants(profile, meta):
           "unexpected App Store profile")
     permissions = profile["Entitlements"]
     identifier = check_app_grants(permissions, team, meta["id"])
+    domains = meta.get("associated_domains")
+    if domains:
+        allowed = permissions.get(DOMAINS)
+        check(allowed == "*" or isinstance(allowed, list)
+              and all(isinstance(v, str) and v for v in allowed)
+              and all("*" in allowed or v in allowed for v in domains),
+              "Enable Associated Domains for the App ID and regenerate the distribution "
+              "profile to cover every domain in host.ios.associatedDomains.")
     if meta["product"] == "ios-archive":
         # The imported app already carries its own signed entitlements.
         return None
     grants = {"application-identifier": identifier,
               "com.apple.developer.team-identifier": team, "get-task-allow": False}
+    if domains:
+        grants[DOMAINS] = domains
     if meta.get("push"):
         check(permissions.get("aps-environment") == "production",
               "push requires a production aps-environment in the distribution profile")
         grants["aps-environment"] = "production"
+    if meta.get("apple_sign_in"):
+        check(permissions.get(APPLE_SIGN_IN) == ["Default"],
+              "Enable Sign in with Apple for the App ID. Regenerate the distribution "
+              f'provisioning profile with {APPLE_SIGN_IN} = ["Default"] and build again.')
+        grants[APPLE_SIGN_IN] = ["Default"]
     if permissions.get("beta-reports-active"):
         grants["beta-reports-active"] = True
-    if permissions.get("keychain-access-groups"):
-        check(any(g in (identifier, team + ".*") for g in permissions["keychain-access-groups"]),
-              "unexpected keychain group")
-        grants["keychain-access-groups"] = [identifier]
+    if meta[KEYCHAIN]:
+        groups = permissions.get(KEYCHAIN)
+        check(isinstance(groups, list) and (identifier in groups or team + ".*" in groups),
+              f"The profile does not allow {KEYCHAIN} for {identifier}. Regenerate the distribution "
+              "profile with the Keychain Sharing capability or remove the module that requests it.")
+        grants[KEYCHAIN] = [identifier]
     return grants
 
 
@@ -482,9 +511,12 @@ def distribution(app, meta):
     profile = read_profile(app / "embedded.mobileprovision")
     allowed = profile_grants(profile, meta)
     check_app_grants(ent, team, meta["id"])
+    if meta.get("associated_domains"):
+        check(ent.get(DOMAINS) == meta["associated_domains"],
+              f"Rebuild the archive with {DOMAINS} matching host.ios.associatedDomains.")
     if allowed is not None:
-        if meta.get("push"):
-            check(ent.get("aps-environment") == "production", "missing production aps-environment")
+        for key in ("aps-environment", APPLE_SIGN_IN, KEYCHAIN):
+            check(ent.get(key) == allowed.get(key), f"Rebuild with the approved {key} entitlement.")
         check(all(k in allowed and value == allowed[k] for k, value in ent.items()),
               "unexpected entitlement on signed application")
     with tempfile.TemporaryDirectory() as tmp:
@@ -675,6 +707,10 @@ def approve(app, root, approval, platform, version, build):
           "version or build number differs from worker")
     fields = {"schema", "files", "id", "name", "version", "build", "source", "platform",
               "product", "rehearsal", "compiler", "native", "plan"}
+    if meta["product"] == "ios":
+        fields.add(KEYCHAIN)
+        check(meta.get(KEYCHAIN) in ([], ["$(AppIdentifierPrefix)" + meta["id"]]),
+              f"Missing or invalid {KEYCHAIN}. Rebuild the iOS store input and approve it again.")
     if platform == "android":
         world = android_world(app)
         check(world == meta.get("world"), "worker world differs from app.json")
@@ -685,12 +721,30 @@ def approve(app, root, approval, platform, version, build):
     check(meta["rehearsal"] or not meta["id"].startswith("com.example."),
           "example IDs require a rehearsal")
     if platform == "ios":
-        check(all(name.startswith("App.xcarchive/") for name in meta["files"]), "extra worker files")
+        extra = {name for name in meta["files"] if not name.startswith("App.xcarchive/")}
+        if meta["product"] == "ios":
+            extra.discard(EXPRESSION_RECORD)
+        reject_extra_files(extra)
         check(re.fullmatch(r"[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", meta["native"]),
               "invalid archive UUID")
         check_apple_purposes(root / "App.xcarchive", config)
-        if meta["product"] == "ios" and "notifications.push" in config.get("grants", []):
-            meta["push"] = True
+        domains = config.get("host", {}).get("ios", {}).get("associatedDomains", False)
+        if not isinstance(domains, bool):
+            check(isinstance(domains, list) and all(isinstance(v, str) and v for v in domains),
+                  "Set host.ios.associatedDomains to false or a list of nonempty strings.")
+            if domains:
+                meta["associated_domains"] = domains
+        if meta["product"] == "ios":
+            grants = config.get("grants", [])
+            if "notifications.push" in grants:
+                meta["push"] = True
+            record = only(root / "App.xcarchive/Products/Applications", "*.app") / "ExactModules.json"
+            if record.exists():
+                selected = json.loads(record.read_bytes())["grants"]
+                if {"kind": "capability", "name": "signin.apple"} in selected:
+                    check(isinstance(grants, list) and "signin.apple" in grants,
+                          "Approve signin.apple in app.json grants or remove the provider and rebuild.")
+                    meta["apple_sign_in"] = True
     origin = "local-unattested"
     if os.getenv("EXACT_WORKER_PUBLIC_KEY") or os.getenv("EXACT_WORKER_SIGNATURE"):
         run("openssl", "dgst", "-sha256", "-verify", require("EXACT_WORKER_PUBLIC_KEY"),

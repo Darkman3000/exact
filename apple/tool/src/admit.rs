@@ -40,7 +40,7 @@ impl IosAdmissionRefusal {
     }
 }
 
-const ROTATION_HINT: &str = "On macOS, use a literal rotation around z. On iOS, use one rotate declaration with a literal angle or a Boolean choice between literal angles. If the guard reads a component prop, rotate a wrapper in the caller. Give the dataset literal keys and vary only their values. On a gesture node, rotate around the z axis. Move nonzero rotations off the transformDragFor handle and its ancestors.";
+const ROTATION_HINT: &str = "Use one `rotate` declaration with a literal angle or a Boolean choice between literal angles. On macOS and on iOS gesture nodes, rotate around the z axis. If the guard reads a component prop, rotate a wrapper in the caller. Give the dataset literal keys and vary only their values. Move nonzero rotations off the transformDragFor handle and its ancestors.";
 
 const TRANSITION_HINT: &str = "Use a literal transition list or `none`. On iOS, you can choose among literal lists with the same properties and delay per property. Vary only duration and supported easing, such as `linear` or `ease-out`.";
 
@@ -173,13 +173,11 @@ pub(crate) fn fresh_entry(
     if plan.router.is_none() || matches!(raw, "" | "/") {
         return Ok(None);
     }
-    if !raw.starts_with('/')
+    reject_if!(!raw.starts_with('/')
         || raw.starts_with("//")
         || raw.contains('\\')
-        || raw.chars().any(char::is_control)
-    {
-        return Err("/start_url must be a same-origin path beginning with one slash".into());
-    }
+        || raw.chars().any(char::is_control) =>
+        "/start_url must be a same-origin path beginning with one slash".into());
     exact_core_route::canonical_url(plan, Some(raw))
         .map(Some)
         .map_err(|error| format!("/start_url {error}"))
@@ -193,9 +191,7 @@ pub(crate) fn audio(
     let Some((_, unlinked)) = exact_apple_stamp::classify::unlinked_audio(plan) else {
         return Ok(false);
     };
-    if !standalone {
-        return Err(unlinked);
-    }
+    reject_if!(!standalone => unlinked);
     if manifest["host"]["ios"]["backgroundModes"]
         .as_array()
         .is_some_and(|modes| modes.iter().any(|mode| mode == "audio"))
@@ -220,6 +216,13 @@ pub fn admit_ios_plan(
     is_origin: bool,
 ) -> Result<(), Vec<IosAdmissionRefusal>> {
     check_ios_plan(plan, app_dir, is_origin, true).map(drop)
+}
+
+/// Apply the same whole-plan checks to a scroll view for builds and target checks.
+pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
+    map.select_native_scroll_views(plan, "ios", |p, linked| {
+        check_ios_plan(p, map.compiled_app_root(), false, linked)
+    });
 }
 
 /// Run UIKit presentation checks even when shared engine admission already refused the plan.
@@ -440,12 +443,12 @@ pub fn check_ios_plan(
         || selection::viewport(plan);
 
     let mut paint_gaps = Vec::new();
-    if let Err(err) = link::emit_uikit_with_sites(
+    if let Err(err) = link::emit_apple_with_sites(
         plan,
         images,
         tier2,
-        native_hints,
-        scene_admission,
+        exact_core_plan::AdmissionHost::UIKit,
+        native_hints.then_some(scene_admission),
         false,
         &mut paint_gaps,
     ) {

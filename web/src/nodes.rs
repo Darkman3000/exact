@@ -147,12 +147,11 @@ pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &'stati
             ),
         props.contains(PropId::Editable),
     )?;
-    let Disposition::Element(tag, ns) = disposition(kind) else {
-        let why = match disposition(kind) {
-            Disposition::Behaviour(why) | Disposition::NotYet(why) => why,
-            Disposition::Element(..) => unreachable!(),
-        };
-        return Err(format!("{kind:?} projection: {why}"));
+    let (tag, ns) = match disposition(kind) {
+        Disposition::Element(tag, ns) => (tag, ns),
+        Disposition::Behaviour(why) | Disposition::NotYet(why) => {
+            return Err(format!("{kind:?} projection: {why}"));
+        }
     };
     if kind == NodeType::Image {
         let source = props.str(PropId::ImageSource).unwrap_or_default();
@@ -255,11 +254,7 @@ pub(crate) fn needs_control(
         return false;
     }
     // A file change needs the real FileList, not the control writer's value snapshot.
-    if tag == "input"
-        && super::props::binding(plan, site, PropId::Type)
-            .and_then(|b| crate::routes::split::literal_value(plan, b.expr))
-            == Some("file")
-    {
+    if tag == "input" && super::props::direct(plan, site, PropId::Type) == Some("file") {
         return false;
     }
     if node.handlers.iter().any(|id| {
@@ -386,12 +381,10 @@ pub(crate) fn unread_control(plan: &crate::plan::Plan, site: usize, node: &Nodes
 pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
     plan.view_nodes().any(|(site, n)| {
         plan.repeated(n.arm)
-            && crate::plan::bindings(plan, &n).any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && (b.id == PropId::AlertPart as u16
-                        || (b.id == PropId::Id as u16
-                            && super::props::idref::repeated_id(plan, site).is_some()))
-            })
+            && (super::props::has_prop(plan, site, PropId::AlertPart)
+                || crate::grouped::part(plan, site).label == Some(("id", site))
+                || super::props::has_prop(plan, site, PropId::Id)
+                    && super::props::idref::repeated_id(plan, site).is_some())
     })
 }
 
@@ -534,8 +527,9 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), 
     }
     let removes_attribute = |site, b: exact_plan::BindingsRow| match PropId::from_wire(b.id) {
         Some(PropId::AccessibilityRole) => {
-            crate::routes::split::literal_value(plan, b.expr).is_none()
-                && super::props::literal(plan, site, PropId::Type).as_deref() == Some("select")
+            crate::plan::literal_string(plan, b.expr).is_none()
+                && (crate::grouped::part(plan, site).wrapper.is_some()
+                    || super::props::literal(plan, site, PropId::Type).as_deref() == Some("select"))
         }
         Some(PropId::NavigationPresentation) => crate::routes::split::has_route_modal(plan),
         Some(id) if super::props::is_presence(id) => {
@@ -625,15 +619,12 @@ pub(crate) fn plan_element_in(
             props.set(id, exact_kernel_style::PropValue::Bool(true));
         }
         if id == PropId::ImageSource {
-            if super::props::artwork::dynamic(plan, b.expr) {
+            let source = crate::lowering::text(plan, b.expr).ok().flatten();
+            if !plan.icons.is_empty() && source.is_none() {
                 return Ok(("img".into(), HTML));
             }
             let mut symbol = None;
-            if let Ok(crate::lowering::Body {
-                value: crate::lowering::Expr::Text(value),
-                ..
-            }) = crate::lowering::lower(plan, b.expr)
-            {
+            if let Some(value) = source {
                 symbol = value.starts_with("symbol:").then_some(value);
             } else if let Some(scope) = scope {
                 let mut other_source = false;
@@ -656,11 +647,8 @@ pub(crate) fn plan_element_in(
             }
         }
         if matches!(id, PropId::Type | PropId::SemanticTag) {
-            let value = match crate::lowering::lower(plan, b.expr) {
-                Ok(crate::lowering::Body {
-                    value: crate::lowering::Expr::Text(value),
-                    ..
-                }) => value,
+            let value = match crate::lowering::text(plan, b.expr) {
+                Ok(Some(value)) => value,
                 _ if id == PropId::Type
                     && node.node_type == NodeType::TextInput as u8
                     && plan.router.is_some() =>
@@ -684,10 +672,7 @@ pub(crate) fn plan_element_in(
     }
     if kind == NodeType::Image
         && props.str(PropId::ImageSource).is_none()
-        && crate::plan::bindings(plan, node).any(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && b.id == exact_kernel_style::StyleId::TintColor as u16
-        })
+        && crate::plan::first_style(plan, node, exact_kernel_style::StyleId::TintColor).is_some()
     {
         return Err(super::props::RASTER_TINT.into());
     }

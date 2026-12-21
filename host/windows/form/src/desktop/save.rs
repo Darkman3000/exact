@@ -1,7 +1,7 @@
 use super::*;
 use exact_windows_form::Form;
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 use windows_core::HSTRING;
@@ -13,6 +13,7 @@ pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
     let bar = Owned::new(CreateMenu()?);
     let file = Owned::new(CreatePopupMenu()?);
     for (key, label) in [
+        (VK_N, w!("&New…\tCtrl+N")),
         (VK_O, w!("&Open…\tCtrl+O")),
         (VK_S, w!("&Save\tCtrl+S")),
         (SAVE_AS, w!("Save &As…\tCtrl+Shift+S")),
@@ -37,11 +38,27 @@ pub(super) unsafe fn menu(hwnd: HWND, markdown: bool) -> Result<()> {
     ] {
         AppendMenuW(*search, MF_STRING, key.0.into(), label)?;
     }
+    if markdown {
+        for (key, label) in [
+            (VK_G, w!("&Go to heading…\tCtrl+G")),
+            (VK_NEXT, w!("&Next heading\tCtrl+Page Down")),
+            (VK_PRIOR, w!("&Previous heading\tCtrl+Page Up")),
+        ] {
+            AppendMenuW(*search, MF_STRING, key.0.into(), label)?;
+        }
+    }
     AppendMenuW(*bar, MF_POPUP, search.0 as usize, w!("&Search"))?;
     std::mem::forget(search);
     SetMenu(hwnd, Some(*bar))?;
     std::mem::forget(bar); // The window destroys the bar.
     Ok(())
+}
+
+pub(super) unsafe fn jump(field: &Control, at: usize) -> Result<()> {
+    let store = field.store();
+    store.select_span(at..at)?;
+    store.reveal_span(at..at, true)?;
+    InvalidateRect(Some(field.hwnd), None, false).ok()
 }
 
 impl Window {
@@ -75,7 +92,7 @@ impl Window {
         }
         let key = VIRTUAL_KEY(msg.wParam.0 as u16);
         let key = match (key, GetKeyState(VK_SHIFT.0.into()) < 0) {
-            (VK_O | VK_W | VK_H, false) => key,
+            (VK_N | VK_O | VK_W | VK_H | VK_G | VK_PRIOR | VK_NEXT, false) => key,
             (VK_S, true) => SAVE_AS,
             _ => return Ok(false),
         };
@@ -103,6 +120,22 @@ impl Window {
             self.picker.choose(self, Some(&field))?;
         } else if key == VK_F {
             self.find(&field, true, false, false)?;
+        } else if key == VK_G {
+            self.show_outline(&field)?;
+        } else if matches!(key, VK_PRIOR | VK_NEXT) {
+            use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+            if !field.prepare_command(self)? || self.closing() {
+                return Ok(());
+            }
+            let store = field.store();
+            let Some(md) = store.markdown()? else {
+                return Ok(());
+            };
+            let Some(at) = md.heading_from(store.caret_offset(), key == VK_PRIOR) else {
+                let _ = MessageBeep(MB_ICONINFORMATION);
+                return Ok(());
+            };
+            jump(&field, at)?;
         } else if key == VK_H {
             if field.prepare_command(self)? && !self.closing() {
                 self.find.get_or_init(Default::default).start(
@@ -111,10 +144,15 @@ impl Window {
                     find::Action::Replace,
                 )?;
             }
-        } else if key == VK_O && field.prepare_command(self)? && !self.closing() {
+        } else if matches!(key, VK_N | VK_O) && field.prepare_command(self)? && !self.closing() {
             // An independent picker leaves the current window's save and recovery loop live.
-            let open =
-                std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+            let open = std::env::current_exe().and_then(|exe| {
+                let mut command = std::process::Command::new(exe);
+                if key == VK_N {
+                    command.arg("--new");
+                }
+                command.spawn()
+            });
             if let Err(error) = open {
                 MessageBoxW(
                     Some(self.hwnd),
@@ -192,15 +230,22 @@ enum Kind {
 }
 
 impl Saves {
-    pub fn open(form: &mut Form, file: Option<PathBuf>) -> std::result::Result<Self, String> {
+    pub fn open(
+        form: &mut Form,
+        file: Option<crate::files::Document>,
+    ) -> std::result::Result<Self, String> {
         let mut saves = Self {
             name: None,
             deadline: None,
             failed: false,
             notice: None,
         };
-        if let Some(path) = file {
-            form.bind_document(&path)?;
+        if let Some(crate::files::Document { path, create }) = file {
+            if create {
+                form.create_document(&path)?;
+            } else {
+                form.bind_document(&path)?;
+            }
             saves.name = Some(path.file_name().unwrap().to_string_lossy().into_owned());
             saves.report(None, Kind::Save);
         }

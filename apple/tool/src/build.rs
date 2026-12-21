@@ -314,9 +314,8 @@ fn build_at(
             origin::compile_for_build(source, target, qualify_origin, |errors| {
                 Failure::compilation_refusals(errors, &fix)
             })?;
-        if qualify_origin && selected.is_none() {
-            return Err("origin qualification requires a collection envelope".into());
-        }
+        reject_if!(qualify_origin && selected.is_none() =>
+            "origin qualification requires a collection envelope".into());
 
         haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
@@ -347,9 +346,8 @@ fn build_at(
             publication::check_extensions(&manifest.json)?;
         }
         let has_world = !app_worlds.is_empty();
-        if has_world && resident.is_some() {
-            return Err("resident iOS sessions cannot mount declared worlds; build a standalone iOS app instead".into());
-        }
+        reject_if!(has_world && resident.is_some() =>
+            "resident iOS sessions cannot mount declared worlds; build a standalone iOS app instead".into());
         own.set_worlds(has_world);
         // Before the kind refusals: this one names each canvas and its surface.
         if selected_canvas.is_none() && !has_world {
@@ -680,7 +678,7 @@ fn build_at(
             reloadable || flags.field_change || selection::field_handles(&plan, EventKind::Input);
         let gestures = swift_hooks::needs_gesture_bridge(&plan);
         own.config.gestures = gestures;
-        let layout_pan = exact_core_plan::presentation::hears_pan(&plan);
+        let layout_pan = swift_hooks::LayoutPan::for_plan(&plan);
         let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
         let separator_keys = resident_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "swift/Separator");
@@ -918,6 +916,14 @@ fn build_at(
             && !worker_engine
             && enabled(selection::dialog_sheet);
         sources.swift(dialog_sheet, "swift/DialogOwner");
+        own.config.sheet_return =
+            dialog_sheet && enabled(|p| selection::has_node(p, exact_schema::NodeType::List));
+        if own.config.sheet_return {
+            header += "void *exact_clock_shown_list_anchor(void *, const ExactSceneTarget *);\n\
+                       void exact_clock_shown_release_anchor(void *);\n\
+                       bool exact_clock_shown_resolve_anchor(void *, const void *, ExactSceneTarget *, double *);\n";
+            registry += include_str!("../../swift/SheetReturn.swift");
+        }
         if dialog_sheet || (owner.reports_owners() && navigation) {
             sources.push(root().join("apple/swift/ControllerSample.swift"));
             sources.swift(owner.samples_bands(), "swift/NativeChain");
@@ -961,6 +967,7 @@ fn build_at(
                     companion,
                     accessible: hooks.accessibility,
                     navigation,
+                    live_routes: hooks.live_routes(),
                     dialog_sheet,
                     core_in_app: navigation && own.is_core(),
                     styled: text_styles,
@@ -1163,7 +1170,7 @@ fn build_at(
             "tool/tests/images/MixedChecks",
         );
         sources.swift(
-            gestures || layout_pan || flags.back_guards,
+            gestures || layout_pan != swift_hooks::LayoutPan::None || flags.back_guards,
             "swift/GestureScroll",
         );
         hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
@@ -1428,7 +1435,7 @@ fn build_at(
     )?;
     if let (Some(stage), Some(_)) = (stage, &result) {
         let record = stage.path().join("product.json");
-        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], |_| Ok(()))?;
+        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], None, |_| Ok(()))?;
     }
     Ok(result)
 }

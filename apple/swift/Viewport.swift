@@ -12,7 +12,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
 
   extension UIScrollView {
     fileprivate var halfPixel: CGFloat { 0.5 / max(1, traitCollection.displayScale) }
-    fileprivate var canRestoreReader: Bool { !isTracking && !isDragging && !isDecelerating }
+    fileprivate var readerIsMoving: Bool {
+      if isDragging || isDecelerating { return true }
+      if #available(iOS 17.4, *) { return isScrollAnimating }
+      return false
+    }
+    fileprivate var canRestoreReader: Bool { !isTracking && !readerIsMoving }
   }
 
   class ViewportScroll: ViewportScrollBase {
@@ -49,14 +54,14 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       stripReader = (contentSize, x, position.right, x)
     }
 
-    // At an exact fit UIKit can follow either edge when the frame narrows.
+    // When every card fits, UIKit can follow either edge as the frame narrows.
     // Record its choice during the write so a later swipe still wins.
     override var frame: CGRect {
       get { super.frame }
       set {
         let leavingFit =
           stripReader?.expected == 0 && stripInsets == .zero
-          && bounds.width == contentSize.width && newValue.width < bounds.width
+          && bounds.width >= contentSize.width && newValue.width < bounds.width
         #if NAV_CHROME
           let previousTop = super.frame.minY
         #endif
@@ -87,7 +92,10 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       _ sides: UIEdgeInsets, _ previous: inout ViewportScrollInsets.Position?
     ) {
       guard canRestoreStrip else {
-        stripReader = nil
+        // An unchanged report can arrive during a bounce at the last card.
+        if sides != stripInsets || contentInsetAdjustmentBehavior != .automatic {
+          stripReader = nil
+        }
         return
       }
       if stripReader == nil, stripInsets != .zero && sides == .zero, let position = previous {
@@ -353,6 +361,40 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
   }
   extension SessionView {
+    // A swipe or animation can return to the clamp before the next inset report.
+    // Count only travel through the document, ignoring elastic overscroll.
+    func readerScrolled(_ scroll: ViewportScroll, from old: CGPoint, to current: CGPoint) {
+      let strip = old.x != current.x && scroll.stripReader != nil
+      let inspector = old.y != current.y && scrollInsets.inspectorReader != nil
+      guard strip || inspector, scroll.readerIsMoving,
+        let id = UInt32(exactly: scroll.tag), views[id] === scroll
+      else { return }
+      let inset = scroll.adjustedContentInset
+      func moved(_ a: CGFloat, _ b: CGFloat, _ low: CGFloat, _ high: CGFloat) -> Bool {
+        max(low, min(high, a)) != max(low, min(high, b))
+      }
+      let size = scroll.contentSize
+      let port = scroll.bounds.size
+      if strip && moved(old.x, current.x, -inset.left, size.width + inset.right - port.width) {
+        scroll.stripReader = nil
+      }
+      if inspector, scrollInsets.inspectorReader?.id == id,
+        moved(old.y, current.y, -inset.top, size.height + inset.bottom - port.height)
+      {
+        scrollInsets.inspectorReader = nil
+      }
+    }
+
+    func acceptScrollMovement(
+      _ scroll: UIScrollView, id: UInt32, from current: CGPoint, clamp: (CGPoint) -> CGPoint
+    ) {
+      // Settling an elastic edge alone does not select a different card or row.
+      let before = clamp(current)
+      let after = clamp(scroll.contentOffset)
+      let axes: UInt32 = (before.x == after.x ? 0 : 1) | (before.y == after.y ? 0 : 2)
+      if axes != 0 { acceptScrollPosition(scroll, id: id, axes: axes) }
+    }
+
     func acceptScrollPosition(_ scroll: UIScrollView, id: UInt32, axes: UInt32) {
       if let prior = scrollInsets.beforeWindowChange[id] {
         let current = ViewportScrollInsets.Position(scroll)
@@ -499,7 +541,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         let distance = prior.offset.y + prior.leading.y
         let saved: ViewportScrollInsets.InspectorReader? = held.flatMap { reader in
           guard reader.id == id, reader.visit == entry.visit else { return nil }
-          let atExpected = !resized && abs(distance - reader.expected) < tolerance
+          let atExpected = abs(distance - reader.expected) < tolerance
           let clamped = prior.atBottom && distance <= reader.expected + tolerance
           return clamped || atExpected ? reader : nil
         }
@@ -913,10 +955,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       let policy = authored ?? (never ? .never : .automatic)
       let mount = scrollInsets.mounted[id]
       let created = mount == true
-      let moved = mount == false
       let write = created || scroll.contentInsetAdjustmentBehavior != policy
       // A route can change its leading clearance even with the same policy.
-      let rebase = moved || (write && !created && (changed || policy == .automatic))
+      let rebase = mount == false || (write && !created && (changed || policy == .automatic))
       let previous = rebase ? (saved ?? .init(scroll)) : nil
       guard write else { return previous }
       scroll.contentInsetAdjustmentBehavior = policy
@@ -938,7 +979,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       rebase: Bool, shift: CGPoint = .zero, searchY: CGFloat? = nil,
       beforeExchange: UIEdgeInsets? = nil
     ) {
-      // Leave a live pull or momentum with UIKit, including elastic offsets.
+      // Leave active scrolling to UIKit, including elastic offsets.
       guard scroll.canRestoreReader else { return }
       let after = scroll.adjustedContentInset
       var offset = position.offset

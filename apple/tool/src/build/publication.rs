@@ -40,11 +40,8 @@ pub(super) fn manifest_id(
     };
     exact_apple_stamp::plist::validate_bundle_id(id)
         .map_err(|error| Failure::check(error.message))?;
-    if id.contains('_') {
-        return Err(Failure::check(
-            "use only letters, digits, periods and hyphens in the iOS bundle identifier",
-        ));
-    }
+    reject_if!(id.contains('_') =>
+        Failure::check("use only letters, digits, periods and hyphens in the iOS bundle identifier"));
     Ok(Some(id.to_owned()))
 }
 
@@ -86,11 +83,8 @@ pub(super) fn add_launch_sources(
         sources.push(root().join("apple/development/LaunchObservation.swift"));
     }
     if let Some(audit) = audit_launch {
-        if !options.simulator || !launch_marks {
-            return Err(
-                "a launch audit requires a simulator development app with transport".into(),
-            );
-        }
+        reject_if!(!options.simulator || !launch_marks =>
+            "a launch audit requires a simulator development app with transport");
         sources.push(audit.to_path_buf());
     }
     Ok(())
@@ -357,9 +351,7 @@ pub(super) fn worlds(
         .as_object()
         .ok_or("worlds must be an object mapping canvas surface names to world package names")?;
     for (surface, pkg) in map {
-        if surface.trim().is_empty() {
-            return Err("worlds surface name must not be empty".into());
-        }
+        reject_if!(surface.trim().is_empty() => "worlds surface name must not be empty");
         let crate_name = pkg
             .as_str()
             .filter(|s| !s.trim().is_empty())
@@ -397,6 +389,7 @@ pub fn outcome(product: &Product) -> Result<Outcome> {
     }
     for path in [
         product.bundle.join("hello.plan"),
+        product.bundle.with_file_name("entitlements.plist"),
         product.bundle.with_file_name(delivery::EXPRESSION_RECORD),
     ] {
         if path.exists() {
@@ -466,12 +459,9 @@ pub(super) fn record_product(
             .ok_or("missing executable name")?,
     );
     let attributed = product.ledger.values().sum::<u64>();
-    if attributed != product.bundle_bytes {
-        return Err(Failure::Internal(format!(
-            "the ledger attributes {attributed} of the bundle's {} bytes",
-            product.bundle_bytes
-        )));
-    }
+    reject_if!(attributed != product.bundle_bytes =>
+        "the ledger attributes {attributed} of the bundle's {} bytes",
+        product.bundle_bytes);
     let mut receipt = serde_json::to_value(&product).unwrap();
     receipt["signed"] = device.is_none().into();
     if let Some(entitlements) = device {
@@ -623,9 +613,7 @@ pub(super) fn check_executable_markers(
 /// Recreate the bundle to drop removed providers and all standalone icons
 /// from the previous catalog, including sizes the new build no longer uses.
 pub(super) fn prepare_bundle(bundle: &Path) -> Result<()> {
-    if bundle.is_symlink() {
-        return Err("product bundle cannot be a symlink".into());
-    }
+    reject_if!(bundle.is_symlink() => "product bundle cannot be a symlink");
     if bundle.join("ExactModules.json").is_file()
         || bundle.join("Frameworks").is_dir()
         || bundle.join("Assets.car").is_file()
