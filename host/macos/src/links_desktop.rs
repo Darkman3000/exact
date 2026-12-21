@@ -628,7 +628,7 @@ fn emit_multi_window_and_host_command_links(
             "exact_session_take_window_intent"
         };
         swift.extend([
-            r#"func drainAppWindowIntents(_ host: SessionView) {
+            r#"@MainActor func drainAppWindowIntents(_ host: SessionView) {
   guard let session = host.session, let app = NSApp.delegate as? ExactMacAppDelegate,
     let registry = app.windowRegistryStorage as? MacWindowRegistry,
     registry.checkOpening(host, epoch: exact_app_auth_epoch(host.appHandle))
