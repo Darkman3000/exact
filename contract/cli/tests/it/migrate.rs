@@ -39,6 +39,10 @@ component Field:
 
 component Result:
   resource label = load() as shape string
+  task clear mount:
+    after(100, dismiss)
+  action dismiss:
+    let done = true
   view:
     column:
       text(label)
@@ -55,15 +59,19 @@ component Clock:
 "#;
     let path = app.write("app.contract", source);
     let after = contract::migrate_source(source).unwrap();
-    for (input, line) in [(app.0.as_path(), 32), (path.as_path(), 33)] {
+    for (input, first) in [(app.0.as_path(), 25), (path.as_path(), 26)] {
         let edit = (path.clone(), source.to_owned(), after.clone());
         let warnings = contract::CompileSession::new().migration_task_warnings(input, [edit]);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(
-            warnings[0].starts_with(&format!("app.contract:{line}:3:")),
-            "{warnings:?}"
-        );
-        assert!(warnings[0].contains("`task refresh`"), "{warnings:?}");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for (line, task) in [(first, "clear"), (first + 11, "refresh")] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.starts_with(&format!("app.contract:{line}:3:"))
+                        && w.contains(&format!("`task {task}`"))),
+                "{warnings:?}"
+            );
+        }
     }
 }
 
