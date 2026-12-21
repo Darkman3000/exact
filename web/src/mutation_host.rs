@@ -7,26 +7,30 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
 pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
-    use exact_plan::{bytecode::instructions, StrId};
+    use exact_plan::{bytecode::instructions, SlotsId, StrId};
+    use std::collections::BTreeSet;
     let (module, mut any_send, mut app_send) = (&plan.facts.app_module, false, false);
     for action in &plan.actions {
-        let (mut has_send, mut has_app, mut has_mut) = (false, false, false);
+        let mut sent = BTreeSet::new();
+        let mut written = BTreeSet::new();
         for step in instructions(plan.code(action.body)) {
             let op = step.map_err(|error| format!("{error:?}"))?;
             if op.op == Opcode::Send {
-                has_send = true;
-                has_app |=
+                any_send = true;
+                let mutation = plan
+                    .mutations
+                    .get(op.args[0] as usize)
+                    .ok_or("unknown mutation")?;
+                sent.insert(mutation.slot);
+                app_send |=
                     module.enabled() && module.has_source(plan.str(StrId(op.args[1] as u32)));
             } else if op.op == Opcode::StoreSlot {
-                has_mut |= plan.mutations.iter().any(|m| m.slot.0 == op.args[0] as u32);
+                written.insert(SlotsId(op.args[0] as u32));
             }
         }
-        if has_send {
-            any_send = true;
-            app_send |= has_app;
-            if has_mut {
-                return Err("mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action".into());
-            }
+        // Assignments invalidate pending work only on their own mutation.
+        if !sent.is_disjoint(&written) {
+            return Err("mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action".into());
         }
     }
     Ok((any_send, app_send))
