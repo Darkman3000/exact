@@ -36,20 +36,18 @@ pub(super) fn names(c: &Component, n: u32) -> BTreeMap<String, String> {
 /// outside every region arm, `Some(Some(gate))` under `if` and view `match`
 /// arms only, and `None` under a row, an optional `match` arm or a tab
 /// panel.
-fn placement(ctx: &Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
-    ctx.gates
-        .iter()
-        .try_fold(None, |shown: Option<Expr>, gate| {
-            let gate = gate.clone()?;
-            Some(Some(match shown {
-                None => gate,
-                Some(outer) => Expr::Binary(BinOp::And, Box::new(outer), Box::new(gate), span),
-            }))
-        })
+fn placement(ctx: &mut Ctx<'_>, span: crate::Span) -> Option<Option<Expr>> {
+    let mut shown = None;
+    for i in 0..ctx.gates.len() {
+        // Bind each arm separately. An inner let must not run while the outer arm is hidden.
+        let gate = capture(ctx.gates[i].clone()?, ctx);
+        shown = gated(shown, Some(gate), span);
+    }
+    Some(shown)
 }
 
-fn gated(shown: &Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
-    match (shown.clone(), own) {
+fn gated(shown: Option<Expr>, own: Option<Expr>, span: crate::Span) -> Option<Expr> {
+    match (shown, own) {
         (Some(s), Some(g)) => Some(Expr::Binary(BinOp::And, Box::new(s), Box::new(g), span)),
         (s, g) => s.or(g),
     }
@@ -131,7 +129,7 @@ pub(super) fn lift(
         }
         let (args, pages) = super::subst::subst_request(r, &mut renamed);
         let own = r.gate.as_ref().map(|g| subst_expr(g, &mut renamed));
-        let gate = gated(&shown, own, span);
+        let gate = gated(shown.clone(), own, span);
         let lifted = ResourceDecl {
             name: owned[&r.name].clone(),
             args,
@@ -175,7 +173,8 @@ pub(super) fn lift(
         let mut continuation = |(a, at): &(String, crate::Span), failed: bool| {
             let kind = if failed { "failedWrapper" } else { "then" };
             let wrapper = || lifted(&format!("@{kind}:{}", m.name), n);
-            (callback(a, *at, subst, wrapper, failed, &mut wrappers), *at)
+            let call = subst.get(a).cloned();
+            (callback(a, *at, call, wrapper, failed, &mut wrappers), *at)
         };
         ctx.extra_mutations.push(MutationDecl {
             name: owned[&m.name].clone(),
@@ -193,19 +192,18 @@ pub(super) fn lift(
 fn callback(
     action: &str,
     at: crate::Span,
-    subst: &BTreeMap<String, Expr>,
+    call: Option<Expr>,
     wrapper: impl FnOnce() -> String,
     failed: bool,
     wrappers: &mut Vec<Action>,
 ) -> String {
-    let Some(Expr::Call(f, held, _)) = subst.get(action) else {
+    let Some(Expr::Call(f, mut args, _)) = call else {
         return action.to_owned();
     };
-    if held.is_empty() {
-        return f.clone();
+    if args.is_empty() {
+        return f;
     }
     let name = wrapper();
-    let mut args = held.clone();
     let mut params = Vec::new();
     if failed {
         params.push(Param {
@@ -233,6 +231,40 @@ fn callback(
     name
 }
 
+/// Root expressions run outside the view. Bind only the locals they read,
+/// working back through dependencies without duplicating shared inputs.
+pub(super) fn capture(mut body: Expr, ctx: &mut Ctx<'_>) -> Expr {
+    use subst::SubstitutionValue;
+    if ctx.view_lets.is_empty() {
+        return body;
+    }
+    let mut free = BTreeSet::new();
+    body.free_names(&mut free);
+    let span = body.span();
+    let mut captured = false;
+    for (name, value) in ctx.view_lets.iter().rev() {
+        if free.remove(name) {
+            captured = true;
+            value.free_names(&mut free);
+            body = Expr::Let {
+                name: name.clone(),
+                value: Box::new(value.clone()),
+                span,
+                body: Box::new(body),
+            };
+        }
+    }
+    if captured && !body.fits_depth(crate::parser::MAX_TREE_DEPTH) {
+        ctx.refuse(
+            "syntax-expression-depth",
+            "this expression is too deep after binding view locals. Move the calculation to a parent derive.",
+            span,
+        );
+        return Expr::None(span);
+    }
+    body
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -257,16 +289,21 @@ pub(super) fn lift_tasks(
     let mut wrappers = Vec::new();
     for t in &c.tasks {
         let (delay, action, at) = &t.timer;
-        let own = t.gate.as_ref().map(|g| subst_expr(g, child));
-        let gate = gated(&shown, own, t.span);
-        let key = t.key.as_ref().map(|k| subst_expr(k, child));
-        let delay = subst_expr(delay, child);
+        let mut resolve = |e: &Expr| capture(subst_expr(e, child), ctx);
+        let own = t.gate.as_ref().map(&mut resolve);
+        let gate = gated(shown.clone(), own, t.span);
+        let key = t.key.as_ref().map(&mut resolve);
+        let delay = resolve(delay);
         // The action's substitution is a call with its captured props.
-        let exprs = gate
-            .iter()
-            .chain(&key)
-            .chain([&delay])
-            .chain(child.map().get(action));
+        let call = child.map().get(action).map(|e| match e {
+            Expr::Call(f, args, span) => Expr::Call(
+                f.clone(),
+                args.iter().map(|e| capture(e.clone(), ctx)).collect(),
+                *span,
+            ),
+            _ => e.clone(),
+        });
+        let exprs = gate.iter().chain(&key).chain([&delay]).chain(&call);
         if let Some(read) = framed_read(ctx, exprs) {
             let name = c.declared_name();
             ctx.refuse(
@@ -280,7 +317,7 @@ pub(super) fn lift_tasks(
             continue;
         }
         let wrapper = || lifted(&format!("@task:{}", t.name), n);
-        let action = callback(action, *at, child.map(), wrapper, false, &mut wrappers);
+        let action = callback(action, *at, call, wrapper, false, &mut wrappers);
         ctx.extra_tasks.push(crate::ast::Task {
             name: lifted(&t.name, n),
             kind: t.kind,
