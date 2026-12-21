@@ -273,3 +273,17 @@ test('inherited keepalive: false overrides a keepalive Request for exactBodyTo a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the picker recipe checks the entire part before a retry', async () => {
+  const guide = readFileSync(resolve(ROOT, 'docs/reference.md'), 'utf8');
+  const example = guide.split('### Pick a file of any type\n')[1].split('\n### ')[0].split('```ts\n')[1]?.split('```')[0];
+  expect(example).toBeDefined();
+  const check = new Function('storage', 'path', 'start', 'length', 'stat', 'saved', `return (async () => { ${example}\nreturn bytes; })()`);
+  const bytes = new Uint8Array([1, 2, 3]), saved = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const stat = { size: 6, modifiedMs: 7 };
+  const readRange = async (...args) => { expect(args).toEqual(['app:/data/movie', 3, 3, { expect: stat }]); return bytes.buffer; };
+  const verify = () => check({ fs: { readRange } }, 'app:/data/movie', 3, 3, stat, saved);
+  expect(await verify()).toEqual(bytes.buffer);
+  bytes[1]++;
+  await expect(verify()).rejects.toThrow('Pick the original file again');
+});

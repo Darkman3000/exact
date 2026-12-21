@@ -6821,29 +6821,30 @@ See the [capture recipe](recipes/screen-capture.md) for setup and fixtures.
 
 ### Pick a file of any type
 
-An `input type="file"` with no `accept` (or `accept="*/*"`) offers any file;
-`multiple` allows more than one. Tap a visible input or call `showPicker(id)`
-from an action to open it. `change` receives `Picked[]` with each file's name, type, size and
-`app:/tmp/picked/` path. The copy at `path` is named `<id>.<ext>`, `<id>` from the
-launch and a counter, never after the file: show or upload it under `name`. The
-copy lasts until `app:/tmp/picked/` is next emptied, whole, with anything else
-written there: natively at each launch, as storage is configured; on the web at the
-first pick after each page load. Until then a web copy outlives reloads, and
-browser restarts for as long as the browser keeps the page's store, which private
-browsing discards when it ends. A web copy is the browser's own, which
-later changes to the file on disk do not reach. Where the page's store is
-unavailable or cannot make `app:/tmp/picked/`, the pick still arrives and the page
-shows it from memory alone, warning `picked files are not stored` in the console:
-a reload loses it, and the data module cannot read it, so `copyFile` and
-`exactBodyFrom` fail. To keep a pick, as an upload that
-resumes must, `copyFile` it into `app:/data`, and keep the upload's own records
-outside `app:/tmp/picked/`. `rename` fails natively where `app:/tmp` and
-`app:/data` are on different file systems, as they may be on Linux
-(`XDG_CACHE_HOME` and `XDG_DATA_HOME`). On the web `exactBodyFrom` sends the copy
-as it sends the pick (What a data module can use, above). A
-specific `accept` list is limited to media types and types in the app's
-`file_handlers`. The live Linux picker is unavailable;
-its agent substitute accepts any file.
+Tap an `input type="file"` or call `showPicker(id)` from an action. Omit `accept` or use `*/*` for any file.
+A list can name media types and types in `file_handlers`. Use `multiple` for several files.
+Linux has only the agent picker, which accepts any file. `change` receives `Picked[]` with name,
+type, size and path. Show `name`. The path uses a launch ID and counter (`app:/tmp/picked/<id>.<ext>`).
+
+Native hosts empty that folder at launch. The web empties it on the first pick after each page load.
+Web picks survive reloads and restarts while site storage lasts. Private browsing clears it at session end.
+If storage or folder creation fails, the console warns `picked files are not stored`. The page can
+display the pick until reload, but the data module cannot read it.
+
+To resume an upload, use `storage.fs.copyFile` to keep the pick in `app:/data` with its checkpoint.
+On Linux, `rename` can fail across file systems. In private Chromium, editing the original can
+change even this copy or make it unreadable. Checking the first and last MiB misses edits in the middle.
+Save the copy’s `stat` and each part’s SHA-256 before uploading. Check a 5 MiB part against its saved
+digest (`saved`, a `Uint8Array`) before retrying.
+
+```ts
+const bytes = await storage.fs.readRange(path, start, length, { expect: stat });
+const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+if (bytes.byteLength !== length || hash.some((b, i) => b !== saved[i])) throw new Error("Pick the original file again");
+```
+
+On the web, send these bytes as `body` to avoid a second read. If the file stays intact,
+`exactBodyFrom: { path, start, end }` sends the part without loading its bytes into JavaScript.
 
 On Windows, the Open dialog starts with all matching file types selected
 together. It uses each extension in `accept` directly. For a MIME type it
