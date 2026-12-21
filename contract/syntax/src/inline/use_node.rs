@@ -923,15 +923,23 @@ fn prepare_use<'a>(
     } else {
         Cow::Borrowed(c.view.as_slice())
     };
-    if let Err(e) = share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx) {
+    let provides = if let Err(e) =
+        share_instance_props(c, &mut view, &child_subst, &derives, &value_names, ctx)
+    {
         ctx.refuse(e.id, e.message, e.span);
-        return None;
-    }
-    let provides = c
-        .provides
-        .iter()
-        .map(|b| (b.name.clone(), subst_expr(&b.expr, &mut child)))
-        .collect();
+        if !matches!(ctx.mode, Expansion::Migration) {
+            return None;
+        }
+        // Placement still needs the view. Never copy a refused expression
+        // into every read or let this visit hide a later call's timers.
+        child_subst.clear();
+        Vec::new()
+    } else {
+        c.provides
+            .iter()
+            .map(|b| (b.name.clone(), subst_expr(&b.expr, &mut child)))
+            .collect()
+    };
     Some(Prepared {
         view,
         subst: child_subst,
