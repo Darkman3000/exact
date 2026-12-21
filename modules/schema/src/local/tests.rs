@@ -856,3 +856,87 @@ fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
         .unwrap_err()
         .contains("NSPhotoLibraryUsageDescription"));
 }
+
+fn cards_interface() -> Interface {
+    let (interface, _) = parse::read(
+        "type Moved = { card: Id<Card>, deck: Id<Deck> }\nmodule:\n  async move(card: Id<Card>, destination: Id<Deck>) -> Moved\n",
+        "local/cards",
+    ).unwrap();
+    interface
+}
+
+#[test]
+fn string_ids_reach_swift_arguments_and_result_fields() {
+    let interface = cards_interface();
+    let schema = &interface.schema;
+    let ty = &schema.operations[0].args[0].ty;
+    assert_eq!(
+        crate::export::type_string(ty, &Default::default()).unwrap(),
+        "Id<Card>"
+    );
+    let swift = crate::codegen::generate_swift6(schema, "core", "ExactModules")
+        .unwrap()
+        .content;
+    for entity in ["Card", "Deck"] {
+        assert_eq!(
+            swift.matches(&format!("struct ExactId_{entity}:")).count(),
+            1
+        );
+    }
+    assert!(swift.contains("card: ExactId_Card"));
+    assert!(swift.contains("destination: ExactId_Deck"));
+    assert!(swift.contains("deck: ExactId_Deck"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn swift_rejects_swapped_ids_and_round_trips_record_fields_as_strings() {
+    use std::process::Command;
+
+    let interface = cards_interface();
+    let swift = crate::codegen::generate_swift6(&interface.schema, "core", "Foundation")
+        .unwrap()
+        .content;
+    let source = swift
+        + r#"
+public protocol ExactModuleSlice {}
+public struct CallContext {}
+extension Moved: Codable {}
+let card = ExactId_Card(rawValue: "c1")
+let deck = ExactId_Deck(rawValue: "d1")
+let args = LocalCards_MoveArgs(card: card, destination: deck)
+let moved = Moved(card: args.card, deck: args.destination)
+let data = try JSONEncoder().encode(moved)
+let wire = try JSONDecoder().decode([String: String].self, from: data)
+precondition(wire == ["card": "c1", "deck": "d1"])
+let decoded = try JSONDecoder().decode(Moved.self, from: data)
+precondition(decoded == moved)
+"#;
+    let app = App::new();
+    let path = app.0.join("main.swift");
+    fs::write(&path, &source).unwrap();
+    let run = Command::new("swift").arg(&path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(
+        &path,
+        source.replace(
+            "card: card, destination: deck",
+            "card: deck, destination: card",
+        ),
+    )
+    .unwrap();
+    let bad = Command::new("swiftc")
+        .arg("-typecheck")
+        .arg(path)
+        .output()
+        .unwrap();
+    let reason = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        !bad.status.success() && reason.contains("ExactId_Card") && reason.contains("ExactId_Deck"),
+        "{reason}"
+    );
+}

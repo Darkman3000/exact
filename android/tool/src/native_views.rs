@@ -72,7 +72,7 @@ fn codec(t: &TypeRef, value: Option<&str>, depth: usize) -> String {
                 TypeRef::Bool => "boolean",
                 TypeRef::Int { .. } => "integer",
                 TypeRef::Float { .. } => "number",
-                TypeRef::String { .. } => "text",
+                TypeRef::Id { .. } | TypeRef::String { .. } => "text",
                 TypeRef::Bytes { .. } => "bytes",
                 _ => unreachable!("non-scalar type"),
             };

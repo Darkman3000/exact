@@ -19,6 +19,9 @@ fn ty(expr: &TypeExpr) -> Result<TypeRef, String> {
             },
             other => TypeRef::Named { name: other.into() },
         },
+        TypeExpr::Id(entity, contract_syntax::IdCarrier::String, _) => TypeRef::Id {
+            entity: entity.clone(),
+        },
         TypeExpr::Option(t, _) => TypeRef::Option {
             inner: Box::new(ty(t)?),
         },

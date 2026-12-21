@@ -1368,6 +1368,20 @@ fn type_expr(ty: &str, span: Span) -> Result<TypeExpr, String> {
     if let Some(inner) = ty.strip_prefix("option<").and_then(|t| t.strip_suffix('>')) {
         return Ok(TypeExpr::Option(Box::new(type_expr(inner, span)?), span));
     }
+    if let Some(entity) = ty.strip_prefix("Id<").and_then(|t| t.strip_suffix('>')) {
+        if entity.starts_with(|c: char| c.is_ascii_alphabetic())
+            && entity
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return Ok(TypeExpr::Id(
+                entity.into(),
+                contract_syntax::IdCarrier::String,
+                span,
+            ));
+        }
+        return Err(format!("invalid Id entity `{entity}`"));
+    }
     if let Some(members) = ty.strip_prefix("enum<").and_then(|t| t.strip_suffix('>')) {
         let members: Vec<String> = members.split('|').map(|m| m.trim().to_owned()).collect();
         if members.iter().any(String::is_empty) {
