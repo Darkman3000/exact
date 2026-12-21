@@ -1,8 +1,8 @@
-name: Open the same row in the signed releases
+name: Delete and restore a row on the cover screen
 
 on:
   push:
-    branches: [checks/a-row-with-a-button-056e3a]
+    branches: [checks/last-item-here-056e3a]
     paths: [.github/workflows/review-page-lift.yml, '.github/page-lift/**']
 
 permissions: {}
@@ -15,7 +15,7 @@ jobs:
     permissions:
       actions: read
     steps:
-      - name: Read the signed apps from run 50681484805
+      - name: Read the signed apps from run 50691943331
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -23,10 +23,8 @@ jobs:
           d="$RUNNER_TEMP/apps"
           mkdir "$d"
           cd "$d"
-          gh api repos/expo/exact/actions/artifacts/17390176449/zip >base.zip
-          gh api repos/expo/exact/actions/artifacts/17390073697/zip >trial.zip
-          echo 'deb6b73ac997f8f809b58fc094b50614fbb113874b8e9a178fd09ca5c0d9389d  base.zip' | sha256sum --check
-          echo 'fc9159ee58e544c94d706a00e72aa573bce01102e952af046eddf1172c6ec09d  trial.zip' | sha256sum --check
+          gh api repos/expo/exact/actions/artifacts/17394287571/zip >owner.zip
+          echo '236ac0b0b297939b1bb946eac9abc083298f70321eb29fe89063b76f5239b7a3  owner.zip' | sha256sum --check
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: from-release
@@ -39,14 +37,17 @@ jobs:
     needs: fetch
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 180
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      BASE_SHA: deb6b73ac997f8f809b58fc094b50614fbb113874b8e9a178fd09ca5c0d9389d
-      TRIAL_SHA: fc9159ee58e544c94d706a00e72aa573bce01102e952af046eddf1172c6ec09d
+      OWNER_SHA: 236ac0b0b297939b1bb946eac9abc083298f70321eb29fe89063b76f5239b7a3
+      ARM: owner
+      ARM_REV: a97e87425ff6f87c2476ea489860807cf7f99715
+      ARM_TREE: bc32a4ea30ac9f5f2a6eda0f947867e33eecc309
+      RECIPE: 22b4fd61cb7adb5a87c71e47278525743d081b27
       PRIOR_CHECKS: fede3291b48f15b6a781d8044517f54424e6746c
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -65,12 +66,25 @@ jobs:
           mkdir "$RUNNER_TEMP/checks"
           git archive "$PRIOR_CHECKS:.github/window-checks" appkit.py ts-tools.sh phone |
             tar -xf - -C "$RUNNER_TEMP/checks"
-          cp .github/page-lift/{Layers.m,Observe.swift,build.py,check.py,display.py} "$RUNNER_TEMP/checks/phone/"
+          d="$RUNNER_TEMP/checks/phone"
+          git fetch -q origin "$RECIPE"
+          test "$(git rev-parse FETCH_HEAD)" = "$RECIPE"
+          git archive "$RECIPE:.github/delete-the-row" empty.contract rows.contract last_item.py pins.json |
+            tar -xf - -C "$d"
+          cp .github/page-lift/{Layers.m,Observe.swift,build.py,check.py,display.py,ink.py,button-check.diff} "$d"
+          sed -e 's/menu = case in ("rows", "flat", "sheet", "viewless")/menu = case in ("rows", "empty")/' \
+            -e 's@z\.read(@z.read(label + "/" + @g' \
+            "$d/watch.py" >"$d/watch.tmp"
+          mv "$d/watch.tmp" "$d/watch.py"
+          cp .github/page-lift/kit.sha256 "$RUNNER_TEMP/checks/"
+          (cd "$RUNNER_TEMP/checks" && shasum -a256 -c kit.sha256)
           mkdir "$RUNNER_TEMP/results"
           git log -1 --format='%H %T' >"$RUNNER_TEMP/results/recipe"
           { sw_vers; uname -m; xcodebuild -version; } >"$RUNNER_TEMP/results/machine"
-          git checkout --quiet --detach 9e89ac6391339c7ae026a1cced3480401cb8b4b3
-          test "$(git rev-parse HEAD)" = 9e89ac6391339c7ae026a1cced3480401cb8b4b3
+          git fetch -q origin "$ARM_REV"
+          git checkout --quiet --detach "$ARM_REV"
+          test "$(git log -1 --format='%H %T')" = "$ARM_REV $ARM_TREE"
+          echo "SIMCTL_TOOL=$(xcrun --find simctl)" >> "$GITHUB_ENV"
           (cd "$RUNNER_TEMP/checks" && shasum -a256 appkit.py phone/*.*) >"$RUNNER_TEMP/results/harness.sha256"
           git fetch --quiet origin tag exact2-final
           test "$(git rev-parse 'exact2-final^{commit}')" = 6c5aa5ea7ce7436deecdc363df92dac5e390a3f2
@@ -84,18 +98,80 @@ jobs:
           cd "$RUNNER_TEMP/exact2"
           bun install --frozen-lockfile
           bun -e 'import "./scripts/duo/hinge.mjs"'
-      - name: Press each row in both releases
-        run: |
-          SIMCTL_TOOL=$(xcrun --find simctl)
-          export SIMCTL_TOOL
-          test -x "$SIMCTL_TOOL"
-          python3 "$RUNNER_TEMP/checks/phone/display.py"
-      - name: Keep the gestures, screens and view order
-        if: ${{ !cancelled() }}
+      - name: Verify and install the test tools
+        id: prep
+        run: python3 -B "$RUNNER_TEMP/checks/phone/display.py" setup
+      - name: Upload owner-setup
+        if: ${{ !cancelled() && steps.prep.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: signed-visits
-          compression-level: 1
-          path: ${{ runner.temp }}/results
+          name: owner-setup
+          path: ${{ runner.temp }}/results/
           if-no-files-found: error
+          compression-level: 1
+          retention-days: 3
+      - name: Delete · Intact release
+        id: delete_plain
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: python3 -B "$RUNNER_TEMP/checks/phone/display.py" visit Delete plain
+      - name: Upload owner-delete-plain
+        if: ${{ !cancelled() && steps.delete_plain.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: owner-delete-plain
+          path: ${{ runner.temp }}/results/Delete-plain
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 3
+      - name: Tap · Intact release
+        id: tap_plain
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: python3 -B "$RUNNER_TEMP/checks/phone/display.py" visit Tap plain
+      - name: Upload owner-tap-plain
+        if: ${{ !cancelled() && steps.tap_plain.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: owner-tap-plain
+          path: ${{ runner.temp }}/results/Tap-plain
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 3
+      - name: Delete · Layer trace
+        id: delete_layers
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: python3 -B "$RUNNER_TEMP/checks/phone/display.py" visit Delete layers
+      - name: Upload owner-delete-layers
+        if: ${{ !cancelled() && steps.delete_layers.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: owner-delete-layers
+          path: ${{ runner.temp }}/results/Delete-layers
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 3
+      - name: Tap · Layer trace
+        id: tap_layers
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: python3 -B "$RUNNER_TEMP/checks/phone/display.py" visit Tap layers
+      - name: Upload owner-tap-layers
+        if: ${{ !cancelled() && steps.tap_layers.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: owner-tap-layers
+          path: ${{ runner.temp }}/results/Tap-layers
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 3
+      - name: Compare the pixels beside the link
+        id: ink
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        run: python3 -B "$RUNNER_TEMP/checks/phone/ink.py"
+      - name: Upload both-paint-orders
+        if: ${{ !cancelled() && steps.ink.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: both-paint-orders
+          path: ${{ runner.temp }}/results/ink
+          if-no-files-found: error
+          compression-level: 1
           retention-days: 3

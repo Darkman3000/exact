@@ -1,13 +1,19 @@
 """Hold each row on both builds of #6819 on the same iOS 27.1 Duo."""
+import json
 import os
 import plistlib
 import shutil
 import struct
 import subprocess as sp
 import time
-import traceback
-from contextlib import ExitStack, nullcontext
+import sys
+from contextlib import nullcontext
 from pathlib import Path
+
+import build as releases_to_check
+import check
+from last_item import inputs, pins
+releases_to_check.inputs, releases_to_check.PINS = inputs, pins
 
 from build import TEMP
 from check import CTL, RESULTS, device_name, gestures, iphone, prepare_gestures, run, write
@@ -25,14 +31,16 @@ def size(png):
 
 
 def trial(device, flags, bounds, app, dest, variant, bundle, row):
-    app_id = "org.example.rows"
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    app_id, name = info["CFBundleIdentifier"], info["CFBundleExecutable"]
+    require(name == {"Delete": "List", "Tap": "Tap"}[row], name)
     def container(kind):
         return Path(sp.check_output([*CTL, "get_app_container", device, app_id, kind], text=True).strip())
 
     def executable():
-        return verify_installed(device, app, app_id)["Meals"]
+        return verify_installed(device, app, app_id)[name]
 
-    expected = sha((app/"Meals").read_bytes())
+    expected = sha((app/name).read_bytes())
     dest.mkdir()
     run(*CTL, "install", device, app)
     try:
@@ -83,58 +91,44 @@ def releases(arm):
     return apps
 
 
-def full(device, flags, apps, out, film):
-    ids = {app: plistlib.loads((app / "Info.plist").read_bytes())["CFBundleIdentifier"]
-           for app in apps.values()}
-    out.mkdir()
-
-    def check(name):
-        placed = {id: verify_installed(device, path, id) for path, id in ids.items()}
-        write(out / f"{name}.json", placed)
-
-    with ExitStack() as cleanup:
-        for path, id in ids.items():
-            run(*CTL, "install", device, path)
-            cleanup.callback(run, *CTL, "uninstall", device, id)
-        check("before")
-        try:
-            gestures(device, flags, folder=out, film=film,
-                     drive=lambda *args, **kw: run(*args, timeout=900, **kw))
-        finally:
-            check("after")
+def hashes(folder):
+    return {str(p.relative_to(folder)): sha(p.read_bytes())
+            for p in folder.rglob("*") if p.is_file()}
 
 
-def main():
-    os.environ.pop("TEST_RUNNER_ROW_PROBE", None)
-    apps = {arm: releases(arm) for arm in ("base", "trial")}
+def setup(arm):
+    apps = releases(arm)
     build()
     prepare_gestures()
     hinge = hinge_tool()
-    write(RESULTS / "observers.json", {p.name: sha(p.read_bytes()) for p in (LAYERS, WINDOW)})
-    failures = {}
-    with iphone("paired", "27.1", "iPhone-Duo") as device:
-        window = viewer(device, RESULTS)
-        flags = fold_cover(device, RESULTS, hinge)
-        bounds = size((RESULTS / "cover.png").read_bytes())
-        visits = [("plain", "Active"), ("recorded", None)]
-        visits += [("layers", row) for row in ("Active", "Opacity", "Plain")]
-        for i, (mode, row) in enumerate(visits):
-            for arm in ("trial base" if i % 2 == 0 else "base trial").split():
-                suffix = "-" + row.lower() if mode == "layers" else ""
-                out = RESULTS / f"{arm}-{mode}{suffix}"
-                print(out.name, flush=True)
-                try:
-                    if mode in ("plain", "layers"):
-                        trial(device, flags, bounds, apps[arm]["rows"], out, mode, window, row)
-                    else:
-                        full(device, flags, apps[arm], out, film=True)
-                except Exception:
-                    traceback.print_exc()
-                    failures[out.name] = traceback.format_exc()
-                write(RESULTS / "failures.json", failures)
-    if failures:
-        raise RuntimeError(", ".join(failures))
+    write(RESULTS / "ready.json", dict(
+        arm=arm,
+        apps={key: [str(app), hashes(app)] for key, app in apps.items()},
+        tools={str(p): sha(p.read_bytes()) for p in (LAYERS, WINDOW, hinge)},
+        hinge=str(hinge)))
+
+
+def visit(arm, row, mode):
+    out = RESULTS / (row + "-" + mode)
+    out.mkdir()
+    ready = json.loads((RESULTS / "ready.json").read_bytes())
+    require(ready["arm"] == arm and mode in ("plain", "layers"), "visit")
+    hinge = Path(ready["hinge"])
+    for p in (LAYERS, WINDOW, hinge):
+        require(sha(p.read_bytes()) == ready["tools"][str(p)], str(p))
+
+    path, expected = ready["apps"][{"Delete": "empty", "Tap": "tap"}[row]]
+    app = Path(path)
+    require(expected and hashes(app) == expected, "Changed release")
+    check.RESULTS = out
+    with iphone(row + "-" + mode, "27.1", "iPhone-Duo") as device:
+        window = viewer(device, out)
+        flags = fold_cover(device, out, hinge)
+        bounds = size((out / "cover.png").read_bytes())
+        trial(device, flags, bounds, app, out / "frames", mode, window, row)
+    require(hashes(app) == expected, "Changed release after visit")
 
 
 if __name__ == "__main__":
-    main()
+    os.environ.pop("TEST_RUNNER_ROW_PROBE", None)
+    {"setup": setup, "visit": visit}[sys.argv[1]](os.environ["ARM"], *sys.argv[2:])

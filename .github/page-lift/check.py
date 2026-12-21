@@ -95,12 +95,8 @@ def gestures(device, flags=(), *, folder=RESULTS, first=False, only=None, film=T
 
 
 def requested(first, only):
-    six = [prefix + row for prefix in ("", "Flat") for row in ("Active", "Opacity", "Plain")]
-    full = six + ["Sheet", "Flow", "Drag", "ButtonPush", "Toolbar", "Hello"]
-    if only is not None:
-        assert not first and only and set(only) <= {*full, "Single"}
-        return only
-    return ["Active"] if first else full
+    assert not first and only in (["Delete"], ["Tap"])
+    return only
 
 
 def check_visits(log, first=False, only=None):
