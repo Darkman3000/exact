@@ -218,7 +218,7 @@ fn migrate_checks_exported_functions_with_their_imports_and_localization_tables(
     app.write("model.contract", "type Entry = { label: string }\n");
     let functions = app.write(
         "labels.contract",
-        "use Entry from \"./model.contract\"\nfn rename(entry: Entry) -> Entry = Entry(entry, label=\"new\")\n",
+        "use Entry as Note from \"./model.contract\"\nfn rename(entry: Note) -> Note = Note(entry, label=\"new\")\n",
     );
     migrate(&functions);
     assert!(std::fs::read_to_string(functions)

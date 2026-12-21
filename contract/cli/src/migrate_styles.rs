@@ -119,10 +119,11 @@ impl crate::CompileSession {
             let mut tables = None;
             let mut tried_tables = false;
             while let Ok((file, _)) = crate::sources::load_in(cx, path, &after, &root) {
-                // Only declared and compiler records can be copied. Check after
-                // resolving imports, before expanding every use of a child view.
-                if file.shapes.is_empty()
-                    && !COMPILER_RECORDS.iter().any(|name| after.contains(name))
+                // Check resolved calls so an import alias counts and a record
+                // name in a string does not force expansion of the whole view.
+                let calls = contract_syntax::scope::summary(&file).called;
+                if !file.shapes.iter().any(|s| calls.contains(&s.name))
+                    && !COMPILER_RECORDS.iter().any(|&name| calls.contains(name))
                 {
                     break;
                 }
@@ -504,13 +505,18 @@ fn define<'a>(
 }
 
 #[test]
-fn migration_skips_record_checks_in_a_localized_view_without_shapes() {
+fn migration_skips_record_checks_when_a_view_only_mentions_a_type() {
     use crate::sources::LOADS;
     let root = std::env::temp_dir().join(format!("migrate-view-{}", std::process::id()));
     std::fs::create_dir_all(root.join("strings")).unwrap();
     std::fs::write(root.join("strings/en.json"), r#"{"label":"Time"}"#).unwrap();
-    let src =
-        "component App:\n  view:\n    Clock()\ncomponent Clock:\n  view:\n    text(t(\"label\"))\n";
+    let src = r#"type Extra = { amount: number }
+component App:
+  view:
+    column:
+      text("MediaMetadata")
+      text(t("label"))
+"#;
     LOADS.set(0);
     let mut session = crate::CompileSession::new();
     let path = root.join("app.contract");
