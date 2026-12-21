@@ -97,6 +97,8 @@ pub struct MacosAppConfig {
     #[serde(default)]
     pub accessory: bool,
     #[serde(default)]
+    pub dock_when_open: bool,
+    #[serde(default)]
     pub store: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rust_package: Option<String>,
@@ -199,12 +201,12 @@ impl MacosAppConfig {
         if let Some(os) = macos["minimumOS"].as_str().filter(|s| !s.trim().is_empty()) {
             os.clone_into(&mut config.minimum_os);
         }
-        config.accessory = match macos.get("activationPolicy") {
-            None => false,
-            Some(p) if p == "regular" => false,
-            Some(p) if p == "accessory" => true,
-            _ => return Err("host.macos.activationPolicy must be regular or accessory".into()),
-        };
+        let policy = macos.get("activationPolicy");
+        config.dock_when_open = policy.is_some_and(|p| p == "regularWhenOpen");
+        config.accessory = config.dock_when_open || policy.is_some_and(|p| p == "accessory");
+        if !config.accessory && policy.is_some_and(|p| p != "regular") {
+            return Err("Use regular, accessory or regularWhenOpen for activationPolicy".into());
+        }
         if config.accessory && launches_documents(&value) {
             return Err(
                 "manifest-accessory-documents: accessory apps cannot use navigate-new".into(),
@@ -262,6 +264,7 @@ impl MacosAppConfig {
             start_url: "/".to_owned(),
             window: DEFAULT_WINDOW,
             accessory: false,
+            dock_when_open: false,
             store: false,
             rust_package: None,
             store_sources: Vec::new(),
