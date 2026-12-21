@@ -402,6 +402,21 @@ refuse lost matches by name, and the ordinary replay names new matches.
   layout. Both browser documents keep the text. The harness writes to
   `#log` before measuring, so any existing log must be an empty, unstyled
   `div` directly under the body.
+- **Baseline alignment in a nested grid.** A block grid can contain one
+  wrapper with a definite pixel width. Its only child is a grid with
+  one automatic column and one baseline-aligned item. Check just the
+  inner grid and item border-box widths in a single static call.
+  With a zero inline minimum the item can shrink to its padding and
+  borders. Allow an empty block or a label that fits one line after
+  subtracting the inline padding, using the serif bounds above.
+
+  An empty text input keeps its native measurements. With 20 px and
+  10 px of inline padding and two 2 px borders, its border box can
+  shrink to 34 px with `min-inline-size: 0`. The automatic minimum
+  keeps it at least 179 px wide with the default column count.
+  Both cases stretch to 400 px in a 400 px wrapper.
+  [CSS Grid 2 §6.6](https://www.w3.org/TR/css-grid-2/#min-size-auto)
+  and [§12.5](https://www.w3.org/TR/css-grid-2/#algo-content)
 - **Subgrids.** In a horizontal inline grid with automatic sizes and zero
   gaps, one subgrid and any peer words can span all the automatic columns.
   Only the subgrid’s descendants use the interior lines. Keep the
