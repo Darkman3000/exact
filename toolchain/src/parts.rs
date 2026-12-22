@@ -61,12 +61,11 @@ pub fn install_parts(
         ));
     }
     // Admit the whole requested set before contacting the origin.
-    if let Some(&name) = requested
-        .iter()
-        .find(|&&name| !core.parts.contains_key(name))
-    {
-        let reason = format!("{name} has no hash in the core manifest");
-        return Err(refuse("toolchain.unpinned-part", reason));
+    for &name in requested {
+        if !core.parts.contains_key(name) {
+            let reason = format!("{name} has no hash in the core manifest");
+            return Err(refuse("toolchain.unpinned-part", reason));
+        }
     }
     // The bootstrap names the app it launched for, and the caller its own where the
     // bootstrap named none, so a fetch here keeps the origin, the cache and that app apart
