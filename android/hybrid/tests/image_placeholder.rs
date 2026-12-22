@@ -72,3 +72,64 @@ component App
         "img with authored background must preserve its painted background"
     );
 }
+
+#[cfg(all(exact_canvas_images, exact_typography))]
+#[test]
+fn natural_size_fills_the_missing_axis_of_the_displayed_image() {
+    use exact_android::{FixedMeasure, Session};
+    use exact_engine_api::{SafeAreaInsets, Verdict, Viewport};
+    use exact_scene::Target;
+
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      image "assets/logo.webp" height=36 align-self="flex-start" testId="logo"
+      image "assets/logo.webp" width=125 align-self="flex-start" testId="wide"
+      image "assets/logo.webp" width=80 height=40 testId="fixed"
+"#,
+    )
+    .unwrap();
+    let mut session = Session::boot(
+        &plan.encode(),
+        1,
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let [logo, wide, fixed] = ["logo", "wide", "fixed"].map(|id| scene.by_test_id(id).unwrap());
+    let target = |node| Target::new(scene.revision, node, scene.nodes[&node].generation);
+    let mut stale = target(logo);
+    stale.generation += 1;
+    let source = "assets/logo.webp";
+    assert_eq!(
+        session.image_size(stale, source, 600, 144),
+        Verdict::Dropped
+    );
+    assert_eq!(
+        session.image_size(target(logo), "assets/other.webp", 600, 144),
+        Verdict::Dropped
+    );
+    assert!(session.take_delta().is_none());
+    for node in [logo, wide, fixed] {
+        assert_eq!(
+            session.image_size(target(node), source, 600, 144),
+            Verdict::Accepted
+        );
+        assert_eq!(
+            session.image_size(target(node), source, 600, 144),
+            Verdict::Idle
+        );
+    }
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(scene.nodes[&logo].frame[2..], [150., 36.]);
+    assert_eq!(scene.nodes[&wide].frame[2..], [125., 30.]);
+    assert_eq!(scene.nodes[&fixed].frame[2..], [80., 40.]);
+}

@@ -809,7 +809,17 @@ fn seeded_source_selects_link_flags_independently() {
     ] {
         let plan = hello_plan(dir.path(), body);
         check_resource_plan(None, &plan).unwrap();
-        let flags = Features::for_plan(&plan).link_flags;
+        let features = Features::for_plan(&plan);
+        let map = features.jni_map();
+        assert_eq!(
+            map.contains("Java_exact_android_images_ImageNative_report;"),
+            body == CARD
+        );
+        assert_eq!(
+            map.contains("Java_exact_android_DynamicPaletteNative_*;"),
+            colours
+        );
+        let flags = features.link_flags;
         assert_eq!(
             flags.contains(&"--cfg=exact_typography"),
             typography,

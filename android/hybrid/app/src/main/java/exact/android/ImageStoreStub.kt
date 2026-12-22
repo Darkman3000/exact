@@ -5,12 +5,16 @@ import android.content.res.AssetManager
 import android.graphics.Bitmap
 import exact.android.HttpTransport
 
-data class ImageDemandSpec(
-    val url: String,
-    val widthPx: Int,
-    val heightPx: Int,
-    val fit: Int,
-    val priority: Int,
+internal const val IMAGE_SIZES = false
+
+@Suppress("UNUSED_PARAMETER")
+class ImageDemandSpec(
+    nodeId: Int,
+    url: String,
+    widthPx: Int,
+    heightPx: Int,
+    fit: Int,
+    priority: Int,
 )
 
 /**
@@ -23,6 +27,13 @@ class ImageStore(
     @Suppress("UNUSED_PARAMETER") address: (String) -> String,
     @Suppress("UNUSED_PARAMETER") onBatchReady: () -> Unit,
 ) {
+    @Suppress("UNUSED_PARAMETER")
+    internal fun bindImageSizes(
+        scene: exact.android.SceneState,
+        owner: exact.android.OwnerGate,
+        handle: () -> Long,
+        drain: (() -> Unit) -> Unit,
+    ) {}
     fun drainReadyUrls(@Suppress("UNUSED_PARAMETER") out: MutableList<String>) {}
     fun onTrimMemory(@Suppress("UNUSED_PARAMETER") level: Int) {}
     fun syncSceneNodes(@Suppress("UNUSED_PARAMETER") liveSpecs: List<ImageDemandSpec>) {}

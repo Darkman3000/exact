@@ -2,6 +2,7 @@ package exact.android
 
 import exact.android.images.ImageDemandSpec
 import exact.android.images.ImageStore
+import exact.android.images.IMAGE_SIZES
 import kotlin.math.ceil
 
 /**
@@ -17,6 +18,7 @@ internal fun syncSceneImageDemands(
     vpH: Float,
     isDialogOpen: (Int) -> Boolean = { false },
 ) {
+    if (!IMAGE_SIZES) return
     if (scene.imageNodesByUrl.isEmpty()) {
         images.syncSceneNodes(emptyList())
         return
@@ -27,7 +29,6 @@ internal fun syncSceneImageDemands(
         for (id in ids) {
             val n = scene.nodes[id] ?: continue
             if (n.isCovered || (n.isDialogRoot && !isDialogOpen(id))) continue
-            if (!IMAGE_EVENTS && (n.width <= 0f || n.height <= 0f)) continue
             var absX = if (n.isDialogRoot) 0f else n.x + (scene.columnOf(id)?.colX ?: 0f)
             var absY = if (n.isDialogRoot) 0f else n.y
             var hidden = false
@@ -73,6 +74,7 @@ internal fun syncSceneImageDemands(
                 absY + n.height >= -40f && absY <= boundH + 40f
             specs.add(
                 ImageDemandSpec(
+                    nodeId = id,
                     url = url,
                     widthPx = ceil(n.width * density).toInt(),
                     heightPx = ceil(n.height * density).toInt(),
@@ -80,7 +82,6 @@ internal fun syncSceneImageDemands(
                     priority = if (visible) HTTP_PRIORITY_HIGH else HTTP_PRIORITY_NORMAL,
                 ),
             )
-            if (IMAGE_EVENTS) specs.last().captureImageNode(id)
         }
     }
     images.syncSceneNodes(specs)

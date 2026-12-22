@@ -441,6 +441,7 @@ object PlainStubParityTest {
     image_kt.push(java.join("images/ImageStore.kt"));
     image_kt.push(java.join("images/ImageDiskCache.kt"));
     image_kt.push(root.join("android/hybrid/compile/ImageResultsStub.kt"));
+    image_kt.push(root.join("android/hybrid/tests/jvm/ImageSizesTest.kt"));
     run_checked(
         kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
@@ -451,6 +452,16 @@ object PlainStubParityTest {
         "kotlinc images without handlers",
     );
     fs::remove_file(image_classes.join("exact/android/images/ImageResultsStubKt.class")).unwrap();
+    let image_cp =
+        std::env::join_paths([&stub_android_classes, &image_classes, &android_jar, &stdlib])
+            .unwrap();
+    run_checked(
+        jdk.command("java")
+            .arg("-cp")
+            .arg(image_cp)
+            .arg("exact.android.ImageSizesTest"),
+        "java ImageSizesTest (images without handlers)",
+    );
     for classes in [&stub_classes, &image_classes] {
         fs::remove_file(classes.join("exact/android/ImageEventsStubKt.class")).unwrap();
         let mut plain_classes = Vec::new();

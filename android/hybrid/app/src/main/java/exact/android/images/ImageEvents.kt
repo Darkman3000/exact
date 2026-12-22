@@ -1,14 +1,9 @@
 package exact.android
 
-import exact.android.images.ImageDemandSpec
 import exact.android.images.ImageResults
 import exact.android.images.ImageStore
 
 internal const val IMAGE_EVENTS = true
-
-internal fun ImageDemandSpec.captureImageNode(id: Int) {
-    nodeId = id
-}
 
 internal fun ImageStore.bindImageEvents(
     scene: SceneState,

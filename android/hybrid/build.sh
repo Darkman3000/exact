@@ -566,6 +566,9 @@ fi
 if [ "$has_page" = "1" ]; then
     jni_map_file="${jni_map_file%.map}-page.map"
 fi
+if [ "$has_images" = "1" ]; then
+    jni_map_file="${jni_map_file%.map}-images.map"
+fi
 if [ "$has_placement" = "1" ]; then
     jni_map_file="${jni_map_file%.map}-placement.map"
 fi
@@ -576,6 +579,9 @@ fi
     echo "{"
     echo "  global:"
     echo "    Java_exact_android_Native_*;"
+    if [ "$has_images" = "1" ]; then
+        echo "    Java_exact_android_images_ImageNative_report;"
+    fi
     if [ "$has_placement" = "1" ]; then
         echo "    Java_exact_android_PlacementNative_*;"
     fi

@@ -778,6 +778,24 @@ impl Session {
             .field_edit_queued(Target::new(revision, node, generation))
     }
 
+    /// The file header belongs to the source on the displayed mount, even when
+    /// the canvas decoded a smaller bitmap for its current frame.
+    #[cfg(exact_canvas_images)]
+    pub fn image_size(&mut self, target: Target, source: &str, width: u32, height: u32) -> Verdict {
+        let size = exact_scene::NaturalImageSize {
+            session: self.snapshot.header.session,
+            revision: target.revision,
+            node: target.node,
+            generation: target.generation,
+            source_offset: 0,
+            source_count: source.len() as u32,
+            width: width as f32,
+            height: height as f32,
+        };
+        self.engine
+            .image_sizes_raw(&self.snapshot, &[size], source.as_bytes())
+    }
+
     /// Post and run a captured-shown native event (including gesture commits, `LLP 1215.003` D3).
     pub fn native_event(
         &mut self,

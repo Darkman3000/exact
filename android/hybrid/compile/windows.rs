@@ -66,6 +66,18 @@ impl Features {
         }
     }
 
+    pub(crate) fn jni_map(&self) -> String {
+        let mut map = String::from("{ global: Java_exact_android_Native_*;");
+        if self.colours {
+            map.push_str(" Java_exact_android_DynamicPaletteNative_*;");
+        }
+        if self.images {
+            map.push_str(" Java_exact_android_images_ImageNative_report;");
+        }
+        map.push_str(" local: *; };");
+        map
+    }
+
     pub(crate) fn kotlin_sources(&self, src: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
         let mut sources = kotlin_files(src)?;
         if self.tier2 {
@@ -254,18 +266,7 @@ pub(crate) fn compile_rust(
     let step = "prepare Android source inputs";
     let links = dir.join("core-links.rs");
     let map = dir.join("jni.map");
-    let palette = if features.colours {
-        "Java_exact_android_DynamicPaletteNative_*;"
-    } else {
-        ""
-    };
-    io(
-        fs::write(
-            &map,
-            format!("{{ global: Java_exact_android_Native_*; {palette} local: *; }};"),
-        ),
-        step,
-    )?;
+    io(fs::write(&map, features.jni_map()), step)?;
     let target = dir.join("target");
     let command = |op: &str, package: &str| {
         let mut cmd = cargo(root, sdk);
