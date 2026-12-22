@@ -121,6 +121,8 @@ For wide-gamut backgrounds, pressed backgrounds and borders, the product generat
 
 On each border side, an `includes()` condition can choose between two literal colours. Whether the condition appears inline or in a `derive`, UIKit and AppKit links carry both colours without the runtime parser. Android needs no dynamic palette for that choice. If either branch uses `currentcolor`, a visible solid border needs a literal text colour or a host that supports colour roles (`includes_keeps_border_colour_choices_closed_on_every_side`).
 
+Android products resolve `currentcolor` and `unset` on open border colours before trying sRGB. Both can follow the text colour, even when identical conditional branches leave only one value or a shorthand omits the colour. With no text colour, the scene supplies the `CanvasText` role. With a fixed text colour, the border needs no palette (`android_list_borders`).
+
 In plans without themes or state looks, Android also accepts a direct test on a root list (`includes()` with a string or loop item, or `length >` a number) if every border is uniform on all four sides, both style arms are `solid` or `none`, and the width (0–65535 px) and colour (`#RRGGBB`) are both fixed or both follow that test (LLP 1258.003 D4, `android_list_borders`).
 
 AppKit links the dynamic paint reader for open fill, stroke, caret colour, colour scheme and placeholder colour, even on a field with no other paint. An open shadow has at most eight layers. Each needs a colour and two to four consecutive lengths for offsets, blur and spread. The colour and optional `inset` may precede or follow the lengths. Commas inside a colour function stay in that layer (`appkit_open_paints_match_the_linked_values`).
