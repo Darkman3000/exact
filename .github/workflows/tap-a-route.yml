@@ -1,0 +1,55 @@
+name: When does the page start to move?
+on:
+  push:
+    branches: [checks/when-the-page-moves-056e3a]
+    paths: ['.github/open-a-route/**', .github/workflows/tap-a-route.yml]
+permissions:
+  actions: read
+jobs:
+  phone:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 170
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      SIGNED: 2c37e797e69304a0d2c7bd81f804e4adb3a3e95a
+      RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+      VISIT: 6611029b232b051532fdb49b6049a1881df96e1d
+    steps:
+      - name: Read the pinned tests
+        shell: bash
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$SIGNED" "$RECEIPTS" "$VISIT" "$GITHUB_SHA"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          git sparse-checkout set --cone .github/open-a-route apple/tool/tests/dialog_access/Observe.xcodeproj
+          git checkout -q --detach "$GITHUB_SHA"
+          d="$RUNNER_TEMP/press"
+          test ! -e "$d"
+          cp -R .github/open-a-route "$d"
+          git show "$VISIT:.github/cold-visit/visit.py" >"$d/visit.py"
+          git show "$SIGNED:.github/cold-visit/visit.py" >"$d/signed.py"
+          git show "$RECEIPTS:.github/date-face/capture.py" >"$d/receipts.py"
+          cp -R apple/tool/tests/dialog_access/Observe.xcodeproj "$d/"
+          cp "$d/Observe.swift" "$d/Submitted.swift"
+          xcrun swift-format format --in-place "$d/Observe.swift"
+          xcrun swift-format lint --strict "$d/Observe.swift"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: 17505849852
+          run-id: 50940242729
+          path: ${{ runner.temp }}/press/release
+          merge-multiple: true
+          github-token: ${{ github.token }}
+      - name: Open each link three times on iOS 26.5
+        run: python3 -u -B "$RUNNER_TEMP/press/time-presses.py"
+      - name: Keep each visit, including failed cases
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: route-visits
+          path: ${{ runner.temp }}/first-opens
+          retention-days: 5
+          if-no-files-found: error
