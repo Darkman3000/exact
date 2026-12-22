@@ -653,7 +653,7 @@ class ImageStore(
         val bw = (reqWidthPx.coerceIn(32, 2048) + 31) and -32
         val bh = (reqHeightPx.coerceIn(32, 2048) + 31) and -32
         val key = ImageCacheKey(url, bw, bh, fit)
-        if (IMAGE_SIZES) return sizes?.reuse(key, cache, appImages) ?: key
+        if (IMAGE_SIZES) return sizes?.reuse(key, reqWidthPx, reqHeightPx, cache, appImages) ?: key
         return key
     }
 

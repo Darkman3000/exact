@@ -136,14 +136,16 @@ internal class ImageSizes(
 
     fun reuse(
         key: ImageCacheKey,
+        widthPx: Int,
+        heightPx: Int,
         cache: LruCache<ImageCacheKey, Decoded>,
         files: AppImages<ImageCacheKey, Decoded>,
     ): ImageCacheKey {
         val old = thumbnails[key.url] ?: return key
         if (old == key || old.fit != key.fit) return key
         val hit = (if (old.url.startsWith("app:/")) files[old] else cache.get(old)) ?: return key
-        return if (hit.bitmap.width >= minOf(key.bucketW, hit.natural.width) &&
-            hit.bitmap.height >= minOf(key.bucketH, hit.natural.height)
+        return if (hit.bitmap.width >= minOf(widthPx, hit.natural.width) &&
+            hit.bitmap.height >= minOf(heightPx, hit.natural.height)
         ) old else key
     }
 

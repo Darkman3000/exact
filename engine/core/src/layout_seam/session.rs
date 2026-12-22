@@ -132,6 +132,7 @@ impl LayoutRow {
             && style.position == 2
             && style.insets[0] == Auto
             && style.insets[2] != Auto;
+        let measure = ANDROID_IMAGE_SIZES && self.kind == LayoutKind::Image;
         LayoutOutput {
             precise: None,
             #[cfg(exact_typography)]
@@ -141,11 +142,8 @@ impl LayoutRow {
                 | (u8::from(style.appearance != 0 && style.written(StylePropId::APPEARANCE)) << 3)
                 | (u8::from(style.position == 3) << 4)
                 | (u8::from(sticky_top) << 5)
-                | if pinned_bottom {
-                    LayoutOutput::PINNED_BOTTOM
-                } else {
-                    0
-                },
+                | (u8::from(pinned_bottom) * LayoutOutput::PINNED_BOTTOM)
+                | (u8::from(measure && style.needs_image_size()) * LayoutOutput::IMAGE_SIZE),
             relative: style.relative,
             parent: self.parent,
             rect: self.rect,

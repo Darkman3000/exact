@@ -818,8 +818,6 @@ impl Session {
                 push_u32(&mut buf, n.generation);
                 buf.push(wire_kind);
                 buf.push(role);
-                #[cfg(exact_canvas_images)]
-                let wire_flags = wire_flags | self.image_size_flag(id, n.kind);
                 push_u32(&mut buf, wire_flags);
                 push_u32(&mut buf, parent);
                 push_floats(&mut buf, [n.x, n.y, n.width, n.height]);

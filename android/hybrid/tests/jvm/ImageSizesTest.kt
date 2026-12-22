@@ -40,7 +40,7 @@ internal object ImageSizesTest {
                 flags = FLAG_IMAGE_SIZE
                 generation = 1
                 imageUrl = "assets/logo.png"
-                height = 36f
+                height = 16f
             }
             scene.revision = 1
             scene.nodes[logo.id] = logo
@@ -50,12 +50,12 @@ internal object ImageSizesTest {
             val urls = ArrayList<String>()
             store.drainReadyUrls(urls)
             check(urls.single() == logo.imageUrl)
-            val thumbnail = checkNotNull(store.getOrFetch(logo.imageUrl, 0, 72, logo.objectFit))
-            check(thumbnail.width < 600 && thumbnail.height < 144)
+            val thumbnail = checkNotNull(store.getOrFetch(logo.imageUrl, 0, 32, logo.objectFit))
+            check(thumbnail.width == 134 && thumbnail.height == 32)
             val expected = ImageMeasurement(1, 1, logo.imageUrl, 600, 144)
             check(reports.single() == expected)
             pending.removeFirst()(false)
-            check(store.getOrFetch(logo.imageUrl, 300, 72, logo.objectFit) === thumbnail) {
+            check(store.getOrFetch(logo.imageUrl, 134, 32, logo.objectFit) === thumbnail) {
                 "the measured frame requested a second decode of the same thumbnail"
             }
             reports.clear()

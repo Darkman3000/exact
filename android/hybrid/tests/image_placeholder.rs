@@ -73,7 +73,7 @@ component App
     );
 }
 
-#[cfg(all(exact_canvas_images, exact_typography))]
+#[cfg(all(exact_android_canvas, exact_canvas_images, exact_typography))]
 #[test]
 fn only_unsized_images_contribute_a_natural_flex_minimum() {
     use exact_android::{FixedMeasure, Session, FLAG_IMAGE_SIZE};
@@ -81,6 +81,9 @@ fn only_unsized_images_contribute_a_natural_flex_minimum() {
 
     let plan = contract::compile(
         r#"component App:
+  state fixed = false
+  action toggle:
+    fixed = !fixed
   view:
     column:
       image "assets/logo.webp" height=36 align-self="flex-start" testId="logo"
@@ -89,11 +92,13 @@ fn only_unsized_images_contribute_a_natural_flex_minimum() {
         image "assets/logo.webp" width=150 height=36 flex-shrink=1 testId="fixed"
         view width=150 flex-shrink=1 testId="first"
       row width=200 height=36:
-        image "assets/logo.webp" height=36 flex-shrink=1 testId="natural"
+        image "assets/logo.webp" height=36 width=(fixed ? 150 : "auto") flex-shrink=1 testId="natural"
         view width=150 flex-shrink=1 testId="second"
       row width=200 height=36:
         image "assets/logo.webp" height=36 min-width=0 flex-shrink=1 testId="zero"
         view width=150 flex-shrink=1 testId="third"
+      image "assets/logo.webp" height=36 width=(fixed ? 150 : "AUTO") align-self="flex-start" testId="same"
+      button "toggle" press=toggle testId="toggle"
       image "assets/logo.webp" height=36 aspect-ratio="2 / 1" align-self="flex-start" testId="ratio"
 "#,
     )
@@ -119,6 +124,7 @@ fn only_unsized_images_contribute_a_natural_flex_minimum() {
     let widths = |s: &wire::Mirror, a, b| [s.nodes[&a].frame[2], s.nodes[&b].frame[2]];
     assert_eq!(widths(&scene, fixed, first), [100., 100.]);
     let [logo, wide] = ["logo", "wide"].map(|id| scene.by_test_id(id).unwrap());
+    let same = scene.by_test_id("same").unwrap();
     let revision = scene.revision;
     let record = |id, generation, source: &str| {
         let mut bytes = Vec::new();
@@ -128,11 +134,11 @@ fn only_unsized_images_contribute_a_natural_flex_minimum() {
         bytes.extend(source.as_bytes());
         bytes
     };
-    let measured = [logo, wide, fixed, natural, zero, ratio]
+    let measured = [logo, wide, fixed, natural, zero, ratio, same]
         .into_iter()
         .filter(|id| scene.nodes[id].flags & FLAG_IMAGE_SIZE != 0)
         .collect::<Vec<_>>();
-    assert_eq!(measured, [logo, wide, natural, zero]);
+    assert_eq!(measured, [logo, wide, natural, zero, same]);
     let source = "assets/logo.webp";
     let generation = scene.nodes[&logo].generation;
     for stale in [
@@ -159,4 +165,18 @@ fn only_unsized_images_contribute_a_natural_flex_minimum() {
     assert_eq!(widths(&scene, natural, second), [150., 50.]);
     assert_eq!(widths(&scene, zero, third), [100., 100.]);
     assert_eq!(scene.nodes[&ratio].frame[2..], [72., 36.]);
+
+    let toggle = scene.by_test_id("toggle").unwrap();
+    for (expected, measure) in [([100., 100.], false), ([150., 50.], true)] {
+        let rev = scene.revision;
+        assert!(session.press(rev, toggle, scene.nodes[&toggle].generation, rev));
+        if let Some(delta) = session.take_and_acknowledge_delta() {
+            scene.apply(&delta);
+        }
+        assert_eq!(widths(&scene, natural, second), expected);
+        assert_eq!(scene.nodes[&same].frame[2..], [150., 36.]);
+        for id in [natural, same] {
+            assert_eq!(scene.nodes[&id].flags & FLAG_IMAGE_SIZE != 0, measure);
+        }
+    }
 }

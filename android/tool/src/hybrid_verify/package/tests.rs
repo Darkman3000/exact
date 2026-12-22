@@ -999,6 +999,10 @@ fn only_images_missing_an_axis_select_natural_size_reporting() {
         ("width=150", true),
         ("", true),
         (r#"width="auto" height=36"#, true),
+        (r#"width="AUTO" height=36"#, true),
+        (r#"height=36 aspect-ratio="AUTO""#, true),
+        (r#"width=" min-content " height=36"#, true),
+        (r#"height=36 aspect-ratio="Auto 2 / 1""#, true),
     ] {
         let body = format!(r#"image "assets/logo.png" {dimensions}"#);
         let plan = hello_plan(dir.path(), &body);
@@ -1007,7 +1011,8 @@ fn only_images_missing_an_axis_select_natural_size_reporting() {
         let files = features.kotlin_sources(&root, dir.path()).unwrap();
         assert_eq!(
             files.iter().any(|p| p.ends_with("ImageSizes.kt")),
-            needs_size
+            needs_size,
+            "{dimensions}"
         );
         assert_eq!(
             files.iter().any(|p| p.ends_with("ImageSizesStub.kt")),
@@ -1027,4 +1032,47 @@ fn only_images_missing_an_axis_select_natural_size_reporting() {
             "{dimensions}"
         );
     }
+}
+
+#[test]
+fn numeric_image_expressions_skip_sizing_even_inside_loops_and_components() {
+    let plan = contract::compile(
+        r#"component App:
+  state w = 150
+  state large = false
+  view:
+    column:
+      for i in range(50) key=i:
+        image "assets/logo.png" width=(i + 1) height=36
+      image "assets/logo.png" width=(w + 1) height=36
+      image "assets/logo.png" width=(large ? (w + 1) : (w * 2)) height=36
+      Logo(width=w)
+component Logo(width: number):
+  view:
+    image "assets/logo.png" width=(width * 2) height=36
+"#,
+    )
+    .unwrap();
+    assert!(!Features::for_plan(&plan)
+        .link_flags
+        .contains(&"--cfg=exact_android_image_sizes"));
+}
+
+#[test]
+fn automatic_image_width_can_follow_a_numeric_value() {
+    let plan = contract::compile(
+        r#"component App:
+  state fixed = true
+  action flip:
+    fixed = !fixed
+  view:
+    column:
+      image "assets/logo.png" width=(fixed ? 150 : "AUTO") height=36
+      button "Toggle" press=flip
+"#,
+    )
+    .unwrap();
+    assert!(Features::for_plan(&plan)
+        .link_flags
+        .contains(&"--cfg=exact_android_image_sizes"));
 }

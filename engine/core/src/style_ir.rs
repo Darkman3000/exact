@@ -999,6 +999,9 @@ impl Default for ComputedStyle {
 const INSETS_READ: StylePropId = StylePropId(0x7fff);
 const GRID_REM: StylePropId = StylePropId(0x7ffe);
 
+pub const ANDROID_IMAGE_SIZES: bool =
+    cfg!(exact_android_image_sizes) || cfg!(all(exact_android_canvas, not(target_os = "android")));
+
 impl ComputedStyle {
     pub(crate) fn inset_readers(&self) -> u8 {
         match self.extension(INSETS_READ) {
@@ -1197,15 +1200,18 @@ impl ComputedStyle {
             | (align << 4)
     }
 
+    /// An image needs its file dimensions unless two of width, height and ratio are specified.
+    #[inline]
+    pub fn needs_image_size(&self) -> bool {
+        let auto = |v| matches!(v, StyleValue::Auto | StyleValue::Keyword(_));
+        auto(self.width) as u8 + auto(self.height) as u8 + self.aspect_ratio().0 as u8 >= 2
+    }
+
     /// Authored CSS `aspect-ratio` (`(auto, ratio)`). Initial value is `(true, None)`.
     pub fn aspect_ratio(&self) -> (bool, Option<[f32; 2]>) {
         match self.extension(StylePropId::ASPECT_RATIO) {
-            Some(StyleValue::Ratio([w, h])) => {
-                (false, Some([f32::from_bits(w), f32::from_bits(h)]))
-            }
-            Some(StyleValue::AutoRatio([w, h])) => {
-                (true, Some([f32::from_bits(w), f32::from_bits(h)]))
-            }
+            Some(StyleValue::Ratio(pair)) => (false, Some(pair.map(f32::from_bits))),
+            Some(StyleValue::AutoRatio(pair)) => (true, Some(pair.map(f32::from_bits))),
             _ => (true, None),
         }
     }

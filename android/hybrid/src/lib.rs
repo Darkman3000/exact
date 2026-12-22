@@ -970,22 +970,8 @@ fn style_warning(action: &str, reason: &str) -> Option<String> {
     Some(format!("{action} refused. {repair}"))
 }
 
-#[cfg(exact_canvas_images)]
-impl Session {
-    fn image_size_flag(&self, node: u32, kind: u32) -> u32 {
-        if cfg!(any(exact_android_image_sizes, not(target_os = "android")))
-            && kind == exact_scene::Kind::Image as u32
-            && self.engine.image_needs_size(node)
-        {
-            FLAG_IMAGE_SIZE
-        } else {
-            0
-        }
-    }
-}
-
 /// Bit 6 is field-only on inputs. Images use it to request the file dimensions.
-pub const FLAG_IMAGE_SIZE: u32 = 1 << 6;
+pub const FLAG_IMAGE_SIZE: u32 = exact_scene::flag::FIELDLITERAL;
 
 #[cfg(all(
     exact_canvas_images,

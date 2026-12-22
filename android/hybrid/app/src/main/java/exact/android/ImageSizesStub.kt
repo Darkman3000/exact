@@ -35,6 +35,8 @@ internal class ImageSizesStub {
     fun decoded(key: ImageCacheKey, image: Decoded) {}
     fun reuse(
         key: ImageCacheKey,
+        widthPx: Int,
+        heightPx: Int,
         cache: LruCache<ImageCacheKey, Decoded>,
         files: AppImages<ImageCacheKey, Decoded>,
     ) = key
