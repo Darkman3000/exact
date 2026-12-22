@@ -140,7 +140,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Close the preview when the filter or selection changes. Retire previous keys on a
   successful page read. **Search folder** submits a term of up
   to 128 UTF-16 units. Match immediate names by lowercase substring
-  before sorting and paging. Return the applied term, count and page
+  before sorting and paging. On Windows with `file-picker`, provide
+  [`sort_file_names`](../host/windows/src/win32/choose.rs) for display.
+  Use the [Windows shell comparison](https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/nf-shlwapi-strcmplogicalw)
+  on the worker. Break ties by the exact name. Files uses this order
+  for both searches and All names. Reverse the whole listing for Z–A.
+  [Check a numbered series across pages](../host/windows/tests/files/folder.rs).
+  The order can vary by Windows release. Keep filesystem results and
+  entry identity independent of it. Return the applied term, count and page
   with the rows. Clamp the page if the directory shrinks. Request
   metadata for up to 128 entries. Keep a selection on the
   current page by entry key. Retire it when the listing changes.
@@ -530,6 +537,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   guarantee. Keep operations that need a warning across restarts
   on their own path under LLP 1231.000 D16.
   Show the selected model and the draft before asking for confirmation.
+  Keep text clear of the focus border in both the send and export
+  previews. Focus the messages on review. Reset their scroll position when
+  the reader adds or removes the prior pair. Escape returns to the
+  draft without sending. Key **Send once** by the review revision.
+  Changing the pair, streaming or taskbar flash cancels a held press.
+  [Check the outgoing messages and keyboard navigation](../host/windows/tests/loopback.rs).
   Editing cancels review. Start each review with just the new user
   message. Allow one explicit addition of the last complete exchange
   with the selected model. Show the prior question, assistant reply
@@ -581,7 +594,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   preview. Apply the same file limits to that pair. Require a new
   save press after changing the selection. [Check the saved messages
   and an oversized latest reply](../host/windows/tests/loopback.rs).
-  Reopening the preview starts with all retained pairs.
+  Put the messages in the tab order. Escape cancels the preview
+  and returns focus to **Export chat**. Reopening the preview starts
+  with all retained pairs.
   Cancel the preview on edit or model change. Prepare the
   [offline conversation](../apps/local-chat/app.ts) on the verified
   script worker while the preview is open. Keep the GET and POST on
@@ -681,10 +696,18 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     using the window's 32-bit seed and a shuffle count in Contract.
     If the entire order would stay the same, rotate the following
     tracks by one. Keep the current load, time and repeat setting.
-    Save, Play next and Restore order use the same queue as after
+    Save, Play next and Restore use the same queue as after
     a manual move. [Check](../host/windows/tests/player/app.rs)
     completion, repeated titles, pause and reproducible variation
     across seeds and steps on a complete 32-track export.
+  - Keep the last 32 queue changes in the window. Include manual
+    moves, Play next, Shuffle and Restore. **Undo** (Ctrl+Z) and
+    **Redo** (Ctrl+Y) restore only the order. Locate the current
+    track by ID even after a skip. Leave playback and saved files
+    alone. A new change clears Redo. Keep Shuffle in place as the
+    editing buttons appear. Key Save playlist by the order revision
+    so a held press cannot export a later order.
+    [Check the exported sequence and history limit](../host/windows/tests/player/app.rs).
   - Keep one [MediaPlayer](https://learn.microsoft.com/en-us/uwp/api/windows.media.playback.mediaplayer)
     on a worker for the window. Give the worker the latest committed
     track and a single pending wake. Preserve a load across pause and
@@ -6252,10 +6275,12 @@ Keep the native picker, results and editor in one apartment.
 Read nothing if the user cancels the picker. Follow the selected-document walk in D1.
 
 Accept up to 32 chosen files in one local folder, or let the user
-choose a single folder. For a folder, list direct names in order
-from the pinned directory. Fail the whole selection if the listing
-is incomplete. Count names ending in the Markdown extension `.md`
-regardless of ASCII case. Open children through that directory
+choose a single folder. List direct names from the pinned directory.
+Fail the whole selection if the listing is incomplete. Apply the
+Windows shell order from D1 after checking the folder limits and
+before assigning result keys. Keep the picker order for individual
+choices. [Open the second journal by its displayed index](../host/windows/form/tests/desktop/collection.rs).
+Count names ending in `.md` regardless of ASCII case. Open children through that directory
 handle. Never descend into a subfolder or keep a grant for another
 visit. In a larger folder or one without selectable notes,
 **Choose files** closes the results and starts a fresh individual

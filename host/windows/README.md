@@ -244,8 +244,11 @@ Press Ctrl+Up or Ctrl+Down once per position. The focus follows
 the track. You can even move the playing track without restarting it.
 To put another track immediately after it, choose **Play next**.
 Previous, Next and automatic playback follow the new order.
-**Restore order** returns to the opening order and keeps the current
-track and time.
+**Restore** returns to the opening order and keeps the current
+track and time. Choose **Undo** or press Ctrl+Z to undo one queue
+change, including a shuffle or a restore. Choose **Redo** or press
+Ctrl+Y to put it back. Player remembers the last 32 changes in this
+window. A new change clears Redo. Undo leaves saved playlists alone.
 
 With at least three tracks, choose **Shuffle** or press Ctrl+H
 in the queue. The playing or paused track moves to the top.
@@ -388,6 +391,12 @@ by default. Any program listening on that port can keep what it receives.
 You can keep typing while waiting for a reply. Ctrl+A selects the draft
 for replacement. Editing cancels an open review.
 
+Review puts keyboard focus on the messages to send. Press Page Down
+or End to read a long question. Escape returns to the draft. Adding or
+removing the previous exchange returns to the top of the review.
+Changing the messages, streaming or taskbar flash cancels a held
+press on **Send once**.
+
 Check the window title while working in another app. **Replying**
 changes to **Reply ready** when a complete answer arrives. After
 Stop, a failed request or an invalid answer, look for **Reply incomplete**.
@@ -458,8 +467,11 @@ you choose a new file for the same text. Neither action includes
 your question or draft. Both require a complete answer of at most
 20,000 UTF-16 units without a null character.
 
-Choose **Export chat** to review the complete exchanges still in this
-window, oldest first. Check for a warning about missing exchanges.
+Choose **Export chat** and press Tab to reach the messages. Page Down
+scrolls the preview. Escape cancels and returns to **Export chat**.
+
+The preview lists complete exchanges in this window, oldest first.
+Check for a warning about missing exchanges.
 To keep one question and reply, open that exchange first, then choose
 **Export chat**. When the preview contains several exchanges, choose
 **Only #1** for the oldest one if that was the exchange you opened.
@@ -1018,7 +1030,8 @@ process's standard input handle. Its command line contains no path
 to the selected folder.
 
 Choose **A–Z** beside the folder name to reverse the order. **Z–A**
-switches back. Files sorts all names before it shows the first page.
+switches back. Files uses Windows shell order, so Day 2.md comes
+before Day 10.md. It sorts all names before showing the first page.
 Changing order clears the selection and keeps your filter and search.
 For text searches, it reads the files on the new first page.
 Back restores the parent folder's page and order.
@@ -1261,6 +1274,13 @@ directory open. A worker filters and sorts the names for each listing,
 then requests metadata for at most 128 entries. The Contract renders
 the visible rows and handles the page filter, selection and paging.
 
+With `file-picker` on Windows, use
+[`exact_windows::sort_file_names(&mut names)`](src/win32/choose.rs)
+on a worker before assigning row keys or selecting a page. Pass a
+`Vec<String>` of leaf names. Windows compares numbers by value and
+ignores case. Exact breaks ties by the original name. Use this order
+for display only. It can change between Windows versions.
+
 To offer a shortcut menu, enable `shortcut-menu` and set
 `contextPopover` on the trigger to the id of a `popover="auto"`
 column with `role="menu"`. Put one to 32 text buttons directly
@@ -1411,6 +1431,7 @@ two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
 
 Press Ctrl+Shift+O in the editor or choose **File → Open notes folder**.
 Pick a local folder of Markdown notes. Notes reads only the top level.
+Numbered journals appear in Windows shell order, as in Files.
 With up to 32 Markdown names (including `.MD`), you can search
 names and saved text. For example, a 20 KiB journal appears as
 **Name only** beside a short note. You can search for the journal

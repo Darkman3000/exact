@@ -201,9 +201,7 @@ impl CoreSession {
                 yield_checkpoint().await;
             }
             let id = self.scratch.touched[i];
-            if self.settle_prepared_node(id, reader, pending)? {
-                changed = true;
-            }
+            changed |= self.settle_prepared_node(id, reader, pending)?;
         }
         let layout_end = self.scratch.journal.layout_rows_len();
         let mut settled_layout = 0usize;
@@ -216,9 +214,7 @@ impl CoreSession {
                 yield_checkpoint().await;
             }
             settled_layout += 1;
-            if self.settle_prepared_node(id, reader, pending)? {
-                changed = true;
-            }
+            changed |= self.settle_prepared_node(id, reader, pending)?;
         }
         self.timers.try_reserve(self.scratch.timers.len())?;
         let additional = self.scratch.effects.len() - mark.effects;
@@ -368,30 +364,25 @@ impl TurnGuard<'_> {
         };
         let mut reader = self.session.scene.reader.clone();
         let mut pending = self.session.scene.pending.clone();
-        let mut changed = false;
-        let prepared = match result {
-            Ok(value) => {
-                let step = async {
-                    self.session.settle_demand()?;
-                    self.session.flush_layout_async().await?;
-                    changed = self
-                        .session
-                        .prepare_async(mark, epoch, &mut reader, &mut pending)
-                        .await?;
-                    self.session
-                        .finish(cap, None)
-                        .map_err(|error| match error {
-                            CoreVerdict::Door(_) => CoreFault::StaleScope,
-                            _ => CoreFault::ResourceExhausted,
-                        })?;
-                    Ok(value)
-                };
-                step.await
-            }
-            Err(fault) => Err(fault),
-        };
+        let prepared = async {
+            let value = result?;
+            self.session.settle_demand()?;
+            self.session.flush_layout_async().await?;
+            let changed = self
+                .session
+                .prepare_async(mark, epoch, &mut reader, &mut pending)
+                .await?;
+            self.session
+                .finish(cap, None)
+                .map_err(|error| match error {
+                    CoreVerdict::Door(_) => CoreFault::StaleScope,
+                    _ => CoreFault::ResourceExhausted,
+                })?;
+            Ok((value, changed))
+        }
+        .await;
         match prepared {
-            Ok(value) => {
+            Ok((value, changed)) => {
                 self.session
                     .layout
                     .commit_async(&mut self.session.layout_links.driver)
@@ -414,13 +405,7 @@ impl TurnGuard<'_> {
                     .effects
                     .extend_from_slice(&self.session.scratch.effects[mark.effects..]);
                 self.session.timers.append(&mut self.session.scratch.timers);
-                self.session.evaluation.clear();
-                reset_scratch_async(
-                    &mut self.session.scratch,
-                    &mut self.session.staged_text,
-                    mark,
-                )
-                .await;
+                reset_scratch_async(self.session, mark).await;
                 drop_reader.drop_async().await;
                 drop_pending.drop_async().await;
                 #[cfg(debug_assertions)]
@@ -469,13 +454,7 @@ impl TurnGuard<'_> {
                 };
                 reader.drop_async().await;
                 pending.drop_async().await;
-                self.session.evaluation.clear();
-                reset_scratch_async(
-                    &mut self.session.scratch,
-                    &mut self.session.staged_text,
-                    mark,
-                )
-                .await;
+                reset_scratch_async(self.session, mark).await;
                 let cause = RefusalCause::Fault(fault);
                 self.session.finish(cap, Some(cause))?;
                 Err(CoreVerdict::Refused(cause))
@@ -484,11 +463,10 @@ impl TurnGuard<'_> {
     }
 }
 
-async fn reset_scratch_async(
-    scratch: &mut crate::journal::TurnScratch,
-    staged_text: &mut crate::slot::PagedColumn<usize>,
-    mark: Watermark,
-) {
+async fn reset_scratch_async(session: &mut CoreSession, mark: Watermark) {
+    session.evaluation.clear();
+    let scratch = &mut session.scratch;
+    let staged_text = &mut session.staged_text;
     let mut cleared = 0usize;
     for write in &scratch.writes[mark.writes..] {
         match write {
