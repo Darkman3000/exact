@@ -1,5 +1,6 @@
-//! Navigation-keyed projection helpers, back-guard scans, and scene extent accounting
-//! (split from `publication.rs` to stay under the 1,500-line source cap).
+//! Navigation-keyed projection helpers, back-guard scans, scene extent accounting, and the
+//! snap and reorder rows a delta rebuilds whole (split from `publication.rs` to stay under
+//! the 1,500-line source cap).
 use super::*;
 
 // An unpainted box normally has no UIView. Give a local region reader a
@@ -279,5 +280,104 @@ impl Staged {
             last.tables.sides.remove(*r);
         }
         last.tables.sides.merge(rows);
+    }
+}
+
+impl<const SELECT: u32> Sites<SELECT> {
+    /// Whether some side rows read more than their own node: a snap area's frame runs
+    /// through every ancestor up to its scroller, and a list's reorder rows read its
+    /// mounted rows and handles. A delta rebuilds them whole (`publish_scene_wide`).
+    #[cfg(exact_native)]
+    pub(crate) fn scene_wide(&self) -> bool {
+        self.snap || self.reorder
+    }
+
+    /// Replace the snap and reorder rows with the ones the whole projection would publish
+    /// for the core as it is now.
+    #[cfg(exact_native)]
+    pub(crate) fn publish_scene_wide(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+        numbers: &NodeNumbers,
+        sides: &mut exact_scene::Sides,
+    ) {
+        sides.snapports.clear();
+        sides.snapareas.clear();
+        sides.reorders.clear();
+        self.publish_snap(core, numbers, sides);
+        self.publish_reorder(core, numbers, sides);
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn publish_reorder(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+        numbers: &NodeNumbers,
+        sides: &mut exact_scene::Sides,
+    ) {
+        if self.reorder {
+            crate::reorder::publish_reorder(
+                core,
+                &core.reader(),
+                numbers,
+                |slot| self.site(core, slot),
+                sides,
+            );
+        }
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn publish_snap(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+        numbers: &NodeNumbers,
+        sides: &mut exact_scene::Sides,
+    ) {
+        let Some(emit) = self
+            .native
+            .copied()
+            .and_then(|t| t.snap)
+            .filter(|_| self.snap)
+        else {
+            return;
+        };
+        let reader = core.reader();
+        for i in 0..reader.len() {
+            let Some(row) = reader.node_at(i) else {
+                continue;
+            };
+            let snap = core.reader_extended(row.id).map_or(0, |e| e.snap);
+            let Some(node) = numbers.held(row.id).filter(|_| snap != 0) else {
+                continue;
+            };
+            let (slot, frame) = (row.id, core.host_frame(&row));
+            let parent = row.layout.and_then(|l| l.parent);
+            let port = (snap >> 4 != 0)
+                .then(|| {
+                    let (mut dx, mut dy) = (frame[0], frame[1]);
+                    let mut at = parent;
+                    while let Some(parent_id) = at {
+                        let Some(parent_row) = reader.get(parent_id) else {
+                            break;
+                        };
+                        let scrolls = self
+                            .site(core, parent_id)
+                            .is_some_and(|(k, _)| k.flags() & exact_scene::flag::SCROLLS != 0);
+                        if scrolls {
+                            let owner = numbers.held(parent_id)?;
+                            let owner_type =
+                                core.reader_extended(parent_id).map_or(0, |e| e.snap & 0x0f);
+                            return Some((owner, owner_type, [dx, dy]));
+                        }
+                        let parent_frame = core.host_frame(&parent_row);
+                        dx += parent_frame[0];
+                        dy += parent_frame[1];
+                        at = parent_row.layout.and_then(|l| l.parent);
+                    }
+                    None
+                })
+                .flatten();
+            emit(core, slot, node, snap, frame, port, sides);
+        }
     }
 }

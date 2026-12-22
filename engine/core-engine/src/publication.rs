@@ -349,8 +349,6 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut dialogs = crate::native::Dialogs::default();
         #[cfg(exact_native)]
         let native_links = self.native.copied();
-        #[cfg(exact_native)]
-        let mut snap_nodes = Vec::new();
         for record in numbers.walk(&reader, &self.roots, !entries.rows.is_empty()) {
             let host = record.map_err(fault)?;
             let row_key = host.key.or_else(|| {
@@ -392,20 +390,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                     stacking.visit(inputs);
                 }
             }
-            #[cfg(exact_native)]
-            if self.snap && native_links.and_then(|t| t.snap).is_some() {
-                let snap = core.reader_extended(host.row.id).map_or(0, |e| e.snap);
-                if snap != 0 {
-                    let parent = host.row.layout.and_then(|l| l.parent);
-                    snap_nodes.push((
-                        host.row.id,
-                        host.node,
-                        snap,
-                        core.host_frame(&host.row),
-                        parent,
-                    ));
-                }
-            }
             tables
                 .items
                 .push(self.row_with_site(core, host, site_pair, &mut tables.sides)?);
@@ -420,36 +404,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             );
         }
         #[cfg(exact_native)]
-        if let Some(emit) = native_links.and_then(|t| t.snap) {
-            for (slot, node, snap, frame, parent) in snap_nodes {
-                let port = (snap >> 4 != 0)
-                    .then(|| {
-                        let (mut dx, mut dy) = (frame[0], frame[1]);
-                        let mut at = parent;
-                        while let Some(parent_id) = at {
-                            let Some(parent_row) = reader.get(parent_id) else {
-                                break;
-                            };
-                            let scrolls = self
-                                .site(core, parent_id)
-                                .is_some_and(|(k, _)| k.flags() & exact_scene::flag::SCROLLS != 0);
-                            if scrolls {
-                                let owner = numbers.held(parent_id)?;
-                                let owner_type =
-                                    core.reader_extended(parent_id).map_or(0, |e| e.snap & 0x0f);
-                                return Some((owner, owner_type, [dx, dy]));
-                            }
-                            let parent_frame = core.host_frame(&parent_row);
-                            dx += parent_frame[0];
-                            dy += parent_frame[1];
-                            at = parent_row.layout.and_then(|l| l.parent);
-                        }
-                        None
-                    })
-                    .flatten();
-                emit(core, slot, node, snap, frame, port, &mut tables.sides);
-            }
-        }
+        self.publish_snap(core, numbers, &mut tables.sides);
         #[cfg(exact_native)]
         if let Some(tree) = &mut navigation {
             tree.publish(
@@ -466,15 +421,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             dialogs.publish(&mut tables, native_links, numbers, &rows, &reader, core)?;
         }
         #[cfg(exact_native)]
-        if self.reorder {
-            crate::reorder::publish_reorder(
-                core,
-                &reader,
-                numbers,
-                |slot| self.site(core, slot),
-                &mut tables.sides,
-            );
-        }
+        self.publish_reorder(core, numbers, &mut tables.sides);
         if SELECT & exact_core_plan::PAINT_ORDER != 0 {
             if let Some(stacking) = stacking {
                 stacking.publish(&mut tables, core);
@@ -497,8 +444,9 @@ impl<const SELECT: u32> Sites<SELECT> {
     }
 
     /// Whether a structural delta changes no node's paint-order contribution: none of the
-    /// removed nodes carried an effective stacking input or paint-order row, every updated
-    /// node keeps its stacking inputs, and every created node has neutral stacking inputs.
+    /// removed nodes carried an effective stacking input or paint-order row, nothing under a
+    /// parent whose children changed stacks, every updated node keeps its stacking inputs,
+    /// and every created node has neutral stacking inputs.
     /// Returns any created dynamic stacking-capable sites to record in `stacking_inputs`.
     pub(super) fn structure_keeps_stacking(
         &self,
@@ -511,6 +459,26 @@ impl<const SELECT: u32> Sites<SELECT> {
             return Some(Vec::new());
         }
         self.check_stacking_updates(core, None, last, &change.updated)?;
+        // A sibling's isolation depends on the order and potentials of the siblings before
+        // it, so a parent whose children changed keeps its ranks only when nothing it held
+        // stacks. Created nodes are checked below; a moved node was under a changed parent.
+        let reader = core.reader();
+        let mut under: Vec<usize> = change
+            .parents
+            .iter()
+            .filter_map(|&id| last.rows.index(id))
+            .collect();
+        while let Some(at) = under.pop() {
+            for &node in &last.tables.items[at].children {
+                let Some(id) = numbers.id(node) else { continue };
+                if let (Some(row), Some((kind, site))) = (reader.get(id), self.site(core, id)) {
+                    if Self::stacking_inputs(core, &row, kind, site).has_effect() {
+                        return None;
+                    }
+                }
+                under.extend(last.rows.index(id));
+            }
+        }
         for &id in &change.removed {
             let eff = last
                 .stacking_inputs
@@ -524,7 +492,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                 return None;
             }
         }
-        let reader = core.reader();
         let mut fresh = Vec::new();
         for &id in &change.created {
             let row = reader.get(id)?;
@@ -622,6 +589,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             let (tables, rows) = (&mut next.tables, &next.rows);
             next.dialogs
                 .publish(tables, self.native.copied(), numbers, rows, &reader, core)?;
+        }
+        #[cfg(exact_native)]
+        if self.scene_wide() {
+            self.publish_scene_wide(core, numbers, &mut next.tables.sides);
         }
         Ok(next)
     }
