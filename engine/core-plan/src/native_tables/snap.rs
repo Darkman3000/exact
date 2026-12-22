@@ -1,17 +1,73 @@
 //! A snap area uses coordinates relative to its nearest scrolling ancestor.
-use alloc::{collections::BTreeSet, string::String, vec::Vec};
-use exact_core::style_ir::literal::{
-    scroll_snap_align_along, scroll_snap_type_axes, SNAP_STOP_ALWAYS,
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    vec::Vec,
+};
+use exact_core::style_ir::{
+    literal::{scroll_snap_align_along, scroll_snap_type_axes, SNAP_STOP_ALWAYS},
+    ComputedStyle, StylePropId, StyleValue,
 };
 use exact_core::{scene_delta::TextNode, scene_names::PublishedRows, CoreSession, SlotId};
 use exact_scene::{flag::SCROLLS, Side, Sides, Tables};
 
 pub struct Snap {
+    pub(crate) link: fn(&mut CoreSession, &crate::Counts),
     pub publish: fn(&CoreSession, &TextNode, u32, &dyn Fn(SlotId) -> bool, &mut Sides),
     pub expand: fn(&CoreSession, &Tables, &PublishedRows, &mut Vec<TextNode>),
 }
 
-pub(super) const LINK: &Snap = &Snap { publish, expand };
+pub(super) const LINK: &Snap = &Snap {
+    publish,
+    expand,
+    link: |core, used| {
+        if used.keys().any(|key| {
+            key.starts_with("style.scroll_padding_") || key.starts_with("style.scroll_margin_")
+        }) {
+            core.link_snap_spacing(Box::new(Spacing::default()));
+        }
+    },
+};
+
+type Edges = [[Option<StyleValue>; 4]; 2];
+
+fn edges(style: &ComputedStyle) -> Edges {
+    [StylePropId::SCROLL_PADDING, StylePropId::SCROLL_MARGIN]
+        .map(|props| props.map(|p| style.extension(p)))
+}
+
+// Keep the first values only while they differ. Several bindings can
+// restyle one box before the turn settles.
+#[derive(Default)]
+struct Spacing(BTreeMap<SlotId, Edges>);
+
+impl exact_core::layout_seam::SnapSpacing for Spacing {
+    fn restyle(&mut self, id: SlotId, old: &ComputedStyle, new: &ComputedStyle) {
+        let before = edges(old);
+        let after = edges(new);
+        if before != after && *self.0.entry(id).or_insert(before) == after {
+            self.0.remove(&id);
+        }
+    }
+
+    fn changed(&self, id: SlotId) -> bool {
+        self.0.contains_key(&id)
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl crate::Links {
+    pub fn snap(&self, used: &crate::Counts) -> Option<&'static Snap> {
+        self.native.and_then(|n| n.snap).filter(|_| {
+            used.contains_key("style.scroll_snap_type")
+                || used.contains_key("style.scroll_snap_align")
+        })
+    }
+}
 
 fn bits(core: &CoreSession, id: SlotId) -> u8 {
     core.reader_extended(id).map_or(0, |e| e.snap)

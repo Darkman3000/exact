@@ -524,8 +524,26 @@ pub(crate) struct Unstyled {
 }
 /// The styles the seam keeps for the next box styled alike.
 const KEPT: usize = 32;
+
+/// A native snap link tracks spacing across restyles within a turn.
+#[cfg(exact_native)]
+pub trait SnapSpacing {
+    fn restyle(&mut self, id: SlotId, old: &ComputedStyle, new: &ComputedStyle);
+    fn changed(&self, id: SlotId) -> bool;
+    fn clear(&mut self);
+}
+
+#[cfg(exact_native)]
+impl crate::CoreSession {
+    pub fn link_snap_spacing(&mut self, spacing: Box<dyn SnapSpacing>) {
+        self.layout.snap = Some(spacing);
+    }
+}
+
 #[derive(Default)]
 pub struct LayoutSeam {
+    #[cfg(exact_native)]
+    pub(crate) snap: Option<Box<dyn SnapSpacing>>,
     #[cfg(exact_markdown_runs)]
     markdown_runs: Option<MarkdownRuns>,
     #[cfg(test)]
@@ -577,6 +595,10 @@ impl LayoutSeam {
         self.has_mount_memo = false;
     }
     fn reset_turn(&mut self) {
+        #[cfg(exact_native)]
+        if let Some(snap) = &mut self.snap {
+            snap.clear();
+        }
         self.clear_mount_memo();
         self.needs_flush = false;
     }
@@ -1311,6 +1333,11 @@ impl LayoutSeam {
             };
             if changes != 0 {
                 self.enqueue_readers(&row.subscribers, changes, &mut todo)?;
+            }
+            #[cfg(exact_native)]
+            if let Some(snap) = &mut self.snap {
+                let old = self.rows.get(id).ok_or(CoreFault::StaleSlot)?.style.get();
+                snap.restyle(id, &old, new);
             }
             if let Some(insets) = &mut self.insets {
                 let old = self.rows.get(id).ok_or(CoreFault::StaleSlot)?.style.get();

@@ -214,10 +214,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(all(exact_native, exact_host_appkit))]
             pointer: crate::carried::uses_pointer(_uses),
             #[cfg(exact_native)]
-            snap: links
-                .native
-                .and_then(|n| n.snap)
-                .filter(|_| has("style.scroll_snap_type") || has("style.scroll_snap_align")),
+            snap: links.snap(_uses),
             #[cfg(exact_native)]
             reorder: crate::carried::uses_reorder(_uses),
             #[cfg(exact_native)]

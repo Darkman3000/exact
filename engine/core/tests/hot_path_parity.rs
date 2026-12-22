@@ -424,3 +424,48 @@ fn scene_names_walk_rename_and_navigation_preserve_exact_semantics() {
     names.rename(routes[0].0, None).unwrap();
     assert_eq!(names.find("shared"), Some(routes[1].0));
 }
+
+#[test]
+fn mounting_a_node_and_its_layout_counts_once_toward_checkpoints() {
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let space = Constraints::new(320 * 64, 640 * 64);
+    let wakes = [33, 65, 1024].map(|count| {
+        let mut session = CoreSession::new(7);
+        session.set_layout_driver(Some(exact_core_layout::driver_block_without_inline()));
+        let mut turn = std::pin::pin!(session.turn_async(async |t| {
+            let root = t.layout_node("", None, LayoutKind::Container, space, Default::default())?;
+            for _ in 1..count {
+                t.layout_node(
+                    "abc",
+                    Some(root),
+                    LayoutKind::Text,
+                    space,
+                    Default::default(),
+                )?;
+            }
+            Ok(())
+        }));
+        let count = Arc::new(Wakes::default());
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            if let Poll::Ready(result) = turn.as_mut().poll(&mut cx) {
+                result.unwrap();
+                break count.0.load(Ordering::Relaxed);
+            }
+        }
+    });
+    assert_eq!(wakes, [158, 299, 4487]);
+}

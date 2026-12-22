@@ -917,7 +917,6 @@ impl Pending {
         new: Option<Handle<TextNode>>,
         extended: Option<Extended>,
         directed: bool,
-        snap_spacing_changed: bool,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
         let record = self.edits.at(id.slot, Clone::clone);
@@ -951,9 +950,12 @@ impl Pending {
         };
         let promoted = old_directed && new.is_some() && !directed;
         let directed = directed || (old_directed && new.is_none());
-        let changed = old.as_ref().zip(new.as_ref()).is_some_and(|(old, new)| {
-            !original.as_ref().unwrap().identical(new) && new.read(|n| n != &**old)
-        });
+        // The first native edit passed settlement, which also compared snap
+        // spacing. Neither the text node nor its extension stores those edges.
+        let changed = cfg!(exact_native) && previous.is_none()
+            || old.as_ref().zip(new.as_ref()).is_some_and(|(old, new)| {
+                !original.as_ref().unwrap().identical(new) && new.read(|n| n != &**old)
+            });
         let existed = old.is_some();
         drop(old);
         let edit = match (existed, new) {
@@ -961,10 +963,7 @@ impl Pending {
             (true, None) => Some(StoredEdit::Removed(id)),
             (false, Some(new)) => Some(StoredEdit::Created(new)),
             (true, Some(new))
-                if changed
-                    || snap_spacing_changed
-                    || original_extended != extended
-                    || had && previous.is_some() =>
+                if changed || original_extended != extended || had && previous.is_some() =>
             {
                 Some(StoredEdit::Updated(new))
             }

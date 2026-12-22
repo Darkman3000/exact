@@ -98,13 +98,6 @@ impl<T> Paged<T> {
             .last()
             .map_or(0, |last| Self::before_last(pages.len()) + last.len())
     }
-    #[cfg(exact_native)]
-    fn at(&self, index: usize) -> &T {
-        match index.checked_sub(Self::FIRST) {
-            None => &self.pages()[0][index],
-            Some(i) => &self.pages()[1 + i / Self::PAGE][i % Self::PAGE],
-        }
-    }
     fn reserve_one(&mut self) -> Result<(), CoreFault> {
         if self.pages.is_empty() {
             let mut holder = Vec::new();
@@ -285,8 +278,8 @@ impl TxnJournal {
         self.records.push(Undo::Named(slot));
         Ok(())
     }
-    pub(crate) fn layout_touched(&self, slot: u32) -> bool {
-        self.layout_marks
+    pub(crate) fn node_touched(&self, slot: u32) -> bool {
+        self.node_marks
             .get(slot)
             .is_some_and(|m| m.turn == self.stamp.turn)
     }
@@ -323,16 +316,8 @@ impl TxnJournal {
     pub(crate) fn layout_rows_len(&self) -> usize {
         self.layout_rows.len()
     }
-    // Only rows that existed before the turn have a saved style.
-    pub(crate) fn layout_change(&self, index: usize, prior: &mut usize) -> (SlotId, Option<usize>) {
-        let (id, stood) = self.layout_rows[index];
-        let old = stood.then_some(*prior);
-        *prior += usize::from(stood);
-        (id, old)
-    }
-    #[cfg(exact_native)]
-    pub(crate) fn prior_layout(&self, index: usize) -> &LayoutRow {
-        &self.layout_preimages.at(index).1
+    pub(crate) fn layout_row_id(&self, index: usize) -> SlotId {
+        self.layout_rows[index].0
     }
     pub(crate) fn records_len(&self) -> usize {
         self.records.len()
@@ -559,7 +544,7 @@ pub(crate) struct Watermark {
     pub records: usize,
     cells: usize,
     pub layout_rows: usize,
-    pub layout_preimages: usize,
+    layout_preimages: usize,
 }
 impl TurnScratch {
     pub fn mark(&mut self) -> Watermark {

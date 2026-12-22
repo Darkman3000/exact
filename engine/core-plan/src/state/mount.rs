@@ -63,6 +63,10 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
         pending_views: None,
     };
     let core = &mut session.core;
+    #[cfg(exact_native)]
+    if let Some(snap) = links.snap(used) {
+        (snap.link)(core, used);
+    }
     if let Some(enable) = links.styles.and_then(|unit| unit.insets) {
         if let Some(env) = initial_env {
             exact_core::layout_seam::enable_layout_env(core, env);

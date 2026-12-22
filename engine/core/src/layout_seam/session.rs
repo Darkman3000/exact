@@ -103,15 +103,6 @@ impl StoredStyle {
 }
 
 impl LayoutRow {
-    #[cfg(exact_native)]
-    pub(crate) fn snap_spacing_changed(&self, current: &ComputedStyle) -> bool {
-        let old = self.style.get();
-        StylePropId::SCROLL_PADDING
-            .into_iter()
-            .chain(StylePropId::SCROLL_MARGIN)
-            .any(|p| old.extension(p) != current.extension(p))
-    }
-
     #[inline]
     pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
         Ok(Self {
