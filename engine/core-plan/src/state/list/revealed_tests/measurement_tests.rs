@@ -344,6 +344,53 @@ fn uikit_list(source: &str, height: i32) -> (Session, SlotId) {
 
 #[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
 #[test]
+fn uikit_prepares_rows_exposed_by_a_shorter_header_without_scrolling() {
+    for count in [1, 30] {
+        let (mut s, id) = uikit_list(
+            &format!(
+                r#"component App:
+  state count = {count}
+  state header = 1500
+  state selected = false
+  action select:
+    selected = true
+  action load:
+    header = 40
+    count = 30
+  view:
+    list virtualized=true listStyle="none" height=640 width=120 estimated-item-height=120 testId="window":
+      for i in range(count) key=i:
+        view height=(i == 0 ? header : 120) background-color=(selected ? "blue" : "white")
+"#
+            ),
+            640,
+        );
+        settle(&mut s, id, 0.);
+        assert!(!mounted_rows(&s, id).contains(&5));
+        s.action(ActionsId(1), &[]).unwrap();
+        if let Some((at, target)) = s.window_preparation(id) {
+            s.measure_window(id, at, target).unwrap();
+        }
+        // The header and five rows now fill the 640-point viewport.
+        let rows = mounted_rows(&s, id);
+        assert!(
+            rows.starts_with(&[0, 1, 2, 3, 4, 5]),
+            "initial count {count}, mounted after load {rows:?}"
+        );
+        assert!(!rows.contains(&29));
+        assert!(s.window_preparation(id).is_none());
+        drain(&mut s);
+        s.action(ActionsId(0), &[]).unwrap();
+        assert!(s.window_remeasures(id));
+        assert!(
+            s.window_preparation(id).is_none(),
+            "only the colour changed"
+        );
+    }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
 fn uikit_keeps_mounted_cards_for_the_return_from_either_edge() {
     let source = r#"component App:
   state page = 0
