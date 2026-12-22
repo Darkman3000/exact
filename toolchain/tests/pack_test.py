@@ -60,7 +60,7 @@ class PackHost(unittest.TestCase):
             guide = root / "examples/modules/AUTHORING.md"
             self.assertTrue(guide.is_file())
             for doc in (root / "examples").rglob("*.md"):
-                for ref in re.findall(r"\]\((\.\./[^)]+)\)", doc.read_text()):
+                for ref in re.findall(r"\]\((\.\./[^)]+)\)", doc.read_text(encoding="utf-8")):
                     self.assertTrue((doc.parent / ref.split("#")[0]).exists(), (doc, ref))
             self.assertTrue((root / "examples/apps/stocktake/modules/camera/apple/Camera.swift").is_file())
             self.assertFalse(list(root.rglob("*.jar")))
