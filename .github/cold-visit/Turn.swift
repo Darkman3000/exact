@@ -69,9 +69,28 @@ final class Gauge: UIViewController {
     let label = "\(pose.rawValue)-\(size)\(right)-held-\(held)"
     let edges = [insets.top, insets.left, insets.bottom, insets.right].map { Int($0) }
     note.accessibilityIdentifier = label
+    var scale = traitCollection.displayScale
+    if let screen = view.window?.windowScene?.screen {
+      scale = screen.scale
+      let space = screen.fixedCoordinateSpace
+      let points = [
+        CGPoint.zero, CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1),
+        CGPoint(x: view.bounds.maxX, y: view.bounds.maxY),
+      ]
+      let fixed = points.map { view.convert($0, to: space) }
+      let data: [String: Any] = [
+        "points": fixed.map { [$0.x, $0.y] },
+        "display": [space.bounds.width, space.bounds.height],
+        "panel": [view.bounds.width, view.bounds.height],
+        "scale": scale, "safe": edges, "scene": pose.rawValue, "held": held,
+      ]
+      if let json = try? JSONSerialization.data(withJSONObject: data, options: .sortedKeys) {
+        note.accessibilityValue = String(decoding: json, as: UTF8.self)
+      }
+    }
     note.text = """
       Interface \(pose.rawValue), device \(held)
-      \(size) at \(view.contentScaleFactor)×
+      \(size) at \(scale)×
       Insets \(edges)
       """
     let b = safe.insetBy(dx: 24, dy: 24)

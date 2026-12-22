@@ -32,16 +32,19 @@ final class Observe: XCTestCase {
   }
 
   @MainActor private func drag(_ app: XCUIApplication, _ path: Drag, _ speed: Double) {
-    let zero = app.coordinate(withNormalizedOffset: .zero)
-    @MainActor func point(_ xy: [Double]) -> XCUICoordinate {
-      zero.withOffset(CGVector(dx: xy[0], dy: xy[1]))
+    func fixed(_ xy: [Double]) -> CGPoint {
+      CGPoint(x: xy[0], y: xy[1]).applying(transform)
     }
-    mark("press", ["from": path.start, "to": path.end, "speed": speed])
-    point(path.start).press(
-      forDuration: 0, thenDragTo: point(path.end),
-      withVelocity: XCUIGestureVelocity(CGFloat(speed)),
-      thenHoldForDuration: 0)
-    mark("lift")
+    let from = fixed(path.start)
+    let to = fixed(path.end)
+    mark("press", [
+      "app": app.label, "from": path.start, "to": path.end, "speed": speed,
+      "screen": [from.x, from.y, to.x, to.y], "display": display,
+    ])
+    let outcome = Synthesizer.drag(
+      from: from, to: to, press: 0, velocity: speed, hold: 0, display: display, bounds: panel)
+    mark("lift", ["result": "\(outcome)"])
+    XCTAssertTrue(outcome == .injected)
   }
 
   @MainActor func testFirstWindow() {
@@ -56,33 +59,44 @@ final class Observe: XCTestCase {
     if found { mark("panel", ["reading": panel.label, "pose": panel.identifier]) }
   }
 
-  private var wide = UIDeviceOrientation.portrait
-  private var tall = UIDeviceOrientation.landscapeLeft
+  private var transform = CGAffineTransform.identity
+  private var screen: XCUIScreen?
+  private var display = -1
+  private let panel = CGSize(width: 669, height: 951)
 
   @MainActor private func gauge() throws -> (XCUIApplication, XCUIElement) {
     let app = XCUIApplication(bundleIdentifier: "org.example.measureturn")
-    app.launch()
-    let poses: [UIDeviceOrientation] = [
-      .landscapeLeft, .landscapeRight, .portrait, .portraitUpsideDown,
-    ]
-    let id = "\(UIInterfaceOrientation.landscapeLeft.rawValue)-951-669-right-84"
-    // Measure which way to hold this panel in each interface orientation.
-    @MainActor func turn(_ first: UIDeviceOrientation, to target: String) -> UIDeviceOrientation? {
-      for pose in [first] + poses.filter({ $0 != first }) + [first] {
-        let reading = app.staticTexts["\(target)-held-\(pose.rawValue)"]
-        XCUIDevice.shared.orientation = pose
-        let matched = reading.waitForExistence(timeout: 4)
-        sample(app, "\(target)-\(pose.rawValue)")
-        mark("turn", ["device": pose.rawValue, "target": target, "matched": matched])
-        if matched && reading.exists {
-          mark("gauge", ["reading": reading.label])
-          return pose
-        }
-      }
-      return nil
+    if app.state != .runningForeground { app.activate() }
+    let posed = "\(UIInterfaceOrientation.landscapeLeft.rawValue)-951-669-right-84-held-"
+    let match = NSPredicate(format: "identifier BEGINSWITH %@", posed)
+    let readout = app.staticTexts.matching(match).firstMatch
+    XCTAssertTrue(readout.waitForExistence(timeout: 20), app.debugDescription)
+    let value = try XCTUnwrap(readout.value as? String)
+    let scene = try JSONSerialization.jsonObject(with: Data(value.utf8))
+    let pose = try XCTUnwrap(scene as? [String: Any])
+    mark("gauge", pose)
+    XCTAssertEqual((pose["safe"] as? [Int])?.last, 84)
+    XCTAssertEqual(pose["panel"] as? [Double], [951, 669])
+    XCTAssertEqual((pose["display"] as? [Double])?.sorted(), [669, 951])
+    let pairs = try XCTUnwrap(pose["points"] as? [[Double]])
+    XCTAssertTrue(pairs.count == 4 && pairs.allSatisfy { $0.count == 2 })
+    let p = pairs.map { CGPoint(x: $0[0], y: $0[1]) }
+    transform = CGAffineTransform(
+      a: p[1].x - p[0].x, b: p[1].y - p[0].y,
+      c: p[2].x - p[0].x, d: p[2].y - p[0].y, tx: p[0].x, ty: p[0].y)
+    XCTAssertEqual(CGPoint(x: 951, y: 669).applying(transform), p[3])
+    mark("screens", [
+      "sizes": XCUIScreen.screens.map { NSCoder.string(for: $0.screenshot().image.size) }
+    ])
+    display = try XCTUnwrap(Displays.showing(panel))
+    let choices = XCUIScreen.screens.filter { screen in
+      let object = screen as NSObject
+      return object.responds(to: NSSelectorFromString("displayID"))
+        && object.value(forKey: "displayID") as? Int == display
     }
-    tall = try XCTUnwrap(turn(tall, to: "\(UIInterfaceOrientation.portrait.rawValue)-669-951"))
-    wide = try XCTUnwrap(turn(wide, to: id))
+    XCTAssertEqual(choices.count, 1)
+    screen = try XCTUnwrap(choices.first)
+    sample(app, "ready")
     return (app, app.staticTexts["last-touch"])
   }
 
@@ -92,6 +106,9 @@ final class Observe: XCTestCase {
     let (app, note) = pad
     let last = note.label
     drag(app, path, speed)
+    let changed = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label != %@", last), object: note)
+    _ = XCTWaiter.wait(for: [changed], timeout: 2)
     let result = note.label
     guard result != last else {
       mark("no-touch")
@@ -132,37 +149,38 @@ final class Observe: XCTestCase {
 
   @MainActor private func sample(_ app: XCUIApplication, _ name: String) {
     mark(name)
-    save(name, XCTAttachment(screenshot: app.screenshot()))
+    let image = screen?.screenshot() ?? app.screenshot()
+    save(name, XCTAttachment(screenshot: image))
     save("tree-" + name, XCTAttachment(string: app.debugDescription))
     mark(name + "-end")
   }
 
   @MainActor private func visit(
-    _ name: String, _ path: Drag, _ speed: Double, checkRotation: Bool = false
+    _ name: String, _ path: Drag, _ speed: Double
   ) {
     let app = XCUIApplication(bundleIdentifier: "com.example.rail")
     mark("open", ["case": name])
     app.launch()
-    XCUIDevice.shared.orientation = wide
-    defer { app.terminate() }
-    @MainActor func ready(_ step: String, _ w: Int, _ h: Int) {
-      let size = CGSize(width: w, height: h)
-      let settled = app.wait(for: \.frame.size, toEqual: size, timeout: 10)
-      mark("size", ["settled": settled, "frame": NSCoder.string(for: app.frame)])
-      sample(app, step)
-      XCTAssertEqual(app.frame.size, size)
+    defer {
+      app.terminate()
+      XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
     }
-    ready(name + "-opened", 951, 669)
+    let zero = app.staticTexts["Row 0"]
+    XCTAssertTrue(zero.waitForExistence(timeout: 20))
+    let size = CGSize(width: 951, height: 669)
+    let settled = app.wait(for: \.frame.size, toEqual: size, timeout: 10)
+    mark("size", ["settled": settled, "frame": NSCoder.string(for: app.frame)])
+    sample(app, name + "-opened")
+    XCTAssertEqual(app.frame.size, size)
+    let row = app.staticTexts["Row 6"]
+    let first = row.frame.midY
     drag(app, path, speed)
-    sample(app, name + "-lifted")
-    if checkRotation {
-      XCUIDevice.shared.orientation = tall
-      ready("portrait", 669, 951)
-      drag(app, .up(350), speed)
-      sample(app, "portrait-lifted")
-      XCUIDevice.shared.orientation = wide
-      ready("back", 951, 669)
+    if name == "rows" {
+      let after = row.frame.midY
+      mark("row-six", ["before": first, "after": after])
+      XCTAssertLessThan(after, first)
     }
+    sample(app, name + "-lifted")
     drag(app, .up(690), speed)
     sample(app, name + "-control")
   }
@@ -170,7 +188,7 @@ final class Observe: XCTestCase {
   @MainActor func testReadAlongTheEdge() throws {
     continueAfterFailure = false
     let speed = try matchSpeed(on: gauge())
-    visit("rows", .up(690), speed, checkRotation: true)
+    visit("rows", .up(690), speed)
   }
 
   @MainActor func testWhereTheListAnswers() throws {

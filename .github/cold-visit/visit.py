@@ -213,6 +213,18 @@ def signed_hinge(out):
     return helper
 
 
+def aim_at_inner_panel(out):
+    touch = Path("host/apple/touches.swift")
+    code = touch.read_text()
+    start = code.index("\nenum Synthesizer {") + 1
+    screens = code.index("\nenum Displays {", start)
+    end = code.index("\n}", screens) + 2
+    drive = HERE / "Observe.swift"
+    write(out / "gesture.json", dict(file=str(touch), repo=sha(touch), test=sha(drive)))
+    with drive.open("a") as f:
+        f.write("\n" + code[start:end] + "\n")
+
+
 def main():
     out = HERE.parent / "cold-results"
     out.mkdir()
@@ -225,6 +237,7 @@ def main():
     sources = {p.name: sha(p) for p in HERE.iterdir() if p.suffix in {".py", ".swift"}}
     logged(out / "format.log", "xcrun", "swift-format", "format", "-i", *swift, timeout=60)
     logged(out / "lint.log", "xcrun", "swift-format", "lint", "--strict", *swift, timeout=60)
+    aim_at_inner_panel(out)
     for src in swift:
         shutil.copyfile(src, out / src.name)
     write(out / "plan.json", dict(pins=pins, recipe=(HERE / "recipe").read_text().strip(),
