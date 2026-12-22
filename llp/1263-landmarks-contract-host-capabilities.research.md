@@ -886,6 +886,22 @@ Open Mount Fuji and tap Info on the SE. Turn to landscape, choose Activities, re
 
 Check a native split separately. On the open Duo an inline primary column 320 points wide gave an inset-grouped collection list 35 points and a sidebar collection list zero. Keep the first sidebar row at (20, 82) through selection (R29). On the SE the ordinary list opens at 74 and the first row begins at (16, 109). Giving both lists 35 points would move the sidebar row to 117.
 
+Push a page with an automatic title after a page that sets `largeTitleDisplayMode` to `.never`. With large titles enabled on the navigation bar, the SE kept a 35-point opening gap in both a table and a collection list. The gap stayed at 35 with one or two automatic pages between them. A nearer large title removed it. On the open Duo the vertical bar kept the gap at zero throughout.
+
+On each simulator, vary the bar preference, the four display modes of each of the first and last items, zero to two intervening automatic items and two text sizes (Large and Accessibility Extra Extra Extra Large). Of the 192 combinations, assuming every automatic title was large when the bar allowed it missed six on the SE. Reading the nearest preceding explicit request on the same bar matched both list types in all cases. The second gap stayed at 35 points.
+
+Turn the SE from 375 by 667 to 667 by 375 points and back. With the same title settings and text sizes, omit the intervening items. In landscape the horizontal bar kept the first gap at 35 even when it allowed a large title and the item requested one. Using the bar preference alone missed 22 of 64 landscape cases. The compact height check matched the table and collection list in all 128 cases. Varying the vertical size class without rotating gave the same result on the SE. The open Duo kept its vertical bar and a zero first gap in both size classes. Later gaps stayed at 35.
+
+Override only the page’s height class on the SE. A compact page under a regular bar kept its large title and zero gap. Then give the navigation controller and its bar opposite height classes. Across the same 128 cases the gap followed the bar in both directions. Read the bar’s trait directly.
+
+The measurement above mounts each list separately. Keep a table and a collection list together through two round trips on the SE. With a large title in portrait, the first mounted list opened at zero and the other at 35. Reversing their order exchanged those gaps. Selecting the second list with `setContentScrollView(_:for:)` for the top edge gave both zero in portrait. In landscape the selected list opened at 35 and the table kept zero. A single controller margin cannot describe both lists in those cases.
+
+On the SE and open Duo, give each of two lists half the width of the controller. Try all four pairings of tables and collection lists. Set the top scroll view before presentation. Whenever the title removes the opening gap, the chosen list gets zero and its sibling 35 even though their adjusted top insets agree. Without a selection, the first child gets zero through a wrapper. Put an ordinary view or a different scroll view before the pair and both get 35. Hiding the first list, disabling its scrolling or turning off automatic inset adjustment did not pass the zero gap to its sibling.
+
+Setting the second list after presentation can leave the first flush even after a data reload. The rule in LLP 1245.000 S3 follows the current selection as on a fresh presentation. It does not retain the previous list’s gap. In `only_the_primary_grouped_list_takes_the_title_gap`, move the binding from the second list to the first and back without changing the owner’s allocation. Check both gaps and the projected bar before repeating the controller report. The repeated report must cause no layout.
+
+Check a release build with two 176-point inset-grouped lists under a native heading. Give each list two sections and name the right list as the top scroll view. Use no custom inset policy. Without a controller report, both first rows appeared 35½ points below their list origins on the SE. With the report, the rows began at 109 and 74 on the SE and at 117 and 82 on the open Duo. Switching to the left list exchanged the two positions. Switching back restored them. Both second gaps stayed at 35 through all three readings on each simulator.
+
 ### R116. Which window receives a click in the landmark picker?
 
 On macOS 27.0.1, edit collection 1002 and open the picker. Deliver a mouse down and up at the center of Deadvlei through the active sheet. Choose Done and wait for the sheet to close. The editor stayed open with the new tile at 390 by 550, 540 by 420, 900 by 700 and 1100 by 840 points.
@@ -911,6 +927,20 @@ Send a wheel event to the view hit at the center of the strip. The vertical scro
 In the AppKit navigation tests, reduce the safe height to 196 by changing only the bottom inset. Giving the badge group the full safe height lets the strip extend 16 points above the safe area. Check both ends of the strip, the button after scrolling and the hit beside the strip (LLP 1263.000 D1).
 
 Check visibility by intersecting the item’s bounds with its AppKit `visibleRect`. Before scrolling, AppKit reported a 76 by 98 rectangle starting at y = −360 in the last item’s coordinates. That rectangle is nonempty and lies entirely outside the item.
+
+### R119. Does a long hold start a drag or select a menu action?
+
+On the open Duo simulator with iOS 27.2, add Mount Fuji to Favorites and scroll to the trailing end of the strip in Collections. The card occupied (657, 132, 196, 140) and the empty 2023 Trip tile occupied (606⅔, 330, 246⅓, 297⅔) in window points. Repeat with a plain UIKit control in a horizontal scroll view at the same position. Attach a drag interaction and a context menu with Share, Unfavorite and a Collections submenu. Give the tile a drop interaction. Record the menu action and the drag and drop callbacks separately.
+
+Set the XCTest drag velocity to 360. Each path produced the same visible outcome in Landmarks and the UIKit control.
+
+| Hold | Path and time at destination | UIKit control | Landmarks |
+|---|---|---|---|
+| 0.5 s | Center to center, 0.3 s | Drag began and the receiver got a drop. | The trip gained Mount Fuji. Repeating the drop left one tile. |
+| 1.1 s | Center to center, 0.2 s | The menu stayed open without a drag. | The menu covered the empty tile. |
+| 1.1 s | From (90%, 65%) of the card to (10%, 14%) of the tile, 0.2 s | The menu invoked Unfavorite without a drag. | Unfavorite highlighted, Mount Fuji left Favorites and the trip remained empty. |
+
+For a drop check, confirm that a drag began before attributing a missing item to the receiver. Preserve the native menu’s tracking after a long hold (LLP 1263.003 D1). The times above describe these gestures on this simulator. UIKit chooses when to open the menu.
 
 ## Confidence and exit criteria
 
