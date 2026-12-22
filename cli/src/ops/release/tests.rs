@@ -117,24 +117,14 @@ fn web_bundle_skips_size_measurement() {
 }
 
 #[test]
-fn macos_sdk_accepts_a_versioned_xcode_bundle_or_its_developer_directory() {
-    let tmp = tempfile::tempdir().unwrap();
-    let bundle = tmp.path().join("Xcode-Beta.app");
-    let developer = bundle.join("Contents/Developer");
-    let sdks = developer.join("Platforms/MacOSX.platform/Developer/SDKs");
-    std::fs::create_dir_all(&sdks).unwrap();
-    assert!(!has_macos_sdk(&bundle));
-    std::fs::create_dir(sdks.join("MacOSX.sdk")).unwrap();
-    assert!(has_macos_sdk(&bundle) && has_macos_sdk(&developer));
-}
-
-#[test]
 fn xcode_selection_reason_fits_its_source_and_the_installed_xcode() {
-    use DeveloperSource::*;
+    use Source::*;
+    let [macos, ios] =
+        [ReleasePlatform::Macos, ReleasePlatform::Ios].map(|platform| xcode_sdk(platform).unwrap());
     let tools = Path::new("/Library/Developer/CommandLineTools");
     for source in [Environment, XcodeSelect] {
         for xcode_ready in [true, false] {
-            let text = xcode_selection_reason(tools, source, xcode_ready);
+            let text = xcode_selection_reason(ios, tools, source, xcode_ready);
             assert!(text.contains(&format!("selects {tools:?}.")), "{text}");
             // DEVELOPER_DIR overrides any xcode-select choice for the process.
             assert_eq!(text.contains("sudo xcode-select -s"), source == XcodeSelect);
@@ -142,37 +132,20 @@ fn xcode_selection_reason_fits_its_source_and_the_installed_xcode() {
             assert_eq!(text.contains("Install Xcode"), !xcode_ready, "{text}");
         }
     }
-    let text = xcode_selection_reason(Path::new(XCODE), Default, false);
-    assert!(text.contains("none is selected and \"/Applications/Xcode.app\" has no macOS SDK"));
-    assert!(
-        text.contains("Install Xcode if this Mac has none"),
-        "{text}"
-    );
-    let text = xcode_selection_reason(Path::new("/tmp/a\nb"), Environment, true);
+    for (sdk, name) in [(macos, "macOS"), (ios, "iOS")] {
+        let text = xcode_selection_reason(sdk, Path::new(XCODE), Default, false);
+        let found = format!("none is selected and \"{XCODE}\" has no {name} SDK");
+        assert!(text.contains(&found), "{text}");
+        assert!(
+            text.contains("Install Xcode if this Mac has none"),
+            "{text}"
+        );
+    }
+    let text = xcode_selection_reason(macos, Path::new("/tmp/a\nb"), Environment, true);
     assert!(
         !text.contains('\n') && text.contains(r#""/tmp/a\nb""#),
         "{text}"
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn developer_dir_follows_the_variable_then_the_xcode_select_link() {
-    use DeveloperSource::*;
-    let tmp = tempfile::tempdir().unwrap();
-    let (link, tools) = (tmp.path().join("link"), tmp.path().join("CommandLineTools"));
-    let chosen = |variable: Option<&str>| select_developer_dir(variable.map(Into::into), &link);
-    assert_eq!(chosen(None), (XCODE.into(), Default));
-    // A dangling link still names the directory it selects.
-    std::os::unix::fs::symlink(&tools, &link).unwrap();
-    for variable in [None, Some("")] {
-        let (dir, source) = chosen(variable);
-        assert_eq!((dir.as_path(), source), (link.as_path(), XcodeSelect));
-        assert_eq!(shown_developer_dir(dir, source), tools);
-    }
-    let (dir, source) = chosen(Some(link.to_str().unwrap()));
-    assert_eq!(source, Environment);
-    assert_eq!(shown_developer_dir(dir, source), link);
 }
 
 pub(super) fn development_driver(cwd: &Path) -> impl Fn() -> std::process::Command + 'static {
@@ -210,84 +183,4 @@ fn seeded_development_publication() {
         writeln!(input, "{}", json!(result)).unwrap();
     }
     assert!(fixture.wait().unwrap().success() && published);
-}
-
-#[cfg(windows)]
-#[test]
-fn android_relink_refuses_video_and_generated_activity() {
-    let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path();
-    let check = |manifest: &str, node: &str, reason: &str| {
-        std::fs::write(app.join("app.json"), manifest).unwrap();
-        std::fs::write(
-            app.join("app.contract"),
-            format!("component App:\n  view:\n    {node}\n"),
-        )
-        .unwrap();
-        let err = android::compile(app, true).err().unwrap();
-        assert!(err.contains(reason), "{err}");
-    };
-    let hello = include_str!("../../../../apps/hello/app.json");
-    check(
-        hello,
-        r#"video src="https://example.com/clip.mp4""#,
-        "text or images",
-    );
-    check(
-        &hello.replacen('{', r#"{"orientation":"portrait","#, 1),
-        r#"text "Hi""#,
-        "generated host providers",
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn android_images_keep_nested_paths_and_skip_private_files() {
-    let tmp = tempfile::tempdir().unwrap();
-    let src = tmp.path().join("assets");
-    let dest = tmp.path().join("out");
-    for name in [
-        "icons/test.PNG",
-        "icons/private.txt",
-        ".cache/debug.png",
-        ".hidden.jpg",
-        "hidden.png",
-        "private/photo.jpg",
-    ] {
-        let path = src.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, b"current").unwrap();
-    }
-    for name in ["hidden.png", "private"] {
-        assert!(std::process::Command::new("attrib.exe")
-            .arg("+H")
-            .arg(src.join(name))
-            .status()
-            .unwrap()
-            .success());
-    }
-    let outside = tmp.path().join("outside");
-    std::fs::create_dir(&outside).unwrap();
-    std::fs::write(outside.join("private.png"), b"secret").unwrap();
-    assert!(std::process::Command::new("cmd.exe")
-        .current_dir(tmp.path())
-        .args(["/d", "/c", "mklink", "/J", r"assets\linked", "outside"])
-        .status()
-        .unwrap()
-        .success());
-    if let Err(e) =
-        std::os::windows::fs::symlink_file(outside.join("private.png"), src.join("link.png"))
-    {
-        assert_eq!(e.raw_os_error(), Some(1314), "{e}");
-    }
-    assert!(src.join("linked/private.png").is_file());
-    android::copy_images(&src, &dest).unwrap();
-    android::copy_images(&src.join("private"), &dest).unwrap();
-    android::copy_images(&src.join("linked"), &dest).unwrap();
-    assert_eq!(
-        std::fs::read(dest.join("icons/test.PNG")).unwrap(),
-        b"current"
-    );
-    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1);
-    assert_eq!(std::fs::read_dir(dest.join("icons")).unwrap().count(), 1);
 }

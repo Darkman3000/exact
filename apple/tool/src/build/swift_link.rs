@@ -1,7 +1,7 @@
 //! Swift compiler invocation assembly, linker flags, and executable verification
 //! helpers extracted from `build.rs`.
 use super::*;
-use exact_core_plan::BindingKey;
+use exact_core_plan::{handles, BindingKey};
 
 impl swift_hooks::SwiftHooks {
     pub(super) fn emit_media_hooks(&self, out: &mut String) {
@@ -114,13 +114,14 @@ pub(super) fn text_sources(
             "swift/TextBox",
         );
     }
+    let mut cache = Default::default();
+    let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
     let text = exact_schema::NodeType::Text as u8;
     let controls = reloadable
         || plan.nodes.iter().filter(|n| n.node_type == text).any(|n| {
-            let href = selection::has_prop(plan, &n, exact_schema::PropId::Href);
-            let press = selection::handles(plan, &n, exact_plan::EventKind::Press);
-            (href || press)
-                && exact_core_plan::ancestor_nodes(plan, n.parent, n.arm)
+            exact_core_plan::has_press_action(plan, &n)
+                && mounts
+                    .ancestors(&n)
                     .iter()
                     .any(|&id| plan.node(id).node_type == text)
         });
@@ -177,9 +178,7 @@ pub(super) fn select_opt_in_hosts(
 ) -> Result<swift_hooks::SwiftHooks> {
     sources.swift(own.config.audio, "video/Audio");
     let host = |used: bool, name: &str| -> Result<bool> {
-        if canvas && used {
-            return Err(crate::admit::canvas_conflict(name).into());
-        }
+        reject_if!(canvas && used => crate::admit::canvas_conflict(name).into());
         Ok(!canvas && (resident || used))
     };
     let video = host(exact_core_link::plan_uses_video(plan), "<video>")?;
@@ -223,6 +222,10 @@ pub(super) fn select_opt_in_hosts(
         hooks.file_picker || hooks.date_picker.day,
         "swift/PickerButton",
     );
+    hooks.file_cancel = hooks.file_picker
+        && (reloadable
+            || exact_core_plan::file_inputs(plan)
+                .any(|id| handles(plan, &plan.node(id), exact_plan::EventKind::Cancel)));
     sources.swift(hooks.file_picker, "scene/PickedFiles");
     sources.swift(hooks.file_picker, "swift/FilePicker");
     sources.swift(hooks.date_picker.any(), "scene/PickerValue");
@@ -323,7 +326,7 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub launch_marks: bool,
     pub launch_link: bool,
     pub multiple_scenes: bool,
-    pub resident: Option<(&'a str, &'a Path, ResidentKind)>,
+    pub resident: Option<&'a prebuilt::Recipe>,
     pub canvas_product: Option<&'a canvas::CanvasProduct>,
     pub origin: Option<&'a origin::Origin>,
     pub probe: Option<origin_product::Probe<'a>>,
@@ -418,7 +421,7 @@ pub(super) fn compile_and_link(
             sources.push(root().join("apple/native-views/ModuleCarrier.swift"));
         }
     }
-    if ctx.resident.is_some_and(|(_, _, kind)| kind.calls()) {
+    if ctx.resident.is_some_and(|recipe| recipe.kind.calls()) {
         sources.push(root().join("apple/development/AppCalls.swift"));
         bridge += &format!(
             "#include \"{}\"\n",
@@ -531,9 +534,9 @@ pub(super) fn compile_and_link(
     for directory in [ctx.out.to_path_buf(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
     }
-    let ordinary_resident = ctx.resident.filter(|(_, _, kind)| !kind.draws());
-    if let Some((_, _, kind)) = ordinary_resident {
-        args.extend(prebuilt::Recipe::new(kind).ordinary_swift_flags());
+    let ordinary_resident = ctx.resident.filter(|recipe| !recipe.kind.draws());
+    if let Some(recipe) = ordinary_resident {
+        args.extend(recipe.ordinary_swift_flags());
     }
     if let Some(canvas) = ctx.canvas_product {
         args.extend(canvas.configuration.swift_input_flags());
@@ -588,12 +591,12 @@ pub(super) fn compile_and_link(
             args.extend(strings(&["-Xlinker", "-no_function_starts"]));
         }
     }
-    if let Some((_, _, kind)) = ctx.resident.filter(|(_, _, kind)| kind.draws()) {
+    if let Some(recipe) = ctx.resident.filter(|recipe| recipe.kind.draws()) {
         args.extend(
             ctx.canvas_product
                 .expect("resident Canvas product")
                 .configuration
-                .resident_swift_defines(kind),
+                .resident_swift_defines(recipe.kind),
         );
     } else if per_app {
         let transport = sources.iter().any(|p| p.ends_with("TransportHost.swift"));
@@ -864,6 +867,7 @@ fn link_and_finalize(
         development,
         reference,
     } = ctx.options;
+    let mut bodies = None;
     if let Some(canvas) = ctx.canvas_product {
         args.push(canvas.archive.display().to_string());
     } else if ctx.resident.is_some() {
@@ -883,21 +887,21 @@ fn link_and_finalize(
         let archive = if let Some(session) = ctx.session_archive {
             session.build(target, catalogue, piece)?
         } else if let Some(origin) = ctx.origin {
-            if !ctx.app_worlds.is_empty() {
-                return Err("worlds cannot combine with an origin archive".into());
-            }
+            reject_if!(!ctx.app_worlds.is_empty() =>
+                "worlds cannot combine with an origin archive");
             let archive = origin_product::product_archive(
                 ctx.out,
                 target,
                 catalogue,
                 piece,
-                (ctx.probe.is_some(), origin, ctx.hooks.clock),
+                (ctx.probe.is_some(), origin, &ctx.hooks),
                 ctx.delivery_json.is_some(),
                 development,
             )?;
             origin_product::link(&mut args, ctx.bundle, origin)?;
             archive
         } else {
+            bodies = ctx.own.bodies.as_deref();
             ctx.own.archive(
                 ctx.out,
                 ctx.options,
@@ -913,12 +917,8 @@ fn link_and_finalize(
             module_pack::export(ctx.out, &archive, dir)?;
             return Ok(None);
         }
-        if !archive.is_file() {
-            return Err(Failure::environment(format!(
-                "missing archive for {target}; run exact-apple-tool prebuild {}",
-                ctx.platform
-            )));
-        }
+        reject_if!(!archive.is_file() =>
+            Failure::environment(format!("missing archive for {target}; run exact-apple-tool prebuild {}", ctx.platform)));
         args.push(archive.display().to_string());
         if ctx.unused {
             args.extend(
@@ -946,7 +946,7 @@ fn link_and_finalize(
         .link_frameworks(ctx.canvas_product.is_some(), !reference, &mut args);
     delivery::link(&mut args, ctx.delivery_json.is_some(), simulator)?;
     account_origin::link(&mut args, ctx.auth.is_some(), ctx.origin, simulator)?;
-    let mut entitlements = exact_apple_stamp::plist::Entitlements::new(
+    let entitlements = ctx.own.packages.ios_entitlements(
         ctx.manifest,
         ctx.identifier,
         if simulator {
@@ -955,12 +955,8 @@ fn link_and_finalize(
             exact_apple_stamp::SdkTarget::Device
         },
         development,
-        ctx.own.packages.views || ctx.own.packages.calls,
         ctx.origin.is_some_and(|origin| origin.account.is_some()),
     );
-    if ctx.own.packages.push_notifications() {
-        entitlements.enable_push(simulator || development);
-    }
     let sections = entitle_simulator(&mut args, ctx.bundle, simulator, &entitlements)?;
     world::link_if_selected(
         &root(),
@@ -1034,18 +1030,16 @@ fn link_and_finalize(
     let binary = fs::read(ctx.executable).map_err(|e| e.to_string())?;
     let index = selection::SymbolIndex::parse(&symbols)?;
     let image_roots = index.image_roots();
-    if !ctx.hooks.images && !ctx.hooks.vectors && !image_roots.is_empty() {
-        return Err(format!("an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use").into());
-    }
+    reject_if!(!ctx.hooks.images && !ctx.hooks.vectors && !image_roots.is_empty() =>
+        "an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use");
     let hooks = &ctx.hooks;
     macro_rules! check_hosts {
         ($($selected:expr, $feature:literal, $source:literal => [$($root:literal),+];)+) => {
             $(
                 if !$selected {
                     let roots = index.matching(&[$($root),+]);
-                    if !roots.is_empty() {
-                        return Err(format!("an app without {} reaches {roots:?}; select {} only by use", $feature, $source).into());
-                    }
+                    reject_if!(!roots.is_empty() =>
+                        "an app without {} reaches {roots:?}; select {} only by use", $feature, $source);
                 }
             )+
         };
@@ -1053,26 +1047,20 @@ fn link_and_finalize(
     check_hosts! {
         hooks.select_control, "<select>", "Select.swift" => ["SceneSelect"];
     }
-    if !hooks.slider && index.has_root("SceneSlider") {
-        return Err("an app without a range control links Slider.swift".into());
-    }
-    if !hooks.switch_control && index.has_root("SceneSwitch") {
-        return Err(
-            "an app without a switch reaches SceneSwitch; select Switch.swift only by use".into(),
-        );
-    }
+    reject_if!(!hooks.slider && index.has_root("SceneSlider") =>
+        "an app without a range control links Slider.swift");
+    reject_if!(!hooks.switch_control && index.has_root("SceneSwitch") =>
+        "an app without a switch reaches SceneSwitch; select Switch.swift only by use");
     for (selected, kind, class) in [
         (hooks.file_picker, "file", "SceneFilePicker"),
         (hooks.date_picker.day, "date", "SceneDatePicker"),
         (hooks.date_picker.time, "time", "SceneTimePicker"),
     ] {
-        if !selected && index.has_root(class) {
-            return Err(format!("an app without {kind} inputs reaches {class}").into());
-        }
+        reject_if!(!selected && index.has_root(class) =>
+            "an app without {kind} inputs reaches {class}");
     }
-    if symbols.contains("SceneAudioView") != ctx.own.config.audio {
-        return Err("SceneAudioView must link exactly when the plan declares audio".into());
-    }
+    reject_if!(symbols.contains("SceneAudioView") != ctx.own.config.audio =>
+        "SceneAudioView must link exactly when the plan declares audio");
     check_hosts! {
         hooks.video, "video", "VideoView.swift and AVFoundation" => ["SceneVideoView", "AVQueuePlayer", "AVPlayerLooper"];
         hooks.native_views, "native views", "NativeViewHost.swift" => ["NativeViewHost", "SceneNativeViewContainer"];
@@ -1086,12 +1074,8 @@ fn link_and_finalize(
         hooks.custom_fonts, "custom fonts", "FontsHost.swift" => ["CustomFontsHost", "CTFontManagerRegisterFontsForURL"];
         ctx.keyboard_host, "keyboard resize", "KeyboardHost.swift" => ["KeyboardHost"];
     }
-    if !ctx.hooks.image_events.any() && index.has_root("ImageLoadHost") {
-        return Err(
-            "an app without <image load=...> reaches ImageLoadHost; select ImageLoad.swift only by use"
-                .into(),
-        );
-    }
+    reject_if!(!ctx.hooks.image_events.any() && index.has_root("ImageLoadHost") =>
+        "an app without <image load=...> reaches ImageLoadHost; select ImageLoad.swift only by use");
     let sites_symbol = sites_symbol(ctx.origin, ctx.selected_inputs, ctx.hooks.worker_engine);
     publication::verify_executable_markers(
         &index,
@@ -1137,20 +1121,22 @@ fn link_and_finalize(
     let plist = ctx
         .own
         .named(exact_apple_stamp::plist::render_info_plist(&opts));
-    Ok(Some(publication::finalize_bundle(
+    let product = publication::finalize_bundle(
         ctx.out,
         ctx.bundle.to_path_buf(),
         ctx.executable.to_path_buf(),
         ctx.identifier.to_owned(),
         &plist,
         (!simulator).then_some(entitlements),
-    )?))
+    )?;
+    delivery::record_expressions(&product, ctx.delivery_json, bodies)?;
+    Ok(Some(product))
 }
 
 const KEYCHAIN_ENTITLEMENT_FILES: [&str; 2] =
     ["Keychain.entitlements", "Keychain.entitlements.der"];
 
-/// Temporary Simulator Keychain entitlement files written beside a bundle during linking.
+/// Temporary Simulator entitlement files written beside a bundle during linking.
 #[must_use]
 pub(super) struct SimulatorEntitlements {
     dir: Option<PathBuf>,
@@ -1185,7 +1171,10 @@ pub(super) fn entitle_simulator(
     simulator: bool,
     entitlements: &exact_apple_stamp::plist::Entitlements,
 ) -> Result<SimulatorEntitlements> {
-    if simulator && !entitlements.keychain_access_groups.is_empty() {
+    if simulator
+        && (!entitlements.keychain_access_groups.is_empty()
+            || !entitlements.associated_domains.is_empty())
+    {
         account_origin::entitle(args, bundle, entitlements)?;
         let dir = bundle
             .parent()

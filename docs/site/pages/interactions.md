@@ -130,7 +130,30 @@ component Sort:
       text `Sorted by ${by}`
 ```
 
-- The web, macOS, Android and Linux draw a standalone menu like the one above. iOS refuses a standalone menu in the page body, and draws a native menu only in a routed navigation bar (`header` `row role="group"` inside a `navigationKey`) or as a long-press context menu on a routed `link`.
+The Sort menu works on the web, iOS, macOS, Android and Linux. On iOS, the Sort button opens a native pull-down in the page body.
+
+For an iOS page menu, put the menu and its only opener under the same parent. Give the menu a unique, nonempty constant ID. Set `popovertarget` on the opener and omit `popovertargetaction` and event handlers. Keep the menu flat, with one text label and a `press` action on each item.
+
+You can repeat the items with `for`. Keep the opener and menu outside the loop. To show a checkmark beside the current choice, set `role="menuitemradio"` and bind `aria-checked` on each item. Choose Second, then reopen the menu to see the checkmark move.
+
+```contract
+component App:
+  state picked = "First"
+  action pick(value: string):
+    picked = value
+  view:
+    main:
+      row:
+        button popovertarget="picker" aria-haspopup="menu" testId="choose":
+          text "Choose"
+        column id="picker" popover="auto" role="menu":
+          for a in ["First", "Second"] key=a:
+            button press=pick(a) popovertarget="picker" popovertargetaction="hide" role="menuitemradio" aria-checked=(a == picked) testId=a:
+              text a
+      text picked
+```
+
+- iOS also draws a native menu in a routed navigation bar (`header` `row role="group"` inside a `navigationKey`).
 - A long-press menu is the same column, named by `contextPopover` on the element, with a `contextmenu` action. The web, macOS and Android draw it on elements, and iOS draws it on routed `link` elements.
 - A route with `navigationPresentation="modal"` is a sheet. The web, iOS, macOS and Android present it, and Linux refuses it. `contract vocab modal` shows one.
 
@@ -208,6 +231,38 @@ component Groceries:
 - Every host draws a virtualized list and sends `reachstart` and `reachend`.
 - iOS, macOS and Android draw swipe to delete. The web and Linux refuse it.
 - The web refuses a `list` with a `for` that is not virtualized.
+
+### Confirm before removing a row
+
+On the web, put one `dialog` beside the `column` of repeated rows because a dialog inside a row disappears without firing `close` when that row is removed. Save the order ID before calling `showModal` so the title and the action still refer to that order if the selection changes.
+
+```contract
+component Orders:
+  state orders: string[64] = ["A12", "B34"]
+  state pendingId = ""
+  state confirmed = false
+  action ask(id: string):
+    pendingId = id
+    showModal("remove")
+  action confirm:
+    confirmed = true
+  action finish:
+    if confirmed && orders.includes(pendingId):
+      orders = orders.filter(id => id != pendingId)
+    pendingId = ""
+    confirmed = false
+  view:
+    column:
+      column:
+        for id in orders key=id:
+          button `Remove order ${id}` press=ask(id)
+      dialog id="remove" role="alertdialog" aria-labelledby="question" close=finish:
+        text `Remove order ${pendingId}?` id="question"
+        button "Cancel" commandfor="remove" command="close"
+        button "Remove" press=confirm destructive=true commandfor="remove" command="close"
+```
+
+On confirmation, `finish` removes the order only if its ID is still in `orders`. Binding `finish` to `close` clears `pendingId` once after Remove, Cancel or Escape.
 
 ### Card insets
 

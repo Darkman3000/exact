@@ -496,6 +496,10 @@ On the Duo simulator, scroll the 658-point row to its end, fold the display, swi
 
 Repeat from 58 points inside the row without another swipe. The port held 58 points throughout. The earlier app returned to 27 on reopening. Check both cases. Always aligning to the last card would break the second one.
 
+Start folded and scroll to 190 points. Opening the Duo leaves 111 points of travel. Fold again without scrolling, then repeat with a pull past the last card. In both cases the row should return to 190 points. On a third run, swipe back into the row and return to 111 before folding. The last card should now follow the end to 276. The position at the end of the gesture alone cannot distinguish these cases.
+
+On some unfolds the window offered 867 points before the sidebar arrived. The measured row shortened to 644, then returned to 658. UIKit moved the offset from zero to 111 during the frame change to 547. Treating that move as a swipe discarded the saved 190 and the inset exchange restored zero. Sample the native offset inside the frame change whenever the whole row fit, including when it had spare room.
+
 Fold during a drag, too. Drag left at 110 points per second and switch displays during travel or while holding at the end. For the reverse case, reach the end first, then drag right. Measure the final visible gap between cards before the switch. After the switch, subtract the first card’s leading coordinate from the row’s leading coordinate plus 28 points of padding. Repeat on reopening.
 
 On the Duo simulator the port kept offsets of 63 and 69 points during forward drags and 43⅓ points during a reverse drag, through both switches. Holding at the end still gave 14 points of trailing space. The earlier app kept 67 points in one forward run but reset from 65 to zero in another and from 41⅓ to zero on reversal. A previous visit to the end must stop controlling the row as soon as the user moves away.
@@ -571,11 +575,13 @@ On the iOS 27.2 Duo simulator, open `card-1016`, tap Info and leave Map selected
 | Distance in points | First sheet | After scrolling | Open inspector | Second sheet |
 |---|---:|---:|---:|---:|
 | Reference at `7fdeb616b` | −50.7 | 60.7 | 46.7 | −50.7 |
-| Port at `dd90767a4b` | −50.0 | 58.3 | 80.3 | 58.3 |
+| Port at `dd90767a4b` and `8d93c1b072` | −50.0 | 58.3 | 80.3 | 58.3 |
 
 The reference returned to the start. The port kept the reader at the end in both presentations. To distinguish restoration from following the end, repeat with a 69 point scroll. The inspector could show 33 points of travel. Folding restored all 69. Repeat once more and scroll back 26 points in the inspector. Both the sheet and inspector then showed 7 points of travel. A new choice supersedes the saved distance (LLP 1263.001 D1).
 
 On a 3× Duo simulator running iOS 27.2, start 69 points down the sheet and open a column with 49⅔ points of travel. Fold without scrolling and the sheet returns to 69. Repeat and scroll back one physical pixel in the column. The map starts six points below the list’s top in both the column and the returning sheet. Relative to the resting position of 55⅓ points, that retains 49⅓ points of scroll. Treating half a point as rounding restored 69 and put the map 13⅔ points above the top.
+
+Repeat the one-pixel drag, then scroll back to the column’s end before folding. The map now starts 5⅔ points below the list’s top. At `3a786032cb`, folding restored the earlier 69 points. At `8d93c1b072`, folding kept the chosen 49⅔ points. Leaving the column untouched still restored 69. Both runs end at the same position in the column. To distinguish them, observe the movement while the reader scrolls (LLP 1245.000 S3).
 
 The picker in the port measured 44 points high in both presentations, compared with 34.3 in the reference. Tap 21 points above and below the center of each segment before folding, in the sheet and after reopening. Each tap switched the visible list. These checks cover settled positions and touch targets on the simulator. They do not measure the transition on hardware.
 
@@ -849,6 +855,18 @@ With LLP 1258.002 D3, the signed release opened both the main map and the map in
 On a 440 by 956 point iOS 27.2 simulator, hold Mount Fuji for 1.1 seconds at the initial position, then repeat after two upward drags. At rest the three top edges were at pixel rows 1470, 1012 and 497. Each photo was 553 pixels tall. During each lift, with the left edge at pixel 63, the photo reached 583 pixels. Both ends cleared the strip by 15 pixels. The menu opened above the photo at the first position and below it at the other two.
 
 Dismiss by tapping outside the menu. Each time, both the card and the stationary badge button returned to their original frames. Open the card from the third position and go back. The card returned to y = 165⅔ points and the badge button to y = 860. These measurements cover geometry. The automation waited for an animation notification while the menu was open, so its elapsed time does not measure interaction latency.
+
+### R112. What happens to a partially visible card when the menu closes on a fold?
+
+On the iOS 27.2 Duo simulator, scroll the Asia row left by 105 points. Mount Fuji starts 28 points inside the page, so 77 of its 196 points now lie outside it. Hold the visible part for 1.1 seconds. In both postures UIKit lifted the complete photo. With the sidebar visible it extended over the sidebar. Folded, it moved in from the screen edge.
+
+Change posture while the menu is open. UIKit dismissed it. The card started at x = 243 with the 320-point sidebar and x = −77 without it. Tap the visible part, check the Mount Fuji title and go back. The card returned to the same frame in both directions. Repeat without scrolling. The corresponding origins were 348 and 28. These checks cover the menu and the settled frame after transfer. They do not measure every frame of the display switch.
+
+### R113. Where does a heading go as the next section pins?
+
+On the expanded Duo simulator with iOS 27.2, place a plain UIKit table under a navigation bar. Give each section a 36-point header, five 50-point rows and zero header top padding. The adjusted top inset is 82 points. Compare both headings in document coordinates with a scroll view carrying the same section frames and adjustment.
+
+At an adjusted edge of 285 the headings start at 250 and 286. At 286 they stay there. At 287 the second moves to 287 while the first stays at 250. At 341 the first still occupies the last 36 points of its section under the bar. Jump forward to 596 and back to 290. The visible headings return to 250 and 290. Returning the first to zero when the second takes over would expose a row through the bar. Use the physical clip top as well as the adjusted edge to preserve the outgoing heading (LLP 1263.004 D2).
 
 ## Confidence and exit criteria
 

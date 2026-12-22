@@ -968,75 +968,85 @@ fn a_fitting_flex_label_defers_its_minimum_until_shrink() {
     assert_eq!(session.layout_output(text).unwrap(), prior);
 }
 
+fn symbol_button(
+    column: bool,
+    with_text: bool,
+    gap_px: f32,
+    sym_pt: f32,
+) -> (exact_core::CoreSession, SlotId, SlotId) {
+    use exact_core::scene_delta::StringProperty;
+    use exact_core::style_ir::FlexDirection;
+
+    let mut inputs = SessionInputs::from(1);
+    inputs.native_button_sizing = true;
+    let mut s = inputs.session();
+    s.set_layout_driver(Some(crate::driver_all_without_inline()));
+    let (button, img) = s
+        .turn(|t| {
+            let root = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(400 * 64, 400 * 64),
+                Default::default(),
+            )?;
+            let btn = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Button,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            if column {
+                t.set_style_value(
+                    btn,
+                    StylePropId::FLEX_DIRECTION,
+                    Some(StyleOperand::Value(StyleValue::FlexDirection(
+                        FlexDirection::Column,
+                    ))),
+                )?;
+            }
+            if gap_px > 0.0 {
+                t.set_style_value(
+                    btn,
+                    StylePropId::GAP,
+                    Some(StyleOperand::Value(StyleValue::Length(
+                        (gap_px * 64.0) as i32,
+                    ))),
+                )?;
+            }
+            let img = t.layout_node(
+                "",
+                Some(btn),
+                LayoutKind::Image,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            t.set_style_value(
+                img,
+                StylePropId::FONT_SIZE,
+                Some(StyleOperand::Value(StyleValue::Points(sym_pt.to_bits()))),
+            )?;
+            t.set_string_property(img, StringProperty::ImageSource, "symbol:sf/star")?;
+            if with_text {
+                t.layout_node(
+                    "Favorite",
+                    Some(btn),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+            }
+            Ok((btn, img))
+        })
+        .unwrap();
+    (s, button, img)
+}
+
 #[test]
 fn button_symbol_gap_and_icon_only_size_without_button_metrics() {
-    use exact_core::scene_delta::StringProperty;
-    use exact_core::style_ir::{FlexDirection, StyleOperand, StylePropId, StyleValue};
-
-    let measure = |column: bool, with_text: bool, gap_px: f32, sym_pt: f32| -> [i32; 2] {
-        let mut inputs = SessionInputs::from(1);
-        inputs.native_button_sizing = true;
-        let mut s = inputs.session();
-        s.set_layout_driver(Some(crate::driver_all_without_inline()));
-        let button = s
-            .turn(|t| {
-                let root = t.layout_node(
-                    "",
-                    None,
-                    LayoutKind::Container,
-                    Constraints::new(400 * 64, 400 * 64),
-                    Default::default(),
-                )?;
-                let btn = t.layout_node(
-                    "",
-                    Some(root),
-                    LayoutKind::Button,
-                    Constraints::default(),
-                    Default::default(),
-                )?;
-                if column {
-                    t.set_style_value(
-                        btn,
-                        StylePropId::FLEX_DIRECTION,
-                        Some(StyleOperand::Value(StyleValue::FlexDirection(
-                            FlexDirection::Column,
-                        ))),
-                    )?;
-                }
-                if gap_px > 0.0 {
-                    t.set_style_value(
-                        btn,
-                        StylePropId::GAP,
-                        Some(StyleOperand::Value(StyleValue::Length(
-                            (gap_px * 64.0) as i32,
-                        ))),
-                    )?;
-                }
-                let img = t.layout_node(
-                    "",
-                    Some(btn),
-                    LayoutKind::Image,
-                    Constraints::default(),
-                    Default::default(),
-                )?;
-                t.set_style_value(
-                    img,
-                    StylePropId::FONT_SIZE,
-                    Some(StyleOperand::Value(StyleValue::Points(sym_pt.to_bits()))),
-                )?;
-                t.set_string_property(img, StringProperty::ImageSource, "symbol:sf/star")?;
-                if with_text {
-                    t.layout_node(
-                        "Favorite",
-                        Some(btn),
-                        LayoutKind::Text,
-                        Constraints::default(),
-                        Default::default(),
-                    )?;
-                }
-                Ok(btn)
-            })
-            .unwrap();
+    let measure = |column, with_text, gap_px, sym_pt| {
+        let (s, button, _) = symbol_button(column, with_text, gap_px, sym_pt);
         let r = s.layout_output(button).unwrap().rect;
         [r.width, r.height]
     };
@@ -1069,5 +1079,95 @@ fn button_symbol_gap_and_icon_only_size_without_button_metrics() {
     assert!(
         icon_large[1] > icon_small[1],
         "icon-only height follows symbol size"
+    );
+}
+
+#[test]
+fn pending_button_symbols_keep_their_estimated_size() {
+    let size = |title, points| {
+        let (s, button, _) = symbol_button(false, title, 12., points);
+        let r = s.layout_output(button).unwrap().rect;
+        [r.width, r.height]
+    };
+    assert_eq!(
+        [size(true, 20.), size(false, 20.), size(false, 36.)],
+        [[120, 34], [44, 34], [60, 48]].map(|pair| pair.map(|px| px * 64))
+    );
+}
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn appkit_uses_the_last_reported_face_until_the_next_measurement() {
+    use exact_core::scene_delta::StringProperty::ImageSource;
+
+    let (mut s, button, img) = symbol_button(false, true, 12., 20.);
+    let check = |s: &exact_core::CoreSession, width, height| {
+        let r = s.layout_output(button).unwrap().rect;
+        assert_eq!((r.width, r.height), (width * 64, height * 64));
+    };
+    s.turn(|t| t.set_intrinsic_size(img, Some((132., 38.))))
+        .unwrap();
+    for name in [
+        "symbol:star",
+        "symbol:sf/heart",
+        "symbol:sf/exact.unavailable",
+    ] {
+        s.turn(|t| t.set_string_property(img, ImageSource, name))
+            .unwrap();
+        check(&s, 132, 38);
+    }
+    s.turn(|t| t.set_intrinsic_size(img, Some((0., 0.))))
+        .unwrap();
+    check(&s, 88, 34);
+    s.turn(|t| t.set_string_property(img, ImageSource, "symbol:sf/star"))
+        .unwrap();
+    check(&s, 88, 34);
+    s.turn(|t| t.set_intrinsic_size(img, Some((132., 38.))))
+        .unwrap();
+    check(&s, 132, 38);
+}
+
+#[test]
+fn reported_button_face_skips_the_fallback_floor() {
+    let (mut icon_s, icon_btn, icon_img) = symbol_button(false, false, 0., 12.);
+    icon_s
+        .turn(|t| t.set_intrinsic_size(icon_img, Some((24., 24.))))
+        .unwrap();
+    let icon_rect = icon_s.layout_output(icon_btn).unwrap().rect;
+    assert_eq!(
+        (icon_rect.width, icon_rect.height),
+        (24 * 64, 24 * 64),
+        "icon-only button with reported platform face must not inflate to default fallback floor"
+    );
+
+    let (mut titled_s, titled_btn, titled_img) = symbol_button(false, true, 4., 12.);
+    titled_s
+        .turn(|t| t.set_intrinsic_size(titled_img, Some((185., 28.))))
+        .unwrap();
+    let titled_rect = titled_s.layout_output(titled_btn).unwrap().rect;
+    assert_eq!(
+        (titled_rect.width, titled_rect.height),
+        (185 * 64, 28 * 64),
+        "titled symbol button must take reported platform face width and compact height"
+    );
+
+    // Clearing a removed or failed symbol's face reverts layout to the title-only estimate.
+    use exact_core::scene_delta::StringProperty::ImageSource;
+    titled_s
+        .turn(|t| {
+            t.set_string_property(titled_img, ImageSource, "")?;
+            t.set_intrinsic_size(titled_img, None)
+        })
+        .unwrap();
+    let cleared_rect = titled_s.layout_output(titled_btn).unwrap().rect;
+    let (mut control_s, control_btn, control_img) = symbol_button(false, true, 4., 12.);
+    control_s
+        .turn(|t| t.set_string_property(control_img, ImageSource, ""))
+        .unwrap();
+    let control_rect = control_s.layout_output(control_btn).unwrap().rect;
+    assert_eq!(
+        (cleared_rect.width, cleared_rect.height),
+        (control_rect.width, control_rect.height),
+        "clearing the symbol face must revert to the exact title-only estimate"
     );
 }

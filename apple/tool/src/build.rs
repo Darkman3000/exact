@@ -100,7 +100,7 @@ pub use core_product::{
     build_app_core, build_app_core_from, build_app_core_seed, build_core, build_core_seed,
     build_dev_device, build_observed_pair, build_path, build_simulator_app,
     build_target_core_archive, build_target_dynamic_core_archive, build_tier2, core_archive_recipe,
-    link_wall_clock, CoreArchivePlan,
+    link_wall_clock, select_code, CoreArchivePlan,
 };
 pub mod dev_host;
 pub(crate) mod images;
@@ -136,18 +136,18 @@ use session_archive::SessionArchive;
 pub(crate) mod sharing;
 mod swift_hooks;
 mod swift_link;
+#[cfg(test)]
+use launch_link_tests::plist;
 pub use paths::{build_scroll_only_automation_seed, catalogue_archive, fold_sdk_source};
 pub use publication::{build_app_with_launch_audit, outcome};
 use publication::{launch_link, worlds};
-#[cfg(test)]
-use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
 pub(crate) use swift_hooks::is_gesture_commit;
 pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
 pub use swift_hooks::{
     emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, standalone_search_hooks,
-    TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION, TEXT_INPUT_HINTS, TIER2_TEXT_C_HEADER,
-    TRANSFORM_FRAME_VIEW_HOOK, WORKER_ENGINE_C_HEADER,
+    text_input_hints, HEADER_SELECTION, TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION,
+    TIER2_TEXT_C_HEADER, TRANSFORM_FRAME_VIEW_HOOK, WORKER_ENGINE_C_HEADER,
 };
 pub use swift_link::compile_macos_release;
 pub mod resident;
@@ -241,12 +241,17 @@ impl SwiftFiles for Vec<PathBuf> {
     }
 }
 
+fn build_fix(platform: &str) -> [&str; 7] {
+    let tool = "exact-apple-tool";
+    ["cargo", "run", "-p", tool, "--", "build", platform]
+}
+
 fn build_at(
     options: Options,
     (app, source): (&str, &Path),
     transport: bool,
     unused: bool,
-    resident: Option<(&str, &Path, ResidentKind)>,
+    resident: Option<(&str, &Path, &prebuilt::Recipe)>,
     action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Option<Product>> {
@@ -295,8 +300,7 @@ fn build_at(
     let compiled = if reference {
         None
     } else {
-        let tool = "exact-apple-tool";
-        let fix = ["cargo", "run", "-p", tool, "--", "build", platform];
+        let fix = build_fix(platform);
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
             BuildAction::ModuleHost(_)
@@ -310,9 +314,8 @@ fn build_at(
             origin::compile_for_build(source, target, qualify_origin, |errors| {
                 Failure::compilation_refusals(errors, &fix)
             })?;
-        if qualify_origin && selected.is_none() {
-            return Err("origin qualification requires a collection envelope".into());
-        }
+        reject_if!(qualify_origin && selected.is_none() =>
+            "origin qualification requires a collection envelope".into());
 
         haptics = haptics::Patterns::for_plan(app_dir, &manifest.json, &compiled.0)
             .map_err(|e| Failure::finding(e, &["exact", "check", "ios"]))?;
@@ -343,9 +346,8 @@ fn build_at(
             publication::check_extensions(&manifest.json)?;
         }
         let has_world = !app_worlds.is_empty();
-        if has_world && resident.is_some() {
-            return Err("resident iOS sessions cannot mount declared worlds; build a standalone iOS app instead".into());
-        }
+        reject_if!(has_world && resident.is_some() =>
+            "resident iOS sessions cannot mount declared worlds; build a standalone iOS app instead".into());
         own.set_worlds(has_world);
         // Before the kind refusals: this one names each canvas and its surface.
         if selected_canvas.is_none() && !has_world {
@@ -402,9 +404,15 @@ fn build_at(
         )
         .map_err(|message| Failure::finding(message.to_string(), &fix))?;
         if resident.is_none() {
-            origin::admit_engine(&compiled.0, origin.as_ref()).map_err(|e| {
-                Failure::finding(format!("iOS core engine cannot admit plan: {e}"), &fix)
-            })?;
+            let mut gaps = Vec::new();
+            if let Err(reason) =
+                origin::admit_engine_with_sites(&compiled.0, origin.as_ref(), &mut gaps)
+            {
+                let failure = crate::admit::paint_failure(&compiled.0, &compiled.1, &gaps, &reason);
+                return Err(failure.unwrap_or_else(|| {
+                    Failure::finding(format!("iOS core engine cannot admit plan: {reason}"), &fix)
+                }));
+            }
         }
         let vector_data = (!has_canvas
             && (resident.is_some() || exact_apple_stamp::vectors::needed(&compiled.0)))
@@ -455,13 +463,20 @@ fn build_at(
         _ => out,
     };
     let simulator_dev = simulator && development && !compile_only && resident.is_none();
-    let output = simulator_dev
+    // A resident already owns its directory. Keep the generated include,
+    // archive and bundle together until the release record is published.
+    let output = resident
+        .is_none()
         .then(|| publication::Output::claim(&out))
         .transpose()?;
     let (mut cache, mut jobs) = (matrix, None);
     let shared_host = resident.is_some() || reference || own.is_shared_host();
-    let (names, bundle, executable, stage) =
-        publication::ProductNames::prepare(&out, &manifest, shared_host, output.as_ref())?;
+    let (names, bundle, executable, stage) = publication::ProductNames::prepare(
+        &out,
+        &manifest,
+        shared_host,
+        output.as_ref().filter(|_| simulator_dev),
+    )?;
     let app_target = (resident.is_none() && !reference).then_some(&manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
@@ -471,6 +486,7 @@ fn build_at(
         resident.map(|(id, _, _)| id),
         probe.map(|p| p.name),
     );
+    let resident = resident.map(|(_, _, recipe)| recipe);
     let is_resident = resident.is_some();
     let mut flags = swift_link::SwiftFlags {
         scene_admission: is_resident,
@@ -567,6 +583,7 @@ fn build_at(
         hooks.alerts_acceptance = (development || simulator) && app == "apple-alerts";
         hooks.sdui = selection::sdui(&plan);
         own.config.file_picker = hooks.file_picker;
+        own.config.file_cancel = hooks.file_cancel;
         own.config.bound_path = plan
             .nodes
             .iter()
@@ -639,20 +656,17 @@ fn build_at(
         hooks.padded_fields = hooks.field && enabled(selection::field_insets);
         let textarea = hooks.field && enabled(selection::textarea);
         hooks.growing_textarea = textarea && enabled(selection::growing_textarea);
-        hooks.textarea_selection = textarea && enabled(selection::textarea_selection);
-        own.config.selection_events = hooks.textarea_selection;
+        hooks.field_selection = hooks.field && enabled(selection::field_selection);
+        own.config.selection_events = hooks.field_selection;
         flags.field_policy = enabled(selection::field_policy);
         let resident_submit = is_resident && !canvas;
-        let field_submit = resident_submit
-            || canvas_config.map_or_else(
-                || selection::field_submit(&plan),
-                |canvas| canvas.field_submit,
-            );
+        let field_submit;
         if let Some(canvas) = canvas_config {
             flags.accessibility_hidden = canvas.accessibility_hidden;
             flags.status_announcements = canvas.status_announcements;
             flags.authored_inert = canvas.authored_inert;
             flags.prompt_fields = canvas.prompt_fields;
+            field_submit = canvas.field_submit;
             flags.field_change = canvas.field_change;
             hooks.field_keys = canvas.field_keys;
             hooks.hover = canvas.hover;
@@ -661,6 +675,7 @@ fn build_at(
             flags.status_announcements = selection::status_announcements(&plan);
             flags.authored_inert = prebuilt::authored_inert(&plan);
             flags.prompt_fields = hooks.alerts && hooks.field && selection::prompt_fields(&plan);
+            field_submit = resident_submit || selection::field_submit(&plan);
             flags.field_change = is_resident || selection::field_handles(&plan, EventKind::Change);
             hooks.field_keys = is_resident || selection::window_keys(&plan);
             hooks.hover = is_resident || selection::listens(&plan, EventKind::Hover);
@@ -669,7 +684,7 @@ fn build_at(
             reloadable || flags.field_change || selection::field_handles(&plan, EventKind::Input);
         let gestures = swift_hooks::needs_gesture_bridge(&plan);
         own.config.gestures = gestures;
-        let layout_pan = exact_core_plan::presentation::hears_pan(&plan);
+        let layout_pan = swift_hooks::LayoutPan::for_plan(&plan);
         let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
         let separator_keys = resident_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "swift/Separator");
@@ -690,7 +705,7 @@ fn build_at(
             hooks.field && origin.is_none(),
             reloadable || canvas_field_events,
             native_interactions
-                || hooks.textarea_selection
+                || hooks.field_selection
                 || hooks.growing_textarea
                 || canvas_field_events
                 || hooks.native_views
@@ -717,6 +732,8 @@ fn build_at(
             || hooks.motion
             || hooks.native_tab_bar
             || image_events.any();
+        let shortcuts = selection::shortcuts(&plan);
+        let buttons = shortcuts || own.config.button_hints;
         native_hints |= main_thread_host
             || selection::native_hints(&plan)
             || markdown
@@ -726,7 +743,9 @@ fn build_at(
             || hooks.native_views
             || hooks.hatches
             || hooks.material
-            || hooks.transform;
+            || hooks.transform
+            || (dedicated && !own.is_core() && buttons);
+        own.config.shortcut_rows = !native_hints && shortcuts;
         if hooks.alerts {
             sources.push(root().join("apple/swift/Dialogs.swift"));
             hooks.dialog_access_fixture = simulator_checks && products::is_dialog_fixture(source);
@@ -907,6 +926,14 @@ fn build_at(
             && !worker_engine
             && enabled(selection::dialog_sheet);
         sources.swift(dialog_sheet, "swift/DialogOwner");
+        own.config.sheet_return =
+            dialog_sheet && enabled(|p| selection::has_node(p, exact_schema::NodeType::List));
+        if own.config.sheet_return {
+            header += "void *exact_clock_shown_list_anchor(void *, const ExactSceneTarget *);\n\
+                       void exact_clock_shown_release_anchor(void *);\n\
+                       bool exact_clock_shown_resolve_anchor(void *, const void *, ExactSceneTarget *, double *);\n";
+            registry += include_str!("../../swift/SheetReturn.swift");
+        }
         if dialog_sheet || (owner.reports_owners() && navigation) {
             sources.push(root().join("apple/swift/ControllerSample.swift"));
             sources.swift(owner.samples_bands(), "swift/NativeChain");
@@ -950,6 +977,7 @@ fn build_at(
                     companion,
                     accessible: hooks.accessibility,
                     navigation,
+                    live_routes: hooks.live_routes(),
                     dialog_sheet,
                     core_in_app: navigation && own.is_core(),
                     styled: text_styles,
@@ -1152,21 +1180,24 @@ fn build_at(
             "tool/tests/images/MixedChecks",
         );
         sources.swift(
-            gestures || layout_pan || flags.back_guards,
+            gestures || layout_pan != swift_hooks::LayoutPan::None || flags.back_guards,
             "swift/GestureScroll",
         );
         hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
         own.config.ibex_carrier = ibex_carrier;
         header += &delivery_header;
-        own.select_plan_updates(own.config.delivery_check || is_resident);
+        own.select_plan_updates(
+            own.config.delivery_check || is_resident,
+            app_bytecode.as_deref(),
+        );
         auth = auth::prepare(&manifest, &mut header, &mut sources)?;
         sources.swift(hooks.test_identifiers, "swift/TestIdentifiers");
-        let ordinary_resident = resident.is_some_and(|(_, _, kind)| !kind.draws());
+        let ordinary_resident = resident.is_some_and(|recipe| !recipe.kind.draws());
         hooks = swift_hooks::SwiftHooks {
             appearance,
             typography,
             button_face: native_hints,
-            field_input: flags.field_input || resident.is_some_and(|(_, _, kind)| kind.draws()),
+            field_input: flags.field_input || resident.is_some_and(|recipe| recipe.kind.draws()),
             textarea,
             markdown,
             vectors,
@@ -1247,8 +1278,7 @@ fn build_at(
             &mut sources,
         );
         let transport = account_origin::transport(transport, origin.as_ref());
-        let launch_transport =
-            transport && !is_resident && (dynamic_core || !plan.fetches.is_empty());
+        let launch_transport = transport::should_link(transport, reloadable, &plan);
         launch_marks = development && launch_transport;
         registry += &swift_hooks::launch_hooks(
             launch_marks,
@@ -1330,21 +1360,19 @@ fn build_at(
             cache = out.parent().map(Path::to_owned);
             jobs = own.packages.simulator_jobs(&out, &manifest.id)?;
         }
-        if transport {
+        if launch_transport {
             let carrier_prefix = if worker_engine {
                 Some("exact_worker_")
             } else {
                 selected_inputs.map(captured_inputs::CapturedInputs::prefix)
             };
             transport::select(
-                &plan,
                 cache.as_deref().unwrap_or(&out),
                 jobs.as_ref().map_or(&out, |j| &j.transport),
                 &sdk,
                 &triple,
                 development,
                 carrier_prefix,
-                dynamic_core,
                 &mut sources,
             )?;
         }
@@ -1417,7 +1445,7 @@ fn build_at(
     )?;
     if let (Some(stage), Some(_)) = (stage, &result) {
         let record = stage.path().join("product.json");
-        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], |_| Ok(()))?;
+        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], None, |_| Ok(()))?;
     }
     Ok(result)
 }

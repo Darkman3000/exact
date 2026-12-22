@@ -10,8 +10,9 @@ pub use auth::{web_auth, AuthManifest, WebAuth, WEB_FIX, WEB_PATHS};
 mod schema;
 mod web_routes;
 mod widgets;
-pub(crate) use web_routes::admit_external_paths;
-pub use web_routes::{external_paths, reserved_literals_refusal, WEB_OUTPUT_DIRECTORIES};
+pub use web_routes::{
+    admit_external_paths, external_paths, reserved_literals_refusal, WEB_OUTPUT_DIRECTORIES,
+};
 pub use widgets::{Configuration, Parameter, Widget};
 mod activities;
 pub use activities::Activity;
@@ -265,19 +266,16 @@ impl Manifest {
         if errors.is_empty() {
             Ok((manifest, bytes))
         } else {
-            Err(errors
-                .iter()
-                .map(|error| {
-                    format!(
-                        "{}{}: {}",
-                        error.file.display(),
-                        error.pointer,
-                        error.remedy
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"))
+            Err(Self::error_message(&errors))
         }
+    }
+
+    pub(crate) fn error_message(errors: &[crate::PreflightDiagnostic]) -> String {
+        errors
+            .iter()
+            .map(|e| format!("{}{}: {}", e.file.display(), e.pointer, e.remedy))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The manifest and the structured refusals from its publication reader.

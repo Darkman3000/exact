@@ -186,6 +186,20 @@ fn seeded_formatting_is_one_edit_or_leaves_the_field_alone() -> Result<()> {
 }
 
 #[test]
+fn seeded_range_text_preserves_marked_input() -> Result<()> {
+    use exact_windows_editor::tsf::AfterReplacement::End;
+    let mut doc = field().projection("東京").unwrap();
+    doc.mark(Some(0..2)).unwrap();
+    let revision = doc.revision();
+    let store = Store::new(HWND::default(), doc);
+    assert!(!store.replace_range(revision, Some([0, 2]), "x", End)?);
+    assert!(store.is_composing());
+    assert_eq!(store.value()?, "東京");
+    assert!(store.take_edits().is_empty());
+    Ok(())
+}
+
+#[test]
 fn seeded_only_changes_to_the_composition_reach_text_edit() -> Result<()> {
     use exact_windows_editor::tsf::CompositionEvent::*;
     for (selection, replacement, event) in [
@@ -233,9 +247,14 @@ fn seeded_value_replacement_preserves_a_refused_selection() -> Result<()> {
     let first = store.take_edits().remove(0);
     assert_eq!(first.replaced, 0..2);
     assert_eq!(store.submit_target(), Some((first.field, first.revision)));
-    assert!(Store::multiline(HWND::default(), field())
-        .submit_target()
-        .is_none());
+    let draft = Store::multiline(HWND::default(), field());
+    assert!(draft.submit_target().is_none());
+    draft.insert("2")?;
+    let change = draft.take_edits().remove(0);
+    assert_eq!(
+        draft.command_target(),
+        Some((change.field, change.revision))
+    );
     assert!(store.undo()?);
     assert_eq!(store.selection(), 0..1);
     assert_eq!(store.value()?, "ab");
@@ -247,6 +266,7 @@ fn seeded_value_replacement_preserves_a_refused_selection() -> Result<()> {
     assert_eq!(marked.set_value("").unwrap_err().code(), TS_E_SYNCHRONOUS);
     assert!(marked.is_composing());
     assert!(marked.submit_target().is_none());
+    assert!(marked.command_target().is_none());
     assert_eq!(marked.value()?, "ab");
     assert!(marked.take_edits().is_empty());
     Ok(())
@@ -633,6 +653,7 @@ fn seeded_read_only_text_store_keeps_selection_under_a_write_lock() -> Result<()
         assert!(!composition.OnStartComposition(None)?.as_bool());
     }
     assert!(store.submit_target().is_none());
+    assert!(store.command_target().is_none());
     assert_eq!(store.insert("X").unwrap_err().code(), TS_E_READONLY);
     assert_eq!(store.delete(true).unwrap_err().code(), TS_E_READONLY);
     assert_eq!(store.set_value("wrong").unwrap_err().code(), TS_E_READONLY);

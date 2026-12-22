@@ -188,7 +188,18 @@ These are the system interface's own rules, from its guide to writing an app (`d
   picture so cropping keeps the same samples. When the widths match,
   each visible column maps directly to its source column.
 
+  Nearest sampling is the default. With `smooth-pictures`, a session
+  can register a still provider through `Host::smooth_pictures_with`.
+  For resized pictures, map destination centres to source centres and
+  clamp at the edges. Interpolate alpha and premultiplied colour
+  bilinearly before applying opacity. Draw directly into the clipped
+  rows. Keep pixel-for-pixel copies, `Frame::picture` and providers
+  registered through `pictures_with` on the nearest path.
+  [Check both axes, coverage and clipping](../host/linux/tests/pictures.rs).
+
 - **D10. A keyboard to type on.**
+  - Recognize `BrowserBack` in button shortcuts. Keep that key distinct from `Alt+ArrowLeft`. Both navigate back if no menu or handler takes the key.
+  - Match `BrowserForward` in button shortcuts. A button can also declare `Alt+ArrowRight`. Neither key has a default navigation action.
   - Recognize the [media key names](https://www.w3.org/TR/uievents-key/#keys-multimedia) `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaTrackNext` and `MediaTrackPrevious` in button shortcuts. A platform can send them through the desktop keyboard path (LLP 1197 D1).
   - A platform that owns live editing can read `TerminalNodeMeta` through the desktop host and supply the resulting draft with `Host::enter`. Keep native editing keys out of the shared typing path while that field has focus (LLP 1197 D2).
   - A session says which keys its display's keyboard is: a keyboard to type on, which is how it boots, or a keypad (D4). Both arrive as Linux key codes.

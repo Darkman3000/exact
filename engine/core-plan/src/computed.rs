@@ -44,7 +44,7 @@ pub struct StyleUnit {
     pub borders: Option<exact_core::layout_seam::BorderReader>,
     /// Check flow and slot scope only for bindings that can select block layout.
     pub block: Option<BlockGuard>,
-    /// Each node that binds display must be able to read the guard's inputs.
+    /// Check display and filter guard inputs in their mounted frame.
     pub display_scope:
         Option<fn(&mut crate::DisplayScope<'_>, &exact_plan::NodesRow, &BindingsRow) -> bool>,
     pub grid: Option<GridLink>,
@@ -222,7 +222,7 @@ pub fn bind_guarded_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option
     bind_selected_style::<{ crate::GUARD_CALLS }>(p, b, parse)
 }
 
-pub(crate) fn needs_guard_calls(p: &Plan, b: &BindingsRow) -> bool {
+pub fn needs_guard_calls(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == exact_plan::BindingKind::Style
         && crate::code::closed_values(p, b, |_| Some(())).is_none()
         && guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_some()
@@ -1121,7 +1121,11 @@ fn node_display<const SELECT: u32>(
 
 /// The typed literal a generated style link answers for, including numeric paint rows.
 pub fn literal_value(p: &Plan, b: &BindingsRow) -> Option<Value> {
-    Some(match crate::code::Scan::scalar(&p.code_at(b.expr))? {
+    scalar_value(p, b.expr)
+}
+
+pub(crate) fn scalar_value(p: &Plan, expr: exact_plan::Code) -> Option<Value> {
+    Some(match crate::code::Scan::scalar(&p.code_at(expr))? {
         crate::code::Value::Number(n) => Value::Number(n),
         crate::code::Value::Bool(v) => Value::Bool(v),
         crate::code::Value::Str(s) => Value::str(p.str(s)),

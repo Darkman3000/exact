@@ -88,6 +88,8 @@ pub struct Sites {
     region_tags: std::collections::BTreeMap<u32, u32>,
     /// One per plan node, in the `nodes` table's order.
     pub nodes: Vec<NodeSite>,
+    /// Ordinary views that request scrolling on every branch, in plan order.
+    pub scroll_boxes: Vec<exact_plan::NodesId>,
     /// The plan's slots: the declaring `state` or `mutation`.
     pub slots: Vec<Declared>,
     /// The plan's settled derives and executable instance expressions.
@@ -106,6 +108,8 @@ pub struct Sites {
     pub modal_detents: Box<[Span]>,
     /// First read of the click count, for hosts that cannot supply it.
     pub mouse_detail: Option<Span>,
+    /// Literal file paths in share requests, once per authored entry.
+    pub share_paths: std::collections::BTreeSet<Span>,
     /// First applied dialog backdrop declaration.
     pub backdrop: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
@@ -408,6 +412,7 @@ impl Sites {
                 Box::default()
             },
             mouse_detail: None,
+            share_paths: Default::default(),
             backdrop: None,
             translations: (capture == CaptureSites::Admission).then(Default::default),
             commands: matches!(
@@ -430,6 +435,7 @@ impl Sites {
             region_spans: Vec::new(),
             region_tags: ex.region_instances.clone(),
             nodes: Vec::new(),
+            scroll_boxes: Vec::new(),
             writes: Vec::new(),
             timers: root.tasks.iter().map(|task| task.span).collect(),
             sequences: root

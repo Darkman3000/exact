@@ -5,6 +5,7 @@ pub const CLOCK: &str = include_str!("FoldClock.swift");
 pub const STRIPS: &str = concat!(
     include_str!("../../../swift/ScrollPositionAxes.swift"),
     include_str!("../../../swift/ScrollPosition.swift"),
+    include_str!("../../../swift/Reveal.swift"),
     include_str!("../ScrollPositionScene.swift"),
     include_str!("InsetStrips.swift"),
     include_str!("CompactStrip.swift"),
@@ -12,8 +13,14 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 70] {
+) -> [(PathBuf, &'static str, bool); 90] {
     [
+        (
+            "fixed_sheet_presenter",
+            "if previous != size { sampleSheetPresenter(self) }",
+            "sampleSheetPresenter(self)",
+            "viewport sampled an inactive or unchanged sheet",
+        ),
         ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
         ("lost_bar_offset", "shift.y = released", "shift.y = 0", "moving below the bar lost the reader"),
@@ -89,6 +96,24 @@ pub fn viewport_seeds(
             "rotatingFrom == nil && acknowledgement == nil",
             "rotatingFrom == nil",
             "pending scene replayed an old placement",
+        ),
+        (
+            "indicator_content",
+            "let trimExcess = policy?.mode != nil",
+            "let trimExcess = policy != nil",
+            "indicator changed content",
+        ),
+        (
+            "indicator_credit",
+            "trimExcess ? CGFloat(overlap)",
+            "policy != nil ? CGFloat(overlap)",
+            "indicator changed padding credit",
+        ),
+        (
+            "margin_adjustment",
+            "let trimExcess = policy?.mode != nil",
+            "let trimExcess = policy?.mode != nil || (policy?.content ?? .zero) != .zero",
+            "margin replaced native space",
         ),
         (
             "indicator_keyboard",
@@ -242,8 +267,8 @@ pub fn viewport_seeds(
         ),
         (
             "fitted_strip",
-            "if leavingFit && canRestoreStrip",
-            "if leavingFit && false",
+            "bounds.width >= contentSize.width && newValue.width",
+            "bounds.width > contentSize.width && newValue.width",
             "sidebar resize expected 0.0",
         ),
         (
@@ -278,8 +303,8 @@ pub fn viewport_seeds(
         ),
         (
             "fitting_inspector",
-            "let clamped = prior.atBottom",
-            "let clamped = prior.bottom",
+            "clamped || atExpected",
+            "!(prior.top && prior.atBottom) && (clamped || atExpected)",
             "a fitting inspector lost the reader",
         ),
         (
@@ -313,6 +338,96 @@ pub fn viewport_seeds(
             "an append during resize restored the previous reader",
         ),
         (
+            "return_drag",
+            "moved(old.y",
+            "!scroll.isDragging && moved(old.y",
+            "returned to clamp during dragging",
+        ),
+        (
+            "return_glide",
+            "moved(old.y",
+            "!scroll.isDecelerating && moved(old.y",
+            "returned to clamp during decelerating",
+        ),
+        (
+            "return_bounce",
+            "moved(old.y, current.y, -inset.top, size.height + inset.bottom - port.height)",
+            "true",
+            "edge bounce replaced the saved row",
+        ),
+        (
+            "return_tracking",
+            "scroll.readerIsMoving,",
+            "(inspector && scroll.isTracking) || scroll.readerIsMoving,",
+            "returned to clamp during tracking",
+        ),
+        (
+            "return_detached",
+            "views[id] === scroll",
+            "true",
+            "a detached list replaced the saved row",
+        ),
+        (
+            "swipe_window",
+            "bounds.width >= contentSize.width && newValue.width",
+            "bounds.width == contentSize.width && newValue.width",
+            "compact gallery at width 382.0 expected 190.0, got 276.0",
+        ),
+        (
+            "relative_strip",
+            "before.x == after.x ? 0 : 1",
+            "0",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "relative_inspector",
+            "if axes != 0 { acceptScrollPosition",
+            "if axes != 0 && scrollInsets.inspectorReader?.id != id { acceptScrollPosition",
+            "relative command restored the old inspector row",
+        ),
+        (
+            "relative_bounce",
+            "let before = clamp(current)",
+            "let before = current",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "relative_axes",
+            "id: id, axes: axes)",
+            "id: id, axes: 3)",
+            "horizontal scrollBy lost the pending window position",
+        ),
+        (
+            "swipe_drag",
+            "if strip && moved(old.x",
+            "if strip && !scroll.isDragging && moved(old.x",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "swipe_glide",
+            "if strip && moved(old.x",
+            "if strip && !scroll.isDecelerating && moved(old.x",
+            "compact gallery at width 375.0 expected 283.0, got 54.0",
+        ),
+        (
+            "swipe_bounce",
+            "if strip && moved(old.x, current.x, -inset.left, size.width + inset.right - port.width)",
+            "if strip",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "swipe_tracking",
+            "scroll.readerIsMoving,",
+            "(strip && scroll.isTracking) || scroll.readerIsMoving,",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
+            "swipe_report",
+            "if sides != stripInsets || contentInsetAdjustmentBehavior != .automatic",
+            "if true",
+            "compact gallery at width 375.0 expected 54.0, got 283.0",
+        ),
+        (
             "handoff_inspector",
             "&& route.flatMap({ entryByNode[$0] })?.column == 3",
             "",
@@ -329,6 +444,12 @@ pub fn viewport_seeds(
             "clamped || atExpected",
             "clamped || (atExpected && scroll.contentInsetAdjustmentBehavior != .always)",
             "native clearance 34.0 left",
+        ),
+        (
+            "early_clearance",
+            "let atExpected = abs(distance",
+            "let atExpected = !resized && abs(distance",
+            "clearance before resize expected 69.0, got 0.0",
         ),
         (
             "interior_inspector",
@@ -357,7 +478,7 @@ pub fn viewport_seeds(
         (
             "pixel_interior",
             "abs(distance - reader.expected) < tolerance",
-            "abs(distance - reader.expected) <= 0.5",
+            "abs(distance - reader.expected) <= (resized ? tolerance : 0.5)",
             "lost a one-pixel move to 6.",
         ),
         (
@@ -413,6 +534,32 @@ pub fn viewport_seeds(
             "guard let held = saved else",
             "guard let held = saved, resized else",
             "an inset did not recover travel from a fitting list",
+        ),
+    ]
+    .map(|(name, old, new, expected)| (compile(name, old, new), expected, false))
+}
+
+pub fn animated_scroll_seeds(
+    compile: &dyn Fn(&str, &str, &str) -> PathBuf,
+) -> [(PathBuf, &'static str, bool); 3] {
+    [
+        (
+            "animated_row",
+            "scroll.readerIsMoving,",
+            "scroll.isDragging || scroll.isDecelerating || (strip && scroll.readerIsMoving),",
+            "smooth reveal restored the old inspector row",
+        ),
+        (
+            "animated_card",
+            "scroll.readerIsMoving,",
+            "scroll.isDragging || scroll.isDecelerating || (inspector && scroll.readerIsMoving),",
+            "compact gallery at width 375.0 expected 283.0, got 190.0",
+        ),
+        (
+            "animated_resize",
+            "!isTracking && !readerIsMoving",
+            "!isTracking && !isDragging && !isDecelerating",
+            "compact gallery at width 375.0 expected 111.0, got 190.0",
         ),
     ]
     .map(|(name, old, new, expected)| (compile(name, old, new), expected, false))
@@ -606,10 +753,154 @@ pub fn compile_seeds(
             "page ran ahead of a pending display resize",
         ),
         (
+            "late_back",
+            "!postedPops.isEmpty,",
+            "false,",
+            "Back committed the previous page width",
+        ),
+        (
+            "early_sidebar",
+            "guard idle else { return }",
+            "if layout, resizingWindow { return report.deliver(content) }\n    guard idle else { return }",
+            "returning sidebar published before column placement",
+        ),
+        (
+            "old_columns",
+            "host.layoutEntries(containersOnly: true)",
+            "",
+            "detail used its old column at transition completion",
+        ),
+        (
             "late_owner",
-            "OwnerReport.forContent(content).deliver(content)",
-            "host.scheduleOwnerReport(content)",
+            "  OwnerReport.forContent(content).deliver(content)\n}",
+            "  host.scheduleOwnerReport(content)\n}",
             "rotation waited for the next turn",
+        ),
+        (
+            "late_sheet_width",
+            "nav.topViewController === page, settledSheet(nav)",
+            "nav.topViewController === page, settledSheet(nav), (nav.presentationController as? UISheetPresentationController)?.detents.count != 1",
+            "single-stop sheet width waited for the next turn",
+        ),
+        (
+            "late_sheet_height",
+            "nav.topViewController === page, settledSheet(nav)",
+            "nav.topViewController === page, settledSheet(nav), old.0.width != content.bounds.width || (nav.presentationController as? UISheetPresentationController)?.detents.count != 1",
+            "single-stop sheet height waited for the next turn",
+        ),
+        (
+            "late_sheet_resize",
+            "nav.topViewController === page, settledSheet(nav)",
+            "false",
+            "sheet resize waited for the next turn",
+        ),
+        (
+            "early_sheet_insets",
+            "if layout, entry.modal_group",
+            "if entry.modal_group",
+            "sheet published the inset before layout",
+        ),
+        (
+            "late_sheet_insets",
+            "old != (content.bounds.size, content.safeAreaInsets)",
+            "old.0 != content.bounds.size",
+            "sheet missed an inset at fixed bounds",
+        ),
+        (
+            "repeated_sheet_layout",
+            "old != (content.bounds.size, content.safeAreaInsets)",
+            "old.0 == old.0",
+            "unchanged sheet layout reentered the session",
+        ),
+        (
+            "unacknowledged_sheet",
+            "acknowledgement == nil, !installing",
+            "!installing",
+            "sheet resize crossed a pending acknowledgement",
+        ),
+        (
+            "late_sheet_ack",
+            " || host.modals.resizingSheet",
+            "",
+            "sheet acknowledgement waited for the run loop",
+        ),
+        (
+            "deferred_sheet_viewport",
+            " || (host.modals.boundsUpdatePending && frontSheet(host) != nil)",
+            "",
+            "viewport blocked the next sheet layout",
+        ),
+        (
+            "idle_sheet_viewport",
+            "host.modals.boundsUpdatePending &&",
+            "true &&",
+            "unrelated viewport forced a sheet acknowledgement",
+        ),
+        (
+            "retired_sheet_viewport",
+            "entry.modal_group == group,",
+            "",
+            "viewport sampled an inactive or unchanged sheet",
+        ),
+        (
+            "detached_sheet_viewport",
+            "return settledSheet(nav) ? content : nil",
+            "return content",
+            "viewport sampled an inactive or unchanged sheet",
+        ),
+        (
+            "premature_sheet_presenter",
+            "last == (content.bounds.size, content.safeAreaInsets)",
+            "last.0 == content.bounds.size",
+            "viewport advanced a pending sheet inset",
+        ),
+        (
+            "late_sheet_presenter",
+            "host.scheduleOwnerReport(content, withParent: true)",
+            "host.scheduleOwnerReport(content)",
+            "viewport missed the front sheet sample",
+        ),
+        (
+            "repeat_sheet_publication",
+            "if withParent { return }",
+            "",
+            "viewport and sheet did not publish together",
+        ),
+        (
+            "late_presenting_page",
+            "sampleSheetPresenter(self)",
+            "()",
+            "presenter published before its child",
+        ),
+        (
+            "unrelated_presenting_page",
+            "presenter === controller || presenter === controller.navigationController",
+            "presenter === controller || controller.navigationController == nil",
+            "unrelated owner resampled the sheet",
+        ),
+        (
+            "unchanged_held_sheet",
+            "else if resizedSheet, frontSheet(self) === content",
+            "else if frontSheet(self) === content",
+            "unchanged sheet requested another update",
+        ),
+        (
+            "missed_held_sheet",
+            "modals.heldSheetLayout = content",
+            "modals.heldSheetLayout = nil",
+            "acknowledgement postponed the measured sheet",
+        ),
+        (
+            "duplicate_held_sheet",
+            "host.modals.heldSheetLayout = nil",
+            "()",
+            "sheet reused the same measurement twice",
+        ),
+        (
+            "detached_held_sheet",
+            "return frontSheet(host) === content",
+            "return true",
+            "acknowledgement accepted a detached sheet",
         ),
         (
             "window_depth",

@@ -163,6 +163,7 @@ struct ExactSceneTextColour {
 struct ExactSceneTextStyle {
   var alignment: UInt32 = 0
   var weight: UInt32 = 0
+  var own_weight: UInt32 = 0
 }
 
 struct ExactSceneHeading {
@@ -425,6 +426,7 @@ let macosHasRouter = false
 let macosHasDialogs = true
 func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
 let macosHasTestIdentifiers = false
+let macosHasHeading = true
 let macosHasMaterial = false
 let macosHasNavChrome = false
 let macosHasSceneAdmission = false
@@ -556,7 +558,8 @@ final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   func configure(
     text: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool,
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
-    clamp: Int, ellipsis: Bool, whitespace: UInt32, paint: ExactScenePaint?, runs: MacInlineRuns
+    clamp: Int, ellipsis: Bool, whitespace: UInt32, paint: ExactScenePaint?, runs: MacInlineRuns,
+    insets: NSEdgeInsets
   ) {
     configurations += 1
   }
@@ -738,6 +741,7 @@ func isMacGlyphTextView(_ v: NSView) -> Bool { false }
 func makeMacGlyphTextView() -> NSView { NSView() }
 func resetRecycledMacGlyphText(_ v: NSView, _ s: Snapshot?, _ id: UInt32) {}
 func snapshotFieldHints(_ s: Snapshot, _ id: UInt32) -> Int? { nil }
+func macFieldInsets(_ s: Snapshot, _ id: UInt32) -> NSEdgeInsets { NSEdgeInsets() }
 func matchesMacFieldView(_ v: NSView, multiline: Bool, hints: Int?) -> Bool { false }
 private final class ReluctantField: NSTextField {
   var attempts = 0

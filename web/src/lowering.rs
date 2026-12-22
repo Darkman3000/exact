@@ -1,5 +1,6 @@
 //! Standalone expressions over kept scalar slots. The web expression table
 //! supplies the forms and helper definitions (LLP 1177.009).
+use crate::diagnostic::reject_if;
 use crate::{
     expr::{self, Disposition, Helpers},
     plan::Plan,
@@ -251,9 +252,7 @@ fn all(mut checks: Args) -> Option<Rc<Expr>> {
 }
 
 fn branch_check(test: &Rc<Expr>, yes: Option<Rc<Expr>>, no: Option<Rc<Expr>>) -> Option<Rc<Expr>> {
-    if yes.is_none() && no.is_none() {
-        return None;
-    }
+    (yes.is_some() || no.is_some()).then_some(())?;
     let pass = || Rc::new(Expr::Bool(true));
     Some(Rc::new(Expr::Choose(
         test.clone(),
@@ -337,6 +336,13 @@ struct Lowering {
 
 pub(crate) fn lower(plan: &Plan, code: Code) -> Checked<Body> {
     lower_at(plan, code, None, 0, &mut Lowering::default())
+}
+
+pub(crate) fn text(plan: &Plan, code: Code) -> Checked<Option<String>> {
+    Ok(match lower(plan, code)?.value {
+        Expr::Text(value) => Some(value),
+        _ => None,
+    })
 }
 
 pub(crate) fn parameters(plan: &Plan, code: Code, args: &[Expr]) -> Checked<Body> {
@@ -537,9 +543,7 @@ fn lower_at(
     depth: usize,
     ctx: &mut Lowering,
 ) -> Checked<Body> {
-    if depth > 32 {
-        return Err("derive depth above 32".into());
-    }
+    reject_if(depth > 32, "derive depth above 32")?;
     let mut frame = Frame::default();
     let mut choices = Vec::<Choice>::new();
     let mut joins = Vec::<(usize, Rc<Expr>, Frame, (usize, usize))>::new();
@@ -573,9 +577,7 @@ fn lower_at(
             Opcode::None => Expr::Option(None),
             Opcode::Some => {
                 let value = pop(&mut frame.stack)?;
-                if value.option() {
-                    return Err("Some lowering (nested option)".into());
-                }
+                reject_if(value.option(), "Some lowering (nested option)")?;
                 Expr::Option(Some(value))
             }
             Opcode::LoadSlot => Expr::Slot(id),
@@ -590,9 +592,7 @@ fn lower_at(
                 }
                 let derive = &plan.derives[id as usize];
                 let body = lower_at(plan, derive.body, args, depth + 1, ctx)?;
-                if !body.writes.is_empty() {
-                    return Err("derive writes state".into());
-                }
+                reject_if(!body.writes.is_empty(), "derive writes state")?;
                 if body.checks.is_empty() && body.staging.is_empty() {
                     ctx.pure.insert((id, depth), body.value.clone());
                 }

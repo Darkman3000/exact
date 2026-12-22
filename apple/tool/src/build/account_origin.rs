@@ -60,12 +60,8 @@ pub(super) fn record(
         .map(|(id, resource)| format!("client {resource} {id}"));
     fields.extend(client.as_deref());
     fields.extend(grants.into_iter().map(String::as_str));
-    if fields.iter().any(|s| s.chars().any(char::is_control)) {
-        return Err(
-            "the sign-in record cannot contain control characters or newlines; fix app.json auth fields"
-                .into(),
-        );
-    }
+    reject_if!(fields.iter().any(|s| s.chars().any(char::is_control)) =>
+        "the sign-in record cannot contain control characters or newlines; fix app.json auth fields");
     Ok(fields.join("\n"))
 }
 
@@ -169,12 +165,9 @@ pub(super) fn select_for(
         "{partition}, but app.json has no `auth` block. Add an `oauth2-pkce` `auth` block or remove the account partition."
     ))?;
     let unsupported = unsupported(plan.plan(), ios);
-    if !unsupported.is_empty() {
-        return Err(format!(
-            "{partition}, but the app uses {}, which the Apple account product does not carry yet. Remove it from the app, or remove the account partition.",
-            unsupported.join(", ")
-        ));
-    }
+    reject_if!(!unsupported.is_empty() =>
+        "{partition}, but the app uses {}, which the Apple account product does not carry yet. Remove it from the app, or remove the account partition.",
+        unsupported.join(", "));
     Ok(Some(Account {
         record: record(&auth, &contract::kept_secret_names(dir))?,
         callback: auth.callback,
@@ -269,28 +262,19 @@ pub(super) fn link(
     Ok(())
 }
 
-/// Gives an account product's Simulator executable the entitlements its Keychain store needs:
-/// the Simulator's Keychain refuses a client with neither `application-identifier` nor
-/// `keychain-access-groups` (`errSecMissingEntitlement`), so without them every account reads
-/// `unavailable`. An ad-hoc signature cannot carry them, since the host refuses to run such an
-/// executable, so the link puts them in the sections the Simulator reads, as XML and as DER;
-/// the access group is the app's own identifier, which must be letters, digits, `.` and `-`.
+/// Simulator reads the app's entitlements from XML and DER linker sections.
+/// Putting restricted entitlements in the ad hoc signature can prevent launch.
+/// Keychain clients need their own identifier and access group here to avoid
+/// `errSecMissingEntitlement`.
 pub(super) fn entitle(
     args: &mut Vec<String>,
     bundle: &Path,
     entitlements: &exact_apple_stamp::plist::Entitlements,
 ) -> Result<()> {
     let identifier = &entitlements.application_identifier;
-    if identifier.is_empty()
-        || !identifier
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
-    {
-        return Err(format!(
-            "the bundle identifier {identifier:?} is not letters, digits, `.` and `-`"
-        )
-        .into());
-    }
+    let allowed = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+    reject_if!(identifier.is_empty() || !identifier.chars().all(allowed) =>
+        "the bundle identifier {identifier:?} is not letters, digits, `.` and `-`");
     let out = bundle
         .parent()
         .ok_or("the bundle has no product directory")?;

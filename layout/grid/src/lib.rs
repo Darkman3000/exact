@@ -371,6 +371,7 @@ impl GridFrame {
         // preferred size and maximum (CSS Tables 3 §3.9–10).
         if style.display == Display::Table {
             sizing.fit.table_max = Some(LayoutSum::ZERO);
+            sizing.fit.table_rows = axis == 1;
             sizing.fit.intrinsic_bounds[0] |= axis == 1 || basis.is_some();
         }
         sizing.fit_range =
@@ -392,6 +393,12 @@ impl GridFrame {
 
     fn range(&self, item: Item, axis: usize) -> core::ops::Range<usize> {
         item.range(axis, self.placement.as_ref().unwrap().first[axis])
+    }
+
+    fn allows_baseline_sharing(&self, axis: usize, display: Display) -> bool {
+        axis == 0
+            || display == Display::TableCell
+            || !self.placement.as_ref().unwrap().has_table_cells
     }
 
     fn child_question(ctx: &StepContext<'_>, node: NodeKey, kind: QuestionKind) -> FrameStep {
@@ -795,6 +802,7 @@ impl GridFrame {
             let last = align == AlignSelf::LastBaseline;
             let lines = measured_baseline.unwrap_or_default();
             if (last || align == AlignSelf::Baseline)
+                && self.allows_baseline_sharing(axis, style.display)
                 && !logical_edges(parent.writing, style.margin)[axis].contains(&LengthValue::Auto)
                 && !cyclic_baseline(style, child_axis, lines, last, calc)
             {
@@ -1040,7 +1048,7 @@ impl GridFrame {
             };
             let track = self.range(item, axis);
             let style = ctx.tree.style(item.node);
-            if cyclic_baseline(
+            let cyclic = cyclic_baseline(
                 style,
                 axis ^ usize::from(geometry.space.orthogonal_flow),
                 lines,
@@ -1049,8 +1057,8 @@ impl GridFrame {
             ) && self.axes[axis]
                 .as_ref()
                 .unwrap()
-                .intrinsic_or_flexible(&track)
-            {
+                .intrinsic_or_flexible(&track);
+            if cyclic || !self.allows_baseline_sharing(axis, style.display) {
                 geometry.align[axis] = if use_end {
                     AlignSelf::End
                 } else {

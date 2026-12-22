@@ -65,6 +65,31 @@ final class WalkKeyboard {
     func editField(_ host: SessionView, named label: String = "Edit") -> UITextField? {
       host.views.values.first { $0.accessibilityLabel == label } as? UITextField
     }
+    func observeEcho(
+      _ h: SessionView, _ edit: UITextField, _ checkpoint: Int, refocus: String?
+    ) throws {
+      if let route = refocus {
+        let left =
+          route == "blur"
+          ? edit.resignFirstResponder()
+          : editField(h, named: route)?.becomeFirstResponder() == true
+        guard left, !edit.isFirstResponder, edit.becomeFirstResponder() else {
+          throw NSError(domain: "echo walk could not refocus the editor", code: 1)
+        }
+        edit.selectedTextRange = edit.textRange(
+          from: edit.endOfDocument, to: edit.endOfDocument)
+      }
+      walk[checkpoint]["beforeEcho"] = edit.text
+      walk[checkpoint]["postedBeforeEcho"] = h.postedRuns
+      DispatchQueue.main.async {
+        self.walk[checkpoint]["firstAnswerEditor"] = edit.text
+        self.walk[checkpoint]["firstAnswerModel"] = h.views.values.compactMap {
+          ($0 as? UILabel)?.text
+        }
+        .first { $0.hasPrefix("Model:") }
+      }
+    }
+
     func selection(_ field: UITextField) -> [Int] {
       guard let range = field.selectedTextRange else { return [] }
       return [
@@ -257,3 +282,89 @@ final class WalkKeyboard {
     #endif
   }
 #endif
+
+extension FrameObserver {
+  @MainActor func walkSheetAccess(_ host: SessionView, _ sheet: UIViewController?) -> [[String]] {
+    func buttons(_ root: NSObject) -> [String] {
+      if root.accessibilityElementsHidden { return [] }
+      if root.isAccessibilityElement {
+        guard root.accessibilityTraits.contains(.button), let label = root.accessibilityLabel else {
+          return []
+        }
+        return [label]
+      }
+      return (root.accessibilityElements ?? []).compactMap { $0 as? NSObject }.flatMap(buttons)
+    }
+    let page = (sheet as? UINavigationController)?.topViewController?.viewIfLoaded
+    return [buttons(host), page.map(buttons) ?? []]
+  }
+
+  @MainActor func readWalkFields(
+    _ h: SessionView, _ window: UIWindow, _ steps: [[String: String]],
+    into reading: inout [String: Any]
+  ) throws {
+    if let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
+      $0.window === window
+    }) {
+      let owner = h.navigation.first { field.isDescendant(of: $0.value.view) }
+      let shows = walkKeyboard?.shows ?? 0
+      let hides = walkKeyboard?.hides ?? 0
+      reading["field"] = [
+        "focused": field.isFirstResponder, "outlet": owner?.key ?? 0,
+        "ownerBranch": owner?.value.view.superview.map { String(describing: type(of: $0)) } ?? "",
+        "keyboard": shows > hides, "keyboardShows": shows, "keyboardHides": hides,
+      ]
+    }
+    #if FIELD
+      if let edit = editField(h) {
+        reading["edit"] = [
+          "text": edit.text ?? "", "marked": edit.markedTextRange != nil,
+          "selection": selection(edit), "enabled": edit.isEnabled,
+          "focused": edit.isFirstResponder, "secure": edit.isSecureTextEntry,
+        ]
+        if let probe = FieldWriteProbe.attached(to: edit) {
+          reading["fieldWrites"] = probe.writes
+          if walkNext > 0 && steps[walkNext - 1]["probe-field-writes"] != nil {
+            reading["retainedFields"] = h.views.values.filter { $0 is UITextField }.count
+          }
+        }
+        reading["editNode"] = edit.tag
+        if let node = h.snapshot?.node(edit.tag) {
+          reading["editGeneration"] = node.generation
+          reading["editReadonly"] = node.flags & SceneFlag.fieldReadonly != 0
+        }
+        #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+          if walkNext > 0, steps[walkNext - 1]["refocus-before-ack"] != nil {
+            reading["refocusedDraftRetained"] =
+              h.changeDrafts[UInt32(clamping: edit.tag)]?.original == edit.text
+          }
+        #endif
+        if walkNext > 0, steps[walkNext - 1]["reconcile-selection"] != nil {
+          reading["compositionStillHeld"] = h.composingFields[UInt32(clamping: edit.tag)] != nil
+        }
+        reading["mirroredEdit"] = h.views.values.first(where: {
+          $0.accessibilityLabel == "Mirror"
+        })
+        .flatMap { ($0 as? UITextField)?.text }
+      }
+    #endif
+
+    #if DEVELOPMENT
+      if walkNext > 0, steps[walkNext - 1]["field-turns"] != nil {
+        reading["fieldTurns"] = try turns(h)
+      }
+      if walkNext > 0, let secret = steps[walkNext - 1]["edit-secure-field"] {
+        let rows = try turns(h)
+        let encoded = try JSONSerialization.data(withJSONObject: rows)
+        let captured = String(decoding: encoded, as: UTF8.self)
+        let octets = secret.utf8.map(String.init).joined(separator: ",")
+        reading["secureCapture"] =
+          !rows.isEmpty && !captured.contains(secret) && !captured.contains(octets)
+      }
+      if walk.count > 0, steps[walk.count - 1]["field-generation"] != nil {
+        let previous = walk[walk.count - 1]["turnsBefore"] as! Int
+        reading["editTurns"] = Array(try turns(h).dropFirst(previous))
+      }
+    #endif
+  }
+}

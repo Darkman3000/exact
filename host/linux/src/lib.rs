@@ -5,6 +5,24 @@
 //!
 //! The Windows CPU trial uses the same display without the Wayland surface (LLP 1197).
 
+/// Keep each desktop binary's provider selection local to its entry point.
+/// Only Linux resolves the presenter and its platform dependencies.
+#[cfg(feature = "desktop")]
+#[macro_export]
+macro_rules! desktop_main {
+    ($launch:expr) => {
+        #[cfg(target_os = "linux")]
+        fn main() -> Result<(), String> {
+            $launch
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        fn main() -> Result<(), String> {
+            Err("Linux x86-64 required".into())
+        }
+    };
+}
+
 pub mod answer;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 pub mod desktop;
@@ -31,6 +49,10 @@ pub mod reads;
 mod reads;
 #[cfg(feature = "loopback")]
 pub use reads::Loopback;
+#[cfg(feature = "loopback-stream")]
+mod ndjson;
+#[cfg(feature = "loopback-stream")]
+pub use exact_core_link::PostStream;
 pub mod remote;
 #[cfg(all(target_os = "linux", feature = "sends"))]
 mod sends;
@@ -42,6 +64,8 @@ pub mod worker;
 pub use answer::{Answer, HttpAnswer, Typed};
 #[cfg(feature = "desktop-audio")]
 pub use exact_core_engine::{AudioEvent, AudioTrack};
+#[cfg(feature = "range-text")]
+pub use exact_core_engine::{ReplacementSelection, TextReplacement};
 pub use frame::{Frame, Picture, Rect};
 pub use host::{After, Calls, Host, Http, Keyboard, Leave, Pictures, Search, TOUCH_SLOP};
 pub use keys::{Held, Key, Keys};

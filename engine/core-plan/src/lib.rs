@@ -18,6 +18,8 @@ pub mod native_tables;
 #[cfg(not(exact_core_no_std))]
 pub mod presentation;
 pub mod remote;
+#[cfg(not(exact_core_no_std))]
+pub mod stream;
 pub use catalog::AdmissionHost;
 /// Whether the selected scene catalogue publishes image nodes.
 pub use catalog::IMAGE_NODES;
@@ -41,9 +43,9 @@ mod paint_field;
 pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
     bind_selected_style, bind_style, display_forms, flex_columns, forms, guard_calls,
-    guarded_forms, literal_value, math_px, may_return_unit, open_line_height, open_style_supported,
-    parse_scalar_open, parse_scalar_open_with, solvers, themed_line_height, BoundStyle,
-    Declaration, GridLink, LineHeights, StyleLink, StyleUnit, SCALAR_STYLES,
+    guarded_forms, literal_value, math_px, may_return_unit, needs_guard_calls, open_line_height,
+    open_style_supported, parse_scalar_open, parse_scalar_open_with, solvers, themed_line_height,
+    BoundStyle, Declaration, GridLink, LineHeights, StyleLink, StyleUnit, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{
@@ -94,19 +96,22 @@ pub use queries::{
     needs_dialogs, never_wakes, open_url_required, root_font_command_required,
     surface_resource_reads, uses_range_frame,
 };
+mod mounts;
 mod regions;
 mod sites;
 mod state;
 pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
+pub use mounts::{ancestor_nodes, ComponentCache, Mounts};
 pub use sites::{
-    ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, enclosing_row,
-    file_inputs, mount_parents, needs_clips, needs_date_picker, needs_switch, node_bindings,
-    range_inputs, BindingKey, Site,
+    bound_overflow, bound_overflows, button_box, clock_minutes, enclosing_row, file_inputs,
+    handles, mount_parents, needs_clips, needs_date_picker, needs_switch, node_bindings,
+    range_input, range_inputs, BindingKey, Site,
 };
 pub use sites::{
     button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,
-    implicit_control_size, measured_button_style, needs_button_face, needs_button_metrics,
+    button_symbol, implicit_control_size, measured_button_style, needs_button_face,
+    needs_button_metrics,
 };
 pub mod visibility;
 pub use exact_scroll_placement::{
@@ -194,9 +199,9 @@ pub use links::{
     COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, DYNAMIC_SOURCES, GUARD_CALLS,
     HIDDEN_TEXT, HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED,
     LISTS, LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, ORIENTATIONLOCK,
-    PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED,
-    SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME,
-    TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    PAGINATED, PAINT_ORDER, POSITION_CHOICES, PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES,
+    SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, STYLE_MASK, TABS,
+    TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
@@ -271,9 +276,10 @@ pub struct Links {
     pub uikit_row_inset: Option<i32>,
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
-    /// table with no unit, makes a call in a guard, toggles display or matches an option, sets a
+    /// table with no unit, makes a call in a guard, toggles display, matches an option, computes position, sets a
     /// native bar, or declares a tab. The bits are [`PROPERTY_WORDS`], [`LISTS`], [`WINDOWS`],
-    /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
+    /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`],
+    /// [`POSITION_CHOICES`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
     pub property_mask: u32,
     pub body: Bodies,
     /// The opcode names admission accepts: the evaluator's own table where admission is
@@ -397,21 +403,22 @@ impl Links {
         (match self.styles {
             None => 0,
             Some(s) => {
-                STYLED
-                    | (if s.bind.is_some() || matches!(s.paint, Some(p) if p.bind.is_some()) {
-                        BOUND_STYLE
-                    } else {
-                        0
-                    })
-                    | (if s.baked.is_some()
-                        || s.paint.is_some()
-                        || matches!(self.native, Some(n) if n.sheet_headers.is_some())
-                    {
-                        MOUNTED_STYLE
-                    } else {
-                        0
-                    })
-                    | (if s.borders.is_some() { BORDERS } else { 0 })
+                (if s.bind.is_some()
+                    && (self.product.is_none() || self.property_mask & POSITION_CHOICES != 0)
+                {
+                    BOUND_STYLE
+                } else if s.bind.is_some() || matches!(s.paint, Some(p) if p.bind.is_some()) {
+                    STYLE_MASK
+                } else {
+                    STYLED
+                }) | (if s.baked.is_some()
+                    || s.paint.is_some()
+                    || matches!(self.native, Some(n) if n.sheet_headers.is_some())
+                {
+                    MOUNTED_STYLE
+                } else {
+                    0
+                }) | (if s.borders.is_some() { BORDERS } else { 0 })
             }
         }) | (if self.run.is_some() { STATEFUL } else { 0 })
             | (if self.columns.is_some() { CARRIED } else { 0 })
@@ -537,6 +544,20 @@ impl Links {
                     }
                     _ => false,
                 })
+            {
+                return Some(Lower::Metadata);
+            }
+            #[cfg(feature = "before-unload")]
+            if host == AdmissionHost::Portable
+                && key == "handlers.event.beforeunload"
+                && self.native.is_some_and(|tables| tables.before_unload)
+            {
+                return Some(Lower::Metadata);
+            }
+            #[cfg(feature = "range-text")]
+            if host == AdmissionHost::Portable
+                && key == "command.setRangeText"
+                && self.native.is_some_and(|tables| tables.range_text)
             {
                 return Some(Lower::Metadata);
             }
@@ -710,11 +731,12 @@ use support::Lower;
 pub use exact_core::vm::{Admission, Counts};
 
 pub use style_selection::{
-    grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
-    measures_typography, needs_offset_bases, needs_paint_order, selectable_group, selectable_text,
-    selection_binding, style_operand, suppress_focus_ring, unread_rows, unread_style,
-    unsupported_blocks, uses_focus_ring_override, uses_selectable_paragraph, uses_selection_group,
-    uses_text_selection, OffsetLink, StyleOptOuts, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    binds_focus_or_link, grid_column_count, grid_guard_in_scope, grid_style_links,
+    grid_template_id, grid_templates, measures_typography, needs_offset_bases, needs_paint_order,
+    position_choices, selectable_group, selectable_text, selection_binding, style_operand,
+    suppress_focus_ring, unread_rows, unread_style, unsupported_blocks, uses_focus_ring_override,
+    uses_selectable_paragraph, uses_selection_group, uses_text_selection, OffsetLink, StyleOptOuts,
+    OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{linked_declaration, linked_literal, names_text_style};
 mod style_selection;
@@ -722,7 +744,7 @@ use style_selection::{binding_name, ordinal};
 pub(crate) use terminal::style as terminal_style;
 
 mod display_scope;
-pub use display_scope::{display_in_scope, DisplayScope};
+pub use display_scope::{display_in_scope, inputs_in_scope, style_in_scope, DisplayScope};
 mod inspection;
 pub use native_tables::{is_refresh_owner, node_binds_refreshing};
 mod admission_support;

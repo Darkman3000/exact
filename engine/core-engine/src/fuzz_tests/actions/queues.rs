@@ -4,13 +4,17 @@ use super::*;
 use crate::failure_tests::Op;
 use std::{cell::Cell, rc::Rc};
 
-fn press(h: &mut Host, name: &str) -> Verdict {
+fn post_press(h: &mut Host, name: &str) {
     let Ok(Answered::Node(Some(node))) = h.engine.sync(Question::Find {
         test_id: name.into(),
     }) else {
         panic!("missing {name}")
     };
     assert_eq!(h.engine.post(Event::Press { node }), Verdict::Queued);
+}
+
+fn press(h: &mut Host, name: &str) -> Verdict {
+    post_press(h, name);
     h.engine.run()
 }
 
@@ -18,17 +22,125 @@ fn value(n: f64) -> Reply {
     Reply::Called(Ok(Value::Number(n).to_bytes()))
 }
 
-fn burst(seed: u64, queue: bool, follow: &str, full: bool) -> Result<(), String> {
-    let mut rng = Rng(seed);
-    let source = fixture::source(if queue { "queue" } else { "parallel" }, follow);
-    let plan = fixture::compile(&source);
+#[test]
+fn seeded_response_stream_spends_its_http_ticket_only_at_the_end() {
+    use crate::stream::{Profile, Record};
+    let plan = contract::compile(
+        r#"type Chunk = { content: string }
+source ask(question: string, live: bool) -> Chunk:
+  url "http://127.0.0.1:11434/api/chat"
+  method "POST"
+  body json
+component App:
+  mutation response as shape Chunk
+  state reading = false
+  state textSoFar = ""
+  action submit:
+    reading = true
+    send response = ask("Why?",true)
+  action opened:
+    textSoFar = "Start "
+  action append(part: Chunk):
+    textSoFar = textSoFar + part.content
+  action stop:
+    reading = false
+  view:
+    column:
+      button "Ask" press=submit testId="ask"
+      button "Stop" press=stop testId="stop"
+      text textSoFar
+"#,
+    )
+    .unwrap();
     let mut h = crate::kept_tests::booted(&plan);
+    assert_eq!(press(&mut h, "ask"), Verdict::Accepted);
+    let profile =
+        Profile::bind(&h.engine.plan, "ask", "reading", "live", "opened", "append").unwrap();
+    let (work, lease) = h.engine.take_stream_work(&profile);
+    let [work] = work.try_into().ok().expect("one POST");
+    let mut lease = lease.unwrap();
+    assert!(h.engine.take_stream_work(&profile).1.is_none());
+    let part = br#"{"content":"one"}"#;
+    let open = |h: &mut Host, lease: &mut crate::stream::ResponseStream| {
+        h.engine.deliver_record(lease, 0, Record::Open)
+    };
+    let mut other = crate::kept_tests::booted(&plan);
+    assert_ne!(open(&mut other, &mut lease), Verdict::Accepted);
+    assert_eq!(open(&mut h, &mut lease), Verdict::Accepted);
+    assert_eq!(open(&mut h, &mut lease), Verdict::Dropped);
+    let emit = |e: &mut CoreEngine, s: &mut crate::stream::ResponseStream, i, bytes: &[u8]| {
+        e.deliver_record(s, i, Record::Json(bytes))
+    };
+    assert_eq!(emit(&mut h.engine, &mut lease, 2, part), Verdict::Dropped);
+    assert_eq!(emit(&mut h.engine, &mut lease, 1, part), Verdict::Accepted);
+    assert!(
+        h.engine.accepts_reply(&work.capability),
+        "first record spent the ticket"
+    );
+    assert_eq!(emit(&mut h.engine, &mut lease, 1, part), Verdict::Dropped);
+    assert_eq!(
+        emit(&mut h.engine, &mut lease, 2, br#"{"content":" two"}"#),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        checks::slot_value(&h.engine, |name| name == "textSoFar"),
+        Some(&Value::str("Start one two"))
+    );
+    assert_eq!(
+        h.engine.deliver(&work.capability, response(part.to_vec())),
+        Verdict::Accepted
+    );
+    assert_eq!(emit(&mut h.engine, &mut lease, 3, part), Verdict::Consumed);
+    crate::kept_tests::settle(&mut h).unwrap();
+    assert_eq!(press(&mut h, "ask"), Verdict::Accepted);
+    let open_stream = |h: &mut Host| {
+        let (work, lease) = h.engine.take_stream_work(&profile);
+        let mut lease = lease.unwrap();
+        assert_eq!(open(h, &mut lease), Verdict::Accepted);
+        (work, lease)
+    };
+    let (work, mut failed) = open_stream(&mut h);
+    assert_eq!(
+        emit(&mut h.engine, &mut failed, 1, b"{}"),
+        Verdict::ReplyRefused
+    );
+    assert!(!h.engine.stream_active(&failed));
+    assert_eq!(
+        emit(&mut h.engine, &mut failed, 1, part),
+        Verdict::Cancelled
+    );
+    let invalid = Reply::Failed {
+        kind: exact_engine_api::FailureKind::Decode,
+        message: "invalid record".into(),
+    };
+    assert_eq!(
+        h.engine.deliver(&work[0].capability, invalid),
+        Verdict::Accepted
+    );
+    crate::kept_tests::settle(&mut h).unwrap();
+    assert_eq!(press(&mut h, "ask"), Verdict::Accepted);
+    let (_, mut next) = open_stream(&mut h);
+    crate::kept_tests::settle(&mut h).unwrap();
+    assert_eq!(press(&mut h, "stop"), Verdict::Accepted);
+    assert_eq!(emit(&mut h.engine, &mut next, 1, part), Verdict::Cancelled);
+}
+
+fn start_clock(h: &mut Host) -> Rc<Cell<f64>> {
     let clock = Rc::new(Cell::new(3.));
     let sample = clock.clone();
     assert_eq!(
         h.engine.live_clock(Box::new(move || sample.get())),
         Verdict::Accepted
     );
+    clock
+}
+
+fn burst(seed: u64, queue: bool, follow: &str, full: bool) -> Result<(), String> {
+    let mut rng = Rng(seed);
+    let source = fixture::source(if queue { "queue" } else { "parallel" }, follow);
+    let plan = fixture::compile(&source);
+    let mut h = crate::kept_tests::booted(&plan);
+    let clock = start_clock(&mut h);
     let [feed] = h.engine.take_calls().try_into().ok().expect("initial feed");
     assert_eq!(
         h.engine.deliver(&feed.capability, value(3.)),
@@ -275,16 +387,9 @@ fn a_refusing_due_item_allows_an_unrelated_due_write() {
 fn a_live_head_cannot_drive_a_later_deadline() {
     let plan = fixture::compile(&fixture::source("queue", "previous = shown"));
     let mut h = crate::kept_tests::booted(&plan);
-    let clock = Rc::new(Cell::new(3.));
-    let sample = clock.clone();
-    h.engine.live_clock(Box::new(move || sample.get()));
+    let clock = start_clock(&mut h);
     assert_eq!(press(&mut h, "ask"), Verdict::Accepted);
-    let Ok(Answered::Node(Some(node))) = h.engine.sync(Question::Find {
-        test_id: "assign".into(),
-    }) else {
-        panic!("assign")
-    };
-    assert_eq!(h.engine.post(Event::Press { node }), Verdict::Queued);
+    post_press(&mut h, "assign");
     let s = h.engine.session.as_mut().unwrap();
     let call = s
         .take_calls()

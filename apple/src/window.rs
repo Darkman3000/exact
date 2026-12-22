@@ -271,13 +271,12 @@ pub unsafe extern "C" fn exact_app_create(bytes: *const u8, len: usize) -> *mut 
     #[cfg(exact_core_product)]
     {
         let Ok(input) =
-            crate::core_product::decode::<{ exact_plan::table_id::ALL_MASK }>(slice, false)
+            crate::core_product::decode::<{ crate::core_product::INSPECTION_TABLES }>(slice, false)
         else {
             return ptr::null_mut();
         };
-        let app = exact_core_engine::ExactApp::new(exact_core_plan::IntoPlan::into_plan(input));
         Box::into_raw(Box::new(AppHandle {
-            app,
+            product: crate::core_product::WindowProduct::new(input).into(),
             #[cfg(exact_host_appkit)]
             window_name: None,
         }))
@@ -318,6 +317,7 @@ pub unsafe extern "C" fn exact_app_find_window_by_target(
     };
     #[cfg(exact_core_product)]
     return (&*raw.cast::<AppHandle>())
+        .product
         .app
         .find_window_by_target(target)
         .unwrap_or(0);
@@ -334,7 +334,7 @@ pub unsafe extern "C" fn exact_app_find_window_by_target(
 pub unsafe extern "C" fn exact_app_auth_epoch(_raw: *mut c_void) -> u64 {
     #[cfg(exact_core_product)]
     if let Some(handle) = _raw.cast::<AppHandle>().as_ref() {
-        return handle.app.auth_epoch();
+        return handle.product.app.auth_epoch();
     }
     0
 }
@@ -346,7 +346,7 @@ pub unsafe extern "C" fn exact_app_auth_epoch(_raw: *mut c_void) -> u64 {
 pub unsafe extern "C" fn exact_app_scheme(_raw: *mut c_void) -> u8 {
     #[cfg(exact_core_product)]
     if let Some(handle) = _raw.cast::<AppHandle>().as_ref() {
-        return handle.app.app_scheme();
+        return handle.product.app.app_scheme();
     }
     0
 }

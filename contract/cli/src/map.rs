@@ -186,6 +186,21 @@ pub fn contract_revision_label(revision: &[u8; 32]) -> String {
 impl SourceMap {
     pub(crate) fn check_host_support(&self, target: &str) -> Result<(), Vec<CompileError>> {
         let sites = self.unpruned().map_or(&self.sites, |(_, map)| &map.sites);
+        let refusal = |id, span, message| {
+            self.sources
+                .resolve(contract_lower::LowerError { id, message, span }.into())
+        };
+        if matches!(target, "ios" | "macos") && !sites.share_paths.is_empty() {
+            let message = format!(
+                "`{target}` cannot share files yet. `exactPage().canShareFiles` is false even with `fs.read`. \
+                 Share text with `text=` or a picture with `files=[\"#id\"]`."
+            );
+            return Err(sites
+                .share_paths
+                .iter()
+                .map(|&span| refusal("share-file-target", span, message.clone()))
+                .collect());
+        }
         let (id, span, message) = match (sites.backdrop, sites.mouse_detail) {
             (Some(span), _) if target != "web" => (
                 "lower-attr-tag", span,
@@ -197,9 +212,7 @@ impl SourceMap {
             ),
             _ => return Ok(()),
         };
-        Err(vec![self.sources.resolve(
-            contract_lower::LowerError { id, message, span }.into(),
-        )])
+        Err(vec![refusal(id, span, message)])
     }
 
     pub(crate) fn parts(&self) -> (&Sites, &Sources) {
@@ -707,6 +720,29 @@ impl SourceMap {
             .events
             .get(&(node as u32, event as u32))?;
         Some((self.sources.path(span), span))
+    }
+
+    /// Calls of a node's enclosing components, including uses of a shared body.
+    pub fn node_calls<'a>(
+        &'a self,
+        plan: &'a exact_plan::Plan,
+        node: usize,
+    ) -> impl Iterator<Item = (&'a Path, Span)> {
+        let mut site = self.sites.nodes.get(node).map(|n| n.instance);
+        let inline = std::iter::from_fn(move || {
+            let instance = &self.sites.instances[site? as usize];
+            site = instance.parent;
+            instance.span
+        });
+        let shared = self.node_component(node).into_iter().flat_map(move |def| {
+            self.sites
+                .component_uses
+                .iter()
+                .filter_map(move |&(span, id)| (plan.component_use(id).def == def).then_some(span))
+        });
+        inline
+            .chain(shared)
+            .map(|span| (self.sources.path(span), span))
     }
 
     /// The shared definition holding the plan node, when its component was compiled once.

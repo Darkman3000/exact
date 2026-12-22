@@ -802,6 +802,86 @@ if (typeof navigator !== "undefined") { agent += typeof navigator.userAgent; }
     exact_js_ts_build::app_bytecode(app.path(), dts, &["ua".into()], BuildMode::Release).unwrap();
 }
 
+/// `exact:http` stays in the bundle for ibex to bind under the app's `net.fetch` lines,
+/// which the bytecode carries; any other `exact:` import still fails to resolve.
+#[test]
+fn app_logic_imports_the_http_capability_and_nothing_else_virtual() {
+    use exact_js_ts_build::build_with_default_tools;
+    let Some(_) = resolve_tools_or_skip("http_capability") else {
+        return;
+    };
+    let app = tempfile::tempdir().unwrap();
+    let write = |import: &str| {
+        let source = format!("export const grants = \"net.fetch https://api.example.test\";\nimport {{ fetch }} from \"{import}\";\nexport function load(): string {{ return fetch(\"https://api.example.test/x\"); }}\n");
+        std::fs::write(app.path().join("app.ts"), source).unwrap();
+    };
+    let req = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "export interface TypeScriptSources { load(): string }",
+        expected_sources: &["load".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    write("exact:http");
+    let built = build_with_default_tools(&req).unwrap();
+    let code = exact_js_ts_build::compile_to_ibc(&built).unwrap();
+    assert!(code.ends_with(b"net.fetch https://api.example.test"));
+    std::fs::write(
+        app.path().join("app.ts"),
+        r#"export const grants = "net.fetch https://api.example.test";
+export function load(): string { return "exact:http"; }"#,
+    )
+    .unwrap();
+    let plain = build_with_default_tools(&req).unwrap();
+    let code = exact_js_ts_build::compile_to_ibc(&plain).unwrap();
+    assert!(!code.ends_with(b"net.fetch https://api.example.test"));
+    let direct =
+        exact_js_ibex_compile::compile_module("app.bundle.mjs", &plain.bundle_mjs).unwrap();
+    assert_eq!(code, direct.bytes);
+    for other in ["exact:fs", "exact:env"] {
+        write(other);
+        let err = build_with_default_tools(&req).unwrap_err();
+        assert!(err.to_string().contains(other), "{other}: {err}");
+    }
+}
+
+#[test]
+fn data_actor_refuses_the_stateless_http_import() {
+    if resolve_tools_or_skip("actor_http").is_none() {
+        return;
+    }
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.ts"),
+        r#"export const grants = "net.fetch https://api.example.test";
+import { fetch as post } from "exact:http";
+export function save(): string { return post("https://api.example.test", "POST"); }"#,
+    )
+    .unwrap();
+    let compile = |actor| {
+        exact_js_ts_build::calls::compile_app(
+            app.path(),
+            "export interface TypeScriptSources { save(): string }",
+            &["save".into()],
+            false,
+            &Default::default(),
+            actor,
+        )
+    };
+    let bytes = compile(None).unwrap();
+    assert!(bytes.ends_with(b"net.fetch https://api.example.test"));
+    let result = compile(Some("save"));
+    let Err(message) = result else {
+        panic!("dataActor accepted the exact:http import");
+    };
+    assert!(
+        message.contains("dataActor") && message.contains("exact:http"),
+        "{message}"
+    );
+}
+
 #[test]
 fn hoisted_local_imports_follow_runtime_edges_and_ignore_installed_namesakes() {
     use exact_js_ts_build::{build_with_hoisted_packages, watch_hoisted_inputs};
@@ -829,15 +909,23 @@ fn hoisted_local_imports_follow_runtime_edges_and_ignore_installed_namesakes() {
     let declaration = module.join("module.contract");
     fs::write(
         &declaration,
-        "type Code = { value: string }\nmodule:\n  async read(value: string) -> number\n",
+        "type Code = { value: string }
+module:
+  async import(label: string) -> string
+  async read(value: string) -> number
+  async default() -> string
+",
     )
     .unwrap();
     fs::write(
         app.join("helper.ts"),
         r#"
-import {read, type Code} from "local/one";
+import {read, import as importWord, type Code} from "local/one";
 export type Shared = Code;
-export async function forwarded(value:string) { return read({value}) }
+export async function forwarded(label:string) {
+  const value = await importWord({label});
+  return read({value});
+}
 "#,
     )
     .unwrap();
@@ -879,6 +967,9 @@ export async function countLetters(text:string) {
                 .exports
                 .iter()
                 .any(|n| n == "__exactLocalPump"));
+            assert!(bundle.bundle_mjs.contains("local/one#import"));
+            assert!(bundle.bundle_mjs.contains("local/one#read"));
+            assert!(!bundle.bundle_mjs.contains("local/one#default"));
             exact_js_ts_build::compile_to_ibc(&bundle).unwrap();
             fs::remove_file(&declaration).unwrap();
             assert!(build_with_hoisted_packages(&req).is_err());
@@ -1105,7 +1196,7 @@ export function countLetters(text: string) { return text.length + word.length + 
                 dep_root: Some(workspace),
                 ..req
             };
-            let err = exact_js_ts_build::bundle_local_esm(&explicit, &[]).unwrap_err();
+            let err = exact_js_ts_build::bundle_local_esm(&explicit, &[], None).unwrap_err();
             assert_eq!(err.code(), "contract-ts-typecheck", "{err}");
             assert_eq!(err.location.unwrap().file, workspace.join(suffix));
         },

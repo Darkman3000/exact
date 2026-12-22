@@ -315,6 +315,34 @@ impl Control {
         Ok(())
     }
 
+    #[cfg(feature = "range-text")]
+    pub(crate) unsafe fn replace_range(
+        &self,
+        window: &dyn FieldHost,
+        revision: u64,
+        edit: &display::TextReplacement,
+    ) -> Result<bool> {
+        use display::ReplacementSelection;
+        use exact_windows_editor::tsf::AfterReplacement;
+        self.resume(window, true)?;
+        let mode = match edit.selection {
+            ReplacementSelection::Start => AfterReplacement::Start,
+            ReplacementSelection::End => AfterReplacement::End,
+            ReplacementSelection::Select => AfterReplacement::Select,
+            ReplacementSelection::Preserve => AfterReplacement::Preserve,
+        };
+        if self.private.is_some()
+            || !self
+                .store()
+                .replace_range(revision, edit.range, &edit.text, mode)?
+        {
+            return Ok(false);
+        }
+        self.flush(window)?;
+        self.paint()?;
+        Ok(true)
+    }
+
     fn flush(&self, window: &dyn FieldHost) -> Result<()> {
         let store = self.store();
         let edits = store.take_edits();
@@ -910,6 +938,13 @@ impl Control {
                 return Ok(true);
             }
         }
+        let ctrl_enter = key == VK_RETURN
+            && self.multiline
+            && self.submit
+            && ctrl
+            && !shift
+            && GetKeyState(VK_LWIN.0.into()) >= 0
+            && GetKeyState(VK_RWIN.0.into()) >= 0;
         match key {
             #[cfg(feature = "field-markdown")]
             VK_S if ctrl && !shift && self.multiline && self.private.is_none() => {
@@ -942,11 +977,16 @@ impl Control {
             VK_RETURN if self.multiline && first_enter && !shift && !ctrl && count == 1 => {
                 self.edit_key(window, EditKey::Enter, count)?;
             }
-            VK_RETURN if self.multiline => {
+            VK_RETURN if self.multiline && !ctrl_enter => {
                 self.edit_key(window, EditKey::Break, count)?;
             }
             VK_RETURN if self.submit => {
-                if !first_enter || ctrl || shift {
+                let valid = if self.multiline {
+                    count == 1
+                } else {
+                    !ctrl && !shift
+                };
+                if !first_enter || !valid {
                     return Ok(true);
                 }
                 self.flush(window)?;
@@ -955,7 +995,7 @@ impl Control {
                     return Ok(true);
                 }
                 let store = self.store();
-                if let Some((field, revision)) = store.submit_target() {
+                if let Some((field, revision)) = store.command_target() {
                     store.stop_group();
                     window.submit(field, displayed, revision)?;
                 }

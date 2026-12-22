@@ -1,6 +1,7 @@
 //! Local signing for iOS development bundles (LLP 1242 D3).
 
 use exact_apple_stamp::{
+    fs_confined::{ios_template_entry, reserved_ios_entry},
     plist::Entitlements,
     stamp::{nested_code, SignBundle},
     SdkTarget, StampError,
@@ -50,11 +51,8 @@ impl Signer {
             let message = format!("{program} failed ({})\n{detail}", output.status);
             return Err(message.trim_end().to_owned());
         }
-        if !bundle.join("_CodeSignature/CodeResources").is_file() {
-            return Err(format!(
-                "{program} left the bundle without _CodeSignature/CodeResources"
-            ));
-        }
+        reject_if!(!bundle.join("_CodeSignature/CodeResources").is_file() =>
+            format!("{program} left the bundle without _CodeSignature/CodeResources"));
         Ok(())
     }
 }
@@ -123,18 +121,17 @@ pub fn prepare(
         "unsigned": request.cwd.join(".exact/build/ios/device"),
     }))?;
     Ok(Box::new(move |bundle, executable| {
-        let frameworks = nested_code(bundle)?;
-        if !unsigned_bundle(bundle, executable, &frameworks, verify).unwrap_or(false) {
-            return Err(refused(
-                "bundle: supply only unsigned iOS code and its listed frameworks",
-            ));
-        }
+        let frameworks = if module_link {
+            nested_code(bundle)?
+        } else {
+            Vec::new()
+        };
+        unsigned_bundle(bundle, executable, &frameworks, verify)
+            .map_err(|e| refused(e.to_string()))?;
         let verified = development(json!({
             "bundle": bundle, "frameworks": frameworks, "snapshot": snapshot
         }))?;
-        if verified != true {
-            return Err(refused("signature readback failed"));
-        }
+        reject_if!(verified != true => refused("signature readback failed"));
         Ok(())
     }))
 }
@@ -157,9 +154,7 @@ fn run_driver(mut command: Command, input: Value) -> Result<Value, StampError> {
         .map_err(|_| failure())?;
     let sent = serde_json::to_writer(child.stdin.take().unwrap(), &input);
     let output = child.wait_with_output().map_err(|_| failure())?;
-    if sent.is_err() || !output.status.success() {
-        return Err(failure());
-    }
+    reject_if!(sent.is_err() || !output.status.success() => failure());
     let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| failure())?;
     if let Some(reason) = value["refused"].as_str() {
         return Err(refused(reason));
@@ -185,12 +180,8 @@ pub(crate) fn resolve(
     if let Some(value) = configured.filter(|value| !value.is_empty()) {
         // A bare filename must run the same file we checked, even if PATH has another copy.
         let program = std::path::absolute(value).map_err(|e| format!("{SIGNER_VARIABLE}: {e}"))?;
-        if !executable(&program) {
-            return Err(format!(
-                "{SIGNER_VARIABLE} points at {}, which is not an executable file",
-                program.display()
-            ));
-        }
+        reject_if!(!executable(&program) =>
+            format!("{SIGNER_VARIABLE} points at {}, which is not an executable file", program.display()));
         return Ok(if program.file_name() == Some(OsStr::new("codesign")) {
             Signer::Codesign(program)
         } else {
@@ -214,8 +205,9 @@ fn unsigned_bundle(
     executable: &str,
     frameworks: &[PathBuf],
     verify: fn(&Path, bool) -> bool,
-) -> std::io::Result<bool> {
-    let nested = [".app", ".appex", ".xpc", ".dylib", ".plugin"];
+) -> std::io::Result<()> {
+    let invalid =
+        || std::io::Error::other("bundle: supply only unsigned iOS code and its listed frameworks");
     let mut pending = vec![root.to_owned()];
     let mut code = std::collections::BTreeSet::from([root.join(executable)]);
     for path in frameworks {
@@ -226,23 +218,23 @@ fn unsigned_bundle(
             let entry = entry?;
             let kind = entry.file_type()?;
             let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name == "_codesignature"
-                || name == "coderesources"
-                || name == "embedded.mobileprovision"
-                || nested.iter().any(|s| name.ends_with(s))
-                || name.ends_with(".framework") && !frameworks.iter().any(|p| root.join(p) == path)
-            {
-                return Ok(false);
-            }
+            let relative = path.strip_prefix(root).unwrap();
+            let allowed = match frameworks.iter().find(|p| relative.starts_with(p)) {
+                Some(framework) => relative == framework || !reserved_ios_entry(&entry.file_name()),
+                None => ios_template_entry(relative, kind.is_dir(), true),
+            };
+            reject_if!(!allowed => std::io::Error::other(format!(
+                "Remove `{}` from the bundle before signing", relative.display()
+            )));
             if kind.is_dir() {
                 pending.push(path);
             } else if !kind.is_file() || !verify(&path, code.remove(&path)) {
-                return Ok(false);
+                return Err(invalid());
             }
         }
     }
-    Ok(code.is_empty())
+    reject_if!(!code.is_empty() => invalid());
+    Ok(())
 }
 
 #[cfg(test)]

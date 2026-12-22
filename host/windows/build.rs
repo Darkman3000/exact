@@ -8,15 +8,18 @@ mod manifest;
 fn main() {
     manifest::main();
     #[cfg(feature = "sheet")]
-    script("sheet", &["tableText"], "calculate");
+    script("sheet", ["tableText"], ["calculate", "sortRows"]);
     #[cfg(feature = "local-chat")]
-    plain("local-chat");
+    script("local-chat", [], ["transcript"]);
     #[cfg(feature = "chat")]
-    script("chat", &["conversationText", "embeddedPicture"], "history");
+    script("chat", ["conversationText", "embeddedPicture"], ["history"]);
     #[cfg(feature = "files")]
-    plain("files");
+    plain("files", "files/app");
     #[cfg(feature = "player")]
-    plain("player");
+    {
+        plain("player", "player/app");
+        plain("review", "player/review");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_baked_quads)");
     println!("cargo:rerun-if-changed=src/win32/quads.hlsl");
     #[cfg(all(windows, feature = "quads"))]
@@ -29,9 +32,9 @@ fn main() {
     }
 }
 
-#[cfg(any(feature = "files", feature = "player", feature = "local-chat"))]
-fn plain(name: &str) {
-    let path = format!("../../apps/{name}/app.contract");
+#[cfg(any(feature = "files", feature = "player"))]
+fn plain(name: &str, source: &str) {
+    let path = format!("../../apps/{source}.contract");
     println!("cargo:rerun-if-changed={path}");
     let source = std::fs::read_to_string(path).expect("read Contract");
     let plan = contract::compile(&source).expect("compile Contract");
@@ -40,7 +43,7 @@ fn plain(name: &str) {
 }
 
 #[cfg(feature = "script-file")]
-fn script(name: &str, sources: &[&str], export: &str) {
+fn script<const N: usize, const E: usize>(name: &str, native: [&str; N], exports: [&str; E]) {
     let dir = format!("../../apps/{name}");
     use exact_js_ts_build::{app_bytecode, BuildMode};
     use std::{fs, path::Path};
@@ -48,12 +51,18 @@ fn script(name: &str, sources: &[&str], export: &str) {
     println!("cargo:rerun-if-env-changed=EXACT_TS_TOOLS_DIR");
     let input = Path::new(&dir);
     let text = fs::read_to_string(input.join("app.contract")).expect("read Contract");
-    let plan = contract::compile(&text).expect("compile Contract");
-    let native = sources.iter().map(|s| String::from(*s)).collect::<Vec<_>>();
-    let types =
-        contract::typescript_exporting(&plan, None, &native).expect("generate declarations");
-    let code =
-        app_bytecode(input, &types, &[export.into()], BuildMode::Release).expect("build app.ts");
+    let plan = std::sync::Arc::new(contract::compile(&text).expect("compile Contract"));
+    #[cfg(feature = "local-chat")]
+    if name == "local-chat" {
+        let manifest = fs::read_to_string(input.join("app.json")).expect("read app.json");
+        exact_core_link::PostStream::from_manifest(&plan, &manifest)
+            .expect("check app.json")
+            .expect("declare the Local Chat POST stream");
+    }
+    let types = contract::typescript_exporting(&plan, None, &native.map(String::from))
+        .expect("generate declarations");
+    let exports = exports.map(String::from);
+    let code = app_bytecode(input, &types, &exports, BuildMode::Release).expect("build app.ts");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     fs::write(out.join(format!("{name}.plan")), plan.encode()).expect("write plan");
     fs::write(out.join(format!("{name}.ibc")), code).expect("write bytecode");

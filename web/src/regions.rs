@@ -1,5 +1,5 @@
 //! Cold scalar regions and route templates share the existing emitted session.
-use crate::control_emission::pick;
+use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use crate::{active, census::Census, plan::Plan, projection, resource};
 use exact_core_engine::DevStyleSnapshot;
@@ -7,6 +7,7 @@ use exact_plan::{ArmsId, Code, Opcode, RegionKind, RegionsId, Stdlib, Value};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "region_cold.rs"]
 mod cold;
+pub(crate) use cold::{sri as sri_of, Map};
 #[path = "region_drafts.rs"]
 mod drafts;
 #[path = "literal_regions.rs"]
@@ -254,11 +255,11 @@ fn continuation(
         "regionViews.set(routeTop()[1],regionFactory(regionInitial[1]));",
         "regionViews.set(routeURL(destination).row.name,regionFactory(regionInitial[0]));",
     ));
-    js.push_str(if document.rebind_controls {
-        "let source=view();"
-    } else {
-        "const source=view();"
-    });
+    js.push_str(choose(
+        document.rebind_controls,
+        "let source=view();",
+        "const source=view();",
+    ));
     if literal_build {
         js.push_str(literal::PREPARE_CONTINUATION);
         js.push_str("signal.throwIfAborted();");
@@ -281,9 +282,7 @@ fn continuation(
         "regionState.depart=null;",
         "patch(r,source);",
     ));
-    if document.early_controls {
-        js.push_str(crate::control::COLD_MODELS);
-    }
+    js.push_if(document.early_controls, crate::control::COLD_MODELS);
     js.push_if(document.rebind_controls, "source=null;");
     js.push_if(!redirects, "return ()=>{");
     // The browser has committed the URL. Keep the source mounted until the entry accepts its stamp.
@@ -312,11 +311,42 @@ fn continuation(
     Ok(js)
 }
 
+pub(crate) fn samples<'a>(
+    plan: &Plan,
+    documents: &'a [(String, String)],
+) -> Vec<Option<(&'a str, &'a str)>> {
+    let fallback = plan.route_index().fallback();
+    let mut samples = vec![None; plan.routes.len()];
+    for (url, file) in documents {
+        if let Some(route) = plan.route_pattern(url).or(fallback) {
+            samples[route].get_or_insert((url.as_str(), file.as_str()));
+        }
+    }
+    samples
+}
+
+pub(crate) fn manifest<K: AsRef<str>>(
+    plan: &Plan,
+    templates: &BTreeMap<K, String>,
+    entries: impl serde::Serialize,
+) -> serde_json::Value {
+    let paths: BTreeMap<_, _> = templates
+        .iter()
+        .map(|(name, path)| (name.as_ref(), format!("/{path}")))
+        .collect();
+    let patterns: BTreeMap<_, _> = plan
+        .routes
+        .iter()
+        .map(|row| (plan.str(row.name), plan.str(row.pattern)))
+        .collect();
+    serde_json::json!({"templates": paths, "patterns": patterns, "entries": entries})
+}
+
 /// Stores a chunk and returns its bare specifier, which only the document's import map
 /// resolves: with no map, a held map or a refused one, its import fails before any fetch.
-fn chunk(files: &mut Files, source: &str) -> String {
+pub(crate) fn chunk(files: &mut Files, source: String) -> String {
     let path = format!("regions/{}.js", crate::chunk_api::digest(source.as_bytes()));
-    files.insert(path.clone(), source.as_bytes().to_vec());
+    files.insert(path.clone(), source.into_bytes());
     path
 }
 
@@ -455,13 +485,52 @@ pub(crate) fn top(runner: &DevStyleSnapshot) -> Result<Value, String> {
     runner.route_top_value().ok_or_else(|| "region top".into())
 }
 
-pub(crate) fn fixed_entry(
-    runner: &DevStyleSnapshot,
-    opening: Option<String>,
-) -> Result<String, String> {
-    let mut entry = String::new();
-    exact_data_seam::encoding::value_json(&top(runner)?, &mut entry);
-    let entry = crate::sanitize::escape_inline_script(&entry);
+fn inline(value: &Value) -> String {
+    let mut json = String::new();
+    exact_data_seam::encoding::value_json(value, &mut json);
+    crate::sanitize::escape_inline_script(&json)
+}
+
+pub(crate) fn fixed_reads(plan: &Plan, runner: &DevStyleSnapshot) -> Result<String, String> {
+    let ops = active::reached(plan);
+    if !(ops.tab || ops.record || ops.stack || ops.depth) {
+        return if ops.top {
+            fixed_entry(runner, None)
+        } else {
+            Ok(String::new())
+        };
+    }
+    let tab = crate::routes::split::selected_tab(plan, runner).ok_or("Missing route stack")?;
+    let mut js = String::new();
+    if ops.depth {
+        js.push_str(&format!("const visitCount={};", tab.stack.len()));
+    }
+    if ops.record {
+        js.push_str(&format!("const nav={};", inline(tab.router)));
+        if ops.stack || ops.top {
+            js.push_str(&format!("nav.stack=nav[1][{}][1];", tab.index));
+        }
+    } else if ops.stack || ops.tab {
+        let mut fields = Vec::new();
+        if ops.tab {
+            fields.push(format!("0:{}", inline(tab.name)));
+        }
+        if ops.stack || ops.top {
+            fields.push(format!("stack:{}", inline(&Value::List(tab.stack.clone()))));
+        }
+        js.push_str(&format!("const nav={{{}}};", fields.join(",")));
+    } else if ops.top {
+        js.push_str(&fixed_entry(runner, None)?);
+        return Ok(js);
+    } else {
+        js.push_str("let nav;");
+    }
+    js.push_if(ops.top, "const routeTop=()=>nav.stack.at(-1);");
+    Ok(js)
+}
+
+fn fixed_entry(runner: &DevStyleSnapshot, opening: Option<String>) -> Result<String, String> {
+    let entry = inline(&top(runner)?);
     let (opening, update) = match opening {
         Some(opening) => (opening, "routeEntry[2]=coldAddress.url;"),
         None => (String::new(), ""),
@@ -827,15 +896,6 @@ pub(crate) fn route_guard_regions(plan: &Plan) -> Vec<u32> {
         .copied()
         .chain(guards.other.iter().copied())
         .collect()
-}
-
-pub(crate) fn sri_of(path: &str) -> String {
-    cold::sri(path)
-}
-
-pub(crate) fn import_map_markup(integrity: &BTreeMap<String, String>) -> (String, String) {
-    let map = cold::Map::new(integrity, None);
-    (map.markup, map.digest)
 }
 
 #[cfg(test)]

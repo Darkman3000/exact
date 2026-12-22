@@ -30,12 +30,13 @@ impl Block {
     }
 }
 
-const TESTING_GUIDE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../docs/site/pages/testing.md"
-);
+fn site_page(file: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/site/pages")
+        .join(file)
+}
 
-/// The Contract reference, its recipes and the testing guide.
+/// Guides with examples checked by the Contract test suite.
 pub(crate) fn documents() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../reference");
     let mut docs: Vec<PathBuf> = ["docs", "docs/recipes"]
@@ -44,7 +45,8 @@ pub(crate) fn documents() -> Vec<PathBuf> {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
         .collect();
-    docs.push(TESTING_GUIDE.into());
+    docs.push(site_page("testing.md"));
+    docs.push(site_page("platforms/ios.md"));
     docs.sort();
     docs
 }
@@ -141,7 +143,7 @@ pub(crate) fn blocks() -> Vec<Block> {
 
 #[test]
 fn testing_guide_covers_hostless_steps_and_each_example_parses() {
-    let guide = std::fs::read_to_string(TESTING_GUIDE).unwrap();
+    let guide = std::fs::read_to_string(site_page("testing.md")).unwrap();
     let section = guide.split_once("## Steps\n").unwrap().1;
     let examples: Vec<_> = section
         .lines()
@@ -174,6 +176,52 @@ fn testing_guide_covers_hostless_steps_and_each_example_parses() {
     for example in examples {
         contract::tests(&format!("test \"example\":\n  {example}\n"))
             .unwrap_or_else(|e| panic!("testing.md: `{example}`: {e}"));
+    }
+}
+
+#[test]
+fn number_field_guides_explain_when_to_supply_stepper_buttons() {
+    use crate::exact_runner::from_plan_viewport;
+    use crate::vocab::{stdout, vocab};
+    use exact_engine_api::{Engine, DEFAULT_VIEWPORT};
+    use exact_plan::{EventKind, Value};
+
+    let output = stdout(&vocab(&[
+        "--json",
+        "stepper",
+        "number-field",
+        "grouped-form",
+    ]));
+    let entries: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let stepper = &entries[0]["concept"];
+    let answer = stepper["answer"].as_str().unwrap();
+    for guide in [
+        answer,
+        entries[1]["recipe"]["text"].as_str().unwrap(),
+        entries[2]["recipe"]["text"].as_str().unwrap(),
+    ] {
+        assert!(
+            guide.contains("iOS and macOS") && guide.contains("without a stepper"),
+            "{guide}"
+        );
+        assert!(!guide.contains("native.stepper"), "{guide}");
+    }
+    assert!(
+        answer.contains("spin buttons") && answer.contains("appearance=\"textfield\""),
+        "{answer}"
+    );
+
+    let plan = contract::compile(stepper["contract"][0].as_str().unwrap()).unwrap();
+    let mut app = from_plan_viewport(plan, 1, DEFAULT_VIEWPORT).unwrap();
+    app.open("/").unwrap();
+    for (button, expected) in [("more", "15"), ("less", "10")] {
+        app.dispatch_test_id_event(button, EventKind::Press, None)
+            .unwrap();
+        assert_eq!(
+            app.style_snapshot().unwrap().slot("qty"),
+            Some(&Value::str(expected))
+        );
+        assert!(app.take_host_commands().is_empty());
     }
 }
 
@@ -228,29 +276,90 @@ fn keyboard_recipes_keep_typing_or_dismiss_on_submit() {
     assert_eq!(guests.take_host_commands(), [HostCommand::Blur]);
 }
 
+fn compile_module_example(doc: &str, package: &str, files: &[&str]) -> exact_plan::Plan {
+    let app = super::diagnostics::App::new(package);
+    let manifest = serde_json::json!({
+        "app": {"name": package, "id": format!("org.example.{package}")},
+        "packages": [format!("local/{package}")],
+    });
+    app.write("app.json", &manifest.to_string());
+    // A guide can show several apps. Read each app.contract after its own module.
+    let mut examples = blocks().into_iter().filter(|b| b.doc.ends_with(doc));
+    for &file in files {
+        let block = examples
+            .by_ref()
+            .find(|b| b.info == file)
+            .unwrap_or_else(|| panic!("missing {file} in {doc}"));
+        app.write(file.split_once(' ').unwrap().1, &block.body);
+    }
+    contract::compile_path(&app.0.join("app.contract")).unwrap()
+}
+
+#[test]
+fn apple_export_guide_allows_retry_until_the_copy_succeeds() {
+    use crate::exact_runner::{DataError, DataSource, Event, Kernel, Runner};
+    use exact_kernel_style::PropId;
+    use exact_plan::Value;
+
+    struct Deck(Option<bool>);
+    impl DataSource for Deck {
+        fn query(&mut self, _: &str, args: &[Value]) -> Result<Value, DataError> {
+            assert_eq!(args, [Value::record(vec![Value::str("Vocabulary.zip")])]);
+            self.0
+                .map(Value::Bool)
+                .ok_or_else(|| DataError::Unavailable("write".into()))
+        }
+    }
+
+    let plan = compile_module_example(
+        "platforms/ios.md",
+        "deck",
+        &[
+            "contract modules/deck/module.contract",
+            "contract app.contract",
+        ],
+    );
+    let mut runner = Runner::boot(
+        plan,
+        Deck(None),
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let button = runner.kernel().find_by_test_id("export")[0];
+    for (result, message, disabled) in [
+        (Some(false), "Cancelled. Try again.", false),
+        (None, "Export failed. Try again.", false),
+        (Some(true), "Saved", true),
+    ] {
+        runner.data().0 = result;
+        runner.dispatch(button, Event::Press).unwrap();
+        let nodes = runner.kernel().tree().preorder_nodes();
+        let texts: Vec<_> = nodes
+            .iter()
+            .filter_map(|n| n.props.str(PropId::Text))
+            .collect();
+        assert_eq!(texts, ["Export", message]);
+        let node = runner.kernel().node(button).unwrap();
+        assert_eq!(node.props.bool(PropId::Disabled), Some(disabled));
+    }
+}
+
 #[test]
 fn native_editor_recipe_tracks_equal_edits_and_rejects_late_ones() {
     use crate::exact_runner::{Kernel, Runner};
     use exact_plan::Value;
 
-    let app = super::diagnostics::App::new("native-editor");
-    app.write(
-        "app.json",
-        r#"{"app":{"name":"Search","id":"org.example.search"},"packages":["local/search"]}"#,
+    let plan = compile_module_example(
+        "recipes/native-views.md",
+        "search",
+        &[
+            "contract modules/search/module.contract",
+            "contract app.contract",
+            "swift modules/search/ios/Search.swift",
+        ],
     );
-    let examples = blocks();
-    for file in [
-        "contract modules/search/module.contract",
-        "swift modules/search/ios/Search.swift",
-        "contract app.contract",
-    ] {
-        let block = examples
-            .iter()
-            .find(|b| b.doc.ends_with("recipes/native-views.md") && b.info == file)
-            .unwrap_or_else(|| panic!("missing {file} in native-views.md"));
-        app.write(file.split_once(' ').unwrap().1, &block.body);
-    }
-    let plan = contract::compile_path(&app.0.join("app.contract")).unwrap();
     let mut runner =
         Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
     let edit = |epoch, serial, text: &str| {
@@ -276,6 +385,37 @@ fn native_editor_recipe_tracks_equal_edits_and_rejects_late_ones() {
     assert_eq!(runner.slot("query"), Some(&Value::str("")));
     runner.act("accept", edit(2., 1., "new")).unwrap();
     assert_eq!(runner.slot("query"), Some(&Value::str("new")));
+}
+
+#[test]
+fn hosted_page_recipe_rejects_late_failures_after_returning_to_the_same_url() {
+    use crate::exact_runner::{Kernel, Runner};
+    use exact_plan::Value;
+
+    let plan = compile_module_example(
+        "recipes/native-views.md",
+        "hosted-page",
+        &[
+            "contract modules/hosted-page/module.contract",
+            "contract app.contract",
+        ],
+    );
+    let mut app =
+        Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+    let failure = |id| {
+        vec![Value::record(vec![
+            Value::str("Cancelled"),
+            Value::Number(id),
+        ])]
+    };
+    let first = app.slot("pageURL").unwrap().clone();
+    for url in [Value::str("https://example.com/b"), first] {
+        app.act("openPage", vec![url]).unwrap();
+        app.act("reportFailure", failure(1.)).unwrap();
+        assert_eq!(app.slot("message"), Some(&Value::str("")));
+    }
+    app.act("reportFailure", failure(3.)).unwrap();
+    assert_eq!(app.slot("message"), Some(&Value::str("Cancelled")));
 }
 
 #[test]
@@ -813,17 +953,32 @@ fn wav() -> Vec<u8> {
 }
 
 #[test]
-fn content_design_readout_has_no_width_ceiling_warning() {
-    let block = blocks()
-        .into_iter()
-        .find(|b| b.doc.ends_with("recipes/content-design.md") && b.info == "contract")
-        .expect("content design readout");
-    let dir = std::env::temp_dir().join(format!("exact-content-design-{}", std::process::id()));
+fn readout_examples_pass_native_admission_without_width_warnings() {
+    let examples = blocks();
+    let dir = std::env::temp_dir().join(format!("exact-readouts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("app.contract");
-    std::fs::write(&path, block.body).unwrap();
-    let (result, warnings) = contract::compile_path_all_warned(&path, false);
+    let results = [
+        "numeric-readout.md",
+        "content-design.md",
+        "timer-that-survives-relaunch.md",
+    ]
+    .map(|recipe| {
+        let block = examples
+            .iter()
+            .find(|b| b.doc.ends_with(recipe) && b.info == "contract")
+            .expect(recipe);
+        std::fs::write(&path, &block.body).unwrap();
+        (recipe, contract::compile_path_all_warned(&path, false))
+    });
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(result.is_ok(), "{:?}", result.err());
-    assert!(warnings.is_empty(), "{warnings:?}");
+    for (recipe, (result, warnings)) in results {
+        let (plan, _) = result.unwrap();
+        assert!(warnings.is_empty(), "{recipe}: {warnings:?}");
+        for host in ["ios", "macos", "android"] {
+            let (links, target) = contract::target_links(host, &plan);
+            let missing = links.admit_on(target, &plan, |_, _| {}).unwrap().missing;
+            assert!(missing.is_empty(), "{recipe} on {host}: {missing:?}");
+        }
+    }
 }

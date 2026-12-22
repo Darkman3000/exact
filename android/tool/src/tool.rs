@@ -1,5 +1,11 @@
 include!("preflight.rs");
 
+macro_rules! bail {
+    ($($message:tt)+) => {
+        return Err(format!($($message)+))
+    };
+}
+
 mod activity;
 mod build;
 mod delivery;
@@ -54,7 +60,7 @@ pub struct Sizes {
 
 pub fn preflight() -> Result<()> {
     if cfg!(windows) {
-        return hybrid_preflight(false);
+        return hybrid_preflight(false, None);
     }
     sdk::Sdk::resolve(&workspace()?, true).map(drop)
 }
@@ -66,10 +72,10 @@ pub use game::{
 #[cfg(windows)]
 pub use hybrid_verify::{bundled_image, check_resource_plan, package_hybrid, package_hybrid_to};
 pub use hybrid_verify::{
-    check_hybrid_entries, parse_verify_hybrid_args, verify_hybrid_apk, HybridSizes,
+    check_hybrid_entries, minimum_sdk, parse_verify_hybrid_args, verify_hybrid_apk, HybridSizes,
     HybridVerifyOptions,
 };
-pub use native_views::stage_android_native_views;
+pub use native_views::{stage_android_native_views, stage_hybrid};
 pub use world_table::{
     generate_world_table, parse_app_worlds, world_stem, Baker, GeneratedWorldTable, WorldSpec,
 };

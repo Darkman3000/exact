@@ -165,11 +165,17 @@ On Android, use the one-argument form in a standalone hybrid app.
 collection, uses a `canvas` element or has a nonempty `worlds` object in
 `app.json`. Use `openURL("app-settings:")` to open the app's settings.
 
-`share(title=, text=, url=, files=)` opens the system share sheet. Each
-value that you pass is a separate item in the sheet. On iOS and macOS,
-`files` accepts `#id` references to elements in the view. On the web,
-`share` does not accept `files`. The example uses both commands and runs
-on the web, iOS and macOS.
+`share(title=, text=, url=, files=)` opens the system share sheet. Use
+`text=` for a message or `url=` for a link. On iOS and macOS, you can
+also share a picture of a visible element. Give it `id="card"` and pass
+`files=["#card"]`. The web rejects any `files=` argument.
+
+On iOS and macOS, `exactPage().canShareFiles` is false even with an
+`fs.read` grant. The host check rejects a literal `app:/` path in
+`files=`. If a computed value produces a path at run time, the host
+refuses the whole request, including any text or pictures.
+
+This example runs on the web, iOS and macOS.
 
 ```contract
 component App:
@@ -332,12 +338,12 @@ game](../web/AUTHORING.md#mount-a-built-game).
 
 - On the web, the app needs a backend on its own origin that holds the
   tokens, and an `auth` block in `app.json` whose `web` entry names a
-  cookie session. See [account sign-in](../web/README.md#account-sign-in).
+  cookie session. See [account sign-in](../web/REFERENCE.md#account-sign-in).
 - On iOS, macOS and Linux, the app needs an `auth` block with
   `"kind": "oauth2-pkce"` and an account-partitioned origin collection.
   A macOS account app has one window, and its sign-in is [unverified for
   distribution](../docs/site/pages/sign-in.md#try-sign-in-on-macos). See
-  the [Notes example](../apps/notes/README.md).
+  the [Notes example](../docs/site/pages/notes.md).
 
 ## Not available
 

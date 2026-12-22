@@ -1,13 +1,18 @@
 use crate::Result;
+pub use exact_apple_stamp::classify::uses_any_prop as native_property;
 use exact_apple_stamp::classify::{self, container_nodes, has_heading};
+pub(crate) use exact_apple_stamp::classify::{node_props, node_styles};
 pub(crate) use exact_apple_stamp::kinds::kind_refusals;
 pub use exact_apple_stamp::kinds::{control_kind, literal_string};
 use exact_apple_stamp::kinds::{native_kind, scene_table};
-use exact_core_plan::{node_bindings, presentation, AdmissionHost, BindingKey, StyleOptOuts};
+use exact_core_plan::{
+    handles, node_bindings, presentation, AdmissionHost, BindingKey, ComponentCache, Mounts,
+    StyleOptOuts,
+};
 use exact_engine_origin::{notebook_write_stamps, ClockEntries, CollectionLinks};
 use exact_plan::bytecode::instructions_of;
 use exact_plan::collection::{Admission, CollectionPlan};
-use exact_plan::{BindingKind, BindingsRow, Code, EventKind, NodesId, NodesRow, Plan};
+use exact_plan::{BindingKind, Code, EventKind, NodesId, NodesRow, Plan};
 use exact_schema::{ControlKind, NodeType, PropId, StyleId, StyleMask};
 include!("../../link_table.rs");
 
@@ -398,15 +403,24 @@ pub fn native_hints(plan: &Plan) -> bool {
     shared_native_hints(plan) || exact_core_link::plan_paints_accent(plan)
 }
 
+pub(crate) fn shortcuts(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::AccessibilityKeyShortcuts])
+}
+
+pub(crate) fn button_hints(plan: &Plan) -> bool {
+    use exact_scene_images::Kind::{Button, Pressable};
+    plan.nodes.iter().any(|n| {
+        has_prop(plan, &n, PropId::AccessibilityHint)
+            && matches!(native_kind(plan, &n), Some(Button | Pressable))
+    })
+}
+
 pub fn shared_native_hints(plan: &Plan) -> bool {
-    plan.routes
-        .iter()
-        .filter(|route| route.tab)
-        .nth(1)
-        .is_some()
+    let mut tabs = plan.routes.iter().filter(|route| route.tab);
+    tabs.nth(1).is_some()
         || field_insets(plan)
         || markdown_labels(plan)
-        || textarea_selection(plan)
+        || field_selection(plan)
         || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
@@ -516,28 +530,16 @@ pub fn native(plan: &Plan, kind: &str) -> bool {
 
 mod fields;
 pub use exact_origin_state::time::reads_wall_clock;
-pub use fields::{date_picker, growing_textarea, markdown_editor, search_field, textarea};
+pub use fields::{
+    date_picker, field_submit, growing_textarea, markdown_editor, search_field, textarea,
+};
 pub(crate) use fields::{
-    field_completion, field_handles, field_insets, field_policy, field_submit, handles,
-    markdown_menu, secure_field_text, DatePickers,
+    field_completion, field_handles, field_insets, field_policy, markdown_menu, secure_field_text,
+    DatePickers,
 };
 
-pub(crate) fn textarea_selection(plan: &Plan) -> bool {
+pub(crate) fn field_selection(plan: &Plan) -> bool {
     field_handles(plan, EventKind::Selectionchange)
-}
-
-pub(crate) fn node_props<'a>(
-    plan: &'a Plan,
-    node: &NodesRow,
-) -> impl Iterator<Item = BindingsRow> + 'a {
-    node_bindings(plan, node).filter(|b| b.kind == BindingKind::Prop)
-}
-
-pub(crate) fn node_styles<'a>(
-    plan: &'a Plan,
-    node: &NodesRow,
-) -> impl Iterator<Item = BindingsRow> + 'a {
-    node_bindings(plan, node).filter(|b| b.kind == BindingKind::Style)
 }
 
 pub(crate) fn has_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> bool {
@@ -613,6 +615,9 @@ pub(crate) fn style_refusals_for_product(
     canvas: bool,
 ) -> Vec<(u32, &'static str)> {
     let vectors = classify::authored_vector_sites(plan);
+    let mut cache = ComponentCache::default();
+    let opt_outs = StyleOptOuts::new(Mounts::new(plan, &mut cache), AdmissionHost::UIKit);
+    let mounts = &opt_outs.mounts;
     // An unrelated promotion can coexist with a native row. A promotion
     // inherited by the row or introduced within its content cannot.
     let mut promoted = std::collections::BTreeSet::new();
@@ -631,26 +636,31 @@ pub(crate) fn style_refusals_for_product(
                     matches!(
                         StyleId::from_bit(b.id.into()),
                         Some(StyleId::OverflowWrap | StyleId::TextAlign)
-                    ) && exact_core_plan::direct(&plan.code_at(b.expr), exact_plan::Opcode::Str)
-                        .is_none()
+                    ) && b.direct_text(plan).is_none()
                 })
             {
                 promoted.insert(i as u32);
             }
         }
         for &site in &promoted {
-            parents.extend(ancestor_nodes(plan, Some(NodesId(site)), None).map(|id| id.0));
+            parents.insert(site);
+            let node = plan.node(NodesId(site));
+            parents.extend(mounts.ancestors(&node).into_iter().map(|id| id.0));
         }
     }
-    let opt_outs = StyleOptOuts::<{ u32::MAX }>::new(plan, AdmissionHost::UIKit);
-    let anchored = exact_apple_stamp::popovers::anchored(plan, crate::admit::inactive_site);
+    let leaf = classify::leaf_test(plan);
+    let anchored = exact_apple_stamp::popovers::anchored(mounts, crate::admit::inactive_site);
     classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
-            let mut style =
-                classify::uikit_node_style(plan, NodesId(i as u32), &opt_outs, &anchored);
+            let site = NodesId(i as u32);
+            let mut style = classify::uikit_node_style(site, &opt_outs, &leaf, &anchored);
             let reorder_handle = has_prop(plan, &n, PropId::ReorderFor);
             let (parents, promoted) = (&parents, &promoted);
+            let promoted_here = std::cell::LazyCell::new(move || {
+                let promoted_parent = |id: &NodesId| promoted.contains(&id.0);
+                parents.contains(&site.0) || mounts.ancestors(&n).iter().any(promoted_parent)
+            });
             let competing_pan = handles(plan, &n, EventKind::Pan)
                 && (canvas
                     || presentation::may_have_gesture(plan, &n)
@@ -665,9 +675,7 @@ pub(crate) fn style_refusals_for_product(
                     let conflicts = (id == StyleId::Hyphens as u32
                         || id == StyleId::TextBoxTrim as u32)
                         && !promoted.is_empty()
-                        && (parents.contains(&(i as u32))
-                            || ancestor_nodes(plan, n.parent, n.arm)
-                                .any(|id| promoted.contains(&id.0)));
+                        && *promoted_here;
                     let (name, carried) = style(&b, conflicts);
                     if canvas
                         && (id == StyleId::BackgroundImage as u32
@@ -711,25 +719,20 @@ pub fn reports(plan: &Plan) -> bool {
 pub fn clock(plan: &Plan) -> bool {
     !exact_core_plan::never_wakes(plan)
 }
-fn ancestor_nodes(
-    plan: &Plan,
-    start: Option<NodesId>,
-    start_arm: Option<exact_plan::ArmsId>,
-) -> impl Iterator<Item = NodesId> {
-    classify::ancestor_nodes(plan, start, start_arm).into_iter()
-}
 
 /// An image below a pressable control must pass the hit to that control.
 pub(crate) fn image_control_hit(plan: &Plan) -> bool {
-    plan.nodes
-        .iter()
-        .filter(|node| node.node_type == NodeType::Image as u8)
-        .any(|image| {
-            ancestor_nodes(plan, image.parent, image.arm).any(|parent| {
-                let node_type = plan.node(parent).node_type;
-                node_type == NodeType::Control as u8 || node_type == NodeType::Pressable as u8
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+    plan.nodes.iter().any(|node| {
+        node.node_type == NodeType::Image as u8
+            && mounts.ancestors(&node).into_iter().any(|parent| {
+                matches!(
+                    NodeType::from_wire(plan.node(parent).node_type),
+                    Some(NodeType::Control | NodeType::Pressable)
+                )
             })
-        })
+    })
 }
 
 pub(crate) mod symbols;
@@ -762,16 +765,18 @@ pub fn status_role(plan: &Plan) -> bool {
     property_values(plan, PropId::AccessibilityRole).any(|code| names_role(plan, code, &["status"]))
 }
 
+fn appearance_none(plan: &Plan, node: &NodesRow) -> bool {
+    node_styles(plan, node)
+        .any(|b| b.is_style(StyleId::Appearance) && literal_string(plan, b.expr) == Some("none"))
+}
+
 pub(crate) fn radio_segments(plan: &Plan) -> bool {
     use exact_scene::Role;
     let has = |role: Role| {
         plan.nodes.iter().any(|node| {
             crate::admit::last_prop(plan, &node, PropId::AccessibilityRole)
                 .is_some_and(|b| names_role(plan, b.expr, &[role.name()]))
-                && !node_styles(plan, &node).any(|b| {
-                    b.id == StyleId::Appearance as u16
-                        && literal_string(plan, b.expr) == Some("none")
-                })
+                && !appearance_none(plan, &node)
                 && (role == Role::Radiogroup
                     || native_kind(plan, &node) == Some(exact_scene_images::Kind::Button))
         })
@@ -883,14 +888,19 @@ pub fn dialog_sheet(plan: &Plan) -> bool {
 }
 
 pub(crate) fn prompt_fields(plan: &Plan) -> bool {
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+
     plan.nodes.iter().enumerate().any(|(index, field)| {
         field.node_type == NodeType::TextInput as u8
-            && ancestor_nodes(plan, Some(NodesId(index as u32)), None).any(|id| {
-                node_props(plan, &plan.node(id)).any(|row| {
-                    row.id == PropId::AccessibilityRole as u16
-                        && names_role(plan, row.expr, &["alertdialog"])
+            && std::iter::once(NodesId(index as u32))
+                .chain(mounts.ancestors(&field))
+                .any(|id| {
+                    node_props(plan, &plan.node(id)).any(|row| {
+                        row.id == PropId::AccessibilityRole as u16
+                            && names_role(plan, row.expr, &["alertdialog"])
+                    })
                 })
-            })
     })
 }
 
@@ -931,13 +941,6 @@ pub fn appearance_effects(plan: &Plan) -> bool {
     visual_effects(plan) || snap(plan)
 }
 
-/// Whether the plan binds any of these native properties.
-pub fn native_property(plan: &Plan, props: &[PropId]) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| props.iter().any(|&prop| b.is_prop(prop)))
-}
-
 pub fn route_sheets(plan: &Plan) -> bool {
     use exact_plan::RoutePresentation::{ModalOnCompact, Sheet};
     plan.routes
@@ -958,19 +961,75 @@ pub fn pinned_headers(plan: &Plan) -> bool {
     })
 }
 
-pub fn header_search(plan: &Plan) -> bool {
-    plan.router.is_some()
-        && fields::inputs(plan).any(|node| {
-            node_props(plan, &node).any(|b| {
-                b.id == PropId::Type as u16
-                    && literal_string(plan, b.expr).is_none_or(|value| value == "search")
-            }) && ancestor_nodes(plan, node.parent, node.arm).any(|parent| {
-                node_props(plan, &plan.node(parent)).any(|b| {
-                    b.id == PropId::SemanticTag as u16
-                        && literal_string(plan, b.expr) == Some("header")
-                })
+pub(crate) fn may_return_word(plan: &Plan, binding: &exact_plan::BindingsRow, word: &str) -> bool {
+    use exact_apple_stamp::popovers::all_closed_words;
+    use exact_plan::{Opcode::*, StrId};
+
+    // A literal replaces any condition value. A jump carries the arm's
+    // result to its join, and dropping match locals leaves the result intact.
+    let mut incoming = std::collections::BTreeSet::new();
+    let mut possible = true;
+    for step in instructions_of(plan.code_at(binding.expr)) {
+        let Ok(i) = step else { return true };
+        possible |= incoming.remove(&i.pc);
+        if matches!(i.op, JumpIfFalse | JumpIfNone) || (i.op == Jump && possible) {
+            incoming.insert(i.args[0] as usize);
+        }
+        possible = match i.op {
+            Str => plan.str(StrId(i.args[0] as u32)) == word,
+            DropLocal | Return => possible,
+            _ => true,
+        };
+    }
+    // A slot or derive can itself have a closed set of values.
+    possible && !all_closed_words(plan, binding, |s| s != word)
+}
+
+pub(crate) fn prominent_header_button(plan: &Plan) -> bool {
+    use exact_apple_stamp::popovers::last_prop;
+
+    let styled = plan.nodes.iter().filter(|node| {
+        last_prop(plan, node, PropId::ButtonStyle)
+            .is_some_and(|style| may_return_word(plan, &style, "bordered-prominent"))
+    });
+    in_header(plan, styled, false)
+}
+
+fn projects_bar(plan: &Plan, header: &NodesRow) -> bool {
+    !appearance_none(plan, header)
+        && !header.parent.is_some_and(|route| {
+            node_props(plan, &plan.node(route)).any(|b| {
+                b.is_prop(PropId::NavigationBar) && literal_string(plan, b.expr) == Some("none")
             })
         })
+}
+
+fn in_header(plan: &Plan, mut nodes: impl Iterator<Item = NodesRow>, bar: bool) -> bool {
+    let mut cache = ComponentCache::default();
+    let mounts = Mounts::new(plan, &mut cache);
+    nodes.any(|node| {
+        mounts.ancestors(&node).into_iter().any(|parent| {
+            let header = plan.node(parent);
+            node_props(plan, &header).any(|b| {
+                b.is_prop(PropId::SemanticTag) && literal_string(plan, b.expr) == Some("header")
+            }) && (!bar || projects_bar(plan, &header))
+        })
+    })
+}
+
+pub fn header_search(plan: &Plan) -> bool {
+    let search = fields::inputs(plan).filter(|node| {
+        node_props(plan, node).any(|b| {
+            b.id == PropId::Type as u16
+                && literal_string(plan, b.expr).is_none_or(|value| value == "search")
+        })
+    });
+    plan.router.is_some() && in_header(plan, search, false)
+}
+
+pub fn header_shortcuts(plan: &Plan) -> bool {
+    let bound = |node: &NodesRow| has_prop(plan, node, PropId::AccessibilityKeyShortcuts);
+    plan.router.is_some() && in_header(plan, plan.nodes.iter().filter(bound), true)
 }
 
 pub fn navigation_chrome(plan: &Plan) -> bool {

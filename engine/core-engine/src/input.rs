@@ -42,7 +42,7 @@ pub(super) fn native_kind(kind: exact_scene::NativeEvent) -> Option<exact_plan::
         NativeEvent::Activate => EventKind::Press,
         NativeEvent::Close => EventKind::Close,
         NativeEvent::Toggle => EventKind::Toggle,
-        NativeEvent::RequestClose => EventKind::Cancel,
+        NativeEvent::RequestClose | NativeEvent::FileCancel => EventKind::Cancel,
         NativeEvent::Navigate => EventKind::Navigate,
         NativeEvent::Key => EventKind::Key,
         NativeEvent::HoverEnter | NativeEvent::HoverLeave => EventKind::Hover,
@@ -555,13 +555,14 @@ where
                             if let Some(verdict) = self.open_link_target(&href, &link_target) {
                                 return verdict;
                             }
-                            if href.starts_with('/')
-                                && !href.starts_with("//")
-                                && (link_target.is_empty()
-                                    || link_target.eq_ignore_ascii_case("_self"))
-                            {
+                            // A target that opens no window here navigates in place.
+                            if href.starts_with('/') && !href.starts_with("//") {
                                 return self.navigate_link(id, &href, None, writes);
                             }
+                        }
+                        #[cfg(all(exact_native, exact_invokers, not(exact_core_no_std)))]
+                        if !self.authored_test() && self.idle_invoker(id).is_some() {
+                            return Verdict::Accepted;
                         }
                         #[cfg(not(exact_core_no_std))]
                         if let Some((cmd, target_id)) = dialog_cmd {
@@ -769,6 +770,22 @@ where
             }
             NativeEvent::Refresh | NativeEvent::ScrollDragStart => {
                 self.dispatch_scroll_action(target, event_kind, request, value, writes)
+            }
+            #[cfg(any(not(exact_core_product), exact_file_cancel))]
+            NativeEvent::FileCancel => {
+                if request != 0 || !value.is_empty() {
+                    return Verdict::AppRefused;
+                }
+                let Some(id) = self.live_native_slot(target, true) else {
+                    return Verdict::Dropped;
+                };
+                if !matches!(
+                    self.view.sites.site(session.core(), id),
+                    Some((Kind::File, _))
+                ) {
+                    return Verdict::Dropped;
+                }
+                self.cancel_file_pick(id, writes)
             }
             NativeEvent::Contextmenu | NativeEvent::ControlInput | NativeEvent::ControlChange => {
                 let Some(id) = self.live_native_slot(target, true) else {
@@ -1002,6 +1019,13 @@ where
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
         self.apply_changes(windows);
+        #[cfg(all(exact_native, exact_invokers, not(exact_core_no_std)))]
+        if kind == exact_plan::EventKind::Press && self.view.dialogs.selected && !changed.is_empty()
+        {
+            if let Some(button) = self.idle_invoker(id) {
+                self.view.dialogs.openers.push(button);
+            }
+        }
         Verdict::Accepted
     }
 

@@ -9,7 +9,8 @@ use exact_kernel_style::{PropId, StyleId};
 use exact_location::url::web_path_key;
 use exact_plan::{
     bytecode::Instruction, ActionsId, ArmsId, BindingKind, BindingsRow, Code, HandlersId,
-    HandlersRow, NodesRow, Opcode, Plan as RawPlan, RegionKind, RegionsId, StrId, TimersRow, Value,
+    HandlersRow, NodesId, NodesRow, Opcode, Plan as RawPlan, RegionKind, RegionsId, StrId,
+    TimersRow, TypesId, Value,
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -18,6 +19,23 @@ use std::{
     rc::Rc,
     sync::{Arc, OnceLock},
 };
+
+pub(crate) fn descendants(
+    plan: &Plan,
+    parent: Option<NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+    depth: u32,
+    has_fact: &impl Fn(&NodesRow, u32) -> bool,
+) -> bool {
+    plan.nodes_at(parent, arm).any(|(id, node)| {
+        has_fact(&node, depth) || descendants(plan, Some(NodesId(id as u32)), arm, depth, has_fact)
+    }) || plan.regions_at(parent, arm).any(|(_, region)| {
+        region
+            .arms
+            .iter()
+            .any(|arm| descendants(plan, None, Some(arm), depth + 1, has_fact))
+    })
+}
 
 pub(crate) fn first_prop(plan: &RawPlan, node: &NodesRow, id: PropId) -> Option<BindingsRow> {
     first_binding(plan, node, BindingKind::Prop, id as u16)
@@ -59,6 +77,25 @@ pub(crate) fn direct(plan: &RawPlan, code: Code) -> Option<Instruction> {
     let mut ops = exact_plan::bytecode::instructions(plan.code(code));
     let op = ops.next()?.ok()?;
     (ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none()).then_some(op)
+}
+
+/// Follow direct aliases until the first expression that does work.
+pub(crate) fn direct_source(
+    plan: &RawPlan,
+    mut code: Code,
+    mut scope: Option<ArmsId>,
+) -> Option<Instruction> {
+    for _ in 0..=plan.derives.len() {
+        let op = direct(plan, code)?;
+        if op.op != Opcode::LoadDerive {
+            return Some(op);
+        }
+        let derive = plan.derives.get(op.args[0] as usize)?;
+        plan.frame_cut(scope, derive.owner)?;
+        scope = derive.owner;
+        code = derive.body;
+    }
+    None
 }
 
 /// Match two instructions followed by Return, with no trailing bytecode.
@@ -208,6 +245,7 @@ pub(crate) struct Facts {
     pub(crate) development: bool,
     pub(crate) test_hooks: bool,
     pub(crate) id_declarations: OnceCell<crate::projection::props::idref::Declarations>,
+    pub(crate) grouped_parts: OnceCell<BTreeMap<usize, crate::grouped::Part>>,
     dialog_arguments: Cell<Option<Box<Facts>>>,
     pub(crate) dialog_copies: OnceCell<Arc<[crate::projection::props::idref::ComponentCopy]>>,
     pub(crate) part_rules: RefCell<BTreeSet<String>>,
@@ -220,7 +258,7 @@ pub(crate) struct Facts {
     pub(crate) wall_fields: OnceCell<BTreeSet<String>>,
     pub(crate) viewport_bake: BTreeMap<u32, (exact_plan::Value, bool)>,
     pub(crate) derive_cache: Cell<bool>,
-    pub(crate) derive_facts: OnceCell<crate::expr::DeriveFacts>,
+    pub(crate) styles: Rc<crate::expr::StyleFacts>,
     pub(crate) snapshot_index: OnceCell<Rc<PlanIndex>>,
     #[cfg(test)]
     pub(crate) inline_finite_conditions_seed: Cell<bool>,
@@ -276,8 +314,7 @@ pub(crate) struct Facts {
     pub(crate) route_encode: Cell<bool>,
     pub(crate) embed_non_doc: Cell<bool>,
     pub(crate) href_writes: OnceCell<BTreeMap<u32, Vec<exact_plan::Code>>>,
-    /// Slots the page reads or writes, in id order (`resource::slots`).
-    pub(crate) slots: OnceCell<Vec<u32>>,
+    pub(crate) reached: OnceCell<crate::active::Reached>,
     local_slots: OnceCell<HashMap<exact_plan::ArmsId, Vec<(usize, u32)>>>,
     /// Slots a handler's action writes (`active::writable`).
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
@@ -461,6 +498,19 @@ pub(crate) struct ColdRegion {
 }
 
 impl<'p> Plan<'p> {
+    pub(crate) fn route_entry_type(&self) -> Option<TypesId> {
+        self.types
+            .iter()
+            .position(|ty| self.str(ty.name) == "Entry")
+            .map(|id| TypesId(id as u32))
+    }
+
+    /// A Field operand is a position within the record's own field range.
+    pub(crate) fn field_type(&self, ty: TypesId, position: usize) -> Option<TypesId> {
+        let row = self.types.get(ty.0 as usize)?;
+        row.fields.iter().nth(position).map(|id| self.field(id).ty)
+    }
+
     /// Operands consumed and whether a value replaces them on the fallthrough path.
     /// Map and filter account for their callback as one operation. A return ends
     /// the path, leaving the result for the analysis to inspect.

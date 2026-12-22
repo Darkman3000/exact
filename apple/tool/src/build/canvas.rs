@@ -15,6 +15,7 @@ pub(super) struct Configuration {
     pub(super) images: bool,
     pub(super) clock: bool,
     pub(super) markdown: bool,
+    pub(super) button_hints: bool,
     pub(super) field_events: bool,
     pub(super) secure_field: bool,
     pub(super) field_change: bool,
@@ -75,7 +76,7 @@ impl Configuration {
             || crate::selection::separator_keys(plan)
             || hover
             || image_load
-            || crate::selection::textarea_selection(plan)
+            || crate::selection::field_selection(plan)
             || field_handles(Blur)
             || field_handles(Focus);
         Self {
@@ -92,25 +93,16 @@ impl Configuration {
             prompt_fields: crate::selection::prompt_fields(plan),
             clock: crate::selection::clock(plan),
             markdown: crate::selection::markdown_labels(plan),
+            button_hints: crate::selection::button_hints(plan),
         }
     }
 
-    fn rust_flags(self, host: Host, development: bool) -> String {
-        let markdown = self.markdown || matches!(host, Host::Resident(_));
-        let mut flags = prebuilt::Recipe::new(host.kind()).rust_flags(development, markdown);
-        flags.pop();
-        for (selected, flag) in [
-            (self.images, "exact_canvas_images"),
-            (self.field_events, "exact_canvas_field_events"),
-            (self.field_keys, "exact_key_routes"),
-            (self.clock, "exact_canvas_seek"),
-        ] {
-            if selected {
-                flags.push_str(&format!(",'--cfg','{flag}'"));
-            }
+    fn rust_flags(mut self, host: Host, development: bool) -> String {
+        if matches!(host, Host::Resident(_)) {
+            self.markdown = true;
+            self.button_hints = true;
         }
-        flags.push(']');
-        flags
+        prebuilt::Recipe::new(host.kind()).rust_flags(development, Some(self))
     }
 }
 
@@ -316,9 +308,8 @@ pub fn typecheck_caltrain_canvas_inputs(compiler: &Path) -> Result<()> {
     let (canvas, _) = resident::admit(&plan, &map, &app, &app, Some(compiler))?;
     let kind = ResidentKind::for_plan(&plan.encode(), !canvas.drawers.is_empty())?;
     let configuration = Configuration::for_plan(&plan);
-    if !kind.draws() || !configuration.clock {
-        return Err("Caltrain type-check requires its Canvas field and deadline selection".into());
-    }
+    reject_if!(!kind.draws() || !configuration.clock =>
+        "Caltrain type-check requires its Canvas field and deadline selection".into());
     let (manifest, _) = write_shim(&app, compiler, Host::Resident(kind), canvas.has_undrawn)?;
     let clockless = Configuration {
         clock: false,
@@ -359,12 +350,8 @@ fn product_archive(output: &str, manifest: &Path) -> Result<PathBuf> {
     let archive = archives.next().ok_or(
         "Cargo did not report the Canvas product archive; rebuild the app's Canvas data crate",
     )?;
-    if archives.next().is_some() {
-        return Err(
-            "Cargo reported more than one Canvas product archive; check the generated link crate"
-                .into(),
-        );
-    }
+    reject_if!(archives.next().is_some() =>
+        "Cargo reported more than one Canvas product archive; check the generated link crate".into());
     Ok(archive)
 }
 

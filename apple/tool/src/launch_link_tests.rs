@@ -1,6 +1,78 @@
 use super::*;
 use serde_json::json;
 
+pub(super) fn plist(identifier: &str, images: bool) -> String {
+    plist_for_world(identifier, images, false)
+}
+fn plist_for_world(identifier: &str, images: bool, high_refresh: bool) -> String {
+    plist_with_network(identifier, "Hello", images, high_refresh, false)
+}
+fn plist_with_network(
+    identifier: &str,
+    name: &str,
+    images: bool,
+    high_refresh: bool,
+    multiple_scenes: bool,
+) -> String {
+    let opts = publication::plist_options(
+        identifier,
+        name,
+        images,
+        high_refresh,
+        multiple_scenes,
+        Vec::new(),
+        &contract::Manifest::default(),
+    )
+    .unwrap();
+    exact_apple_stamp::plist::render_info_plist(&opts)
+}
+
+#[test]
+fn host_floor_comes_from_minos_not_the_sdk() {
+    use dev_host::linked_minimum;
+    for version in ["16.0", "17.0", "18.2.1"] {
+        let build = format!("  cmd LC_BUILD_VERSION\n    minos {version}\n      sdk 27.3");
+        assert_eq!(linked_minimum(&build).unwrap(), version);
+    }
+    for invalid in ["sdk 27.3", "minos unknown", "minos 16.0\nminos 17.0"] {
+        assert!(linked_minimum(invalid).is_err());
+    }
+}
+
+#[test]
+fn only_the_stamped_simulator_links_live_transport() {
+    use prebuilt::Recipe;
+    use ResidentKind::*;
+    let template = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let notes = contract::compile_path(&root().join("apps/notes/app.contract")).unwrap();
+    assert!(transport::should_link(true, false, &notes));
+    assert!(!transport::should_link(false, false, &notes));
+    let pack = Recipe::SIMULATOR_PACK;
+    assert_ne!(pack.cache_version(), Recipe::new(Core).cache_version());
+    assert!(!transport::should_link(true, false, &template));
+    for (recipe, live) in [
+        (pack, true),
+        (Recipe::new(Core), false),
+        (Recipe::new(Calls), false),
+        (Recipe::new(Canvas), false),
+        (Recipe::new(CanvasCalls), false),
+    ] {
+        assert_eq!(
+            transport::should_link(recipe.live_transport, true, &template),
+            live
+        );
+        let flags: Vec<_> = recipe.swift_defines().collect();
+        assert_eq!(flags.windows(2).any(|w| w == ["-D", "TRANSPORT"]), live);
+    }
+    let mut links = String::new();
+    swift_hooks::SwiftHooks {
+        resident: true,
+        ..Default::default()
+    }
+    .emit(&mut links);
+    assert!(links.contains("if argument(\"--host-socket\") != nil { return false }"));
+}
+
 #[test]
 fn manifest_launch_link_defaults_and_refuses_wrong_values() {
     for (manifest, expected) in [
@@ -276,8 +348,7 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
 
     // LLP 1212.003 D2 / P9: UIApplicationSupportsMultipleScenes flips true ONLY on multi-window plans.
     assert!(hello_plist.contains("<key>UIApplicationSupportsMultipleScenes</key><false/>"));
-    let multi_plist =
-        publication::plist_with_network("org.exact.notes", "Hello", false, false, true);
+    let multi_plist = plist_with_network("org.exact.notes", "Hello", false, false, true);
     assert!(multi_plist.contains("<key>UIApplicationSupportsMultipleScenes</key><true/>"));
 
     let hello_plan = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
@@ -337,4 +408,63 @@ fn declared_ios_url_schemes_open_the_app_after_its_own() {
         "{declared}"
     );
     assert_eq!(declared.matches("CFBundleURLTypes").count(), 1);
+}
+
+/// Compare the record with the evaluator's actual match arms or membership index.
+pub(super) fn check_expression_record(links: &str, bodies: &[Vec<u8>]) {
+    let (source, admits) = links.split_once("fn admits_body").unwrap();
+    if let Some(line) = admits.lines().find(|s| s.contains("bodies::contains")) {
+        let keys = bodies.iter().map(Vec::as_slice).collect();
+        let index = exact_core::vm::bodies::encode(&keys).unwrap();
+        let lookup = format!(
+            "exact_core::vm::bodies::contains::<{}>(&{:?}, b\"{}\", wire)",
+            index.hashed,
+            index.directory,
+            index.data.escape_ascii()
+        );
+        assert_eq!(line.trim(), lookup);
+        return;
+    }
+    assert!(admits.contains("linked(wire).is_some()"));
+    let indexed = source.contains("static BODIES:");
+    let mut arms = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.ends_with("&[") && !line.starts_with("static "));
+    for key in bodies {
+        let arm = if indexed {
+            format!("(b\"{}\", &[", key.escape_ascii())
+        } else if key.len() > 256 {
+            format!("_ if wire == b\"{}\" => Some(&[", key.escape_ascii())
+        } else {
+            format!("{key:?} => Some(&[")
+        };
+        assert_eq!(arms.next(), Some(arm.as_str()));
+    }
+    assert_eq!(arms.next(), None);
+}
+
+#[test]
+fn expression_record_matches_generated_links() {
+    use exact_plan::{builder::PlanBuilder, TypeKind, Value};
+    let check = |plan: &exact_plan::Plan| {
+        let links = exact_core_link::emit_uikit(plan, false, false, false, false).unwrap();
+        let keys = delivery::linked_bodies(plan, false).unwrap();
+        check_expression_record(&links, &keys);
+        keys.len()
+    };
+    let text = contract::compile("component App:\n  view:\n    text \"hi\"\n").unwrap();
+    assert_eq!(check(&text), 0);
+    let mut builder = PlanBuilder::from_plan(text);
+    let number = builder.primitive(TypeKind::Number);
+    for i in 0..4097 {
+        let value = builder.constant(&Value::Number(i as f64));
+        builder.derive(&format!("n{i}"), number, value);
+    }
+    let mut plan = builder.finish().unwrap();
+    assert_eq!(check(&plan), 4098);
+    plan.derives.truncate(300);
+    assert_eq!(check(&plan), 301);
+    plan.derives.truncate(2);
+    assert_eq!(check(&plan), 3);
 }

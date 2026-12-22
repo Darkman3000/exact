@@ -1,7 +1,7 @@
 //! Generated `Links.h` and `Links.swift` bridge emitters for macOS (`LLP 1252`, `P9`).
 
 #[path = "updates.rs"]
-mod updates;
+pub(crate) mod updates;
 
 use crate::build::SelectedPlan;
 use exact_apple_tool::build::{
@@ -48,11 +48,7 @@ macro_rules! bindings {
 pub(crate) use bindings;
 
 pub(crate) fn optional(enabled: bool, source: &str) -> &str {
-    if enabled {
-        source
-    } else {
-        ""
-    }
+    enabled.then_some(source).unwrap_or_default()
 }
 
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
@@ -106,16 +102,12 @@ func workerTextFrame(
     updates::emit(&mut swift, delivery, ibex, framed);
     crate::launch::emit(&selected.launch, &mut swift);
     let settings = selected.archive_plan.root_settings && !selected.origin;
-    if settings {
-        header.push_str("void exact_mac_prepare_probe_settings(void);\n");
-    }
+    swift_sources!(header; settings => ["void exact_mac_prepare_probe_settings(void);\n"]);
     swift_sources!(swift; settings => [include_str!("../swift/ProbeSettings.swift")]
         else "@inline(__always) func macProbeSettingsError(_ view: SessionView) -> String? { nil }\n");
     if selected.worlds {
         header.push_str("#include \"exact_world.h\"\n");
-        if selected.archive_plan.development {
-            header.push_str("#include \"exact_world_snapshot.h\"\n");
-        }
+        swift_sources!(header; selected.archive_plan.development => ["#include \"exact_world_snapshot.h\"\n"]);
         if let Some(captured) = selected.captured {
             captured.emit_worlds(&mut header, &mut swift);
         } else {
@@ -126,15 +118,10 @@ func workerTextFrame(
         }
     }
     if selected.archive_plan.tier2 {
-        header.push_str(if selected.worker_engine {
-            "const void *exact_worker_font_ref(void *, uint32_t, uint32_t);\n"
-        } else {
-            TIER2_TEXT_C_HEADER
-        });
+        swift_sources!(header; selected.worker_engine => ["const void *exact_worker_font_ref(void *, uint32_t, uint32_t);\n"]
+            else TIER2_TEXT_C_HEADER);
     }
-    if selected.transport {
-        header.push_str("#include \"Carrier.h\"\n");
-    }
+    swift_sources!(header; selected.transport => ["#include \"Carrier.h\"\n"]);
 
     crate::calls::emit(selected, &mut header, &mut swift);
     emit_session_and_input_links(selected, &mut header, &mut swift);
@@ -157,15 +144,13 @@ func workerTextFrame(
              @inline(__always) func macEditsMarkdown(_ editor: NSTextView?) -> Bool { false }\n",
         );
     }
-    if selected.field && selected.worker_engine {
-        header.push_str("bool exact_worker_field_settled(void *, uint32_t, uint32_t);\n");
-        swift.push_str(r#"@MainActor func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool {
+    if selected.field {
+        swift_sources!(header; selected.worker_engine => ["bool exact_worker_field_settled(void *, uint32_t, uint32_t);\n"]);
+        swift_sources!(swift; selected.worker_engine => [r#"@MainActor func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool {
   guard let session = host.session else { return false }
   return exact_worker_field_settled(session, node.node, node.generation)
 }
-"#);
-    } else if selected.field {
-        swift.push_str("@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
+"#] else "@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
     }
     crate::links_desktop::emit_selection(selected, &mut swift);
     swift_sources!(swift; selected.growing_textarea => [include_str!("../swift/GrowingEditor.swift")]);
@@ -218,9 +203,9 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
 "#] else r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
 "#);
-    if selected.origin || selected.captured.is_none() {
-        swift.push_str(appkit::DIRECT_INPUTS);
-    }
+    let worker_picker = selected.worker_engine && selected.archive_plan.date_picker;
+    appkit::emit_picker_check(header, swift, worker_picker);
+    swift_sources!(swift; selected.origin || selected.captured.is_none() => [appkit::DIRECT_INPUTS]);
     if selected.origin {
         return appkit::origin(
             header,
@@ -255,7 +240,7 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
                     "void *, uint64_t, uint32_t, ExactNavigationClearance *" => "let exact_session_navigation_clearance";
             }
         } else {
-            let suffix = if commands { "_dialogs" } else { "" };
+            let suffix = optional(commands, "_dialogs");
             let entry = format!("{prefix}{create}{suffix}");
             header.push_str(&format!(
                 "void *{entry}(const uint8_t *, size_t, uint64_t, float, float, float, {measure}, void *);\n"
@@ -283,6 +268,7 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
                 companion: false,
                 accessible: false,
                 navigation: !selected.worker_engine && (selected.router || selected.multi_window),
+                live_routes: false,
                 dialog_sheet: selected.dialog_sheets && !selected.worker_engine,
                 core_in_app: !selected.worker_engine && selected.multi_window,
                 styled: selected.styled_measure,
@@ -353,9 +339,7 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
 
     let prefix = selected.session_prefix();
     let submit = shown && selected.field;
-    if submit {
-        writeln!(header, "bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);").unwrap();
-    }
+    swift_sources!(header; submit => [&format!("bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n")]);
     swift_sources!(swift; submit => [&format!(r#"func postAppFieldSubmit(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {{
   postShownInput(session, target, snapshot) {{ {prefix}submit(session, &$0, $1, &$2) }}
 }}
@@ -365,7 +349,9 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
 
     let mut calls = Vec::new();
     if shown && !selected.worker_engine {
-        let submit = selected.field && selected.archive_plan.piece == "inputs";
+        // The inputs piece keeps the site for a plan update that adds a handler.
+        let submit =
+            selected.field_submit || (selected.field && selected.archive_plan.piece == "inputs");
         for (enabled, name) in [
             (selected.field, "field_policy"),
             (submit, "field_submit"),
@@ -646,11 +632,13 @@ fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
 }
 "#,
     );
-    hooks! { swift, selected.field && selected.native_hints;
+    hooks! { swift, selected.native_hints;
         "macFieldInsets(_ snapshot: Snapshot, _ id: UInt32) -> NSEdgeInsets" => [r#"{
   guard let row: ExactSceneFieldInsets = snapshot.row(id, .fieldinsets) else { return NSEdgeInsets() }
   return NSEdgeInsets(top: CGFloat(row.top), left: CGFloat(row.left), bottom: CGFloat(row.bottom), right: CGFloat(row.right))
 }"#], "NSEdgeInsets()";
+    }
+    hooks! { swift, selected.field && selected.native_hints;
         "snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints?" => [r#"{
   guard let row: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return nil }
   let placeholder = snapshot.sideText(id, .fieldhints)
@@ -666,7 +654,7 @@ fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
   let editor = (view as? SceneTextAreaScroll)?.documentView ?? view
   return (editor as? MacDraftEditor)?.nodeId
 }"#], "nil";
-        "deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32)" => "host.deliverFieldSubmit(nodeId: id)";
+        "deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) -> Bool" => "host.deliverFieldSubmit(nodeId: id)", "false";
     }
     let recipient = |source| optional(selected.recipient_fields, source);
     swift_sources!(swift; selected.field => [
@@ -697,8 +685,7 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
   guard let draft = (scroll?.documentView ?? view) as? MacDraftEditor else { return false }
   let policy = node.flags & SceneFlag.fieldPolicy != 0
   let enabled = !disabled && !inert
-  let editable = enabled && node.flags & SceneFlag.fieldReadonly == 0
-    && (!policy || node.flags & (SceneFlag.fieldEditable | SceneFlag.fieldInput | SceneFlag.fieldChange) != 0)
+  let editable = enabled && macFieldAllowsEditing(node.flags)
   draft.changeOnly = policy && node.flags & SceneFlag.fieldInput == 0 && node.flags & SceneFlag.fieldChange != 0
   let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
   let font = fonts.textFont(host, snapshot, id, ts, ts.map(snapshotTextStyleExtra))

@@ -2,7 +2,7 @@
 //! checker calls flush pending edits through transactional revalidation.
 
 use crate::{
-    ahem::Font,
+    ahem::{FaceSizes, Font},
     compare::{Checks, Reading},
     document::Document,
     input::Files,
@@ -11,7 +11,10 @@ use crate::{
     Outcome,
 };
 use exact_layout::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 /// Execute a scripted WPT document (with `doc.actions` non-empty) using real
 /// `LayoutJob` incremental transactions and return the combined `Outcome`,
@@ -27,8 +30,9 @@ pub fn evaluate_scripted(
     let mut attr_overrides: BTreeMap<usize, BTreeMap<String, String>> = BTreeMap::new();
 
     // Build initial model and start a persistent `LayoutSession`.
+    let mut faces = FaceSizes::default();
     let mut initial_case =
-        model::convert_with_overrides(doc, path, files, font, &inline_overrides)?;
+        model::convert_with_overrides(doc, path, files, font, &inline_overrides, &mut faces)?;
     let area = initial_case.area;
     let initial_reading = std::mem::take(&mut initial_case.reading);
     let html_reading = crate::reading::html(doc, &initial_reading);
@@ -66,8 +70,12 @@ pub fn evaluate_scripted(
 
     let resolve_target =
         |target: &ElementRef| target.resolve(doc).ok_or_else(|| "script".to_owned());
-    let mut dirty = false;
-    let mut removed: &[usize] = &[];
+    let mut styles_dirty = false;
+    let mut changed_field = None;
+    // Remove each root once. After commit, skip the entire subtree by DOM index.
+    let mut pending_removals = BTreeSet::new();
+    let mut removed = BTreeSet::new();
+    let mut temporary = None;
     let mut total = Reading {
         harness_tests: doc.harness_tests,
         calls: doc.calls,
@@ -80,6 +88,7 @@ pub fn evaluate_scripted(
         path: &str,
         files: &Files,
         font: &Font<'_>,
+        faces: &mut FaceSizes,
         nodes: &[NodeKey],
         laid: &mut LaidOut,
         prev_styles: &mut [BoxStyle],
@@ -87,13 +96,19 @@ pub fn evaluate_scripted(
         rtl: &mut bool,
         initial_reading: &crate::reading::Styles,
         overrides: &BTreeMap<usize, BTreeMap<String, String>>,
+        removed: &BTreeSet<usize>,
     ) -> Result<(), String> {
-        let updated = model::convert_with_overrides(doc, path, files, font, overrides)?;
+        let updated = model::convert_with_overrides(doc, path, files, font, overrides, faces)?;
         let resize_only = overrides
             .values()
             .all(|props| props.keys().all(|p| p == "font-size"));
         let elements: BTreeSet<_> = nodes.iter().copied().collect();
-        for (i, &key) in nodes.iter().enumerate() {
+        let removed_keys: BTreeSet<_> = removed.iter().map(|&i| updated.nodes[i]).collect();
+        let live = nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !removed.contains(i));
+        for (i, &key) in live.clone() {
             let new_key = updated.nodes[i];
             if resize_only
                 && !initial_reading.replays_resize(&updated.reading, i, overrides.contains_key(&i))
@@ -120,7 +135,12 @@ pub fn evaluate_scripted(
             // and generated boxes must keep their original content and style.
             let old = laid.job.tree();
             let new = updated.tree();
-            if key != new_key || old.children(key) != new.children(key) {
+            // The fresh conversion still includes detached DOM subtrees.
+            let children = new
+                .children(new_key)
+                .iter()
+                .filter(|&child| !removed_keys.contains(child));
+            if key != new_key || !old.children(key).iter().eq(children) {
                 return Err("script dynamic structure".into());
             }
             for &child in old.children(key) {
@@ -154,8 +174,7 @@ pub fn evaluate_scripted(
             }
         }
         laid.job.set_shaper(Some(Box::new(updated.shaper.clone())));
-        laid.job.begin_txn();
-        for (i, &key) in nodes.iter().enumerate() {
+        for (i, &key) in live {
             let new_key = updated.nodes[i];
             let new_style = updated.tree().style(new_key).clone();
             if new_style != prev_styles[i] {
@@ -221,20 +240,43 @@ pub fn evaluate_scripted(
     }
 
     for action in &doc.actions {
-        if dirty
-            && matches!(
-                action,
-                ScriptAction::ForceLayout
-                    | ScriptAction::Check { .. }
-                    | ScriptAction::CheckTargets { .. }
-            )
+        let reads_layout = matches!(
+            action,
+            ScriptAction::ForceLayout
+                | ScriptAction::Check { .. }
+                | ScriptAction::CheckTargets { .. }
+        );
+        if reads_layout
+            && (styles_dirty
+                || changed_field.is_some()
+                || temporary.is_some()
+                || !pending_removals.is_empty())
         {
-            if removed.is_empty() {
+            laid.job.begin_txn();
+            if let Some(index) = changed_field.take() {
+                // Fixed field sizing depends on the column count even after a
+                // value edit. Revalidate the measured leaf at the next read.
+                let metrics = model::field_metrics(&doc.elements[index])?;
+                laid.job.txn_set_leaf(nodes[index], Some(Rc::new(metrics)));
+            }
+            if let Some((grid, size)) = temporary.take() {
+                let child = laid.job.txn_insert(
+                    Some(grid),
+                    BoxStyle {
+                        size,
+                        ..Default::default()
+                    },
+                );
+                laid.job.txn_remove_begin(child);
+                while !laid.job.txn_remove_step() {}
+            }
+            if styles_dirty {
                 apply_styles(
                     doc,
                     path,
                     files,
                     font,
+                    &mut faces,
                     &nodes,
                     &mut laid,
                     &mut prev_styles,
@@ -242,27 +284,44 @@ pub fn evaluate_scripted(
                     &mut rtl,
                     &initial_reading,
                     &inline_overrides,
+                    &removed,
                 )?;
-            } else {
-                laid.job.begin_txn();
-                for &item in removed.iter().rev() {
-                    laid.job.txn_remove_begin(nodes[item]);
-                    while !laid.job.txn_remove_step() {}
-                }
             }
-            match publish(&mut laid, nodes[0])? {
-                Ok(()) => dirty = false,
-                Err(reason) => {
-                    return Ok((
-                        Outcome::Refused(format!("{reason:?}")),
-                        Reading::default(),
-                        area,
-                        html_reading,
-                    ));
-                }
+            for &item in pending_removals.iter().rev() {
+                laid.job.txn_remove_begin(nodes[item]);
+                while !laid.job.txn_remove_step() {}
             }
+            if let Err(reason) = publish(&mut laid, nodes[0])? {
+                return Ok((
+                    Outcome::Refused(format!("{reason:?}")),
+                    Reading::default(),
+                    area,
+                    html_reading,
+                ));
+            }
+            for &root in &pending_removals {
+                removed.extend(root..root + subtree[root]);
+            }
+            pending_removals.clear();
+            styles_dirty = false;
         }
         let indices = match action {
+            ScriptAction::SetInputValue(index) => {
+                changed_field = Some(*index);
+                continue;
+            }
+            ScriptAction::TemporaryGridItem { grid, size } => {
+                let key = nodes[*grid];
+                let tree = laid.job.tree();
+                if hidden[*grid]
+                    || !crate::model_names::grid(tree.style(key).display)
+                    || !tree.children(key).is_empty()
+                {
+                    return Err("script".into());
+                }
+                temporary = Some((key, size.map(LengthValue::Px)));
+                continue;
+            }
             ScriptAction::Flex(Edit::AutoHeight { blocks, .. }) => {
                 for &block in blocks {
                     inline_overrides
@@ -270,12 +329,22 @@ pub fn evaluate_scripted(
                         .or_default()
                         .insert("height".into(), "auto".into());
                 }
-                dirty = true;
+                styles_dirty = true;
                 continue;
             }
             ScriptAction::Flex(Edit::Remove(items)) => {
-                removed = items;
-                dirty = true;
+                pending_removals
+                    .extend(items.iter().copied().filter(|item| !removed.contains(item)));
+                continue;
+            }
+            ScriptAction::Flex(Edit::Borders { items, value }) => {
+                for &item in items {
+                    inline_overrides
+                        .entry(item)
+                        .or_default()
+                        .insert("border-width".into(), value.clone());
+                }
+                styles_dirty = true;
                 continue;
             }
             ScriptAction::Flex(Edit::Padding { item, value }) => {
@@ -283,7 +352,7 @@ pub fn evaluate_scripted(
                     .entry(*item)
                     .or_default()
                     .insert("padding".into(), value.clone());
-                dirty = true;
+                styles_dirty = true;
                 continue;
             }
             ScriptAction::SetStyle {
@@ -300,7 +369,7 @@ pub fn evaluate_scripted(
                     .entry(idx)
                     .or_default()
                     .insert(prop.clone(), value.clone());
-                dirty = true;
+                styles_dirty = true;
                 continue;
             }
             ScriptAction::WidthClass { index, width, .. } => {
@@ -308,7 +377,7 @@ pub fn evaluate_scripted(
                     .entry(*index)
                     .or_default()
                     .insert("width".into(), width.clone());
-                dirty = true;
+                styles_dirty = true;
                 continue;
             }
             ScriptAction::SetDataAttr {
@@ -373,6 +442,43 @@ pub fn evaluate_scripted(
                 }
                 continue;
             }
+            ScriptAction::SelectMeasurements { probe, targets } => {
+                let multiple = doc.elements[*probe].attrs.contains_key("multiple");
+                let measure = |laid: &LaidOut| {
+                    crate::compare::client_size(doc, &nodes, &hidden, laid, *probe)
+                };
+                // Saved values precede every row edit. A direct clientHeight
+                // read flushes the new native size before the next iteration.
+                let saved = measure(&laid)?;
+                for target in targets {
+                    let size = if let Some(rows) = target.rows {
+                        let natural = model::select_size(multiple, rows)?;
+                        laid.job.begin_txn();
+                        laid.job.txn_set_leaf(
+                            nodes[*probe],
+                            Some(Rc::new(LeafMetrics::fixed(natural))),
+                        );
+                        if let Err(reason) = publish(&mut laid, nodes[0])? {
+                            return Ok((
+                                Outcome::Refused(format!("{reason:?}")),
+                                Reading::default(),
+                                area,
+                                html_reading,
+                            ));
+                        }
+                        measure(&laid)?[1]
+                    } else {
+                        saved[target.axis]
+                    };
+                    let attr =
+                        ["data-expected-client-width", "data-expected-client-height"][target.axis];
+                    attr_overrides
+                        .entry(target.index)
+                        .or_default()
+                        .insert(attr.into(), size.to_string());
+                }
+                continue;
+            }
             ScriptAction::ForceLayout => continue,
             ScriptAction::Check { selectors, .. } => {
                 let indices = doc.select_indices(selectors);
@@ -396,16 +502,14 @@ pub fn evaluate_scripted(
             }
         };
         let mut visit_lists = Vec::with_capacity(indices.len());
-        for idx in indices {
+        for idx in indices.into_iter().filter(|i| !removed.contains(i)) {
             let parent = doc.elements[idx].parent;
             total_visits += usize::from(parent.is_some()) + subtree[idx];
             if total_visits > crate::document::MAX_VISITS {
                 return Err("checker visits".into());
             }
             total.harness_tests += 1;
-            // DOM indices stay stable. Only the removed leaves have left
-            // the checker's subtree and no longer have live layout keys.
-            let children = (idx..idx + subtree[idx]).filter(|i| removed.binary_search(i).is_err());
+            let children = (idx..idx + subtree[idx]).filter(|i| !removed.contains(i));
             visit_lists.push(parent.into_iter().chain(children).collect());
         }
         let checks = Checks::from_visits_with_overrides(

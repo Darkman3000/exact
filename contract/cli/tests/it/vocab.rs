@@ -290,7 +290,11 @@ fn an_exact_name_is_looked_up_and_the_platforms_spellings_name_it() {
     let out = stdout(&vocab(&["-exact-fit"]));
     assert!(out.contains("-exact-fit: style attribute"), "{out}");
     assert!(out.contains("enum none|shrink, default none"), "{out}");
-    assert!(out.contains("adjustsFontSizeToFitWidth"), "{out}");
+    let json: Value = serde_json::from_str(&stdout(&vocab(&["--json", "-exact-fit"]))).unwrap();
+    let note = json["attribute"]["note"].as_str().expect("host support");
+    assert!(out.contains(note), "{out}");
+    assert!(note.contains("No app target"), "{note}");
+    assert!(note.contains(r#"text-overflow="ellipsis""#), "{note}");
     for old in ["adjustsFontSizeToFit", "minimumScaleFactor"] {
         let output = vocab(&[old]);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -874,7 +878,7 @@ fn no_name_prints_the_card_and_all_prints_every_table() {
         "EmptyState(symbol=\"symbol:sparkles\"",
         "test steps",
         "expect text \"id\"",
-        "ops: exact <verb> [web|ios] drives the app's session",
+        "ops: exact <verb> [web|ios] (target = test ID)",
         "press <target>",
         "persist",
         "negative `min` adds ± to `inputmode=\"decimal\"`",
@@ -1067,12 +1071,6 @@ fn the_grammars_words_each_answer_in_under_a_kilobyte() {
             answer.len()
         );
     }
-    let stepper = stdout(&vocab(&["stepper"]));
-    assert!(
-        stepper.contains("UIStepper") && stepper.contains("NSStepper"),
-        "{stepper}"
-    );
-    assert!(stepper.contains("appearance=\"textfield\""), "{stepper}");
 }
 
 #[test]

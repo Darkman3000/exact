@@ -11,6 +11,26 @@ const LIST: &str = r##"component Board
           text `Seat ${i} • open` color="#fff" font-size=14 text-align="center"
 "##;
 
+#[test]
+fn seeded_opening_uses_the_literal_caption_and_declines_unresolved_ink() {
+    let open = |ink: &str| {
+        let source = LIST.replace("#fff", ink);
+        Opening::lower(&contract::compile(&source).unwrap())
+    };
+    for (ink, rgba) in [
+        ("#fff", 0xffffffff),
+        ("#7EF", 0x77eeffff),
+        ("#12aBcD", 0x12abcdff),
+    ] {
+        let opening = open(ink).unwrap();
+        assert_eq!(opening.ink, rgba);
+        assert_eq!(opening.size, 14);
+        assert_eq!(opening.table.rows[1].caption, "Seat 1 • open");
+    }
+    assert!(open("#ffda3780").is_none());
+    assert!(open("light-dark(#fff, #000)").is_none());
+}
+
 fn build(s: &str) -> Option<Program> {
     Program::compile(&contract::compile(s).unwrap())
 }
@@ -138,4 +158,74 @@ fn seeded_row_colors_keep_computed_channels_and_decline_transparency() {
     }
     assert!(build(&LIST.replace("#124", "not-a-color")).is_none());
     assert!(contract::compile(&LIST.replace("#ff0000", "not-a-color")).is_err());
+}
+
+#[test]
+fn seeded_visible_rows_include_each_exposed_pixel_and_focus_transition() {
+    let table = Opening::lower(&contract::compile(LIST).unwrap())
+        .unwrap()
+        .table;
+    assert_eq!(table.visible(-10, 51), 0..2);
+    assert_eq!(table.visible(0, 40), 0..1);
+    assert_eq!(table.visible(39, 42), 0..3);
+    assert_eq!(table.visible(40, 40), 1..2);
+    assert_eq!(table.visible(80, 600), 2..3);
+    assert!(table.visible(40, 0).is_empty());
+    assert!(table.visible(1, 0).is_empty());
+    assert!(table.visible(i32::MAX, 40).is_empty());
+    assert!(table.stays_offscreen(0, 40, 80, 40));
+    assert!(!table.stays_offscreen(0, 39, 80, 40));
+    assert!(!table.stays_offscreen(0, 80, 39, 40));
+    assert!(!table.stays_offscreen(1, 1, 79, 40));
+}
+
+#[test]
+fn seeded_caption_alphabet_tracks_the_displayed_text() {
+    let latin = |text: &str| {
+        let source = LIST.replace("Seat ${i} • open", text);
+        let opening = Opening::lower(&contract::compile(&source).unwrap()).unwrap();
+        opening.table.rows[0].basic_latin
+    };
+    assert!(latin("Seat ${i}  available"));
+    assert!(!latin("123"));
+    assert!(!latin("Seat ${i} • open"));
+    assert!(!latin("A界"));
+    assert!(!latin("e\u{301}"));
+    assert!(!latin("Heading שלום"));
+    assert!(latin(&"a".repeat(256)));
+    assert!(!latin(&"a".repeat(257)));
+}
+
+#[test]
+fn seeded_row_expansion_keeps_each_raw_name_and_renders_every_index() {
+    let template = [
+        Part::Text("Seat ".into()),
+        Part::Index,
+        Part::Text(" ".into()),
+        Part::Item,
+        Part::Index,
+    ];
+    let cases = [
+        "A", "   B\t ", "C界", "D", "\u{a0}א", "F", "G", "H", "I", "J", "K",
+    ];
+    let rows = expand(&template, Some(0xffffffff), cases.into_iter().map(Some)).unwrap();
+    assert_eq!(rows[0].caption, "Seat 0 A0");
+    assert_eq!(rows[1].caption, "Seat 1 B 1");
+    assert_eq!(rows[1].name(), "Seat 1    B\t 1");
+    assert_eq!(rows[2].name(), "Seat 2 C界2");
+    assert_eq!(rows[4].caption, "Seat 4 \u{a0}א4");
+    assert_eq!(rows[10].name(), "Seat 10 K10");
+    let long = format!("  {}  ", "x".repeat(257));
+    let items = [Some(long.as_str()), Some("ok")];
+    let more = expand(&[Part::Item], Some(0xffffffff), items.into_iter()).unwrap();
+    assert_eq!(more[0].name(), long);
+    assert_eq!(more[0].caption, "x".repeat(257));
+    assert_eq!(more[1].name(), "ok");
+    assert!(rows[1].basic_latin && !rows[2].basic_latin);
+    assert!(expand(
+        &template,
+        Some(0xffffffff),
+        [Some("A"), Some("\0")].into_iter()
+    )
+    .is_none());
 }

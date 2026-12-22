@@ -23,9 +23,11 @@ fn seeded_first_frame_refuses_unknown_inputs_and_geometry() {
 
     let active = contract::compile(&LIST.replace("picked = -1", "picked = 1")).unwrap();
     assert_eq!(First::lower(&active).unwrap().table.fill(1), 0x008356ff);
+    let tinted = contract::compile(&LIST.replace("#ffffff", "#12aBcD")).unwrap();
+    assert_eq!(First::lower(&tinted).unwrap().ink, 0x12abcdff);
     for (before, after) in [
         ("estimated-item-height=48", "estimated-item-height=47"),
-        ("color=\"#ffffff\"", "color=\"#123456\""),
+        ("color=\"#ffffff\"", "color=\"#12345680\""),
         ("font-size=16", "font-size=(n == 1 ? 17 : 16)"),
     ] {
         let plan = contract::compile(&LIST.replace(before, after)).unwrap();
@@ -53,6 +55,172 @@ fn seeded_keyboard_uses_each_shared_keymap_from_the_start() {
         assert!(read(size - 1).is_none());
         let map = read(size).unwrap();
         assert_eq!(map.translate(30).text, Some('z'));
+        #[cfg(feature = "wayland-fields")]
+        {
+            let mut map = map;
+            for (mask, allowed) in [
+                (0, false),
+                (4, true),
+                (5, false),
+                (12, false),
+                (68, false),
+                (132, false),
+            ] {
+                map.masks(mask, 0, 0, 0);
+                assert_eq!(map.clipboard_chord(), allowed, "mask {mask}");
+            }
+        }
         assert_eq!(file.stream_position().unwrap(), offset);
+    }
+}
+
+#[test]
+fn seeded_fields_keep_native_editing_requirements_on_gtk() {
+    let field = |tag: &str| {
+        let source = format!(
+            r#"component Entry
+  state draft = ""
+  action edit(s: string)
+    draft = s
+  view
+    {tag} value=draft input=edit aria-label="Draft"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut options = Options::default();
+        options.prepare_direct(&plan, "org.example.entry");
+        (options.direct_id.is_some(), options.text_input)
+    };
+    assert_eq!(field("input"), (true, true));
+    for tag in [
+        r#"input type="password""#,
+        "textarea",
+        "input readonly=true",
+        r#"input autocomplete="off""#,
+    ] {
+        assert_eq!(field(tag), (false, false), "{tag}");
+    }
+    let mut options = Options::default();
+    options.prepare_direct(&contract::compile(LIST).unwrap(), "org.example.seats");
+    assert_eq!(options.direct_id.as_deref(), Some("org.example.seats"));
+    assert!(!options.text_input);
+}
+
+#[test]
+fn seeded_direct_display_requires_the_shell_and_shared_buffers() {
+    use std::io::Read;
+    use wayland_client::Connection;
+
+    fn offered(version: u32, buffers: bool, shell: bool) -> bool {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let reply = thread::spawn(move || {
+            // Reply to get_registry and sync with just the advertised globals.
+            let mut requests = [0; 24];
+            if server.read_exact(&mut requests).is_err() {
+                return server;
+            }
+            let registry = u32::from_ne_bytes(requests[8..12].try_into().unwrap());
+            let callback = u32::from_ne_bytes(requests[20..24].try_into().unwrap());
+            let mut response = Vec::new();
+            for (id, name, v) in [
+                (1u32, "wl_compositor", version),
+                (2, "wl_shm", u32::from(buffers)),
+                (3, "xdg_wm_base", u32::from(shell)),
+            ] {
+                if v == 0 {
+                    continue;
+                }
+                let len = name.len() as u32 + 1;
+                let padded = len.next_multiple_of(4);
+                for n in [registry, (20 + padded) << 16, id, len] {
+                    response.extend(n.to_ne_bytes());
+                }
+                response.extend(name.as_bytes());
+                response.resize(response.len() + (padded - len + 1) as usize, 0);
+                response.extend(v.to_ne_bytes());
+            }
+            for n in [callback, 12 << 16, 0] {
+                response.extend(n.to_ne_bytes());
+            }
+            server.write_all(&response).unwrap();
+            server
+        });
+        let display = prepare(Connection::from_socket(client).unwrap());
+        let accepted = display.is_some();
+        drop(display);
+        drop(reply.join().unwrap());
+        accepted
+    }
+
+    assert!(!offered(3, true, true));
+    assert!(!offered(4, false, true));
+    assert!(!offered(4, true, false));
+    assert!(offered(4, true, true));
+}
+
+#[test]
+fn seeded_fractional_resize_replaces_the_layout_context() {
+    for scale in [150, 180, 210] {
+        assert!(refresh_labels(scale, scale, true));
+        assert!(!refresh_labels(scale, scale, false));
+    }
+    assert!(refresh_labels(ONE, 2 * ONE, false));
+    assert!(!refresh_labels(2 * ONE, 2 * ONE, true));
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_direct_admission_follows_the_window_policy() {
+    let plan = contract::compile("component Entry:\n  view:\n    text \"Welcome\"\n").unwrap();
+    let mut plain = Options::default();
+    plain.prepare_direct(&plan, "org.example.seats");
+    assert_eq!(plain.direct_id.as_deref(), Some("org.example.seats"));
+    let mut menu = Options {
+        commands: Some(commands::Policy::read(&plan)),
+        ..Default::default()
+    };
+    menu.prepare_direct(&plan, "org.example.seats");
+    assert!(menu.direct_id.is_none());
+}
+
+#[test]
+fn seeded_routes_use_the_window_visit() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/app.contract");
+    let plan = contract::compile_path(&path).unwrap();
+    let mut options = Options::default();
+    options.prepare_direct(&plan, "com.exact.notes");
+    assert_eq!(
+        options.direct_id.as_deref(),
+        cfg!(feature = "wayland-routes").then_some("com.exact.notes")
+    );
+    assert_eq!(options.text_input, options.direct_id.is_some());
+    #[cfg(feature = "wayland-routes")]
+    {
+        assert!(options.routed);
+        assert!(interaction::current_back(Some(8), 8));
+        assert!(!interaction::current_back(Some(9), 8));
+        assert!(!interaction::current_back(None, 8));
+    }
+}
+
+#[test]
+fn seeded_dialog_retains_native_presentation() {
+    let page = r#"component Page:
+  view:
+    column:
+      text "Home"
+"#;
+    let dialog = r#"      dialog id="confirm" width=220 height=120:
+        text "Confirm"
+"#;
+    let routes = "routes nav:\n  home \"/\":\n    note \"/note\"\n\n";
+    for prefix in ["", routes] {
+        let plan = |body: &str| contract::compile(&format!("{prefix}{page}{body}")).unwrap();
+        assert_eq!(
+            supports(&plan("")),
+            prefix.is_empty() || cfg!(feature = "wayland-routes")
+        );
+        assert!(!supports(&plan(dialog)));
     }
 }

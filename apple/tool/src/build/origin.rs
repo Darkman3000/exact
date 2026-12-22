@@ -33,22 +33,18 @@ pub(super) struct Origin {
 /// Only the standard storage interface can use the account worker's file codec.
 fn check_files(plan: &Plan, dir: &Path) -> std::result::Result<(), String> {
     let manifest = contract::Manifest::read(dir)?;
-    if !manifest.json["grants"]
+    reject_if!(!manifest.json["grants"]
         .as_array()
-        .is_some_and(|rows| rows.iter().any(|g| g == "storage.files"))
-    {
-        return Err("Account files require storage.files in app.json grants.".into());
-    }
-    if plan
+        .is_some_and(|rows| rows.iter().any(|g| g == "storage.files")) =>
+        "Account files require storage.files in app.json grants.".into());
+    reject_if!(plan
         .modules
         .iter()
         .any(|row| plan.str(row.package) != "local/storage")
         || !plan.views.is_empty()
         || exact_core_plan::app_sources(plan).is_empty()
-        || !dir.join("app.ts").is_file()
-    {
-        return Err("The iOS account host supports local/storage from app.ts only.".into());
-    }
+        || !dir.join("app.ts").is_file() =>
+        "The iOS account host supports local/storage from app.ts only.".into());
     let schema = std::fs::read_to_string(dir.join("modules/storage/module.contract"))
         .map_err(|e| e.to_string())?;
     let standard = exact_module_schema::local::install::files("storage")?
@@ -56,9 +52,8 @@ fn check_files(plan: &Plan, dir: &Path) -> std::result::Result<(), String> {
         .find(|(path, _)| path == "module.contract")
         .expect("storage has a contract")
         .1;
-    if !schema.split_whitespace().eq(standard.split_whitespace()) {
-        return Err("Account files require the standard local/storage interface.".into());
-    }
+    reject_if!(!schema.split_whitespace().eq(standard.split_whitespace()) =>
+        "Account files require the standard local/storage interface.");
     Ok(())
 }
 
@@ -113,8 +108,9 @@ pub(super) fn compile_for_build_in(
     contract::check_plan_target(plan, "ios", Some(map), source).map_err(compiler_error)?;
     match compiled {
         PortCompiled::Ordinary(plan, map) => {
-            let plan = fixed_answers(map.compiled_app_root(), plan)
+            let mut plan = fixed_answers(map.compiled_app_root(), plan)
                 .map_err(|why| Failure::finding(why, &["exact", "check", "ios"]))?;
+            crate::admit::select_scroll_views(&mut plan, &map);
             Ok(((plan, map), None))
         }
         PortCompiled::Collection(compiled) => select_collection(source, target, compiled, qualify)
@@ -146,11 +142,18 @@ pub(super) fn admit_engine(
     plan: &Plan,
     origin: Option<&Origin>,
 ) -> std::result::Result<(), String> {
-    if origin.is_some_and(|o| o.account.is_some()) {
-        return exact_core_link::admit_ios_account(plan).map(drop);
-    }
-    let images = exact_core_link::plan_uses_images(plan) || crate::selection::native(plan, "Image");
-    exact_core_link::admit_ios(plan, images).map(drop)
+    admit_engine_with_sites(plan, origin, &mut Vec::new())
+}
+
+pub(super) fn admit_engine_with_sites(
+    plan: &Plan,
+    origin: Option<&Origin>,
+    sites: &mut Vec<exact_core_plan::AdmissionSite>,
+) -> std::result::Result<(), String> {
+    let account = origin.is_some_and(|o| o.account.is_some());
+    let images = exact_core_link::plan_uses_images(plan)
+        || !account && crate::selection::native(plan, "Image");
+    exact_core_link::admit_ios_with_sites(plan, images, account, sites).map(drop)
 }
 
 /// Apply the ordinary standalone iOS build's collection selection to the editor's compiled source.
@@ -200,13 +203,10 @@ pub(super) fn select_collection(
 
 impl Origin {
     pub(super) fn check_view(&self, styled: bool, scrolling: bool) -> Result<()> {
-        if !scrolling {
-            return Err("An origin collection requires scroll reports.".into());
-        }
+        reject_if!(!scrolling => "An origin collection requires scroll reports.");
         // AccountOriginStartup passes measureText. OriginStartup needs measureStyledText.
-        if self.account.is_none() && !styled {
-            return Err("Origin qualification requires styled text.".into());
-        }
+        reject_if!(self.account.is_none() && !styled =>
+            "Origin qualification requires styled text.");
         Ok(())
     }
 

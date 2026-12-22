@@ -417,7 +417,7 @@ fn entries(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-fn strings(value: &Value) -> impl Iterator<Item = &str> {
+pub(crate) fn strings(value: &Value) -> impl Iterator<Item = &str> {
     entries(value).iter().filter_map(Value::as_str)
 }
 
@@ -700,6 +700,8 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     format!("{PLIST_HEADER}<dict>\n{}</dict></plist>\n", w.0)
 }
 
+pub const APPLE_SIGN_IN: &str = "signin.apple";
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Entitlements {
@@ -708,16 +710,20 @@ pub struct Entitlements {
     team: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     get_task_allow: bool,
-    #[serde(
-        default,
-        rename = "com.apple.developer.associated-domains",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    associated_domains: Vec<String>,
+    #[serde(rename = "com.apple.developer.associated-domains")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associated_domains: Vec<String>,
+    #[serde(rename = "com.apple.developer.applesignin")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    apple_sign_in: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aps_environment: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain_access_groups: Vec<String>,
+}
+
+pub fn associated_domains(manifest: &contract::Manifest) -> impl Iterator<Item = &str> {
+    strings(&manifest.json["host"]["ios"]["associatedDomains"])
 }
 
 impl Entitlements {
@@ -735,51 +741,48 @@ impl Entitlements {
         } else {
             identifier.to_owned()
         };
-        let keychain = local_modules || account_origin;
+        let group = (local_modules || account_origin).then(|| application_identifier.clone());
         Self {
-            keychain_access_groups: keychain
-                .then(|| application_identifier.clone())
-                .into_iter()
-                .collect(),
+            keychain_access_groups: group.into_iter().collect(),
             application_identifier,
             team: "$(TeamIdentifier)".into(),
             get_task_allow: device && development,
+            apple_sign_in: Vec::new(),
             aps_environment: None,
-            associated_domains: strings(&manifest.json["host"]["ios"]["associatedDomains"])
-                .map(str::to_owned)
-                .collect(),
+            associated_domains: associated_domains(manifest).map(str::to_owned).collect(),
         }
     }
 
     pub fn enable_push(&mut self, development: bool) {
-        self.aps_environment = Some(
-            if development {
-                "development"
-            } else {
-                "production"
-            }
-            .into(),
-        );
+        let environment = if development {
+            "development"
+        } else {
+            "production"
+        };
+        self.aps_environment = Some(environment.into());
+    }
+
+    pub fn enable_apple_sign_in(&mut self) {
+        self.apple_sign_in = vec!["Default".into()];
     }
 
     // The device profile supplies the two identity entitlements. Simulator
     // Keychain clients need their unprefixed identifier in the linker sections.
     pub fn plist(&self, simulator_link: bool) -> String {
         let mut w = XmlPlist(String::new());
-        if simulator_link {
+        if simulator_link && !self.keychain_access_groups.is_empty() {
             w.str_entry("application-identifier", &self.application_identifier);
-        } else {
-            if self.get_task_allow {
-                w.0.push_str("  <key>get-task-allow</key>\n  <true/>\n");
-            }
-            w.str_array(
-                "com.apple.developer.associated-domains",
-                &self.associated_domains,
-            );
+        } else if self.get_task_allow {
+            w.0.push_str("  <key>get-task-allow</key>\n  <true/>\n");
         }
+        w.str_array(
+            "com.apple.developer.associated-domains",
+            &self.associated_domains,
+        );
         if let Some(environment) = &self.aps_environment {
             w.str_entry("aps-environment", environment);
         }
+        w.str_array("com.apple.developer.applesignin", &self.apple_sign_in);
         w.str_array("keychain-access-groups", &self.keychain_access_groups);
         format!("{PLIST_HEADER}\n<dict>\n{}</dict>\n</plist>\n", w.0)
     }
@@ -788,71 +791,42 @@ impl Entitlements {
 /// Discover bundled `.ttf`/`.otf` fonts under `<app_dir>/assets/fonts/` and declared
 /// `plan.faces`, returning deterministic sorted relative bundle paths (`assets/...`) for `UIAppFonts`.
 pub fn collect_bundled_fonts(app_dir: &std::path::Path, plan: &Plan) -> Vec<String> {
+    use crate::fs_confined::join_confined;
     let mut found = BTreeSet::new();
-    for face in &plan.faces {
-        let raw = plan.str(face.source).trim();
-        let lower = raw.to_ascii_lowercase();
-        if !(lower.ends_with(".ttf") || lower.ends_with(".otf"))
-            || !exact_plan::is_portable_asset_path(raw)
+    let mut add = |source: &str| {
+        let lower = source.to_ascii_lowercase();
+        if (lower.ends_with(".ttf") || lower.ends_with(".otf"))
+            && exact_plan::is_portable_asset_path(source)
+            && join_confined(app_dir, source)
+                .is_ok_and(|path| path.symlink_metadata().is_ok_and(|m| m.is_file()))
         {
-            continue;
+            found.insert(source.to_owned());
         }
-        let Ok(clean) = crate::fs_confined::clean_relative(raw) else {
-            continue;
-        };
-        let Ok(confined) = crate::fs_confined::join_confined(app_dir, &clean) else {
-            continue;
-        };
-        let regular_non_symlink = std::fs::symlink_metadata(&confined)
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false);
-        if regular_non_symlink {
-            found.insert(raw.to_owned());
-        }
+    };
+    for face in &plan.faces {
+        add(plan.str(face.source).trim());
     }
-    fn walk_fonts(root: &std::path::Path, dir: &std::path::Path, out: &mut BTreeSet<String>) {
+    let mut pending = vec![std::path::PathBuf::from("assets/fonts")];
+    while let Some(relative) = pending.pop() {
+        let Ok(dir) = join_confined(app_dir, &relative) else {
+            continue;
+        };
         let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
+            continue;
         };
         for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
+            let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if ft.is_symlink() {
-                continue;
-            }
-            let path = entry.path();
-            if ft.is_dir() {
-                walk_fonts(root, &path, out);
-            } else if ft.is_file() {
-                let name = entry.file_name();
-                let Some(s) = name.to_str() else {
-                    continue;
-                };
-                if s.starts_with('.') {
-                    continue;
-                }
-                let lower = s.to_ascii_lowercase();
-                if lower.ends_with(".ttf") || lower.ends_with(".otf") {
-                    if let Ok(rel) = path.strip_prefix(root) {
-                        if let Some(rel_str) = rel.to_str() {
-                            let portable = rel_str.replace('\\', "/");
-                            if exact_plan::is_portable_asset_path(&portable)
-                                && crate::fs_confined::join_confined(root, rel).is_ok()
-                            {
-                                out.insert(portable);
-                            }
-                        }
-                    }
+            let name = entry.file_name();
+            let path = relative.join(&name);
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && !name.as_encoded_bytes().starts_with(b".") {
+                if let Some(source) = path.to_str() {
+                    add(&source.replace('\\', "/"));
                 }
             }
-        }
-    }
-    if let Ok(fonts_dir) =
-        crate::fs_confined::join_confined(app_dir, std::path::Path::new("assets/fonts"))
-    {
-        if std::fs::symlink_metadata(&fonts_dir).is_ok_and(|m| m.file_type().is_dir()) {
-            walk_fonts(app_dir, &fonts_dir, &mut found);
         }
     }
     found.into_iter().collect()

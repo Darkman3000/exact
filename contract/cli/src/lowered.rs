@@ -371,8 +371,18 @@ fn compile_loaded_lowered_with_holes(
         }]
     };
     if sources.manifest.is_none() {
-        let (manifest, bytes) = Manifest::read_with_source(app_root)
-            .map_err(|message| invalid_manifest(message, path))?;
+        let (manifest, file, errors, bytes) = Manifest::inspect(app_root);
+        if !errors.is_empty() {
+            let mut failures = invalid_manifest(Manifest::error_message(&errors), path);
+            if errors
+                .iter()
+                .any(|e| e.pointer == Manifest::ANDROID_MINIMUM)
+            {
+                failures[0].span = Manifest::android_minimum_span(&bytes).unwrap_or_default();
+                failures[0].file = Some(file.into_boxed_path());
+            }
+            return Err(failures);
+        }
         sources.manifest = Some(manifest);
         sources.manifest_bytes = bytes;
     }
@@ -383,6 +393,16 @@ fn compile_loaded_lowered_with_holes(
     if sources.allow_web_options {
         manifest::admit_external_paths(&mut file, &manifest.json)
             .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
+    }
+    if manifest.json.get("ndjson_posts").is_some() {
+        return Err(vec![CompileError {
+            pass: "app",
+            id: "ndjson-post-target".into(),
+            message: "Build ndjson_posts with the Windows local-stream host. This target accepts only single replies to POST.".into(),
+            file: Some(app_root.join("app.json").into()),
+            span: Span::default(),
+            related: Box::new([]),
+        }]);
     }
     if !sources.allow_web_options && manifest.json.get("event_streams").is_some() {
         return Err(vec![CompileError {
@@ -499,17 +519,37 @@ fn compile_loaded_lowered_with_holes(
             let reserved = options["reserved_literals"] == true;
             let enabled = reserved && sources.allow_web_options;
             if sources.allow_web_options {
-                for row in routes.rows.iter().filter(|r| r.pattern.contains('%')) {
-                    if exact_route::loc::url::web_path_key(&row.pattern, true).is_none() {
-                        let err = contract_lower::LowerError {
-                            id: "route-pattern",
-                            message: format!(
-                                "Use valid UTF-8 escapes without separators or NUL in {}",
-                                row.pattern
-                            ),
-                            span: row.span,
-                        };
-                        return Err(vec![sources.resolve(err.into())]);
+                let invalid =
+                    |path: &str| exact_route::loc::url::web_path_key(path, true).is_none();
+                let refuse = |name: &str, span| {
+                    let err = contract_lower::LowerError {
+                        id: "route-pattern",
+                        message: format!(
+                            "Use valid UTF-8 escapes without separators or NUL in {name}"
+                        ),
+                        span,
+                    };
+                    vec![sources.resolve(err.into())]
+                };
+                for row in &routes.rows {
+                    if row.pattern.contains('%') && invalid(&row.pattern) {
+                        return Err(refuse(&row.pattern, row.span));
+                    }
+                }
+                for row in &routes.redirects {
+                    let from = &row.from_pattern;
+                    if !from.contains('%') {
+                        continue;
+                    }
+                    // The host matches literal redirects by spelling. In a capture
+                    // pattern, empty literals between slashes are significant.
+                    let path = exact_route::canonical(from);
+                    if path.contains("/:")
+                        && path
+                            .split('/')
+                            .any(|part| part.contains('%') && invalid(&format!("/{part}")))
+                    {
+                        return Err(refuse(&format!("redirect {from}"), row.span));
                     }
                 }
             }

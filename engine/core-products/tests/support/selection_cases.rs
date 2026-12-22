@@ -12,7 +12,7 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
     active = !active
   view:
     column:
-      button "Toggle" press=toggle testId="apply"
+      button "Toggle" press=toggle user-select="none" testId="apply"
       column user-select="text" testId="owner":
         text "Body"
         for name in ["Caption", "Credit"] key=name:
@@ -22,6 +22,33 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
 "#,
         r#" user-select="text""#,
         "",
+    ),
+    (
+        "blur-query",
+        r#"component App:
+  state query = " "
+  state shown = true
+  derive effect = query.trim().isEmpty() ? "blur(4px)" : "none"
+  action change:
+    query = query == " " ? "Lake" : " "
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Change" press=change testId="change"
+      button "Toggle" press=toggle testId="toggle"
+      if shown:
+        for name in ["Lake", "Peak"] key=name:
+          text name testId=name filter=(name == "Lake" ? effect : "none")
+        Panel(label="Fixed", query=" ")
+        Panel(label="Live", query=query)
+component Panel(label: string, query: string):
+  derive effect = query.trim().isEmpty() ? "none" : "blur(3px)"
+  view:
+    text label testId=label filter=effect
+"#,
+        "query.trim().isEmpty()",
+        r#"query == " ""#,
     ),
     (
         "selection-transition",
@@ -41,6 +68,22 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
 "#,
         r#"user-select="none""#,
         r#"user-select="text""#,
+    ),
+    (
+        "rotation-query",
+        r#"component App:
+  state query = " "
+  derive blank = query.trim().isEmpty()
+  action toggle:
+    query = query.trim().isEmpty() ? "South" : " "
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      for name in ["North", "South"] key=name:
+        text name testId=name rotate=(blank == (name == "North") ? "90deg" : "none")
+"#,
+        "derive blank = query.trim().isEmpty()",
+        r#"derive blank = query == " ""#,
     ),
 ];
 
@@ -659,6 +702,31 @@ component App:
           text "Reserved" font-size=16 height=24 visibility="hidden"
       button "Toggle" testId="apply" press=toggle
 "#,
+        " visibility=\"hidden\"",
+        "",
+    ),
+    (
+        "hidden-slot-text",
+        r##"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    scroll height=40:
+      column:
+        Panel():
+          if shown:
+            for i in range(2) key=i:
+              text "Reserved" font-size=16 height=24 aria-label="Private" background-color="#ffcccc" visibility="hidden"
+          button "Toggle" testId="apply" press=toggle
+        Panel():
+          text "Footer"
+component Panel:
+  slot
+  view:
+    column:
+      children
+"##,
         " visibility=\"hidden\"",
         "",
     ),

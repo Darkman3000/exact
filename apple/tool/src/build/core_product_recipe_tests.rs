@@ -57,6 +57,101 @@ pub(super) fn recipe_with_options(
 }
 
 #[test]
+fn only_described_buttons_select_the_hint_publisher() {
+    for (element, enabled) in [
+        (r#"button "Share" title="Send""#, false),
+        (r#"button "Share" aria-description="Send""#, true),
+        (
+            r#"input aria-label="Name" aria-description="Full name""#,
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {element}\n")).unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.select_app_providers(&plan, &serde_json::json!({}), true)
+            .unwrap();
+        for catalogue in ["rust", "rust-native", "rust-admission"] {
+            let archive = own.ios_plan(false, (catalogue, "aarch64-apple-ios", "inputs"), true);
+            let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_advisory")),
+                enabled,
+                "{element} in {catalogue}"
+            );
+        }
+    }
+}
+
+#[test]
+fn uikit_release_links_stacking_only_when_the_plan_needs_paint_order() {
+    for (sibling, stacking) in [("", false), ("      box height=80\n", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column position="relative":
+{sibling}      column height=40:
+        text "Badge" position="absolute" top=0 left=0
+"#
+        ))
+        .unwrap();
+        let selected = registered_product(&plan, Own::Core, false, false);
+        for target in ["aarch64-apple-ios", "aarch64-apple-ios-sim"] {
+            let archive = selected.ios_plan(false, ("rust", target, "session"), false);
+            let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|arg| arg.contains(NO_STD)),
+                !stacking,
+                "{target}"
+            );
+        }
+    }
+}
+
+#[test]
+fn file_picker_links_cancellation_only_for_file_listeners_or_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    for listener in ["", "cancel=reset"] {
+        let app = contract::compile(&format!(
+            r#"component App:
+  state count = 0
+  action reset:
+    count = 0
+  view:
+    column:
+      input type="file" aria-label="Upload" {listener}
+      dialog id="draft" aria-label="Draft" cancel=reset:
+        text "Draft"
+"#
+        ))
+        .unwrap();
+        for reload in [false, true] {
+            let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+            let hooks = swift_link::select_opt_in_hosts(
+                &app,
+                dir.path(),
+                false,
+                reload,
+                false,
+                &mut Vec::new(),
+                &own,
+            )
+            .unwrap();
+            let expected = reload || !listener.is_empty();
+            assert!(hooks.file_picker);
+            assert_eq!(hooks.file_cancel, expected);
+            own.config.file_picker = hooks.file_picker;
+            own.config.file_cancel = hooks.file_cancel;
+            let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+            let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|a| a.contains("exact_file_cancel")),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn only_computed_after_selects_the_delay_reader() {
     for simulator in [false, true] {
         assert!(archive_recipes(simulator)
@@ -141,6 +236,36 @@ fn only_a_fixed_literal_uses_the_text_session() {
         assert_eq!(registry.contains(OPENS), expected == "session");
         assert_eq!(registry.contains("fixedTextRoot"), expected == "session");
     }
+}
+
+#[test]
+fn the_slot_parent_decides_whether_a_link_needs_inline_controls() {
+    let calls = "      Panel():\n        text \"Other\" href=\"/\"\n".repeat(64);
+    let source = format!(
+        r#"component App:
+  view:
+    column:
+      button "Save" -exact-control-size="small"
+{calls}component Panel:
+  slot
+  view:
+    column:
+      children
+"#
+    );
+    let mut plan = contract::compile(&source).unwrap();
+    assert_eq!(plan.component_uses.len(), 64);
+    assert_eq!(plan.component_use_frames.len(), 64);
+    let titles = button_metrics::content(&plan).titles;
+    assert_eq!(titles, [((1, 2), ["Save".to_owned()].into())].into());
+    let inline = |plan: &exact_plan::Plan| {
+        swift_link::text_sources(&mut Vec::new(), false, false, plan, false)
+    };
+    assert!(!inline(&plan));
+    // Contract only permits explicit runs in a paragraph. A decoded plan can use a slot.
+    let parent = plan.component_slots[0].parent.unwrap();
+    plan.nodes.to_mut()[parent.0 as usize].node_type = exact_schema::NodeType::Text as u8;
+    assert!(inline(&exact_plan::Plan::decode(&plan.encode()).unwrap()));
 }
 
 #[test]

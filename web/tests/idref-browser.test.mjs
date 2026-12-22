@@ -156,7 +156,7 @@ component Pane:
       text draft testId=\`${'${prefix}'}-echo\`
       button "Open" press=reveal testId=\`${'${prefix}'}-open\`
       button "Refuse" press=refuse testId=\`${'${prefix}'}-refuse\`
-      dialog role="${alert ? 'alertdialog' : 'dialog'}" id=\`${'${prefix}'}-confirmation\` testId=\`${'${prefix}'}-dialog\`:
+      dialog role="${alert ? 'alertdialog' : 'dialog'}"${alert ? '' : ' aria-label="Clear draft?"'} id=\`${'${prefix}'}-confirmation\` testId=\`${'${prefix}'}-dialog\`:
         text "Clear draft?" id=\`${'${prefix}'}-title\` testId=\`${'${prefix}'}-title\`
         button "Keep draft" command="close" commandfor=${reference} testId=\`${'${prefix}'}-keep\`
         button "Clear" press=clear command="close" commandfor=${reference} testId=\`${'${prefix}'}-clear\`
@@ -442,6 +442,25 @@ test('an otherwise static page publishes a native reference without script', asy
   }
 }, 90000);
 
+test('aria-controls resolves an ID computed from a constant string', async () => {
+  const source = `component StaticRefs:
+  view:
+    column:
+      button aria-controls="details":
+        text "Details"
+      text "Info" id=("de,tails".split(",").join(""))
+`;
+  for (const mode of modes) {
+    await open(accepted(await publish(mode, source)));
+    expect(await evaluate(`(() => {
+      const button = document.querySelector('button');
+      const target = button.nextElementSibling;
+      return [target.id, target.textContent, button.getAttribute('aria-controls'),
+        button.ariaControlsElements.length, button.ariaControlsElements[0] === target];
+    })()`), mode).toEqual(['details', 'Info', 'details', 1, true]);
+  }
+});
+
 test('a pane reference refuses conditional, repeated, open and duplicate targets by name', async () => {
   const one = {route:false, alert:false, prefixes:['one']};
   const standard = paneApp(one);
@@ -454,7 +473,7 @@ test('a pane reference refuses conditional, repeated, open and duplicate targets
       button "Toggle" press=toggle
       button "Close" command="close" commandfor="target"
       if shown:
-        dialog id="target"
+        dialog id="target" aria-label="Confirmation"
 `;
   const cases = [
     ['target is conditional', conditionalTarget],
