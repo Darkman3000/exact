@@ -1,0 +1,182 @@
+name: Does the installed release show the right page?
+'on':
+  push:
+    branches:
+    - checks/open-a-card-on-ios-056e3a
+    paths:
+    - .github/workflows/installed-ios.yml
+    - .github/installed-ios/**
+permissions: {}
+jobs:
+  open:
+    if: github.repository == 'expo/exact'
+    name: Open ${{ matrix.case }}
+    runs-on: xcode-27
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+        - case: after
+          product: 90357113f7ac42ca4f8f4df43992255ac8aad358
+          tree: cc703ac652ce4d6560504d2bf74ca15c053b1fb9
+          parent: 016915d8018b4920a1382642b9df67d8d28a6eff
+        - case: before
+          product: 016915d8018b4920a1382642b9df67d8d28a6eff
+          tree: 8eaf2ab8dd75062dba43538b8338e2ebe7970734
+          parent: 8e97e51c57889be376bcaa0cc9b94c3118530c5d
+        - case: style
+          product: 8e97e51c57889be376bcaa0cc9b94c3118530c5d
+          tree: 8f3f474c418ca2eff6aee60d755db20bd98037d6
+          parent: 4a3f0e32e62a1f6e0396120bf7e3333aea6b872b
+        - case: calendar
+          product: 8e97e51c57889be376bcaa0cc9b94c3118530c5d
+          tree: 8f3f474c418ca2eff6aee60d755db20bd98037d6
+          parent: 4a3f0e32e62a1f6e0396120bf7e3333aea6b872b
+    env:
+      CASE: ${{ matrix.case }}
+      SUITE: fit
+      GUIDE: 7baf8799cba7e7d0a1dcc57a9a7bb86db7618172
+      PRODUCT: ${{ matrix.product }}
+      TREE: ${{ matrix.tree }}
+      PARENT: ${{ matrix.parent }}
+      TESTS: 90357113f7ac42ca4f8f4df43992255ac8aad358
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+    - name: Check out the SDK and tests
+      run: |
+        set -euo pipefail
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        git clone --quiet --single-branch --no-tags --no-checkout --filter=blob:none https://github.com/expo/exact.git .
+        git fetch --quiet origin "$GUIDE" "$PRODUCT" "$TESTS" "$GITHUB_SHA"
+        git merge-base --is-ancestor "$PRODUCT" "$TESTS"
+        git merge-base --is-ancestor "$TESTS" "$GITHUB_SHA"
+        git diff --quiet "$TESTS" "$GITHUB_SHA" -- . ':(exclude).github/workflows/installed-ios.yml' ':(exclude).github/installed-ios/'
+        git checkout --quiet --detach "$PRODUCT"
+        test "$(git show -s --format='%H %T %P')" = "$PRODUCT $TREE $PARENT"
+        test -z "$(git status --porcelain -uall)"
+        python3 -I -B - <<'PY'
+        from os import environ
+        from pathlib import Path
+        import hashlib, json, re, subprocess
+
+        git = lambda *args: subprocess.check_output(["git", *args], stdin=subprocess.DEVNULL)
+        temp = Path(environ["RUNNER_TEMP"]).resolve(strict=True)
+        recipe = temp / "recipe"
+        recipe.mkdir()
+        base = ".github/installed-ios"
+        head = environ["GITHUB_SHA"]
+        for entry in git("ls-tree", "-zr", head, base).decode().split("\0")[:-1]:
+            mode, kind, blob, path = entry.split()
+            name = Path(path).relative_to(base)
+            assert mode == "100644" and kind == "blob" and all(re.fullmatch("[A-Za-z][A-Za-z0-9.-]*", part) for part in name.parts)
+            target = recipe / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as f:
+                f.write(git("cat-file", "blob", blob))
+            assert git("hash-object", str(target)).decode().strip() == blob
+
+        guide = environ["GUIDE"]
+        def published(name):
+            return git("cat-file", "blob", f"{guide}:.github/push-guide/{name}")
+        with (recipe / "guide.py").open("xb") as f:
+            f.write(published("check.py"))
+        spec = json.loads(published("tests.json"))
+        # These jobs run on separate Macs, each with just one version of the product.
+        spec["before"] = spec["after"] = dict(pin=environ["PRODUCT"], tree=environ["TREE"], parent=environ["PARENT"])
+        with (recipe / "tests.json").open("x") as f:
+            json.dump(spec, f)
+        files = {str(p.relative_to(recipe)): hashlib.sha256(p.read_bytes()).hexdigest() for p in recipe.rglob("*") if p.is_file()}
+        assert {"cards.rs", "guide.py", "calendar.py", "today/app.ts", "tomorrow/app.ts", "red/app.contract"} <= files.keys()
+        with (temp / "inputs.json").open("x") as f:
+            json.dump(dict(commit=head, app=spec["after"], guide=guide, files=files), f)
+        PY
+    - name: Install the pinned simulator
+      id: setup
+      run: python3 -I -B "$RUNNER_TEMP/recipe/guide.py" setup
+    - name: Save the setup results
+      if: ${{ !cancelled() && steps.setup.outcome != 'skipped' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: setup-${{ matrix.case }}
+        path: |
+          ${{ runner.temp }}/results/setup
+          ${{ runner.temp }}/inputs.json
+        if-no-files-found: error
+        retention-days: 7
+    - name: Check the calendar compilers
+      if: matrix.case == 'calendar'
+      env:
+        EXACT_TS_TOOLS_DIR: ${{ runner.temp }}/ts-tools
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/recipe/compiler"
+        cache="${XDG_CACHE_HOME:-$HOME/.cache}/exact/ts-tools/esbuild-0.28.2-tsc-7.0.2"
+        if [[ -x "$cache/bin/esbuild" && -x "$cache/lib/tsc" ]]; then
+          ln -s "$cache" "$EXACT_TS_TOOLS_DIR"
+        else
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir "$EXACT_TS_TOOLS_DIR"
+          ln -s "$PWD/node_modules/@esbuild/darwin-arm64/bin" "$EXACT_TS_TOOLS_DIR/bin"
+          ln -s "$PWD/node_modules/@typescript/typescript-darwin-arm64/lib" "$EXACT_TS_TOOLS_DIR/lib"
+        fi
+        cd "$EXACT_TS_TOOLS_DIR"
+        # Check esbuild, tsc and its full set of type declarations before use.
+        export LC_ALL=C
+        shopt -s dotglob
+        manifest=$(shasum -a 256 bin/* lib/* | shasum -a 256 | cut -d" " -f1)
+        echo "Calendar compilers $manifest"
+        test "$manifest" = 7e89daf6c1ac78e5a9e86bcb1484fc24d7b2bb5f5acc632973469b36906dfc8f
+    - name: Open the app
+      id: test
+      env:
+        EXACT_TS_TOOLS_DIR: ${{ runner.temp }}/ts-tools
+      run: |
+        set -euo pipefail
+        p="$RUNNER_TEMP/recipe"
+        results="$RUNNER_TEMP/results/$CASE"
+        case "$CASE" in
+          before|after) python3 -I -B "$p/guide.py" "$CASE" ;;
+          style|calendar)
+            rustup component add --toolchain "$RUSTUP_TOOLCHAIN" rustfmt
+            mkdir "$results"
+            python3 -I -B "$p/calendar.py" "$CASE" "$p" "$results" ;;
+          *) exit 2 ;;
+        esac
+    - name: Read the simulator state
+      if: failure() && steps.test.outcome == 'failure'
+      run: |
+        python3 -I -B - <<'PY'
+        import json, os, subprocess
+        from pathlib import Path
+        folder = Path(os.environ["RUNNER_TEMP"], "results", os.environ["CASE"])
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, argv in [
+            ("devices", ["xcrun", "simctl", "list", "devices", "--json"]),
+            ("runtimes", ["xcrun", "simctl", "list", "runtimes", "--json"]),
+            ("uptime", ["uptime"]),
+            ("disk", ["df", "-h", "/"]),
+            ("memory", ["vm_stat"]),
+        ]:
+            try:
+                r = subprocess.run(argv, stdin=subprocess.DEVNULL, timeout=10, capture_output=True)
+                saved = dict(argv=argv, code=r.returncode, stdout=r.stdout.decode(errors="replace"),
+                             stderr=r.stderr.decode(errors="replace"))
+            except (OSError, subprocess.TimeoutExpired) as e:
+                saved = dict(argv=argv, error=str(e))
+            with (folder / f"runner-{name}.json").open("x") as f:
+                json.dump(saved, f)
+        PY
+    - name: Save the test results
+      if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: opens-${{ matrix.case }}
+        path: ${{ runner.temp }}/results/${{ matrix.case }}
+        if-no-files-found: error
+        retention-days: 7

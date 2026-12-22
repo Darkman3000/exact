@@ -1,0 +1,9 @@
+{
+  "app": {
+    "id": "dev.example.calendar",
+    "name": "Calendar"
+  },
+  "host": {
+    "ios": {}
+  }
+}

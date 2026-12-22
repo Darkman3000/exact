@@ -1,0 +1,9 @@
+{
+  "name": "read-the-calendar-on-ios",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@esbuild/darwin-arm64": "0.28.2",
+    "@typescript/typescript-darwin-arm64": "7.0.2"
+  }
+}

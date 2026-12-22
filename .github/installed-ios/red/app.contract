@@ -1,0 +1,6 @@
+component App:
+  state count = 1
+  view:
+    column padding="96px 32px":
+      column padding-top=24 color="red":
+        text (count == 1 ? "Today" : "Away")

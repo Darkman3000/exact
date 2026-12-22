@@ -1,0 +1,18 @@
+type Day = { label: string, ink: string, useSafeArea: bool }
+
+component App:
+  state count = 2
+  resource day = dayCard(count) as shape Day
+  action advance:
+    count = count + 1
+  view:
+    column padding="96px 32px" gap=16:
+      text "Diary"
+      if pending(day):
+        text "Reading day"
+      if failed(day):
+        text "Could not read day"
+      if !pending(day) && !failed(day):
+        column padding-top=(day.useSafeArea ? "env(safe-area-inset-top)" : "24px") color=day.ink:
+          text day.label
+      button "Next day" press=advance

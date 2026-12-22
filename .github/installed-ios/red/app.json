@@ -1,0 +1,9 @@
+{
+  "app": {
+    "id": "dev.example.card",
+    "name": "Card"
+  },
+  "host": {
+    "ios": {}
+  }
+}
