@@ -1076,6 +1076,13 @@ Changing order clears the selection and keeps your filter and search.
 For text searches, it reads the files on the new first page.
 Back restores the parent folder's page and order.
 
+Choose **Largest on page** to put the biggest files at the top of
+the current page. Folders follow the files. Choose it again to return
+to name order. A single selection and its preview stay open. Changing
+the sort clears a group selection. Each page still contains the same
+names. To compare files across pages, narrow the folder search to
+128 results or fewer. Text results and **All names** stay in name order.
+
 Press Ctrl+F or click **Filter names** and type part of a name. The
 filter applies to the current page of up to 128 items. Changing the
 search term shows the first match, even after End. Paging and Refresh
@@ -1369,6 +1376,12 @@ to add or remove rows. The other modifiers are `altKey` and `metaKey`.
 the top left of the client area. Keyboard activation supplies false
 modifiers and zero coordinates. Windows does not supply a click count.
 
+To start with a permanent input ready for typing, add
+`autofocus=true`. Use a literal boolean. If two inputs request
+focus, the first in reading order wins. This applies once when
+the display opens. A later reply or resize leaves focus where
+the user put it. See [Notes search](../../apps/notes/document/search.contract).
+
 For two independent editors, enable `paired-fields` and set
 `const INPUTS: usize = 2;` in the display's `Sources` implementation.
 Give each field its own string and input action. Place both in fixed,
@@ -1476,11 +1489,18 @@ With up to 32 Markdown names (including `.MD`), you can search
 names and saved text. For example, a 20 KiB journal appears as
 **Name only** beside a short note. You can search for the journal
 by name and open it. Only the short note offers a preview.
-In a larger folder, search names only.
+In a larger folder, start by searching names.
 Press Enter to review the selected name, then Enter again to open
 the current file with that name. It may have changed since you
 chose the folder. The list fits up to 8,192 names and 1 MiB of
 UTF-8 including four bytes per name.
+
+Filter a large folder to 32 names or fewer, for example by
+typing part of a project name. Check the count and choose
+**Search in 3 notes** for three matches. This opens a new search
+of just those files, including any matches offscreen. Type a
+phrase to find it in the saved text. Notes over 16 KiB remain
+searchable by name. To change the group, reopen the folder.
 
 Use **Choose files** to search the text of up to 32 individual
 notes in a larger folder. From the editor, press Ctrl+Shift+F or
@@ -1500,10 +1520,13 @@ through 16 MiB remain searchable by name. Opening a name reads
 the current file under the 16 MiB editor limit. Both limits include
 any UTF-8 byte order mark. Repeat the search to refresh the list.
 
-Press Ctrl+F and type part of a name or a phrase on one line. Press
-Enter in the search field to move to the results. Use Up, Down, Home
-and End. Press Enter again to open the first matching line, or the
-start of the file for a name match.
+Type part of a name or a phrase on one line. Press Enter in
+the search field to move to the results. Home and End move the
+caret in the field and visit the first and last notes in the
+results. Use Up and Down to choose a match. Press Enter again to
+open the first matching line, or the start of the file for a
+name match. Ctrl+F returns to the field. Escape in the field
+cancels the search.
 
 In text search, choose **Preview** or press Ctrl+R
 from the results. Left and Right visit matches in this note. Page Up
