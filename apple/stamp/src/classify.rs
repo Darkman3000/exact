@@ -833,7 +833,7 @@ fn classify_plan(
             );
         }
     }
-    let images = linked("exact/images", "image");
+    let images = template.images || linked("exact/images", "image");
     if !images && exact_core_link::plan_uses_images(plan) {
         contract_reason(reasons, "images_unsupported", link_error("image loading"));
     }

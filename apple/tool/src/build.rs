@@ -257,6 +257,7 @@ fn build_at(
 ) -> Result<Option<Product>> {
     let compile_only = matches!(action, BuildAction::Compile);
     let mut own = core_product::Selected::for_build(&action, options.development);
+    let stamp_device = own.is_dynamic_core() && !own.module_host;
     let probe = match action {
         BuildAction::LinkOriginProbe(source) => Some(source),
         _ => None,
@@ -542,7 +543,8 @@ fn build_at(
             sources.push(root().join("apple/vectors/Host.swift"));
             sources.swift(vector_acceptance, "tool/tests/vectors/Checks");
         }
-        let images = canvas_images || !canvas && (is_resident || selection::native(&plan, "Image"));
+        let images = canvas_images
+            || !canvas && (is_resident || stamp_device || selection::native(&plan, "Image"));
         let mut hooks = swift_link::select_opt_in_hosts(
             &plan,
             app_dir,
@@ -641,7 +643,8 @@ fn build_at(
         }
         let account_images = origin.as_ref().is_some_and(|o| o.account_images);
         let account = origin.as_ref().is_some_and(|o| o.account.is_some());
-        let companion = !canvas && !own.is_core() && !account && (images || vectors);
+        let companion =
+            !canvas && !own.is_core() && !dynamic_core && !account && (images || vectors);
         let dialogs =
             captured_inputs::DialogEntries::for_plan(&plan, canvas, is_resident, companion);
         (flags.dialog_commands, flags.back_guards) =

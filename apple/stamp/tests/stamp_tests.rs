@@ -1,7 +1,7 @@
 //! W1 seeded refusal, portability, plist, and empirical LLP 1172.010 Q1 corpus tests
 //! for `exact-apple-stamp` (`LLP 1242` D2–D4, D6).
 
-use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
+use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost, PlanClassification};
 use exact_apple_stamp::host_manifest::{
     current_kernel_schema_digest, HostPackManifest, HostTemplate, PlanFormatContract,
     RequiredPrivacyApi, SdkMetadata, HOST_MANIFEST_REL_PATH, HOST_MANIFEST_SCHEMA_VERSION,
@@ -155,6 +155,7 @@ fn build_host_pack(dir: &Path, sdk: SdkTarget, commit: &str, engine: &str) -> Ho
             scroll_policy: false,
             view_margins: false,
             system_bars: false,
+            images: false,
             surface_set: ArtifactSurfaceSet {
                 artifact_kind: ArtifactKind::MainExecutable,
                 artifact_id: host_id.into(),
@@ -359,6 +360,58 @@ fn plan_grants_include_only_reachable_clipboard_writes() {
         let plan = contract::compile(&source).unwrap();
         let grants = exact_apple_stamp::plist::derive_plan_grants(&plan);
         assert_eq!(grants.contains("clipboard.write"), required);
+    }
+}
+
+fn classify_template(
+    app_dir: &Path,
+    sdk: SdkTarget,
+    manifest: &HostPackManifest,
+) -> PlanClassification {
+    classify(&ClassifyRequest {
+        app_dir,
+        overrides: Default::default(),
+        sdk,
+        host_target: Target::LinuxX64,
+        host_env: HostEnvironment::default(),
+        development_host: Some(DevelopmentHost {
+            manifest,
+            part_pin: None,
+        }),
+    })
+    .unwrap()
+}
+
+#[test]
+fn stock_dice_requires_the_features_linked_in_each_template() {
+    let app = TempDir::new().unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"org.exact.dicecheck","name":"Dice"}}),
+    );
+    fs::write(
+        app.path().join("app.contract"),
+        "component App:\n  view:\n    image \"assets/sample.png\" width=80 height=40 aria-label=\"Die\"\n",
+    )
+    .unwrap();
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let current = HostPackManifest::default_for(sdk);
+        assert!(classify_template(app.path(), sdk, &current).stampable);
+        let mut data = serde_json::to_value(&current).unwrap();
+        data["hosts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("images")
+            .unwrap();
+        let legacy = serde_json::from_value(data).unwrap();
+        let result = classify_template(app.path(), sdk, &legacy);
+        assert_eq!(result.stampable, sdk == SdkTarget::Simulator);
+        if sdk == SdkTarget::Device {
+            assert!(result
+                .native_reasons
+                .iter()
+                .any(|r| r.kind == "images_unsupported"));
+        }
     }
 }
 
