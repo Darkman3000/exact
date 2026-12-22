@@ -169,16 +169,8 @@ final class MotionHost: NSObject {
         let rest = authoredTransform(for: id, size: size, on: session)
         updateRestingTransform(rest, in: &anim)
         animStates[id] = anim
-        if anim.committedPose.hasTransform {
+        if hadTransform || anim.committedPose.hasTransform {
           applyPoseTransform(anim.committedPose, for: id, on: session)
-        } else if hadTransform {
-          let base = baseTransform(for: id, on: session)
-          withoutMotionActions {
-            let view = session.views[id]
-            view?.layer.transform = base
-            independentLayer(paintLayerFor(id, on: session), beside: view)?.transform = base
-            syncBoxShadowTransformHook(session, id, base)
-          }
         }
       }
       guard let press = pressStates[id] else { continue }
@@ -1159,9 +1151,9 @@ final class MotionHost: NSObject {
     for key in state.keys { removeKeyframe(key, view: view, paintLayer: paintLayer) }
     guard !state.committedPose.isEmpty else { return }
     withoutMotionActions {
-      restoreReleasedChannels(
-        from: state.committedPose, to: MotionPose(), for: id, view: view,
-        paintLayer: paintLayer, on: session)
+      applyPose(
+        MotionPose(), replacing: state.committedPose, for: id, view: view, paintLayer: paintLayer,
+        restTransform: state.lastRestingTransform, isDark: state.isDark, on: session)
     }
   }
 

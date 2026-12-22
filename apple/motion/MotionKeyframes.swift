@@ -221,50 +221,34 @@ extension MotionHost: AppleKeyframeTracks {
     }
   }
 
-  func restoreReleasedChannels(
-    from oldPose: MotionPose, to newPose: MotionPose, for id: UInt32, view: UIView?,
-    paintLayer: CALayer?, on session: SessionView
-  ) {
-    let independent = independentLayer(paintLayer, beside: view)
-    if oldPose.opacity != nil && newPose.opacity == nil {
-      let restAlpha = restingAlpha(for: id, on: session)
-      view?.alpha = restAlpha
-      independent?.opacity = Float(restAlpha)
-    }
-    if oldPose.hasTransform && !newPose.hasTransform {
-      let base = baseTransform(for: id, on: session)
-      view?.layer.transform = base
-      independent?.transform = base
-      syncBoxShadowTransformHook(session, id, base)
-    }
-    if oldPose.background != nil && newPose.background == nil,
-      let bgLayer = paintLayer ?? view?.layer
-    {
-      bgLayer.backgroundColor = restingBackgroundColor(for: id, view: view, on: session)
-    }
-  }
-
+  // A channel leaving the pose returns to its current authored value.
   func applyPose(
     _ pose: MotionPose, replacing old: MotionPose, for id: UInt32,
     view: UIView?, paintLayer: CALayer?, restTransform: MotionRestTransform,
     isDark: Bool, on session: SessionView
   ) {
-    restoreReleasedChannels(
-      from: old, to: pose, for: id, view: view, paintLayer: paintLayer, on: session)
     let independent = independentLayer(paintLayer, beside: view)
-    if let op = pose.opacity {
-      let clamped = min(max(CGFloat(op), 0), 1)
-      view?.alpha = clamped
-      independent?.opacity = Float(clamped)
+    if pose.opacity != nil || old.opacity != nil {
+      let alpha =
+        pose.opacity.map { min(max(CGFloat($0), 0), 1) } ?? restingAlpha(for: id, on: session)
+      view?.alpha = alpha
+      independent?.opacity = Float(alpha)
     }
-    if pose.hasTransform {
-      let t = makeTransform(for: pose, restTransform: restTransform)
+    if pose.hasTransform || old.hasTransform {
+      let t =
+        pose.hasTransform
+        ? makeTransform(for: pose, restTransform: restTransform)
+        : baseTransform(for: id, on: session)
       view?.layer.transform = t
       independent?.transform = t
       syncBoxShadowTransformHook(session, id, t)
     }
-    if let bg = pose.background, let bgLayer = paintLayer ?? view?.layer {
-      bgLayer.backgroundColor = packedCGColor(isDark ? bg.1 : bg.0)
+    if let bgLayer = paintLayer ?? view?.layer {
+      if let bg = pose.background {
+        bgLayer.backgroundColor = packedCGColor(isDark ? bg.1 : bg.0)
+      } else if old.background != nil {
+        bgLayer.backgroundColor = restingBackgroundColor(for: id, view: view, on: session)
+      }
     }
   }
 
