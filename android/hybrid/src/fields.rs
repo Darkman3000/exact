@@ -101,7 +101,7 @@ pub(crate) fn is_date(snapshot: &Snapshot, id: u32) -> bool {
 pub(crate) fn uses_insets(snapshot: &Snapshot, id: u32) -> bool {
     snapshot.item(id).is_some_and(|item| {
         item.node.kind == exact_scene::Kind::Text as u32
-            || item.node.flags & exact_scene::flag::FIELDMULTILINE != 0
+            || item.node.kind == exact_scene::Kind::Field as u32
     })
 }
 
@@ -109,7 +109,7 @@ pub(crate) fn uses_insets(snapshot: &Snapshot, id: u32) -> bool {
 /// - tag 2 carries the minimum and maximum in epoch days. An absent bound uses i32::MIN.
 /// - `0u8` when both hints and insets are absent (or under `not(exact_native)` / seeded drop).
 /// - `1u8` + `packed_traits: u32` + `placeholder_color_argb: u32` when present.
-/// - Tag 3 adds the textarea's nonzero `FieldInsets` row after the two words.
+/// - Tag 3 adds the field's nonzero `FieldInsets` row after the two words.
 /// - Tag 4 carries just the insets for a text label.
 /// - Tags 5 and 6 add top and bottom scroll margins after the words of tags 1 and 3.
 /// When `h.coloured == 0`, `placeholder_color_argb` carries `dynamic_placeholder_argb` (when

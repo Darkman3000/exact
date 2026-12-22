@@ -376,7 +376,7 @@ internal class ExactFieldHost(
             syncVisualStyle(binding, node, axHidden, darkMode, density)
             syncTraitsAndPolicy(binding, node, forceApply = isNewBinding)
             if (EXACT_FIELD_SIZING_ENABLED) syncGrowingField(node, binding.view, density)
-            if (binding.isMultiline) syncTextarea(binding, node, density)
+            syncFieldInsets(binding, node.fieldHints, density)
             reconcileEngineText(binding, node.text)
 
             if (isNewBinding) {
@@ -991,9 +991,8 @@ internal class ExactFieldHost(
         }
     }
 
-    private fun syncTextarea(binding: FieldBinding, node: SceneNode, density: Float) {
+    private fun syncFieldInsets(binding: FieldBinding, field: FieldHints?, density: Float) {
         val edit = binding.view
-        val field = node.fieldHints
         val left = ((field?.left ?: 0f) * density).roundToInt()
         val top = ((field?.top ?: 0f) * density).roundToInt()
         // Round each pair once so two half-pixel edges cannot take a pixel from the text.
@@ -1004,7 +1003,7 @@ internal class ExactFieldHost(
         ) {
             edit.setPadding(left, top, right, bottom)
         }
-        if (!edit.isLayoutRequested) return
+        if (!binding.isMultiline || !edit.isLayoutRequested) return
         // Let EditText use extended padding to hide a partial second line.
         val limit = textareaLineLimit(edit, binding.heightPx - top - bottom)
         if (edit.maxLines != limit) edit.maxLines = limit
@@ -1029,10 +1028,6 @@ internal class ExactFieldHost(
             edit.textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             edit.gravity = if (multiline) Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL or Gravity.START
             edit.includeFontPadding = !multiline
-            if (!multiline) {
-                val padH = (10 * context.resources.displayMetrics.density).roundToInt()
-                edit.setPadding(padH, 0, padH, 0)
-            }
         }
 
         if (forceApply || binding.isDisabled != disabled) {

@@ -455,11 +455,12 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     }
     scene.nodes[1] = port
     scene.scrollableIds.add(1)
+    val hints = FieldHints(0, 0, scrollMarginBottom = 20f)
     scene.nodes[2] = SceneNode(2).apply {
         kind = KIND_FIELD
         parentId = 1
         text = "Editor"
-        fieldHints = FieldHints(0, 0, scrollMarginBottom = 20f)
+        fieldHints = hints.copy(top = 3f, right = 7f, bottom = 5f, left = 40f)
         y = if (sheet) 4f else 240f
         width = 280f
         height = 48f
@@ -536,8 +537,16 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     layout()
     val edit = content.getChildAt(1) as EditText
     check(edit !== covered && edit.isFocused)
+    check(edit.paddingLeft == px(40) && edit.paddingRight == px(47) - px(40))
+    check(edit.paddingTop == px(3) && edit.paddingBottom == px(8) - px(3))
+    scene.nodes.getValue(2).fieldHints = hints
+    scene.revision++
+    fields.sync(false)
+    layout()
+    check(content.getChildAt(1) === edit && edit.isFocused && edit.maxLines == 1)
+    check(edit.paddingLeft == 0 && edit.paddingRight == 0 && edit.paddingTop == 0 && edit.paddingBottom == 0)
     check(edit.selectionStart == 6 && edit.selectionEnd == 3) {
-        "Remount collapsed the backward selection"
+        "Remount or padding change collapsed the backward selection"
     }
     check(edit.requestFocus())
     class Stroke(val y: Float) {
