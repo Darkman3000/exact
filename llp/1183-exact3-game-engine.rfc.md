@@ -235,6 +235,7 @@ exact2's reading (LLP 1182.000 §6) found that drawing a voxel terrain through r
 - A listener's volume can change while the world is held. The host sets it directly on the output, outside the game's command stream, save and hash (LLP 1183.000 C4).
 - **Rest is rest.** A world with nothing moving, no job pending and no input stops its display callback and submits nothing. A finished job wakes it.
 - **Native timing runs account for every turn.** With `--seconds`, the number of frames the display accepted plus the turns that presented no frame equals the turn count. The host counts each such turn once, using the display's reply if it drew a frame and the reason it skipped drawing otherwise. A zero-sized window counts as minimised even when also covered. Only presented frames enter the timing percentiles. The simulated displays in `game/native/tests/` check the counts against the turns the world ran.
+- **A frame the display accepted is not yet one it showed.** A timing run joins each frame to the `Presentation` reply for its submission and reports confirmed, unconfirmed, unmeasured and pending frames. The time between confirmed frames is the display's own. An interval counts a frame that never appeared, since the picture before it stayed on screen, but is left out if a turn in it had nothing to draw or nowhere to show it. With no such interval the report says that display pacing is unavailable. Ordinary play discards these replies.
 
 ### D11. The web first
 
