@@ -645,6 +645,8 @@ fn seeded_kotlin_omissions_match_the_plain_hybrid_builder() {
     for file in [&field, &list, &placement] {
         fs::write(file, []).unwrap();
     }
+    let staged = Features::default().kotlin_sources(src, src).unwrap();
+    assert!(staged.iter().all(|path| path.is_file()));
     let omitted = || compile_only_classes(src).collect::<HashSet<_>>();
     assert_eq!(omitted(), expected);
 
@@ -836,6 +838,8 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
     let mixed = format!("{PARAGRAPH}\n      image \"assets/sample.png\" width=96 height=48");
     for body in [
         r#"text "Card""#,
+        r#"input aria-label="Name""#,
+        r#"textarea aria-label="Notes""#,
         CARD,
         THEME,
         TITLE,
@@ -852,6 +856,9 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
             .kotlin_sources(&root, dir.path())
             .unwrap();
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        let input = body.starts_with("input ");
+        assert_eq!(has("InputEditText.kt"), input);
+        assert_eq!(has("InputEditTextStub.kt"), !input);
         assert_eq!(has("Paragraph.kt"), paragraphs);
         assert_eq!(has("ParagraphStub.kt"), !paragraphs);
         for name in [

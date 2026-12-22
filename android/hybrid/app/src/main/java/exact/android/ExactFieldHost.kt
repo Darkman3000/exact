@@ -85,7 +85,7 @@ internal class ExactFieldHost(
     private val placement = FieldPlacement()
     private val axManager = context.getSystemService(AccessibilityManager::class.java)
 
-    internal open class ExactEditText(context: Context) : EditText(context) {
+    internal open class ExactEditText(context: Context) : InputEditText(context) {
         var onCompositionChanged: (() -> Unit)? = null
         // A later focus request replaces any earlier one for this editor.
         var pendingWindowFocus: Runnable? = null
@@ -132,21 +132,6 @@ internal class ExactFieldHost(
 
         private var connection: FieldConnection? = null
         internal val inImeBatchEdit: Boolean get() = (connection?.depth ?: 0) > 0
-
-        // Accents can rise above ascent. Use available bottom padding to keep the font's
-        // top inside the view without changing the measured line or the authored insets.
-        private var baselineShift = 0
-
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            baselineShift = 0
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-            if (isSingleLine && paddingBottom > 0) {
-                baselineShift = (-paint.fontMetricsInt.top - baseline).coerceIn(0, paddingBottom)
-            }
-        }
-
-        override fun getExtendedPaddingTop() = super.getExtendedPaddingTop() + baselineShift
-        override fun getExtendedPaddingBottom() = super.getExtendedPaddingBottom() - baselineShift
 
         override fun bringPointIntoView(offset: Int): Boolean {
             val moved = super.bringPointIntoView(offset)
@@ -391,7 +376,7 @@ internal class ExactFieldHost(
             syncVisualStyle(binding, node, axHidden, darkMode, density)
             syncTraitsAndPolicy(binding, node, forceApply = isNewBinding)
             if (EXACT_FIELD_SIZING_ENABLED) syncGrowingField(node, binding.view, density)
-            syncFieldInsets(binding, node.fieldHints, density)
+            if (SINGLE_LINE_INPUTS || binding.isMultiline) syncFieldInsets(binding, node.fieldHints, density)
             reconcileEngineText(binding, node.text)
 
             if (isNewBinding) {
@@ -1008,19 +993,18 @@ internal class ExactFieldHost(
 
     private fun syncFieldInsets(binding: FieldBinding, field: FieldHints?, density: Float) {
         val edit = binding.view
+        if (SINGLE_LINE_INPUTS && !binding.isMultiline) edit.syncOutline(binding)
         val left = ((field?.left ?: 0f) * density).roundToInt()
         val top = ((field?.top ?: 0f) * density).roundToInt()
         // Round each pair once so two half-pixel edges cannot take a pixel from the text.
         val right = if (field == null) 0 else ((field.left + field.right) * density).roundToInt() - left
         val bottom = if (field == null) 0 else ((field.top + field.bottom) * density).roundToInt() - top
-        // Inside vertical insets, layout reserves only the line from ascent to descent.
-        edit.includeFontPadding = !binding.isMultiline && top == 0 && bottom == 0
         if (edit.paddingLeft != left || edit.paddingTop != top ||
             edit.paddingRight != right || edit.paddingBottom != bottom
         ) {
             edit.setPadding(left, top, right, bottom)
         }
-        if (!binding.isMultiline || !edit.isLayoutRequested) return
+        if (!edit.isLayoutRequested || (SINGLE_LINE_INPUTS && !binding.isMultiline)) return
         // Let EditText use extended padding to hide a partial second line.
         val limit = textareaLineLimit(edit, binding.heightPx - top - bottom)
         if (edit.maxLines != limit) edit.maxLines = limit
@@ -1044,6 +1028,11 @@ internal class ExactFieldHost(
             edit.isSingleLine = !multiline
             edit.textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             edit.gravity = if (multiline) Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL or Gravity.START
+            edit.includeFontPadding = !multiline
+            if (!SINGLE_LINE_INPUTS && !multiline) {
+                val padH = (10 * context.resources.displayMetrics.density).roundToInt()
+                edit.setPadding(padH, 0, padH, 0)
+            }
         }
 
         if (forceApply || binding.isDisabled != disabled) {

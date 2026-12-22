@@ -13,6 +13,7 @@ pub(crate) const KOTLIN: &str = "android/hybrid/app/src/main/java/exact/android"
 
 #[derive(Default)]
 pub(crate) struct Features {
+    stub_inputs: bool,
     images: bool,
     paragraphs: bool,
     gradients: bool,
@@ -56,6 +57,7 @@ impl Features {
             flags.push("--cfg=exact_scene_admission");
         }
         Self {
+            stub_inputs: !crate::uses_single_line_inputs(plan),
             images,
             tier2,
             gradients: link::plan_uses_gradient(plan),
@@ -68,6 +70,10 @@ impl Features {
 
     pub(crate) fn kotlin_sources(&self, src: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
         let mut sources = kotlin_files(src)?;
+        if self.stub_inputs {
+            sources.retain(|p| !p.ends_with("InputEditText.kt"));
+            sources.push(src.join("fields/InputEditTextStub.kt"));
+        }
         if self.tier2 {
             sources.retain(|p| !p.ends_with("Tier2HostStub.kt"));
             sources.extend(kotlin_files(&src.join("tier2"))?);
@@ -287,6 +293,9 @@ pub(crate) fn compile_rust(
             .args(features.tier2.then_some("--tier2")),
         "generate Android core links",
     )?;
+    if !features.stub_inputs {
+        flags.push("--cfg=exact_single_line_inputs");
+    }
     if features.colours {
         flags.push("--cfg=exact_dynamic_colours");
     }

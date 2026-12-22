@@ -101,7 +101,9 @@ pub(crate) fn is_date(snapshot: &Snapshot, id: u32) -> bool {
 pub(crate) fn uses_insets(snapshot: &Snapshot, id: u32) -> bool {
     snapshot.item(id).is_some_and(|item| {
         item.node.kind == exact_scene::Kind::Text as u32
-            || item.node.kind == exact_scene::Kind::Field as u32
+            || item.node.flags & exact_scene::flag::FIELDMULTILINE != 0
+            || cfg!(any(exact_single_line_inputs, not(exact_core_product)))
+                && item.node.kind == exact_scene::Kind::Field as u32
     })
 }
 
@@ -112,9 +114,7 @@ pub(crate) fn uses_insets(snapshot: &Snapshot, id: u32) -> bool {
 /// - Tag 3 adds the field's nonzero `FieldInsets` row after the two words.
 /// - Tag 4 carries just the insets for a text label.
 /// - Tags 5 and 6 add top and bottom scroll margins after the words of tags 1 and 3.
-/// When `h.coloured == 0`, `placeholder_color_argb` carries `dynamic_placeholder_argb` (when
-/// provided) or the node's effective-scheme fallback hint colour so `ExactFieldHost` honours
-/// local `color-scheme` scopes even when the host OS theme differs.
+/// Uncoloured hints use the dynamic placeholder or the node's local colour scheme.
 pub fn encode_field_hints(
     buf: &mut Vec<u8>,
     snapshot: &Snapshot,

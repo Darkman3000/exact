@@ -169,7 +169,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
         let p = entry.unwrap().path();
         if p.extension().and_then(|s| s.to_str()) == Some("kt") {
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if name != "Tier2Shaper.kt" {
+            if !matches!(name, "Tier2Shaper.kt" | "InputEditText.kt") {
                 stub_kt.push(p);
             }
         } else if p.is_dir() {

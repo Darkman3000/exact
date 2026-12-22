@@ -335,6 +335,8 @@ nv_stage=$(CDPATH= cd -P -- "$nv_stage" && pwd)
 EXACT_AAPT2="$build_tools/aapt2" EXACT_ANDROID_JAR="$android_jar" EXACT_ANDROID_PACKAGE="$pkg" \
     KOTLIN_STDLIB="$kotlin_stdlib" host_tool exact-android-tool \
     stage-native-views "$stage/assets/app.plan" "$app_dir" "$nv_stage/src" > "$stage/providers.meta"
+has_inputs=$(sed -n 's/^single_line_inputs=//p' "$stage/providers.meta")
+: "${has_inputs:?Update exact-android-tool to report single-line inputs}"
 api_level=$(sed -n 's/^min_sdk=//p' "$stage/providers.meta")
 : "${api_level:?Update exact-android-tool to report the app minimum API}"
 clang="$ndk/toolchains/llvm/prebuilt/$ndk_host/bin/aarch64-linux-android${api_level}-clang"
@@ -450,6 +452,9 @@ if [ "$has_popovers" = 1 ]; then
 fi
 if [ "$has_date_picker" = 1 ]; then
     rustflags="--cfg exact_date_input $rustflags"
+fi
+if [ "$has_inputs" = "1" ]; then
+    rustflags="--cfg exact_single_line_inputs $rustflags"
 fi
 if [ "$has_field_sizing" = "1" ]; then
     rustflags="--cfg exact_field_sizing $rustflags"
@@ -786,6 +791,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ "$base" = ExactPickerHostStub.kt ] && [ "$has_date_picker" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pickers/ExactPickerHost.kt"
+    fi
+    if [ "$base" = InputEditText.kt ] && [ "$has_inputs" = 0 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/fields/InputEditTextStub.kt"
     fi
     if [ "$base" = FieldCommandsStub.kt ] && [ "$has_field_commands" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/fields/FieldCommands.kt"
@@ -1195,6 +1203,9 @@ compile_host() {
         # All stub helpers in ExactNativeViewHostStub.kt are inline; remove the unreferenced
         # facade class so D8 fallback builds also ship zero native-view or stub classes (P9).
         rm -f "$stage/classes/exact/android/ExactNativeViewHostStubKt.class"
+    fi
+    if [ "$has_inputs" = 0 ]; then
+        rm -f "$stage/classes/exact/android/InputEditTextStubKt.class"
     fi
     if [ "$has_field_sizing" = "0" ]; then
         rm -f "$stage/classes/exact/android/GrowingFieldStubKt.class"

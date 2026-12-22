@@ -65,6 +65,15 @@ pub fn preflight() -> Result<()> {
     sdk::Sdk::resolve(&workspace()?, true).map(drop)
 }
 
+pub fn uses_single_line_inputs(plan: &exact_plan::Plan) -> bool {
+    use exact_core_plan::{node_bindings, vocab::NodeType, vocab::PropId, BindingKey};
+    plan.nodes.iter().any(|node| {
+        node.node_type == NodeType::TextInput as u8
+            && !node_bindings(plan, &node)
+                .any(|b| b.is_prop(PropId::SemanticTag) && b.direct_text(plan) == Some("textarea"))
+    })
+}
+
 pub use build::build;
 pub use game::{
     build_game, build_game_with_key, game_signer, verify_bundles, verify_game_apk, GameSizes,
