@@ -1,4 +1,4 @@
-fn colour_source(name: &str, contract: &str) -> Result<PathBuf> {
+fn contract_source(name: &str, contract: &str) -> Result<PathBuf> {
     let dir = root().join(format!(
         "target/scene-admission/{name}-{}",
         std::process::id()
@@ -10,7 +10,7 @@ fn colour_source(name: &str, contract: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn colour_products(
+fn fixture_products(
     name: &str,
     source: &Path,
     mut check: impl FnMut(&mut pool::Device, &Product) -> Result<()>,
@@ -45,6 +45,23 @@ fn colour_products(
     }
 }
 
+fn write_revisions(
+    device: &pool::Device,
+    product: &Product,
+    revisions: [(&str, &exact_scene::Revision); 2],
+) -> Result<()> {
+    let documents = device.documents(product)?;
+    fs::create_dir_all(&documents).map_err(|e| e.to_string())?;
+    for (name, revision) in revisions {
+        fs::write(
+            documents.join(format!("{name}.json")),
+            serde_json::to_vec(revision).unwrap(),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "reads the actually mounted UIKit border colours"]
 fn inset_border_presents_the_shaded_role_fallback() -> Result<()> {
@@ -54,12 +71,12 @@ fn inset_border_presents_the_shaded_role_fallback() -> Result<()> {
     else {
         panic!("the fill role has a fallback pair")
     };
-    let source = colour_source("inset-role", &format!(concat!(
+    let source = contract_source("inset-role", &format!(concat!(
         "component App\n  view\n    column\n",
         "      box width=60 height=20 border-top-width=4 border-top-style=\"inset\" border-top-color=\"-exact-fill\" aria-label=\"Role border\"\n",
         "      box width=60 height=20 border-top-width=4 border-top-style=\"inset\" border-top-color=\"light-dark(#{:08x}, #{:08x})\" aria-label=\"Literal border\"\n",
     ), light.0, dark.0))?;
-    colour_products("inset-role", &source, |device, product| {
+    fixture_products("inset-role", &source, |device, product| {
         let (tree, _) = launch(
             device,
             product,
@@ -86,7 +103,7 @@ fn inset_border_presents_the_shaded_role_fallback() -> Result<()> {
 #[ignore = "passes a whole hostless role revision to the simulator fixture decoder"]
 fn literal_fixture_refuses_a_role_revision() -> Result<()> {
     use exact_scene::{ColourRole, ColourRoles, Item, Kind, Node, Paint, Producer, Tables};
-    let source = colour_source(
+    let source = contract_source(
         "colour-schema",
         "component App\n  view\n    box width=40 height=20 background-color=\"red\"\n",
     )?;
@@ -130,16 +147,8 @@ fn literal_fixture_refuses_a_role_revision() -> Result<()> {
         "the producer must supply a role row"
     );
     assert_eq!(role.header.whole, 1);
-    colour_products("colour-schema", &source, |device, product| {
-        let documents = device.documents(product)?;
-        fs::create_dir_all(&documents).map_err(|e| e.to_string())?;
-        for (name, revision) in [("literal", &literal), ("role", &role)] {
-            fs::write(
-                documents.join(format!("{name}.json")),
-                serde_json::to_vec(revision).unwrap(),
-            )
-            .map_err(|e| e.to_string())?;
-        }
+    fixture_products("colour-schema", &source, |device, product| {
+        write_revisions(device, product, [("literal", &literal), ("role", &role)])?;
         let (tree, _) = launch(
             device,
             product,
@@ -157,6 +166,89 @@ fn literal_fixture_refuses_a_role_revision() -> Result<()> {
         eprintln!(
             "literal UIKit fixture accepted the literal revision and refused the role revision"
         );
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "reparents a painted row and reuses its former container on UIKit"]
+fn move_row_before_reusing_its_container() -> Result<()> {
+    use exact_scene::{flag, Acknowledgement, Item, Kind, Node, Paint, Producer, Tables};
+    // A scroll handler links the row pool. Paint selects the view type to reuse.
+    let source = contract_source(
+        "row-move",
+        r#"component App:
+  state offset = 0
+  action moved(x: number, y: number):
+    offset = y
+  view:
+    scroll scroll=moved height=96:
+      for i in range(60) key=i:
+        view height=24 background-color="red"
+"#,
+    )?;
+    // Appending row 4 after a stable sibling puts it in the tail batch.
+    // Prepending box 9 to control 7 schedules it in the earlier ordering
+    // batch. The pool still holds box 3 with row 4 inside it.
+    let tree = |moved: bool| {
+        let mut tables = Tables {
+            roots: vec![1],
+            ..Tables::default()
+        };
+        let mut add = |id: u32, children: &[u32]| {
+            let (kind, flags) = match id {
+                1 => (Kind::Scroll, flag::SCROLLS),
+                7 => (Kind::Pressable, flag::PRESSABLE),
+                _ => (Kind::Box, 0),
+            };
+            tables.items.push(Item {
+                node: Node::new(id, 1, kind as u32, flags, 0., 0., 24., 24.),
+                children: children.to_vec(),
+            });
+            if matches!(id, 4 | 6 | 8 | 9) {
+                let paint = Paint {
+                    node: id,
+                    background_light: 0xff0000ff,
+                    background_dark: 0xff0000ff,
+                    ..Paint::default()
+                };
+                tables
+                    .sides
+                    .paints
+                    .insert(id.into(), (paint, String::new()));
+            }
+        };
+        add(1, &[2, if moved { 4 } else { 3 }]);
+        add(2, &[]);
+        if !moved {
+            add(3, &[4]);
+        }
+        add(4, &[5]);
+        add(5, &[6]); // No view between the moving row and its painted child.
+        add(6, &[7]);
+        if moved {
+            add(7, &[9, 8]);
+            add(9, &[]);
+        } else {
+            add(7, &[8]);
+        }
+        add(8, &[]);
+        tables
+    };
+    let mut producer = Producer::new(1, 1)?;
+    let whole = producer.next(tree(false))?.unwrap();
+    producer.acknowledge(&Acknowledgement::new(1, whole.header.revision, 1))?;
+    let delta = producer.next(tree(true))?.unwrap();
+    fixture_products("row-move", &source, |device, product| {
+        write_revisions(device, product, [("list", &whole), ("move", &delta)])?;
+        let (tree, _) = launch(device, product, "row-move.json", &["--move-row"], None)?;
+        let result = &tree["rowMove"];
+        eprintln!("UIKit row move {result}");
+        assert_eq!(result["reused"], true, "{result}");
+        assert_eq!(result["retained"], true, "{result}");
+        assert_eq!(result["scroll"], json!([2, 4]), "{result}");
+        assert_eq!(result["nested"], true, "{result}");
+        assert_eq!(result["control"], json!([9, 8]), "{result}");
         Ok(())
     })
 }

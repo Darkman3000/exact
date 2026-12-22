@@ -1012,6 +1012,10 @@ class ExactCanvasView(
         }
 
         if (node.isScrollable) {
+            // Clip the stretched viewport on the parent canvas so its corners stay fixed.
+            val clipSave = if (hasRadius && node.clipEnabled) {
+                canvas.save().also { primitives.clipChildren(canvas, node, wPx, hPx, hasRadius) }
+            } else -1
             val more = edges.draw(canvas, node.id == activeScrollId, wPx, hPx) { target ->
                 val scSave = target.save()
                 target.clipRect(0f, 0f, wPx, hPx)
@@ -1048,6 +1052,7 @@ class ExactCanvasView(
                 if (scene.editableIds.isNotEmpty()) (parent as? FieldScrollLayout)?.drawFields(target, node.id)
                 target.restoreToCount(scSave)
             }
+            if (clipSave >= 0) canvas.restoreToCount(clipSave)
             if (more) postInvalidateOnAnimation()
         } else if (node.children.isNotEmpty() && node.kind != KIND_SVG) {
             val clipSave = if (node.clipEnabled) {

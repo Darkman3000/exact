@@ -229,6 +229,9 @@ component SheetApp:
   derive tooLarge = selectedBytes - 1 + copyEnd.length > 65536
   derive canClear = canFill && selectedBytes > (bottom - top + 1) * (right - left + 1)
   derive canSum = canFill && lineSelected && draft == "" && totalFits && destination.source == "" && !confirming && !growsDown && !growsRight && !tooLarge
+  derive canAppend = canFill && !multiple && !visiting && draft == "" && !confirming
+  derive canAddRow = canAppend && fitsTable(tableRows.length + 1, sheet.columns.length)
+  derive canAddColumn = canAppend && fitsTable(tableRows.length, sheet.columns.length + 1)
   derive canSort = canFill && bottom > top && left == right && sheet.formulas == 0 && !confirming
   resource orders = sortRows(tableRows.slice(top, bottom + 1).map(row => readCell(tableRows, row.index, left).source)) when sorting && canSort as shape RowOrder else empty()
   derive canAscend = orders.ascending != "" && orders.ascending.length <= historyRoom
@@ -352,16 +355,21 @@ component SheetApp:
     record(change)
     firstColumn = reveal(firstColumn, activeColumn, visibleCount)
     focus("selection")
+  action place(r: number, c: number, source: string, kind: string):
+    record(Edit(row=r, column=c, text=source, fill=kind, height=1, width=1))
+    firstColumn = reveal(firstColumn, c, visibleCount)
+    if kind == "":
+      scrollIntoView("grid", r, block="nearest")
+    choose(r, c)
   action addTotal:
     if canSum:
-      let r = totalRow
-      let c = totalColumn
-      let kind = growth
-      record(Edit(row=r, column=c, text=`=SUM(${rangeAddress})`, fill=kind, height=1, width=1))
-      firstColumn = reveal(firstColumn, c, visibleCount)
-      if kind == "":
-        scrollIntoView("grid", r, block="nearest")
-      choose(r, c)
+      place(totalRow, totalColumn, `=SUM(${rangeAddress})`, growth)
+  action addRow:
+    if canAddRow:
+      place(tableRows.length, activeColumn, "", "expandDown")
+  action addColumn:
+    if canAddColumn:
+      place(activeRow, sheet.columns.length, "", "expandRight")
   action apply:
     if canApply:
       commit(Edit(row=top, column=left, text=replacement, fill="", height=height, width=width))
@@ -504,8 +512,8 @@ component SheetApp:
         if sheet.columns.length > 3:
           button (visibleCount == 6 ? "Wider" : "Compact") press=changeWidth testId="width" aria-label=(visibleCount == 6 ? "Show three wider columns" : "Show up to six compact columns") appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=84 height=32 font-size=14 font-weight=600
         if active.address != "" && !interrupted:
-          button (sheet.tsv == "" ? "Over 64 KiB" : input.csv ? "Save TSV" : "Save a copy") press=saveCopy aria-keyshortcuts="Control+Shift+S" disabled=(sheet.tsv == "" || pending(sheet)) testId="export" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=112 height=32 font-size=14 font-weight=600
-          button (multiple ? "Copy range" : "Copy cell") press=copyCell disabled=(tooLarge || pending(sheet)) aria-keyshortcuts="Control+C" testId="copy" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=108 height=32 font-size=14 font-weight=600
+          button (sheet.tsv == "" ? "Over 64 KiB" : input.csv ? "Save TSV" : "Save a copy") id=`export-${applied}` press=saveCopy aria-keyshortcuts="Control+Shift+S" disabled=(sheet.tsv == "" || pending(sheet)) testId="export" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=112 height=32 font-size=14 font-weight=600
+          button (multiple ? "Copy range" : "Copy cell") id=`copy-${applied}-${rangeAddress}-${showFormulas ? "source" : "value"}` press=copyCell disabled=(tooLarge || pending(sheet)) aria-keyshortcuts="Control+C" testId="copy" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=108 height=32 font-size=14 font-weight=600
         button (showFormulas ? "Show values" : "Show formulas") press=toggle aria-keyshortcuts="F5" testId="toggle" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=136 height=32 font-size=14 font-weight=600
       row height=56 align-items="center" gap=8 flex-shrink=0:
         textarea id="draft" value=draft input=typeValue placeholder="Type or paste cells  ·  Ctrl+Enter to apply" aria-label="New value or formula" maxlength=4096 height=56 flex=1 min-width=0 testId="draft"
@@ -624,4 +632,9 @@ component SheetApp:
                   elif keepDraft:
                     text "Apply or clear the draft before loading a different cell." testId="keep-draft" height=22 font-size=14 color="light-dark(#445a78, #b7cbe5)"
                   else:
-                    text `${tableRows.length} ${tableRows.length == 1 ? "row" : "rows"}    /    ${sheet.columns.length} ${sheet.columns.length == 1 ? "column" : "columns"}    /    ${sheet.formulas} ${sheet.formulas == 1 ? "formula" : "formulas"}    /    ${applied == 0 ? "Local preview" : "Unsaved · Save a copy"}` font-size=14 height=22 color="light-dark(#445a78, #b7cbe5)" testId="count" flex-shrink=0
+                    row height=22 align-items="center" gap=8 flex-shrink=0:
+                      text `${tableRows.length} ${tableRows.length == 1 ? "row" : "rows"}    /    ${sheet.columns.length} ${sheet.columns.length == 1 ? "column" : "columns"}    /    ${sheet.formulas} ${sheet.formulas == 1 ? "formula" : "formulas"}    /    ${applied == 0 ? "Local preview" : "Unsaved · Save a copy"}` font-size=14 height=22 color="light-dark(#445a78, #b7cbe5)" testId="count" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                      if canAddRow:
+                        button "Add row" id=`append-row-${active.address}-${tableRows.length}` press=addRow testId="add-row" aria-label=`Add row ${tableRows.length + 1} at the end` appearance="none" display="flex" justify-content="center" align-items="center" height=22 width=80 border-radius=4 font-size=14 font-weight=600 color="light-dark(#254d92, #c5dcff)" background-color="light-dark(#dfe9ff, #30456a)"
+                      if canAddColumn:
+                        button "Add column" id=`append-column-${active.address}-${sheet.columns.length}` press=addColumn testId="add-column" aria-label=`Add column ${"ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(sheet.columns.length, sheet.columns.length + 1)} at the end` appearance="none" display="flex" justify-content="center" align-items="center" height=22 width=106 border-radius=4 font-size=14 font-weight=600 color="light-dark(#254d92, #c5dcff)" background-color="light-dark(#dfe9ff, #30456a)"

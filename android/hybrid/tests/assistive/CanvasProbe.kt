@@ -372,6 +372,17 @@ private fun checkBoxClips(context: Context) {
     expect(320 + 8, 32, Color.BLUE)
     expect(320 + 48, 32, Color.RED)
 
+    scene.nodes.getValue(5).apply {
+        flags = FLAG_SCROLLS
+        contentHeight = 128f
+        scrollY = 16f
+    }
+    pixels.eraseColor(Color.TRANSPARENT)
+    view.draw(Canvas(pixels))
+    expect(128 + 18, 10, Color.TRANSPARENT)
+    expect(128 + 22, 16, Color.BLUE)
+    expect(128 + 32, 56, Color.TRANSPARENT)
+
     // The row fits the port but the item overflows it by more than the culling margin.
     scene.roots = intArrayOf(7)
     scene.nodes[7] = SceneNode(7).apply {

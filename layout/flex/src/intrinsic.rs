@@ -180,7 +180,7 @@ impl Intrinsic {
                         return FrameStep::Continue;
                     }
                     let orthogonal = vertical(s.writing) != vertical(self.c.writing);
-                    let question = if orthogonal {
+                    let mut question = if orthogonal {
                         let space = item.base_space(s, &self.c, self.input.env);
                         Question {
                             node,
@@ -197,6 +197,16 @@ impl Intrinsic {
                             kind: QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space)),
                         }
                     };
+                    // A lower bound for each minimum keeps the minimum sums lower bounds
+                    // and leaves the maximum sums exact. Only keywords read the minimum.
+                    if self.input.max_content_only
+                        && !parent.uses_intrinsic_keyword(0)
+                        && item.max_content_suffices(s, &self.c)
+                    {
+                        if let QuestionKind::Intrinsic(input) = &mut question.kind {
+                            input.max_content_only = true;
+                        }
+                    }
                     self.pending = Some(item);
                     return FrameStep::Ask(question);
                 }

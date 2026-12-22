@@ -1075,8 +1075,14 @@ original list generation.
 
 Offer Move up and Move down as `NSAccessibilityCustomAction` entries
 where the adjacent move is available. Command+Option+Up or Down on a
-focused grip makes the same move once per key press. Preserve the
-authored button role, name, selection and click action.
+focused grip makes the same move once per key press. Both require part
+of the grip inside its AppKit clip and the window’s content layout
+rectangle when invoked. Preserve the authored button role, name,
+selection and click action.
+
+Scroll one point past the second grip while it still has focus. It must
+decline the shortcut, key repeat and a saved accessibility action. With
+half the grip visible again it must handle the shortcut.
 
 `reorder_virtual_rows_by_key` drives the 12-row example through the worker.
 `reorder_past_recycled_rows` drives 32 rows with the direct session and

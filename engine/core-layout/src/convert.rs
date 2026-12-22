@@ -151,13 +151,13 @@ impl CoreLayoutDriver {
         style: &ComputedStyle,
     ) -> Result<BoxStyle, CoreFault> {
         let uniform_border = style.border.length(0)?.unwrap_or(0).max(0);
-        let painted = style.painted_border();
-        let border = if uniform_border == 0 && painted == [0.0; 4] {
+        let sides = style.layout_border();
+        let border = if uniform_border == 0 && sides == [0.0; 4] {
             LayoutSides::default()
         } else {
             let border_side = |i: usize| -> Result<LayoutUnit, CoreFault> {
                 let sum = uniform_border
-                    .checked_add(exact_core::layout_seam::point_units(painted[i])?)
+                    .checked_add(exact_core::layout_seam::point_units(sides[i])?)
                     .ok_or(CoreFault::IntegerOverflow)?;
                 Ok(LayoutUnit::from_raw(sum))
             };

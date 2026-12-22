@@ -688,9 +688,10 @@ fn parse_metric(
     let id = StyleId::from_bit(u32::from(b.id))?;
     let resolved = match (value.as_str()?, super::style_operand(id)) {
         ("-exact-grouped-card-inset", Some(P::MARGIN_LEFT | P::MARGIN_RIGHT))
-        | ("-exact-grouped-section-top-first", Some(P::MARGIN_TOP)) => {
-            StyleValue::ControllerMargin(length.length(0).ok()??)
-        }
+        | (
+            "-exact-grouped-section-top-first" | "-exact-grouped-section-top",
+            Some(P::MARGIN_TOP),
+        ) => StyleValue::ControllerMargin(length.length(0).ok()??),
         ("-exact-grouped-label-inset", Some(P::PAD_LEFT | P::PAD_RIGHT))
             if column == Column::Ios =>
         {

@@ -326,17 +326,42 @@ final class SceneAdmissionObserver {
         } ?? []
       }
     }
-    if CommandLine.arguments.contains("--literal-colour-fixture") {
+    func fixture(_ name: String) throws -> Revision? {
       let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-      row["fixtureAccepted"] = ["literal", "role"].map { name in
-        guard let bytes = try? Data(contentsOf: directory.appendingPathComponent(name + ".json"))
-        else { return "missing" }
-        let raw = bytes.withUnsafeBytes {
-          exact_revision_fixture($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+      let bytes = try Data(contentsOf: directory.appendingPathComponent(name + ".json"))
+      let raw = bytes.withUnsafeBytes {
+        exact_revision_fixture($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+      }
+      guard let raw else { return nil }
+      return Revision(raw)
+    }
+    if CommandLine.arguments.contains("--move-row") {
+      let list = SessionView(frame: session.bounds, holding: Snapshot())
+      session.addSubview(list)
+      defer { list.removeFromSuperview() }
+      do {
+        guard let whole = try fixture("list"), let delta = try fixture("move") else {
+          throw NSError(domain: "cannot decode row move", code: 1)
         }
-        guard let raw else { return "refused" }
-        _ = Revision(raw)
-        return "accepted"
+        try list.apply(whole)
+        let old = list.views
+        try list.apply(delta)
+        row["rowMove"] =
+          [
+            "reused": old[3] != nil && list.views[9] === old[3],
+            "retained": [1, 2, 4, 6, 7, 8].allSatisfy {
+              old[$0] != nil && list.views[$0] === old[$0]
+            },
+            "scroll": list.views[1]?.subviews.filter { $0.tag > 0 }.map(\.tag) ?? [],
+            "nested": list.views[6]?.superview === list.views[4]
+              && list.views[7]?.superview === list.views[6] && list.views[5] == nil,
+            "control": list.views[7]?.subviews.map(\.tag) ?? [],
+          ] as [String: Any]
+      } catch { row["rowMove"] = String(describing: error) }
+    }
+    if CommandLine.arguments.contains("--literal-colour-fixture") {
+      row["fixtureAccepted"] = ["literal", "role"].map { name in
+        do { return try fixture(name) == nil ? "refused" : "accepted" } catch { return "missing" }
       }
     }
     #if IMAGES

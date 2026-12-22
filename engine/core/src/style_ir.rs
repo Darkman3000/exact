@@ -150,47 +150,35 @@ impl StylePropId {
         }
         Ok(Self(token | 0x8000))
     }
-    /// Properties whose computed length can depend on the box's resolved font.
-    pub fn font_relative_length(self) -> bool {
-        self.limit().is_some()
+    fn offset(self) -> bool {
+        matches!(self, Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT)
+    }
+    fn signed_inset(self) -> bool {
+        self.offset() || self.margin_side().is_some() || self.scroll_margin()
+    }
+    fn inset_length(self) -> bool {
+        self.signed_inset()
             || self.scroll_spacing()
             || self.padding_side().is_some()
-            || self.margin_side().is_some()
+            || self.limit().is_some()
+            || matches!(self, Self::WIDTH | Self::HEIGHT | Self::FLEX_BASIS)
+    }
+    /// Properties whose computed length can depend on the box's resolved font.
+    pub fn font_relative_length(self) -> bool {
+        self.inset_length()
             || matches!(
                 self,
-                Self::WIDTH
-                    | Self::HEIGHT
-                    | Self::TOP
-                    | Self::RIGHT
-                    | Self::BOTTOM
-                    | Self::LEFT
-                    | Self::FLEX_BASIS
-                    | Self::ROW_GAP
-                    | Self::COLUMN_GAP
-                    | Self::LETTER_SPACING
+                Self::ROW_GAP | Self::COLUMN_GAP | Self::LETTER_SPACING
             )
     }
     /// Whether a font-relative or point length on this property admits `n`.
     pub fn accepts_font_relative(self, n: f32) -> bool {
-        let signed = self.margin_side().is_some()
-            || self.scroll_margin()
-            || matches!(
-                self,
-                Self::TOP | Self::RIGHT | Self::BOTTOM | Self::LEFT | Self::LETTER_SPACING
-            );
-        self.font_relative_length() && n.is_finite() && (n >= 0. || signed)
+        self.font_relative_length()
+            && n.is_finite()
+            && (n >= 0. || self.signed_inset() || self == Self::LETTER_SPACING)
     }
     pub fn accepts_math_input(self) -> bool {
-        matches!(
-            self,
-            Self::WIDTH
-                | Self::HEIGHT
-                | Self::TOP
-                | Self::RIGHT
-                | Self::BOTTOM
-                | Self::LEFT
-                | Self::FONT_SIZE
-        )
+        self.offset() || matches!(self, Self::WIDTH | Self::HEIGHT | Self::FONT_SIZE)
     }
     fn accepts(self, v: StyleValue) -> bool {
         use StyleValue::*;
@@ -210,21 +198,7 @@ impl StylePropId {
             return self.accepts_font_relative(f32::from_bits(bits));
         }
         if let Inset(inset) = v {
-            return inset.edge < 4
-                && (self.scroll_spacing()
-                    || self.padding_side().is_some()
-                    || self.margin_side().is_some()
-                    || self.limit().is_some()
-                    || matches!(
-                        self,
-                        Self::WIDTH
-                            | Self::HEIGHT
-                            | Self::TOP
-                            | Self::RIGHT
-                            | Self::BOTTOM
-                            | Self::LEFT
-                            | Self::FLEX_BASIS
-                    ));
+            return inset.edge < 4 && self.inset_length();
         }
         match self {
             Self::FONT_STYLE | Self::FONT_VARIANT_NUMERIC => matches!(v, Keyword(0..=1)),
@@ -302,14 +276,7 @@ impl StylePropId {
             {
                 true
             }
-            Self::TOP
-            | Self::RIGHT
-            | Self::BOTTOM
-            | Self::LEFT
-            | Self::MARGIN_TOP
-            | Self::MARGIN_RIGHT
-            | Self::MARGIN_BOTTOM
-            | Self::MARGIN_LEFT => {
+            p if p.margin_side().is_some() || p.offset() || p.limit().is_some() => {
                 matches!(
                     v,
                     Length(_) | Percent(_) | Auto | Calc(_) | Math(1..) | Rem(_)
@@ -319,12 +286,6 @@ impl StylePropId {
                 matches!(
                     v,
                     Length(_) | Percent(_) | Auto | Calc(_) | Math(1..) | Keyword(0..=2) | Rem(_)
-                )
-            }
-            Self::MIN_WIDTH | Self::MIN_HEIGHT | Self::MAX_WIDTH | Self::MAX_HEIGHT => {
-                matches!(
-                    v,
-                    Length(_) | Percent(_) | Auto | Calc(_) | Math(1..) | Rem(_)
                 )
             }
             Self::FONT_SIZE if v.named_font().is_some() => true,
@@ -348,7 +309,7 @@ impl StylePropId {
             Self::JUSTIFY | Self::ALIGN_CONTENT => matches!(v, Keyword(0..=9)),
             p if p.border_width_side().is_some() => {
                 matches!(v, Hairline)
-                    || matches!(v, Factor(bits) if f32::from_bits(bits).is_finite() && f32::from_bits(bits)>=0.)
+                    || matches!(v, Factor(bits) | OverlayWidth(bits) if f32::from_bits(bits).is_finite() && f32::from_bits(bits)>=0.)
             }
             p if p.border_style_side().is_some() => matches!(v, Keyword(0..=5)),
             Self::ALIGN_SELF => matches!(v, Keyword(0..=8)),
@@ -446,6 +407,8 @@ pub enum StyleValue {
     HeadingWeight,
     /// One physical pixel in the host display grid (LLP 1115.000 D10.3).
     Hairline,
+    /// A separator painted inside the box without taking space from its children.
+    OverlayWidth(u32),
     /// A template in the session layout driver’s selected table.
     GridColumns(u32),
     Integer(u32),
@@ -926,6 +889,7 @@ pub struct ComputedStyle {
     pub overflow: [u16; 2],
     pub border: StyleValue,
     pub border_style: [u8; 4],
+    pub overlay_edges: u8,
     pub border_width: [u32; 4],
     /// Literal RGBA or a one-based schema ordinal when the text has role ink.
     pub color: u32,
@@ -970,6 +934,7 @@ impl Default for ComputedStyle {
             border: StyleValue::Length(0),
             border_style: [0; 4],
             border_width: [3.0f32.to_bits(); 4],
+            overlay_edges: 0,
             color: 0x000000ff,
             dark: 0,
             font_size: 16 * 64,
@@ -1026,9 +991,17 @@ impl ComputedStyle {
         })
     }
 
+    pub fn layout_border(&self) -> [f32; 4] {
+        self.border_widths(self.overlay_edges)
+    }
+
     pub fn painted_border(&self) -> [f32; 4] {
+        self.border_widths(0)
+    }
+
+    fn border_widths(&self, excluded: u8) -> [f32; 4] {
         core::array::from_fn(|i| {
-            if self.border_style[i] >= 2 {
+            if self.border_style[i] >= 2 && excluded & (1 << i) == 0 {
                 f32::from_bits(self.border_width[i])
             } else {
                 0.
@@ -1128,6 +1101,7 @@ impl ComputedStyle {
             && self.align_content == other.align_content
             && self.gap == other.gap
             && self.border_style == other.border_style
+            && self.overlay_edges == other.overlay_edges
             && self.border_width == other.border_width
             && self.border == other.border
             && self.display == other.display

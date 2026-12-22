@@ -246,6 +246,15 @@ fn binding_in<const SELECT: u32>(
             // Static products link the default length before a host exists. Replace only
             // its row component, retaining any explicit cardInset in the linked sum.
             let decl = match (decl, links.uikit_row_inset) {
+                // UIKit paints these separators inside the grouped row allocation.
+                (crate::Declaration::Set(StyleValue::Factor(width)), _)
+                    if !binding.written
+                        && id.border_width_side().is_some()
+                        && original.as_str() == Some("-exact-grouped-edge-width")
+                        && links.admission_host() == crate::AdmissionHost::UIKit =>
+                {
+                    crate::Declaration::Set(StyleValue::OverlayWidth(width))
+                }
                 (crate::Declaration::Set(value), Some(inner))
                     if grouped && column == Some(crate::StyleColumn::Ios) =>
                 {

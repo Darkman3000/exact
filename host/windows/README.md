@@ -98,11 +98,20 @@ button **Change speed. Normal**. Invoking it changes the name to
 The first request schedules a presentation, even in an idle window.
 A client can then find visible buttons, check their bounds and enabled
 state, request focus or invoke them. Only the active window reports
-keyboard focus. This preview excludes windows with native input fields,
-buttons inside scrolling content and other controls such as sliders.
+keyboard focus. This preview excludes windows with native input fields
+and controls such as sliders.
 
-From a signed-in Windows session, check the name change and try the
-saved command again after closing Player. The test uses its own
+By default, buttons inside scrolling content stay private. With
+`COMMAND_BUTTONS`, set `const SCROLL_BUTTONS: bool = true;` to expose
+the visible portion of each button there too. Give list items stable
+keys and label commands with information the reader should hear.
+Player exposes track titles and formats. It leaves out directory paths.
+A command that scrolls entirely out of view expires. Find it again
+after scrolling back.
+
+From a signed-in Windows session, check the speed change, scroll to
+the last track and back, and invoke Play next. Try the old command
+again after closing Player. The test uses its own
 desktop and leaves playback stopped.
 
 ```sh
@@ -577,6 +586,12 @@ same file before releasing the mouse. The button stays mounted so a
 second arrow key can move the selection again. Use the entry key,
 without putting the name or contents in the ID.
 
+Choose the parts of the ID that determine what leaves the app.
+[Chat](../../apps/chat/app.contract) uses the original message
+number. [Sheet](../../apps/sheet/app.contract) copies a range, so
+it includes the range address, formula view and edit position.
+Saving the whole table needs just the edit position.
+
 Use a keyed region when the whole control should be replaced.
 [Local Chat](../../apps/local-chat/app.contract) gives each review a
 version so a press on an earlier review cannot send the new message.
@@ -614,6 +629,13 @@ fn main() -> Result<(), String> {
 Cancel returns `Ok(None)`. In `open_table`, check the selected
 path and file contents just as you would a path argument.
 The filter helps people find a file. It cannot validate a file.
+
+Enable `new-document` to offer a blank document in the Open dialog.
+Call `choose_file_or_new(title, filter, "New blank table")` in place
+of `choose_file`. Match the returned `DocumentChoice`. Open the path
+only for `Open(path)`. Build an in-memory document for `New` and exit
+on `Cancel`. [Sheet](sheet/main.rs) uses the same parser for a new
+table and an imported TSV.
 
 Use `choose(title, Some(filter))` for multiple files and
 `choose(title, None)` for one folder. Both return an empty list
@@ -716,6 +738,12 @@ more. Scrolling elsewhere or moving focus cancels the request.
 ## Calculate a table
 
 [Sheet](../../apps/sheet/app.contract) opens a local TSV or CSV file.
+To start without a file, run Sheet and choose **New blank table**.
+Select one cell with an empty draft. **Add row** takes you to a new
+row at the bottom in the same column. **Add column** takes you to the
+right edge in the same row. Press Ctrl+Z in the grid to undo either
+change. Choose **Save a copy** to keep the expanded table.
+
 [TypeScript](../../apps/sheet/app.ts) calculates numeric cells,
 references such as `=B2*C2`, and sums such as `=SUM(D2:D7)`. Arithmetic
 supports parentheses, addition, subtraction, multiplication and division.
@@ -736,8 +764,13 @@ cargo build --release -p exact-windows --features sheet --bin exact-sheet
 .\target\release\exact-sheet.exe
 ```
 
-Choose one local TSV or CSV file, or pass its path at launch.
-For a guided example, choose [Market.tsv](../../apps/sheet/Market.tsv).
+Choose **New blank table** in the Open dialog to start with six
+columns and 20 rows. Select A1, type `=2*3` in **New value or formula**
+and press Ctrl+Enter. Choose **Save a copy** to create a TSV.
+Nothing is written until you save.
+
+To open an existing table, choose one local TSV or CSV file or pass
+its path at launch. For a guided example, choose [Market.tsv](../../apps/sheet/Market.tsv).
 Select B2 and enter `=20+20` in **New value or formula**. Press
 Ctrl+Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its
@@ -805,6 +838,18 @@ To average the prices in the sample, select C8 and apply
 Each function takes one rectangular range. Labels and blanks are
 ignored. Zeroes count and formula errors carry through. An empty
 range gives zero except for `AVERAGE`, which gives `#DIV/0!`.
+
+Open [Tickets.tsv](../../apps/sheet/Tickets.tsv). A 4.5% fee applies
+to each sale and refund. In E2, `=ROUND(D2*4.5/100,2)` rounds 0.585 to
+0.59. The three rounded fees add up to 1.18. Applying 4.5% to the
+total sales instead gives 1.17. To rebuild the fees, clear E3 and E4,
+select E2 through E4 and press Ctrl+D.
+
+`ROUND(value, places)` changes the value used in later calculations.
+A negative number of places rounds to the left of the decimal point.
+Sheet drops the fractional part of the places argument and rounds
+decimal ties away from zero. The input to ROUND still uses the
+floating-point result of any earlier calculations.
 
 Open [Restock.tsv](../../apps/sheet/Restock.tsv). In E2,
 `=IF(B2<C2,C2-B2,0)` orders only the missing pencils. Change B2
@@ -1057,6 +1102,13 @@ before Day 10.md. It sorts all names before showing the first page.
 Changing order clears the selection and keeps your filter and search.
 For text searches, it reads the files on the new first page.
 Back restores the parent folder's page and order.
+
+Choose **Largest on page** to put the biggest files at the top of
+the current page. Folders follow the files. Choose it again to return
+to name order. A single selection and its preview stay open. Changing
+the sort clears a group selection. Each page still contains the same
+names. To compare files across pages, narrow the folder search to
+128 results or fewer. Text results and **All names** stay in name order.
 
 Press Ctrl+F or click **Filter names** and type part of a name. The
 filter applies to the current page of up to 128 items. Changing the
@@ -1351,6 +1403,12 @@ to add or remove rows. The other modifiers are `altKey` and `metaKey`.
 the top left of the client area. Keyboard activation supplies false
 modifiers and zero coordinates. Windows does not supply a click count.
 
+To start with a permanent input ready for typing, add
+`autofocus=true`. Use a literal boolean. If two inputs request
+focus, the first in reading order wins. This applies once when
+the display opens. A later reply or resize leaves focus where
+the user put it. See [Notes search](../../apps/notes/document/search.contract).
+
 For two independent editors, enable `paired-fields` and set
 `const INPUTS: usize = 2;` in the display's `Sources` implementation.
 Give each field its own string and input action. Place both in fixed,
@@ -1458,11 +1516,18 @@ With up to 32 Markdown names (including `.MD`), you can search
 names and saved text. For example, a 20 KiB journal appears as
 **Name only** beside a short note. You can search for the journal
 by name and open it. Only the short note offers a preview.
-In a larger folder, search names only.
+In a larger folder, start by searching names.
 Press Enter to review the selected name, then Enter again to open
 the current file with that name. It may have changed since you
 chose the folder. The list fits up to 8,192 names and 1 MiB of
 UTF-8 including four bytes per name.
+
+Filter a large folder to 32 names or fewer, for example by
+typing part of a project name. Check the count and choose
+**Search in 3 notes** for three matches. This opens a new search
+of just those files, including any matches offscreen. Type a
+phrase to find it in the saved text. Notes over 16 KiB remain
+searchable by name. To change the group, reopen the folder.
 
 Use **Choose files** to search the text of up to 32 individual
 notes in a larger folder. From the editor, press Ctrl+Shift+F or
@@ -1482,14 +1547,23 @@ through 16 MiB remain searchable by name. Opening a name reads
 the current file under the 16 MiB editor limit. Both limits include
 any UTF-8 byte order mark. Repeat the search to refresh the list.
 
-Press Ctrl+F and type part of a name or a phrase on one line. Press
-Enter in the search field to move to the results. Use Up, Down, Home
-and End. Press Enter again to open the first matching line, or the
-start of the file for a name match.
+Type part of a name or a phrase on one line. Press Enter in
+the search field to move to the results. Home and End move the
+caret in the field and visit the first and last notes in the
+results. Use Up and Down to choose a match. Press Enter again to
+open the first matching line, or the start of the file for a
+name match. Ctrl+F returns to the field. Escape in the field
+cancels the search.
 
 In text search, choose **Preview** or press Ctrl+R
-from the results. Left and Right visit matches in this note. Page Up
-and Page Down scroll the text without changing the chosen match.
+from the results. The first view shows the saved Markdown source.
+Press Ctrl+R again for **Reading view**. This uses one Contract
+`text` with `markup="markdown"` for the whole note. Lists and
+checkboxes become text. Links show their labels and stay inactive.
+This version uses one font style. Choose **Source** to see the
+punctuation again. Left and Right visit matches in the source,
+including text hidden in Reading view. Page Up and Page Down scroll
+without changing the chosen match.
 Press Escape to return to the results with that line selected.
 Editing the search starts over at the first result.
 

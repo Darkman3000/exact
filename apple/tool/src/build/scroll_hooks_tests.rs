@@ -372,3 +372,49 @@ fn only_generated_grouped_deletes_claim_the_next_swipe() {
         assert_eq!(links.contains("SceneScrollBase = DeleteScroll"), expected);
     }
 }
+
+#[test]
+fn mount_order_links_for_overlays_and_recycled_containers() {
+    let linked = |source: &str, reloadable: bool| {
+        let plan = contract::compile(source).unwrap();
+        let mut hooks = SwiftHooks {
+            row_recycle: crate::selection::reports(&plan),
+            ..Default::default()
+        };
+        let navigation = plan.router.is_some();
+        hooks.configure_window_hosts(&plan, navigation, false, false, false, reloadable);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        links.contains("func movingMountRoots(")
+    };
+    let hello = include_str!("../../../../apps/hello/app.contract");
+    assert!(!linked(hello, false));
+    assert!(linked(hello, true));
+
+    let flat = r#"component App:
+  state open = false
+  view:
+    column:
+      list height=96:
+        for i in range(60) key=i:
+          text "Row"
+"#;
+    assert!(!linked(flat, false));
+    let paged = flat.replace(
+        "list height",
+        "list virtualized=true estimated-item-height=44 height",
+    );
+    assert!(!linked(&paged, false));
+    let tabs = format!("routes nav:\n  tab home \"/\"\n  tab search \"/search\"\n{flat}");
+    assert!(linked(&tabs, false));
+    let nested = flat.replace("text", "row:\n            text");
+    assert!(linked(&nested, false));
+    for overlay in [
+        "if open:\n        column position=\"absolute\"",
+        "dialog id=\"sheet\"",
+        "column popover=\"auto\"",
+    ] {
+        let source = format!("{flat}      {overlay}:\n          text \"More\"\n");
+        assert!(linked(&source, false), "{overlay}");
+    }
+}

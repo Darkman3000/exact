@@ -92,6 +92,7 @@ extension SessionView {
     #if SCROLL || NOTES
       var translated = Set<UInt32>()
     #endif
+    var moving = false
     let shapeFlags = viewShapeFlags() | SceneFlag.stickyTopHeader
     for n in revision.nodes {
       let old = snapshot.node(n.node)
@@ -127,7 +128,10 @@ extension SessionView {
         }
       #endif
       guard !sameChildren else { continue }
-      for child in children where snapshot.parent(child) != Int64(n.node) {
+      for child in children {
+        let parent = snapshot.parent(child)
+        guard parent != Int64(n.node) else { continue }
+        noteMountMove(self, child, parent, &moving)
         geometry.append(child)
         movedChildren.append(child)
       }
@@ -141,6 +145,7 @@ extension SessionView {
     }
     let newRoots = Array(revision.children.prefix(Int(header.roots)))
     let movedRoots = newRoots.filter { snapshot.parent($0) >= 0 }
+    let movingRoot = !movedRoots.isEmpty
     geometry += movedRoots
     #if CANVAS_DEVELOPMENT
       let oldRoots = snapshot.all.filter {
@@ -538,7 +543,8 @@ extension SessionView {
       orderIndex = [:]
       orderKeeps.removeAll(keepingCapacity: true)
       var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
-      for id in mountOrder(ordered + tailOrdered + frames)
+      for id in mountOrder(
+        movingMountRoots(self, ordered + tailOrdered + frames, moving, movingRoot))
       where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {
         let framing = frameSet.contains(id)
         #if SCROLL || NOTES
@@ -1329,6 +1335,10 @@ extension SessionView {
   }
 
   private func collectAutofocus<T>(_ node: T, replacing old: T?, into ids: inout [UInt32]) {}
+}
+private func noteMountMove(_: some UIView, _: UInt32, _: Int64, _: inout Bool) {}
+private func movingMountRoots(_: some UIView, _ ids: [UInt32], _: Bool, _: Bool) -> [UInt32] {
+  ids
 }
 private func prepareRowRasterApply(
   _: some UIView, _: Snapshot, _: inout Set<UInt32>, _: inout Set<UInt32>, _: inout [UInt32],
