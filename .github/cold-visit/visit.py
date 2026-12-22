@@ -1,10 +1,8 @@
 """Film #4213 on the reported phone and OS. This test never edits an Exact app."""
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib, json, os, plistlib, shutil, signal, subprocess as sp, sys, time, traceback, uuid
 from pathlib import Path
-from threading import Event
-from receipts import live, logged, read, sha, write
+from receipts import logged, read, sha, write
 
 SIM = ("xcrun", "simctl")
 HERE = Path(__file__).resolve().parent
@@ -85,51 +83,30 @@ def turn_app():
     return app
 
 
-def changes(program, stop, dest):
-    previous = None
-    with dest.open("x") as file:
-        while True:
-            result = sp.run(["pgrep", "-x", "FirstSave"], stdout=sp.PIPE, timeout=5)
-            assert result.returncode in (0, 1)
-            pids = [int(s) for s in result.stdout.split() if live(int(s), program)]
-            if pids != previous:
-                print(json.dumps(dict(time=time.time(), pids=pids)), file=file, flush=True)
-                previous = pids
-            if stop.wait(0.5):
-                return
-
-
 @contextmanager
-def record(udid, program, out):
-    stop = Event()
+def record(udid, out):
     movie = out / "visit.mp4"
     command = [*SIM, "io", udid, "recordVideo", "--codec", "h264", str(movie)]
-    with (out / "record.log").open("xb") as log, ThreadPoolExecutor(1) as pool:
-        watcher = pool.submit(changes, program, stop, out / "processes.jsonl")
+    with (out / "record.log").open("xb") as log:
+        started = time.time()
+        p = sp.Popen(command, stdout=log, stderr=sp.STDOUT)
         try:
-            started = time.time()
-            p = sp.Popen(command, stdout=log, stderr=sp.STDOUT)
             try:
-                try:
-                    p.wait(timeout=2)
-                    raise RuntimeError("Recorder stopped before launch")
-                except sp.TimeoutExpired:
-                    if watcher.done():
-                        watcher.result()
-                yield
-            finally:
-                if p.poll() is None:
-                    p.send_signal(signal.SIGINT)
-                    try:
-                        p.wait(timeout=30)
-                    except sp.TimeoutExpired:
-                        p.kill()
-                        p.wait()
-                write(out / "movie.json", dict(command=command, start=started, end=time.time(),
-                      exit=p.returncode, video=sha(movie) if movie.is_file() else None))
+                p.wait(timeout=2)
+                raise RuntimeError("Recorder stopped before launch")
+            except sp.TimeoutExpired:
+                pass
+            yield
         finally:
-            stop.set()
-            watcher.result()
+            if p.poll() is None:
+                p.send_signal(signal.SIGINT)
+                try:
+                    p.wait(timeout=30)
+                except sp.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+            write(out / "movie.json", dict(command=command, start=started, end=time.time(),
+                  exit=p.returncode, video=sha(movie) if movie.is_file() else None))
     assert movie.stat().st_size > 0
 
 
@@ -169,10 +146,9 @@ def film(udid, app, gauge, common, out):
         checked[ident] = dict(path=str(path), expected=tree(source), got=tree(path))
     write(out / "installed.json", dict(simulator=udid, bundles=checked))
     assert all(b["expected"] == b["got"] for b in checked.values()), checked
-    installed = Path(checked[ID]["path"])
     result = HERE / (out.name + ".xcresult")
     try:
-        with record(udid, installed / "FirstSave", out):
+        with record(udid, out):
             logged(out / "tests.log", *common, "-destination", f"id={udid}", "-resultBundlePath",
                    result, "test-without-building", timeout=480)
     finally:

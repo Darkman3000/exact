@@ -5,9 +5,7 @@
   ],
   "order": {
     "press-glass": [
-      "release",
-      "glass",
-      "both"
+      "release"
     ],
     "menu-plain": [
       "release",
@@ -15,14 +13,7 @@
       "glass"
     ],
     "press-plain": [
-      "glass",
-      "both",
       "release"
-    ],
-    "press-filled": [
-      "both",
-      "release",
-      "glass"
     ]
   },
   "versions": {

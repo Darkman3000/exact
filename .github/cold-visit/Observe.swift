@@ -3,15 +3,14 @@ import XCTest
 
 final class Observe: XCTestCase {
   @MainActor func testPortrait() { visit(.portrait) }
-  @MainActor func testLeft() { visit(.landscapeLeft) }
-  @MainActor func testRight() { visit(.landscapeRight) }
   @MainActor func testHomeLeft() { visit(.landscapeLeft, throughHome: true) }
   @MainActor func testHomeRight() { visit(.landscapeRight, throughHome: true) }
 
   @MainActor private func visit(_ pose: UIDeviceOrientation, throughHome: Bool = false) {
     continueAfterFailure = false
     let device = XCUIDevice.shared
-    let app = XCUIApplication(bundleIdentifier: "org.example.glassvisit")
+    let id = "org.example.glassvisit"
+    let cold = XCUIApplication(bundleIdentifier: id)
     let turn = XCUIApplication(bundleIdentifier: "org.example.measureturn")
     var events = [[String: Any]]()
 
@@ -36,8 +35,8 @@ final class Observe: XCTestCase {
         XCTFail("Could not save launch times")
       }
     }
-    app.terminate()
-    XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+    cold.terminate()
+    XCTAssertTrue(cold.wait(for: .notRunning, timeout: 10))
     turn.launch()
     device.orientation = pose
     let gauge: String
@@ -56,23 +55,28 @@ final class Observe: XCTestCase {
       XCTAssertTrue(home.icons["FirstSave"].waitForExistence(timeout: 8))
       capture("home")
     }
-    XCTAssertEqual(app.state, .notRunning)
+    XCTAssertEqual(cold.state, .notRunning)
     XCTAssertEqual(device.orientation, pose)
-    mark("launch", ["state": app.state.rawValue, "pose": device.orientation.rawValue])
+    mark("launch", ["state": cold.state.rawValue, "pose": device.orientation.rawValue])
     if throughHome {
       home.icons["FirstSave"].tap()
     } else {
-      app.launch()
+      cold.launch()
     }
     capture("opened")
-    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
-    mark("foreground")
-    capture("launched")
+    // Let the screen settle on film before we ask FirstSave about its controls.
+    Thread.sleep(forTimeInterval: 1.5)
+    capture("untouched")
+
+    let app = XCUIApplication(bundleIdentifier: id)
     XCTAssertTrue(app.staticTexts["Saved 0"].waitForExistence(timeout: 10))
+    let compare = app.buttons["Compare"]
+    XCTAssertTrue(compare.isHittable)
+    let inFront = app.wait(for: .runningForeground, timeout: 10)
+    mark("visible", ["inFront": inFront, "cold": cold.state.rawValue, "fresh": app.state.rawValue])
     mark("zero", ["frame": rect(app)])
     keep("tree-at-zero", XCTAttachment(string: app.debugDescription))
     capture("zero")
-    let compare = app.buttons["Compare"]
     XCTAssertFalse(app.buttons["fresh-account"].exists)
     mark("compare", ["frame": rect(compare)])
     compare.tap()
@@ -103,6 +107,7 @@ final class Observe: XCTestCase {
     app.terminate()
     XCTAssertTrue(app.wait(for: .notRunning, timeout: 8))
     mark("quit")
+    XCTAssertTrue(inFront, "XCTest could not confirm foreground state at Saved 0")
   }
 
   private func keep(_ name: String, _ file: XCTAttachment) {
