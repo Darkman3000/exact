@@ -89,6 +89,15 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   an argument. Reserve multiple selection for apps that accept
   it. Both modes can [read the dialog results](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileopendialog-getresults)
   after the dialog succeeds.
+  With `new-document`, [add a button](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialogcustomize-addpushbutton)
+  to the existing Open dialog. Scope the event handler to that dialog.
+  On activation [close the dialog](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-close)
+  as cancelled and record **New** only if the close succeeds. Read no
+  selection even if the user has typed a path. Ordinary cancellation
+  still exits. Sheet offers **New blank table** and starts at A1 with
+  a six-column, 20-row TSV in memory. The normal parser, edit history
+  and Save a copy apply. [Check](../host/windows/tests/sheet/history.rs)
+  the empty and edited exports, undo, redo and reopening.
   Run the picker and the window in the same single-threaded
   apartment. Closing the dialog must leave the apartment active
   so UI Automation can still reach the editing controls.
@@ -165,8 +174,16 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   filtering and both bounds](../host/windows/tests/files/folder.rs).
   Show the current name order in the folder bar. Reverse the sorted
   names before paging, including the candidate names for text search.
-  Changing order returns to the first page with the current filter
-  and search. New folders inherit the current order.
+  Changing name order returns to the first page with the current filter
+  and search. New folders inherit the current name order.
+  In a name listing, **Largest on page** sorts the current page in
+  Contract by descending byte count. Keep name order for ties. Put
+  folders after files and unavailable entries last. Use only metadata
+  already on the page. Keep the setting through filtering, paging and
+  refresh. Reset it on a change of name order, a new folder or a text
+  search. Keep All names in name order. When toggling size order,
+  clear groups and reveal a single selection by key. Keep its preview.
+  [Check page boundaries, copying, history and photo order](../host/windows/tests/files/selection.rs).
   Paging and refresh keep the submitted term and page filter.
   Opening a folder, Home, Up and **End search** start a read without
   either filter. Keep the text in the editor and label the list as
@@ -174,7 +191,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   still pending. Enter can submit the retained text for the new folder.
   **Back** requests the previous page and submitted name search using
   the current listing's parent key. Keep at most 32 parent visits in
-  Contract. Store the child name, page number, name order, search and
+  Contract. Store the child name, page number, both sort settings, search and
   filter for each step. Keep up to 32 return steps for **Forward**.
   On Back select the exact child folder by its fresh key if visible
   on the restored page. Reveal the row once without moving focus.
@@ -1260,6 +1277,14 @@ value or a persisted target. A search can then reset its cursor
 in the same action without replacing the editor. When the assignment
 fails admission, name the bound state. Explain that in a display the
 direct assignment must come first.
+
+On a permanent display input, accept a literal boolean for
+`autofocus`. When no other control has focus at startup, request
+the first such input in reading order whose value is true.
+Use the existing field placement to transfer focus only within
+the active window. Do not repeat the request on a redraw or reply.
+[Check](../host/windows/tests/window/fields.rs) Tab after a request,
+two requests, false and a dynamic value.
 
 Allow a keyed change task in that display to reveal a row after a
 resource settles. Accept one `scrollIntoView` command with string or
@@ -6292,6 +6317,12 @@ With `note-search`, start a separate process for **Find in notes**
 (`--find-notes`) or **Open notes folder** (`--notes-folder`).
 Keep the native picker, results and editor in one apartment.
 Read nothing if the user cancels the picker. Follow the selected-document walk in D1.
+Request focus in the search field on each new visit. Enter moves
+to the results before Home and End navigate the list. In pickers
+with a field shortcut, offer the first unmodified Escape after
+the editor and text service decline it outside composition.
+Allow cancellation without accepting any choice. [Check](../host/windows/form/tests/desktop/collection.rs)
+a stale shortcut after Tab and a delayed read after typing.
 
 Accept up to 32 chosen files in one local folder, or let the user
 choose a single folder. List direct names from the pinned directory.
@@ -6305,16 +6336,29 @@ visit. In a larger folder or one without selectable notes,
 **Choose files** closes the results and starts a fresh individual
 picker. Require an explicit choice. Cancellation ends the visit.
 
-Above 32, search names only. List up to 8,192 names and 1 MiB
+Above 32, start with a name search. List up to 8,192 names and 1 MiB
 of UTF-8 including four bytes per name. Above either limit, show
 no partial list. Keep the names and directory handle in the host.
 Explain that **Open note** reads the current file at that name.
-Offer neither preview nor creation. Only on that explicit command,
+Offer neither preview nor creation in that list. For **Open note**,
 resolve a canonical decimal index in the original list. Read that
 single child on the document worker under the 16 MiB editor limit,
 including the signature. State the limit beside the results. Retain
 the handle through both identity and content checks below. Start
 at the top of the file.
+
+When 1 to 32 names match, offer to search inside those notes.
+Filtering alone opens no files. The [Contract](../apps/notes/document/search.contract)
+binds the press to all matching keys, including rows outside the
+viewport. Before opening any child, [validate](../host/windows/form/src/collection.rs)
+the entire group against the complete listing. Require strictly
+increasing original indices. Consume that listing once and keep
+the same directory handle. Open a fresh text search with an empty
+query. Apply the small-folder read limits below. Omit creation,
+another group choice and the file picker in this search. On close,
+allow an outstanding read to finish and stop before the next open.
+[Check](../host/windows/form/tests/desktop/collection.rs) a changed
+filter during a press, the exact opens and a replaced directory.
 
 Offer **New note** (Ctrl+N) in folder results when the listing
 contains fewer than 32 Markdown names, counting skipped files.
