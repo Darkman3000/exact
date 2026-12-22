@@ -100,7 +100,7 @@ pub use core_product::{
     build_app_core, build_app_core_from, build_app_core_seed, build_core, build_core_seed,
     build_dev_device, build_observed_pair, build_path, build_simulator_app,
     build_target_core_archive, build_target_dynamic_core_archive, build_tier2, core_archive_recipe,
-    link_wall_clock, CoreArchivePlan,
+    link_wall_clock, select_code, CoreArchivePlan,
 };
 pub mod dev_host;
 pub(crate) mod images;
@@ -582,6 +582,7 @@ fn build_at(
         hooks.alerts_acceptance = (development || simulator) && app == "apple-alerts";
         hooks.sdui = selection::sdui(&plan);
         own.config.file_picker = hooks.file_picker;
+        own.config.file_cancel = hooks.file_cancel;
         own.config.bound_path = plan
             .nodes
             .iter()
@@ -730,6 +731,7 @@ fn build_at(
             || hooks.motion
             || hooks.native_tab_bar
             || image_events.any();
+        let shortcuts = selection::shortcuts(&plan);
         native_hints |= main_thread_host
             || selection::native_hints(&plan)
             || markdown
@@ -739,7 +741,9 @@ fn build_at(
             || hooks.native_views
             || hooks.hatches
             || hooks.material
-            || hooks.transform;
+            || hooks.transform
+            || (dedicated && !own.is_core() && shortcuts);
+        own.config.shortcut_rows = !native_hints && shortcuts;
         if hooks.alerts {
             sources.push(root().join("apple/swift/Dialogs.swift"));
             hooks.dialog_access_fixture = simulator_checks && products::is_dialog_fixture(source);
@@ -1180,7 +1184,10 @@ fn build_at(
         hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
         own.config.ibex_carrier = ibex_carrier;
         header += &delivery_header;
-        own.select_plan_updates(own.config.delivery_check || is_resident);
+        own.select_plan_updates(
+            own.config.delivery_check || is_resident,
+            app_bytecode.as_deref(),
+        );
         auth = auth::prepare(&manifest, &mut header, &mut sources)?;
         sources.swift(hooks.test_identifiers, "swift/TestIdentifiers");
         let ordinary_resident = resident.is_some_and(|(_, _, kind)| !kind.draws());

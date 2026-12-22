@@ -39,6 +39,14 @@ adb shell am start -n com.example.myapp/exact.android.ExactActivity
 
 The first build compiles the Android host, which takes a few minutes. After an edit, build and install again: a rebuild reuses the host and takes seconds.
 
+## Diagnose an animation refusal
+
+On Android, a computed `animation` must return only strings the app also spells out as literal `animation` values or as arms of a [closed choice](../motion.md#play-a-sequence-with-keyframes). For a fixed delay, replace the interpolation with `animation="wiggle 5000ms ease-in-out 1200ms infinite"`.
+
+The check and build can pass even if the app crashes at launch. This happens if Android cannot load the binding, even on a hidden view, or if it cannot read the value of a view that mounts at launch. If a later press produces an unreadable value, Android refuses the press and keeps the previous screen.
+
+Run `adb logcat -s Exact:W` with a development build. Each refusal logs one warning naming `launch` or the action, the `animation` property and the fix.
+
 ## App settings
 
 - Set `host.android.applicationId` to use an existing package name. The default is `app.id` with each hyphen replaced by an underscore. `app.name` is the label under the icon.

@@ -271,11 +271,12 @@ fn supports(p: &exact_plan::Plan) -> bool {
     use exact_schema::{NodeType, PropId};
     let navigation = match p.router {
         None => p.routes.is_empty(),
-        Some(_) => cfg!(feature = "wayland-routes") && !entry::may_show_dialog(p),
+        Some(_) => cfg!(feature = "wayland-routes"),
     };
     navigation
         && p.timers.is_empty()
         && p.keyframes.is_empty()
+        && !entry::may_show_dialog(p)
         && p.nodes.iter().all(|n| {
             if n.node_type == NodeType::TextInput as u8 {
                 // Only ordinary single-line editors may share surrounding text.
