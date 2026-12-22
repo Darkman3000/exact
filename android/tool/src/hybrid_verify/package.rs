@@ -167,11 +167,11 @@ fn prepare_host(
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let src = tool_path(&root.join(KOTLIN))?;
         let lib = kotlin_lib(&src)?;
-        let features = Features::for_plan(plan.ok_or("Missing Android plan")?);
+        let mut features = Features::for_plan(plan.ok_or("Missing Android plan")?);
         let input = assets
             .ok_or("Missing Android assets")?
             .join("assets/app.plan");
-        compile_rust(&root, sdk, dir, &input, &features, min_sdk)?;
+        compile_rust(&root, sdk, dir, &input, &mut features, min_sdk)?;
         (src, lib, features)
     };
     compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, &features).map(Some)
@@ -236,7 +236,7 @@ fn compile_only_classes(src: &Path) -> impl Iterator<Item = &'static str> {
         src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file();
     "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt PopoverStubKt TextBoxStubKt
         orientation/ScreenActivityStubKt power/WakeActivityStubKt OpenUrlStubKt ExactGradientsStubKt
-        ExactPickerHostStubKt FieldCommandsStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
+        ExactPickerHostStubKt FieldCommandsStubKt ChildOrderStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
         ExactLocalCallsStubKt ExactWallClockStubKt ExactPageStubKt ExactNativeViewHostStubKt GrowingFieldStubKt"
         .split_whitespace()
         .chain(placement.then_some("PlacementStub"))

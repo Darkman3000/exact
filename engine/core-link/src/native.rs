@@ -91,9 +91,36 @@ pub fn emit_apple_with_sites(
         .map(|(src, _, mask)| (src, mask))
 }
 
+/// Return the runtime links and their property mask for the compiled host.
+pub fn emit_current(
+    p: &Plan,
+    images: bool,
+    tier2: bool,
+    development: bool,
+) -> Result<(String, u32), String> {
+    let canvas = (cfg!(exact_native)
+        && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas)
+        .then_some(NativeTarget {
+            host: AdmissionHost::CURRENT,
+            scene_admission: None,
+        });
+    let images = images || exact_core_plan::IMAGE_NODES;
+    link_product::<true>(
+        p,
+        false,
+        images,
+        tier2,
+        canvas,
+        false,
+        development,
+        &mut Vec::new(),
+    )
+    .map(|(src, _, mask)| (src, mask))
+}
+
 /// Android supplies its native selection via the tool's own build configuration.
 pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<String, String> {
-    super::emit_current(p, images, tier2, true)
+    emit_current(p, images, tier2, true).map(|(src, _)| src)
 }
 
 /// Select the reader for replacement plans before compiling the product.

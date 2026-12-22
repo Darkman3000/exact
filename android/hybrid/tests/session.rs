@@ -413,6 +413,54 @@ fn find_text_node(session: &Session, needle: &str) -> Option<u32> {
         .find_map(|root| find_text_in(session.snapshot(), root, needle))
 }
 
+#[test]
+fn sibling_paint_order_changes_without_reordering_accessibility() {
+    let plan = compile_plan(
+        r#"component App:
+  state raised = true
+  action swap:
+    raised = !raised
+  view:
+    view position="relative" width=240 height=160:
+      button testId="red" aria-label="Red" press=swap position="absolute" top=0 left=0 width=160 height=100 z-index=(raised ? 2 : 1)
+      button testId="blue" aria-label="Blue" press=swap position="absolute" top=40 left=60 width=160 height=100 z-index=1
+"#,
+    );
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session =
+        Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    let mut scene = wire::Mirror::default();
+    for (step, top) in ["red", "blue", "red"].into_iter().enumerate() {
+        let update = scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert_eq!(update.whole, step == 0);
+        let red = scene.by_test_id("red").unwrap();
+        let blue = scene.by_test_id("blue").unwrap();
+        let buttons = |order: Vec<u32>| {
+            order
+                .into_iter()
+                .filter(|&n| n == red || n == blue)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(buttons(scene.reachable()), [red, blue]);
+        let painted = buttons(scene.painted());
+        assert_eq!(painted, buttons(session.snapshot().paint_order()));
+        let hit = *painted.last().unwrap();
+        assert_eq!(scene.nodes[&hit].test_id, top);
+        if step < 2 {
+            assert!(session.press(
+                update.revision,
+                hit,
+                scene.nodes[&hit].generation,
+                step as u64 + 1
+            ));
+        }
+    }
+}
+
 #[cfg(exact_native)]
 #[test]
 fn a_box_with_a_press_handler_accepts_input_until_disabled() {

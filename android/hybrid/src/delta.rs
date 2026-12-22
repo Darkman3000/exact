@@ -1,5 +1,7 @@
 //! Scene delta wire encoding for [`Session`].
 
+mod children;
+
 use exact_scene::{
     flag, state, Authored, ClipRect, Font, Heading, Kind, Label, Paint, Revision, Role, Snapshot,
     Table, Text, TextColour, TextStyle,
@@ -547,6 +549,11 @@ impl Session {
             for row in &rev.imagery {
                 add_mask(row.node, MASK_TEXT_STYLE);
             }
+            if crate::core_engine::PAINT_ORDER {
+                children::restack(snapshot, rev, &mut self.sent_children, |parent| {
+                    add_mask(parent, MASK_CHILDREN)
+                });
+            }
             for r in &rev.removals {
                 let id = r.key as u32;
                 let bit = match Table::of(r.table) {
@@ -1084,7 +1091,7 @@ impl Session {
 
             if mask & MASK_SCROLL != 0 {
                 let scroll = if let Some((lo, hi, _)) = feedback {
-                    let (ew, eh) = scroll_extent(&self.snapshot, item);
+                    let (ew, eh) = children::scroll_extent(&self.snapshot, item);
                     [ew.max(n.width), eh.max(n.height), lo, hi]
                 } else {
                     [0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY]
@@ -1093,7 +1100,7 @@ impl Session {
             }
 
             if mask & MASK_CHILDREN != 0 {
-                push_ids(&mut buf, &item.children);
+                children::encode(&mut buf, &self.snapshot, &item.children);
             }
 
             if mask & MASK_TEXT_STR != 0 {
@@ -1329,37 +1336,6 @@ impl Session {
 
         self.delta_buf = buf;
     }
-}
-
-fn scroll_extent(snap: &Snapshot, item: &exact_scene::Item) -> (f32, f32) {
-    let (w, h) = snap
-        .row::<exact_scene::ScrollExtent>(item.node.node)
-        .map_or((0., 0.), |(e, _)| (e.width, e.height));
-    if w > 0. && h > 0. {
-        return (w, h);
-    }
-    let (iw, ih) = child_extent(snap, &item.children, 0., 0.);
-    (if w > 0. { w } else { iw }, if h > 0. { h } else { ih })
-}
-
-fn child_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
-    let mut mw = 0.0f32;
-    let mut mh = 0.0f32;
-    for &id in ids {
-        let Some(item) = snap.item(id) else {
-            continue;
-        };
-        let x = ox + item.node.x;
-        let y = oy + item.node.y;
-        mw = mw.max(x + item.node.width);
-        mh = mh.max(y + item.node.height);
-        if item.node.flags & flag::SCROLLS == 0 && !item.children.is_empty() {
-            let (iw, ih) = child_extent(snap, &item.children, x, y);
-            mw = mw.max(iw);
-            mh = mh.max(ih);
-        }
-    }
-    (mw, mh)
 }
 
 #[inline]

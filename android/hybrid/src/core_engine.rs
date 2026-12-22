@@ -7,6 +7,11 @@ use exact_plan::Plan;
 #[cfg(exact_core_product)]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
 
+#[cfg(exact_core_product)]
+pub(crate) const PAINT_ORDER: bool = LINKS.property_mask & exact_core_plan::PAINT_ORDER != 0;
+#[cfg(not(exact_core_product))]
+pub(crate) const PAINT_ORDER: bool = true;
+
 #[cfg(all(exact_native, exact_core_product))]
 pub(crate) const SNAP: bool = matches!(LINKS.native, Some(tables) if tables.snap.is_some());
 #[cfg(all(exact_native, not(exact_core_product)))]

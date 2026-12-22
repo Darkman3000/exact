@@ -30,10 +30,11 @@ mod native;
 pub use native::{
     admit_appkit, admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
     app_clipboard_writer, check_android_commands, check_android_source_plan, clipboard_writer,
-    emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
-    emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
-    uikit_filter_repair, uikit_paint_repair, PresenterRefusal,
-    PresenterRefusal as AndroidPresenterRefusal, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
+    emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_current,
+    emit_module_development, emit_native, emit_native_with_colours, emit_uikit,
+    emit_uikit_development, enable_plan_updates, uikit_filter_repair, uikit_paint_repair,
+    PresenterRefusal, PresenterRefusal as AndroidPresenterRefusal, UIKIT_FILTER_REPAIR,
+    UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod post_stream;
@@ -403,41 +404,28 @@ pub fn boot_at_with_facts(
     admitted.boot_with_facts(inputs, space, location, now, host_facts)
 }
 
-// The Android build uses the general emitters. Its compiled configuration
-// selects the canvas tables. An explicit terminal or Apple target takes precedence.
-fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Result<String, String> {
-    let canvas = (cfg!(exact_native)
-        && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas)
-        .then_some(NativeTarget {
-            host: AdmissionHost::CURRENT,
-            scene_admission: None,
-        });
-    let images = images || exact_core_plan::IMAGE_NODES;
-    emit_for(p, false, images, tier2, canvas, false, development).map(|(src, _)| src)
-}
-
 /// A Rust expression for the plan's runtime links. Matching the complete
 /// wire body prevents a different plan's operand from selecting stale code.
 pub fn emit(p: &Plan) -> Result<String, String> {
-    emit_current(p, false, false, false)
+    emit_current(p, false, false, false).map(|(src, _)| src)
 }
 
 /// Emit product-scoped runtime links for a host whose scene catalogue carries
 /// image nodes and sources (`exact_canvas_images`), even when the build tool
 /// itself is compiled without that cfg.
 pub fn emit_images(p: &Plan) -> Result<String, String> {
-    emit_current(p, true, false, false)
+    emit_current(p, true, false, false).map(|(src, _)| src)
 }
 
 /// Emit product-scoped Tier-2 runtime links selecting `driver_*_tier2` for `p`'s exact
 /// solver set (`LLP 1236.000` D1, `P9`, `P18`).
 pub fn emit_tier2(p: &Plan) -> Result<String, String> {
-    emit_current(p, false, true, false)
+    emit_current(p, false, true, false).map(|(src, _)| src)
 }
 
 /// Emit product-scoped Tier-2 runtime links with image nodes enabled (`LLP 1236.000` D1).
 pub fn emit_images_tier2(p: &Plan) -> Result<String, String> {
-    emit_current(p, true, true, false)
+    emit_current(p, true, true, false).map(|(src, _)| src)
 }
 
 /// Emit product-scoped terminal [`Links`] for `p` (LLP 1211): selects

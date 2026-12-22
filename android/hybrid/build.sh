@@ -678,14 +678,18 @@ if [ "$installed" = 1 ]; then
         exit 1
     fi
     # shellcheck disable=SC2086
-    "$emitter" "$stage/assets/app.plan" "$stage/core-links.rs" $link_extra_flags
+    has_paint_order=$("$emitter" "$stage/assets/app.plan" "$stage/core-links.rs" --print-paint-order $link_extra_flags)
 else
     # shellcheck disable=SC2086
-    (
+    has_paint_order=$(
         export CARGO_TARGET_DIR="$link_dir" RUSTFLAGS="$link_cfg"
-        host_tool exact-core-link "$stage/assets/app.plan" "$stage/core-links.rs" $link_extra_flags
+        host_tool exact-core-link "$stage/assets/app.plan" "$stage/core-links.rs" --print-paint-order $link_extra_flags
     )
 fi
+case "$has_paint_order" in
+    0|1) ;;
+    *) echo "Update the Android core linker to report paint order." >&2; exit 1 ;;
+esac
 # Published module previews admit each plan above, then read its styles and
 # layout through the dynamic engine. Releases keep the emitted product links.
 links=""
@@ -789,6 +793,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     fi
     if [ "$base" = FieldCommandsStub.kt ] && [ "$has_field_commands" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/fields/FieldCommands.kt"
+    fi
+    if [ "$base" = ChildOrderStub.kt ] && [ "$has_paint_order" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/order/ChildOrder.kt"
     fi
     if [ "$base" = SceneOverflowStub.kt ] && [ "$has_native_views$has_scene_overflow" != "00" ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/scroll/SceneOverflow.kt"
@@ -1173,6 +1180,7 @@ compile_host() {
     if [ "$has_field_commands$has_list_reveals" = "00" ]; then
         rm -f "$stage/classes/exact/android/SceneCommandsKt.class"
     fi
+    rm -f "$stage/classes/exact/android/ChildOrderStubKt.class"
     rm -f "$stage/classes/exact/android/SceneOverflowStubKt.class" "$stage/classes/exact/android/TextBoxStubKt.class"
     if [ "$has_list_reveals" = 0 ]; then
         rm -f "$stage/classes/exact/android/ListRevealsStubKt.class"

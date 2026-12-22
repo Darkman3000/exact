@@ -10,6 +10,46 @@ import java.lang.management.ManagementFactory
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+internal fun testSiblingPaintOrder() {
+    val scene = SceneState()
+    val parent = SceneNode(1).apply {
+        width = 240f
+        height = 160f
+        children = intArrayOf(2, 3)
+    }
+    scene.nodes[1] = parent
+    for (id in parent.children) {
+        scene.nodes[id] = SceneNode(id).apply {
+            parentId = 1
+            width = 160f
+            height = 100f
+            flags = FLAG_PRESSABLE
+            label = if (id == 2) "Red" else "Blue"
+        }
+    }
+    fun apply(raised: Boolean, top: Int) {
+        val buf = ByteBuffer.allocate(80).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putLong(scene.revision + 1).putInt(1).put(0.toByte())
+        buf.putInt(1).putInt(1).putInt(0).putInt(0)
+        buf.putInt(1).putInt(1).put(MASK_CHILDREN.toByte())
+        if (raised) {
+            buf.putInt(Int.MIN_VALUE or 2).putInt(3).putInt(2).putInt(2).putInt(3)
+        } else {
+            buf.putInt(2).putInt(2).putInt(3)
+        }
+        repeat(4) { buf.putInt(0) }
+        parent.renderDirty = false
+        scene.applyDelta(buf.array().copyOf(buf.position()))
+        check(parent.renderDirty)
+        check(parent.readingChildren.contentEquals(intArrayOf(2, 3)))
+        requireHybridEquals(top, parent.children.last(), "painted last")
+        requireHybridEquals(top, hitTestScene(scene, 0, { null }, 100f, 60f).pressableId, "tap")
+        requireHybridEquals(top, CanvasAccessibility.hitVirtualAt(scene, 100f, 60f, 240f, 160f), "explore by touch")
+    }
+    apply(true, 2)
+    apply(false, 3)
+}
+
 internal fun testRoundedBoxClips() {
     val primitives = CanvasPrimitives(
         1f, TextMeasurer(1f), ExactVectorRenderer(Resources.getSystem().assets), ExactThemeState(),

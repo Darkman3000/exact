@@ -6,7 +6,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-events --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scene-overflow --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --has-text-box --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-invokers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-field-sizing --has-page --has-bundle-version"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] [--print-paint-order] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-events --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scene-overflow --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --has-text-box --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-invokers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-field-sizing --has-page --has-bundle-version"
         );
         process::exit(2);
     }
@@ -93,19 +93,13 @@ fn main() {
     let plan = read_plan(&args[1]);
     let images = args.iter().skip(3).any(|a| a == "--images");
     let tier2 = args.iter().skip(3).any(|a| a == "--tier2");
-    let emitted = if args[3..].iter().any(|s| s == "--app-module-development") {
-        exact_core_link::emit_module_development(&plan, images, tier2)
-    } else {
-        match (images, tier2) {
-            (true, true) => exact_core_link::emit_images_tier2(&plan),
-            (true, false) => exact_core_link::emit_images(&plan),
-            (false, true) => exact_core_link::emit_tier2(&plan),
-            (false, false) => exact_core_link::emit(&plan),
-        }
-    };
-    let source =
-        emitted.unwrap_or_else(|refusal| fail(format_args!("core link refused: {refusal}")));
+    let development = args[3..].iter().any(|a| a == "--app-module-development");
+    let (source, mask) = exact_core_link::emit_current(&plan, images, tier2, development)
+        .unwrap_or_else(|refusal| fail(format_args!("core link refused: {refusal}")));
     write(&args[2], source);
+    if args[3..].iter().any(|a| a == "--print-paint-order") {
+        println!("{}", u8::from(mask & exact_core_plan::PAINT_ORDER != 0));
+    }
 }
 
 fn fail(message: impl std::fmt::Display) -> ! {
