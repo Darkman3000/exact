@@ -17,7 +17,11 @@ final class Observe: XCTestCase {
       else { return false }
       let scale = CGFloat(image.width) / shot.size.width
       let (x, y) = (Int((frame.maxX - 6) * scale), Int(frame.midY * scale))
-      let p = bytes + y * image.bytesPerRow + x * image.bitsPerPixel / 8
+      let offset = y * image.bytesPerRow + x * image.bitsPerPixel / 8
+      guard !frame.isEmpty, image.bitsPerPixel == 32, (0..<image.width).contains(x),
+        (0..<image.height).contains(y), offset + 4 <= CFDataGetLength(data)
+      else { return false }
+      let p = bytes + offset
       let (r, b) = image.bitmapInfo.contains(.byteOrder32Little) ? (p[2], p[0]) : (p[0], p[2])
       return b > 150 && r < 90
     }

@@ -151,6 +151,8 @@ extension AppleShareDecoder.Request {
 }
 
 @MainActor func renderSharePicture(_ view: UIView) -> UIImage {
+  showCulledRows(view, true)
+  defer { showCulledRows(view, false) }
   let format = UIGraphicsImageRendererFormat.preferred()
   format.scale = view.traitCollection.displayScale
   return UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
@@ -160,6 +162,8 @@ extension AppleShareDecoder.Request {
     }
   }
 }
+
+private func showCulledRows(_: some UIView, _: Bool) {}
 
 @MainActor @inline(__always)
 private func resolvedSceneImage<T: UIImageView>(_ view: T) -> UIImage? { view.image }

@@ -263,7 +263,7 @@ func windowElements(_ host: SessionView, root: NSObject? = nil) -> [NSObject] {
       (object as? UIView)
       ?? ((object as? UIAccessibilityElement)?.accessibilityContainer as? UIView)
     while let view = owner {
-      if view.isHidden || view.alpha <= 0 || view.accessibilityElementsHidden || view.layer.isHidden
+      if view.isHidden || view.alpha <= 0 || view.accessibilityElementsHidden
         || view.layer.opacity <= 0
       {
         return

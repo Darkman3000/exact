@@ -14,19 +14,13 @@ const SEEDS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "Style",
-        "if view.layer.isHidden { return false }",
-        "if view.isHidden { return false }",
-        "hit testing walked into a culled row",
-    ),
-    (
-        "Style",
         "      culled = false\n      super.isHidden = newValue",
         "      super.isHidden = newValue",
         "the scene's hide was lost",
     ),
     (
         "RowCull",
-        "child.animationKeys() == nil,",
+        "guard child.animationKeys() == nil else { continue }",
         "",
         "an animating row was hidden",
     ),
@@ -38,8 +32,8 @@ const SEEDS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "RowCull",
-        "} else if frame.height > band.height, depth < 4 {",
-        "} else if false {",
+        "if frame.height > band.height, depth < 4 { walk(child, depth + 1) }",
+        "",
         "a far row stayed in the render tree",
     ),
     (
@@ -53,6 +47,36 @@ const SEEDS: &[(&str, &str, &str, &str)] = &[
         "let band = port.insetBy(dx: 0, dy: -margin)",
         "let band = port",
         "the band missed 200 pt",
+    ),
+    (
+        "Style",
+        "view.isUserInteractionEnabled && !view.layer.isHidden && view.alpha > 0.01",
+        "view.isUserInteractionEnabled && !view.isHidden && view.alpha > 0.01",
+        "hit testing walked into a culled row",
+    ),
+    (
+        "RowCull",
+        "guard child.animationKeys() == nil else { continue }",
+        "guard child.animationKeys() == nil || child.bounds.height > band.height else { continue }",
+        "a moving section's rows were culled",
+    ),
+    (
+        "RowCull",
+        "if scroll.window == nil { showAll(scroll) } else { scroll.setNeedsLayout() }",
+        "scroll.setNeedsLayout()",
+        "a list that left the window kept its rows culled",
+    ),
+    (
+        "RowCull",
+        "guard !sharing else { return }",
+        "",
+        "a shared picture lost its culled rows",
+    ),
+    (
+        "RowCull",
+        "if wasCulled { setCulled(child, false) }",
+        "",
+        "a row moved into another list stayed culled",
     ),
 ];
 

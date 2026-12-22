@@ -130,7 +130,7 @@ class SceneBox: UIView {
 private func cullRows(_: some UIScrollView) {}
 #if !VISUAL_STYLE
   @MainActor private func cssCanTraverse(_ view: UIView) -> Bool {
-    view.isUserInteractionEnabled && !view.isHidden && view.alpha > 0.01
+    view.isUserInteractionEnabled && !view.layer.isHidden && view.alpha > 0.01
   }
   func cssCanReceive(_: UIView) -> Bool { true }
 #endif
@@ -182,7 +182,7 @@ private let sceneScrollHitTest = class_getMethodImplementation(SceneScroll.self,
       if hit != sceneBoxHitTest && hit != sceneScrollHitTest { return true }
     }
   }
-  if view.layer.isHidden { return false }
+  if view.isHidden { return false }
   if view.point(inside: point, with: event) { return true }
   if view.clipsToBounds { return false }
   if remaining == 0 { return true }

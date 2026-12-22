@@ -70,6 +70,40 @@ struct RowCullProbe {
     check(!paint.isHidden, "a near paint layer stayed hidden")
     check(rows[0].layer.isHidden && !rows[0].isHidden, "the top rows stayed in the render tree")
 
+    check(rows[0].hitTest(CGPoint(x: 10, y: 10), with: nil) == nil, "a culled row answered its own hit")
+
+    // A moving section keeps its rows until it lands: they are placed where it will be.
+    section.layer.add(fade, forKey: "move")
+    layout(2400)
+    check(!rows[0].layer.isHidden, "a moving section's rows were culled")
+    section.layer.removeAnimation(forKey: "move")
+    layout(2400)
+    check(rows[0].layer.isHidden, "the rows stayed shown after the section landed")
+
+    // A list out of the window shows its rows after an apply; so does a shared picture.
+    cullAfterApply(host)
+    check(!rows[0].layer.isHidden, "a list that left the window kept its rows culled")
+    layout(2400)
+    showCulledRows(section, true)
+    layout(2400)
+    check(!rows[0].layer.isHidden, "a shared picture lost its culled rows")
+    showCulledRows(section, false)
+    layout(2400)
+    check(rows[0].layer.isHidden, "the rows stayed shown after the share")
+
+    // A culled row the scene moves into another list is shown there.
+    let other = SceneScroll(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
+    other.host = host
+    host.addSubview(other)
+    let page = SceneBox(frame: CGRect(x: 0, y: 0, width: 390, height: 2000))
+    other.addSubview(page)
+    other.contentSize = page.bounds.size
+    rows[1].frame.origin.y = 0
+    page.addSubview(rows[1])
+    other.setNeedsLayout()
+    other.layoutIfNeeded()
+    check(!rows[1].layer.isHidden, "a row moved into another list stayed culled")
+
     // A list that fits its port culls nothing.
     scroll.contentSize = CGSize(width: 390, height: 700)
     layout(0)
