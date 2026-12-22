@@ -222,6 +222,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Focus **Open** for a folder and **Preview** for a file. Enter and
   the first shortcut menu command open the folder or toggle the file
   preview. Escape closes a preview and keeps the file selected.
+  Give Open, Clear, Preview and Copy name an ID that includes the
+  selected entry key. Distinguish Preview from Hide. Changing the ID
+  cancels a held click, including while viewing an expanded picture
+  (LLP 1231 D11). Keep the same focus target for successive arrows.
+  [Check](../host/windows/tests/files/selection.rs) a return to the
+  same file, two folders and a fresh Enter after a canceled press.
   Include the selected name in the accessible labels of **Open**,
   **Preview**, **Hide**, **Clear** and **Copy name** for one item.
   When a keyboard step leaves focus on **Preview**, include
@@ -477,7 +483,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   passage. A new query ends that visit and selects the first result.
   Allow clipboard writing and text export. Save only the selected
   body to a new Markdown file. Use the original message number in
-  the suggested name.
+  the suggested name. Cancel a held Copy text or Save note when
+  selection changes. [Check](../host/windows/tests/chat/app.rs)
+  that a fresh click acts on the newly selected message.
   Key the detail pane by message number so a new message opens at
   the top. Focus its scroll box on selection and after closing a
   picture. Page Up and Page Down move that pane independently of
@@ -901,6 +909,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     bounds for display, copy and paste without mounting hidden cells.
     Even a single-cell row or column requires a matching paste. Escape
     reveals the active cell. Start the next arrow selection from it.
+  - Cancel a held Copy when the range, formula view or applied edits
+    change. For Save a copy, track only the applied edits. [Check
+    both releases and fresh clicks](../host/windows/tests/sheet/history.rs).
   - In the selection status, sum displayed numbers in row order.
     Show their average and count. Use the same values in formula
     view. Keep the selection count for a range without numbers and
@@ -918,6 +929,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     and numeric results to the right. Keep labels, errors and
     formula sources on the left. Switching views changes neither
     the source nor the exported text.
+  - Evaluate `ROUND(value, places)` on the shortest decimal spelling
+    of the finite input. Truncate places toward zero. Round ties away
+    from zero, including to the left of the decimal point for negative
+    places. Carry through nines before converting the rounded digits
+    back to a number. Reject nonfinite arguments and overflow. Use
+    the result in subsequent formulas. [Check individual charges,
+    fill, undo and export](../host/windows/tests/sheet/conditions.rs)
+    with [Tickets](../apps/sheet/Tickets.tsv).
   - Evaluate `IF(test, yes, no)` with numeric arguments. The test
     accepts one arithmetic expression or two joined by `=`, `<>`,
     `<`, `<=`, `>` or `>=`. Zero alone is false. Compare finite

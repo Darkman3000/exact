@@ -253,18 +253,21 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface, 
   var writingValue = false
   var leavingFocus = false
   var pendingValue: String?
-  var lastAuthoredValue = "" { didSet { interruptedSelection = nil } }
-  private var interruptedSelection: NSRange?
+  var lastAuthoredValue = ""
+  fileprivate var interruptedSelection: NSRange?
 
-  // Disabling a field can detach AppKit's shared editor without writing
-  // its text back to the cell. A panel can do this between two keystrokes.
+  // AppKit can detach the shared editor when a field is disabled or its page is hidden.
   override var isEnabled: Bool {
     willSet {
-      guard !newValue, isEnabled, let editor = activeEditor, !editor.hasMarkedText() else { return }
-      let range = editor.selectedRange()
-      validateEditing()
-      interruptedSelection = range
+      if !newValue && isEnabled { saveInterruptedEdit() }
     }
+  }
+
+  func saveInterruptedEdit() {
+    guard let editor = activeEditor, !editor.hasMarkedText() else { return }
+    let range = editor.selectedRange()
+    validateEditing()
+    interruptedSelection = range
   }
 
   var changeOnly = false
@@ -328,6 +331,7 @@ extension MacSingleLine {
 
   func applyControlledValue(_ value: String) {
     guard acceptValue(value, isComposing: isComposing) else { return }
+    (self as? SceneTextField)?.interruptedSelection = nil
     guard !macSameUTF8(draftText, value) else { return }
     selectionWatch.reset()
     writingValue = true
@@ -458,8 +462,8 @@ class SceneTextAreaView: NSTextView {
 
   func applyPlaceholder(_ text: String, colour: NSColor?) {
     guard !text.isEmpty else {
-      placeholderCache = nil
-      if let placeholderField, placeholderField.superview != nil {
+      if let placeholderField, placeholderCache != nil {
+        placeholderCache = nil
         placeholderField.removeFromSuperview()
         placeholderField.stringValue = ""
       }
@@ -473,8 +477,6 @@ class SceneTextAreaView: NSTextView {
       placeholderField.maximumNumberOfLines = 0
       self.placeholderField = placeholderField
     }
-    let attached = placeholderField.superview != nil
-    if !attached { addSubview(placeholderField) }
     let resolved =
       colour
       ?? ((superview != nil ? macViewIsDark(self) : (host?.isDarkAppearance ?? macViewIsDark(self)))
@@ -483,7 +485,7 @@ class SceneTextAreaView: NSTextView {
     let key = MacPlaceholderCache(
       alignment: alignment, lineBreakMode: .byWordWrapping, color: resolved, font: targetFont,
       text: MacLabelText(value: text))
-    if !attached || placeholderCache != key {
+    if placeholderCache != key {
       if !macSameUTF8(placeholderField.stringValue, text) {
         placeholderField.stringValue = text
       }
@@ -496,8 +498,9 @@ class SceneTextAreaView: NSTextView {
   }
 
   func syncPlaceholderVisibility() {
-    guard let placeholderField, placeholderField.superview != nil else { return }
+    guard let placeholderField, placeholderCache != nil else { return }
     let show = utf16TextLength == 0
+    if show && placeholderField.superview == nil { addSubview(placeholderField) }
     if placeholderField.isHidden != !show { placeholderField.isHidden = !show }
     guard show else { return }
     let padX = textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 5)
@@ -873,18 +876,19 @@ extension MacTextDraft {
 
   func finishDraft(_ text: @autoclosure () -> String?) {
     if let pending = pendingValue {
-      pendingValue = nil
       applyControlledValue(pending)
-    } else if let text = text(), !macSameUTF8(text, lastAuthoredValue) {
-      lastAuthoredValue = text
-      host?.deliverFieldText(nodeId: nodeId, value: text)
+    } else if let text = text(), let host {
+      _ = commitDraft(text, to: host, id: nodeId)
     }
     selectionWatch.refresh()
     host?.noteFieldBlur(nodeId)
   }
 
   func commitDraft(to host: SessionView, id: UInt32) -> Bool {
-    let value = draftText
+    commitDraft(draftText, to: host, id: id)
+  }
+
+  private func commitDraft(_ value: String, to host: SessionView, id: UInt32) -> Bool {
     let previous = lastAuthoredValue
     guard !macSameUTF8(value, previous) else { return true }
     lastAuthoredValue = value

@@ -853,7 +853,7 @@ component Detail:
     assert!(transport.contains("carrier.openKept(location: location, kept: kept)"));
     assert!(session.contains("openAppSession(self, raw, startURL)"));
     let select_rs = include_str!("../src/select.rs");
-    assert!(select_rs.contains("video: true from exact_core_link::plan_uses_video(plan)"));
+    assert!(select_rs.contains("video: true [hint] from exact_core_link::plan_uses_video(plan)"));
     assert!(build_rs.contains("let candidate_bundle = stage.path().join(&name)"));
     assert!(build_rs.contains("let contents = candidate_bundle.join(\"Contents\")"));
     assert!(build_rs.contains("compiled.stage(&app_dir, &contents,"));
@@ -1326,18 +1326,19 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
         .any(|a| a == "profile.release.debug=\"line-tables-only\""));
     assert!(!args_dev.iter().any(|a| a.contains("profile.release.debug")));
 
-    let dsym_idx = build_rs.find("\"/usr/bin/dsymutil\"").unwrap();
-    let strip_idx = build_rs.find("Command::new(\"/usr/bin/strip\")").unwrap();
+    let command = |call: &str| build_rs.find(call).expect(call);
+    let dsym_idx = command(r#"run_tool!("dsymutil", &stage_exec"#);
+    let strip_idx = command(r#"run_tool!("strip", "-S", "-x", &stage_exec"#);
     assert!(dsym_idx < strip_idx, "dsymutil must precede strip");
-    assert!(build_rs[..strip_idx]
-        .trim_end()
-        .ends_with("package::checked("));
-    let strip = build_rs[strip_idx..].split_once(';').unwrap().0;
-    assert!(strip.contains("args([\"-S\", \"-x\"]") && strip.ends_with(")?"));
+    for index in [dsym_idx, strip_idx] {
+        assert!(build_rs[index..].split_once(';').unwrap().0.ends_with(")?"));
+    }
+    assert!(package_rs.contains("$crate::package::checked("));
+    assert!(package_rs.contains(r#"concat!("/usr/bin/", $name)"#));
     let select_rs = include_str!("../src/select.rs");
     assert!(select_rs
         .contains("dialog_commands: true from exact_core_link::dialog_commands_required(plan)"));
-    assert!(select_rs.contains("appkit_host: true,"));
+    assert!(select_rs.contains("appkit_host: true from true,"));
     assert!(build_rs.contains("dev_host_cache_key("));
     assert!(build_rs.contains("fs::copy(&template_exec"));
     assert!(build_rs.contains("codesign failed on dev host"));

@@ -220,7 +220,12 @@ fn seeded_expanded_photo_keeps_the_snapshot_and_returns_to_the_right_view() {
     assert_eq!(app.host.text("dimensions").as_deref(), Some("145 × 277"));
 
     press(&mut app, "expand");
+    let (x, y) = point(&app, "copy");
+    app.dispatch(Input::Down(x, y), show).unwrap();
     key(&mut app, "Home", plain);
+    assert_eq!(point(&app, "copy"), (x, y));
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert!(copy.try_recv().is_err());
     key(&mut app, "ArrowRight", plain);
     key(&mut app, "Escape", plain);
     key(&mut app, "Escape", plain);
@@ -654,6 +659,65 @@ fn seeded_range_copy_refuses_an_oversize_selection_without_truncating() {
     );
     key(&mut app, "c", ctrl);
     assert_eq!(receive.try_recv().unwrap(), names[..PAGE - 1].join("\n"));
+}
+
+#[test]
+fn seeded_single_file_actions_cannot_follow_the_arrow_to_another_file() {
+    let (_root, mut app, receive, wait) = listing(&["First.md".into(), "Last.md".into()]);
+    let show = |frame, _| Ok(frame);
+    let plain = Held::default();
+    let ctrl = Held {
+        control: true,
+        ..plain
+    };
+    key(&mut app, "Home", plain);
+    let old = app.targets().capture(Input::Stroke("c", ctrl, false));
+    for button in ["copy", "preview", "selection"] {
+        let (x, y) = point(&app, button);
+        app.dispatch(Input::Down(x, y), show).unwrap();
+        key(&mut app, "ArrowDown", plain);
+        assert_eq!(point(&app, button), (x, y));
+        app.dispatch(Input::Up(x, y), show).unwrap();
+        assert!(receive.try_recv().is_err(), "{button} copied another name");
+        assert_eq!(app.host.unanswered(), 0, "{button} read another file");
+        assert!(app.host.text("detail").unwrap().starts_with("Last.md"));
+        key(&mut app, "Home", plain);
+    }
+    let (x, y) = point(&app, "copy");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    key(&mut app, "End", plain);
+    key(&mut app, "Home", plain);
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    app.deliver(old, show).unwrap();
+    assert!(receive.try_recv().is_err());
+    key(&mut app, "End", plain);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "Last.md");
+    key(&mut app, "Enter", plain);
+    settle(&mut app, &wait);
+    assert!(app.host.find("content").is_some());
+}
+
+#[test]
+fn seeded_a_held_open_cannot_enter_another_folder() {
+    let (root, mut app, _, wait) = listing(&[]);
+    for name in ["First", "Last"] {
+        fs::create_dir(root.path().join(name)).unwrap();
+    }
+    press(&mut app, "refresh");
+    settle(&mut app, &wait);
+    let show = |frame, _| Ok(frame);
+    key(&mut app, "Home", Held::default());
+    let (x, y) = point(&app, "selection");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    key(&mut app, "ArrowDown", Held::default());
+    assert_eq!(point(&app, "selection"), (x, y));
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert_eq!(app.host.unanswered(), 0);
+    assert!(app.host.text("detail").unwrap().starts_with("Last"));
+    press(&mut app, "selection");
+    settle(&mut app, &wait);
+    assert!(app.host.title().unwrap().contains("Last"));
 }
 
 #[test]

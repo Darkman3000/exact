@@ -564,6 +564,34 @@ To offer `copyText`, add the `copy-text` feature and grant
 grant `fs.write doc:/`. LocalForm checks both operations against the
 same packaged app.json as the request. Each needs its own press.
 
+When a button acts on a selection, give it an `id` that identifies
+the action and its target. Keep a stable `testId` for focus.
+
+```contract
+button "Copy name" id=`copy-${picked}` press=copyName testId="copy"
+```
+
+In [Files](../../apps/files/app.contract), changing the selection
+during a click cancels the copy, even if the user comes back to the
+same file before releasing the mouse. The button stays mounted so a
+second arrow key can move the selection again. Use the entry key,
+without putting the name or contents in the ID.
+
+Choose the parts of the ID that determine what leaves the app.
+[Chat](../../apps/chat/app.contract) uses the original message
+number. [Sheet](../../apps/sheet/app.contract) copies a range, so
+it includes the range address, formula view and edit position.
+Saving the whole table needs just the edit position.
+
+Use a keyed region when the whole control should be replaced.
+[Local Chat](../../apps/local-chat/app.contract) gives each review a
+version so a press on an earlier review cannot send the new message.
+
+```contract
+for version in [reviewVersion] key=version:
+  button "Send once" press=submit testId="send"
+```
+
 For a document computed in TypeScript, see the [combined provider](chat/service.rs).
 Verify the script against the plan. The host routes the declared HTTP
 operations to the local form. The worker handles the other application
@@ -783,6 +811,18 @@ To average the prices in the sample, select C8 and apply
 Each function takes one rectangular range. Labels and blanks are
 ignored. Zeroes count and formula errors carry through. An empty
 range gives zero except for `AVERAGE`, which gives `#DIV/0!`.
+
+Open [Tickets.tsv](../../apps/sheet/Tickets.tsv). A 4.5% fee applies
+to each sale and refund. In E2, `=ROUND(D2*4.5/100,2)` rounds 0.585 to
+0.59. The three rounded fees add up to 1.18. Applying 4.5% to the
+total sales instead gives 1.17. To rebuild the fees, clear E3 and E4,
+select E2 through E4 and press Ctrl+D.
+
+`ROUND(value, places)` changes the value used in later calculations.
+A negative number of places rounds to the left of the decimal point.
+Sheet drops the fractional part of the places argument and rounds
+decimal ties away from zero. The input to ROUND still uses the
+floating-point result of any earlier calculations.
 
 Open [Restock.tsv](../../apps/sheet/Restock.tsv). In E2,
 `=IF(B2<C2,C2-B2,0)` orders only the missing pencils. Change B2
