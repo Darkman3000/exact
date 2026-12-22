@@ -14,6 +14,12 @@ mod painted_sheet;
 #[path = "painted_updates.rs"]
 mod painted_updates;
 
+const RELEASE: Options = Options {
+    simulator: true,
+    development: false,
+    reference: false,
+};
+
 fn last(record: &Value) -> &Value {
     record["walk"].as_array().unwrap().last().unwrap()
 }
@@ -35,9 +41,8 @@ fn painted_root_keeps_the_outlet_in_its_scroll_view() -> Result<()> {
     for development in [true, false] {
         let product = build::build_app_from(
             Options {
-                simulator: true,
                 development,
-                reference: false,
+                ..RELEASE
             },
             "painted-scroll",
             &source,
@@ -76,23 +81,15 @@ fn painted_root_keeps_the_outlet_in_its_scroll_view() -> Result<()> {
 }
 
 #[test]
-#[ignore = "hit-tests a newly inserted link after go returns to a retained scroll view on UIKit"]
+#[ignore = "opens an inserted link from a retained scroll view and fits its destination below the bar"]
 fn a_new_scroll_link_opens_on_the_first_press_after_go() -> Result<()> {
     let source = fixture("return-scroll", include_str!("return_scroll.contract"));
-    let product = build::build_app_core_from(
-        Options {
-            simulator: true,
-            development: false,
-            reference: false,
-        },
-        "return-scroll",
-        &source,
-    )?;
+    let product = build::build_app_core_from(RELEASE, "return-scroll", &source)?;
     let mut device = Simulator::create()?;
     let steps = [
         json!({"press": "Edit", "wait-for-label": "Save"}),
         json!({"press": "Save", "wait-for-label": "Detail"}),
-        json!({"press": "Detail", "wait-for-label": "Details"}),
+        json!({"press": "Detail", "wait-for-label": "Return home"}),
     ];
     let record = walk_capturing(&mut device, &product, "/", &steps, "", |_| false)?;
     let states = &record["walk"];
@@ -100,14 +97,13 @@ fn a_new_scroll_link_opens_on_the_first_press_after_go() -> Result<()> {
     assert_eq!(states[1]["url"], "/edit", "{record}");
     assert_eq!(states[2]["url"], "/", "{record}");
     assert_eq!(states[2]["hits"]["Detail"], "Detail", "{record}");
-    assert_eq!(states[3]["url"], "/detail", "{record}");
-    assert!(
-        states[3]["labels"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|label| label["text"] == "Details" && label["shown"] == true),
-        "{record}"
-    );
+    assert_eq!(states[2]["stack"]["barHidden"], true, "{record}");
+    let detail = &states[3];
+    assert_eq!(detail["url"], "/detail", "{record}");
+    assert_eq!(detail["hits"]["Return home"], "Return home", "{record}");
+    assert_eq!(detail["stack"]["barHidden"], false, "{record}");
+    let guide = &detail["stack"]["contentFrame"];
+    assert!(guide[3].as_f64().unwrap() > 0., "{record}");
+    assert_eq!(detail["contentScroll"]["frame"], *guide, "{record}");
     device.delete()
 }
