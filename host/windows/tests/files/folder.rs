@@ -1103,11 +1103,13 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
         Some("Breakfast")
     );
     let mut order_reached = false;
-    for _ in 0..6 {
+    let mut largest_reached = false;
+    for _ in 0..7 {
         key(&mut display, "Tab", plain, false);
+        largest_reached |= display.host.focus() == Some(display.host.find("largest").unwrap());
         order_reached |= display.host.focus() == Some(display.host.find("order").unwrap());
     }
-    assert!(order_reached);
+    assert!(order_reached && largest_reached);
     assert_eq!(
         key(&mut display, "Enter", plain, false).as_deref(),
         Some("Tea")
