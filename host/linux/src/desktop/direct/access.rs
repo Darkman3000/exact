@@ -336,10 +336,8 @@ impl Model {
                     self.keyboard_focus = true;
                     self.focus(Some(hit));
                     if let Some(e) = self.editor.as_mut().filter(|e| e.target == t) {
-                        e.cancel_mark();
-                        e.anchor = anchor;
-                        e.cursor = cursor;
-                        self.dirty = true;
+                        self.dirty |= e.cancel_mark();
+                        self.dirty |= e.select(anchor, cursor);
                     }
                 }
                 (Request::Focus, _, _) => {

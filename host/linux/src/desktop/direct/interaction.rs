@@ -29,6 +29,15 @@ pub(super) struct Editor {
     pub caret: std::cell::Cell<Rect>,
 }
 
+impl Editor {
+    pub(super) fn select(&mut self, anchor: usize, cursor: usize) -> bool {
+        let changed = (self.anchor, self.cursor) != (anchor, cursor);
+        self.anchor = anchor;
+        self.cursor = cursor;
+        changed
+    }
+}
+
 fn extend_field(hit: Option<Hit>, field: Target, touch: bool, shift: bool) -> bool {
     shift && !touch && hit == Some(Hit::Control(field))
 }
@@ -662,37 +671,30 @@ impl Model {
             _ => {}
         }
         let Some(e) = &mut self.editor else { return };
-        self.dirty = true;
-        match k.symbol {
-            65 | 97 if k.control => {
-                e.anchor = 0;
-                e.cursor = e.value.len();
-                return;
-            }
-            0xff50 | 0xff57 => {
-                e.cursor = if k.symbol == 0xff50 { 0 } else { e.value.len() };
-                if !k.shift {
-                    e.anchor = e.cursor;
-                }
-                return;
+        let (anchor, cursor) = match k.symbol {
+            65 | 97 if k.control => (0, e.value.len()),
+            HOME | END => {
+                let to = if k.symbol == HOME { 0 } else { e.value.len() };
+                (if k.shift { e.anchor } else { to }, to)
             }
             0xff51 | 0xff53 | 0xff08 | 0xffff => {
                 let fields = self.fields.borrow();
                 let line = fields.get(&e.target).map(|f| &f.layout);
-                (e.anchor, e.cursor) = key_range(
+                key_range(
                     &e.value, e.anchor, e.cursor, k.symbol, k.shift, k.control, line,
-                );
-                if matches!(k.symbol, 0xff51 | 0xff53) || e.anchor == e.cursor {
-                    return;
-                }
+                )
             }
-            _ if k.control || k.text.is_none() => return,
-            _ => {}
+            _ => {
+                if let Some(ch) = k.text.filter(|_| !k.control) {
+                    self.commit_text((0, 0), Some(ch.encode_utf8(&mut [0; 4])));
+                }
+                return;
+            }
+        };
+        self.dirty |= e.select(anchor, cursor);
+        if matches!(k.symbol, 0xff08 | 0xffff) && anchor != cursor {
+            self.commit_text((0, 0), Some(""));
         }
-        // A deletion commits an empty replacement for the selected range.
-        let mut utf8 = [0; 4];
-        let text = k.text.map_or("", |ch| &*ch.encode_utf8(&mut utf8));
-        self.commit_text((0, 0), Some(text));
     }
     pub fn send_edit(&mut self) {
         let Some(e) = &mut self.editor else { return };

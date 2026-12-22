@@ -251,7 +251,7 @@ fn build_at(
     (app, source): (&str, &Path),
     transport: bool,
     unused: bool,
-    resident: Option<(&str, &Path, ResidentKind)>,
+    resident: Option<(&str, &Path, &prebuilt::Recipe)>,
     action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Option<Product>> {
@@ -486,6 +486,7 @@ fn build_at(
         resident.map(|(id, _, _)| id),
         probe.map(|p| p.name),
     );
+    let resident = resident.map(|(_, _, recipe)| recipe);
     let is_resident = resident.is_some();
     let mut flags = swift_link::SwiftFlags {
         scene_admission: is_resident,
@@ -732,6 +733,7 @@ fn build_at(
             || hooks.native_tab_bar
             || image_events.any();
         let shortcuts = selection::shortcuts(&plan);
+        let buttons = shortcuts || own.config.button_hints;
         native_hints |= main_thread_host
             || selection::native_hints(&plan)
             || markdown
@@ -742,7 +744,7 @@ fn build_at(
             || hooks.hatches
             || hooks.material
             || hooks.transform
-            || (dedicated && !own.is_core() && shortcuts);
+            || (dedicated && !own.is_core() && buttons);
         own.config.shortcut_rows = !native_hints && shortcuts;
         if hooks.alerts {
             sources.push(root().join("apple/swift/Dialogs.swift"));
@@ -1190,12 +1192,12 @@ fn build_at(
         );
         auth = auth::prepare(&manifest, &mut header, &mut sources)?;
         sources.swift(hooks.test_identifiers, "swift/TestIdentifiers");
-        let ordinary_resident = resident.is_some_and(|(_, _, kind)| !kind.draws());
+        let ordinary_resident = resident.is_some_and(|recipe| !recipe.kind.draws());
         hooks = swift_hooks::SwiftHooks {
             appearance,
             typography,
             button_face: native_hints,
-            field_input: flags.field_input || resident.is_some_and(|(_, _, kind)| kind.draws()),
+            field_input: flags.field_input || resident.is_some_and(|recipe| recipe.kind.draws()),
             textarea,
             markdown,
             vectors,
@@ -1276,8 +1278,7 @@ fn build_at(
             &mut sources,
         );
         let transport = account_origin::transport(transport, origin.as_ref());
-        let launch_transport =
-            transport && !is_resident && (dynamic_core || !plan.fetches.is_empty());
+        let launch_transport = transport::should_link(transport, reloadable, &plan);
         launch_marks = development && launch_transport;
         registry += &swift_hooks::launch_hooks(
             launch_marks,
@@ -1359,21 +1360,19 @@ fn build_at(
             cache = out.parent().map(Path::to_owned);
             jobs = own.packages.simulator_jobs(&out, &manifest.id)?;
         }
-        if transport {
+        if launch_transport {
             let carrier_prefix = if worker_engine {
                 Some("exact_worker_")
             } else {
                 selected_inputs.map(captured_inputs::CapturedInputs::prefix)
             };
             transport::select(
-                &plan,
                 cache.as_deref().unwrap_or(&out),
                 jobs.as_ref().map_or(&out, |j| &j.transport),
                 &sdk,
                 &triple,
                 development,
                 carrier_prefix,
-                dynamic_core,
                 &mut sources,
             )?;
         }
