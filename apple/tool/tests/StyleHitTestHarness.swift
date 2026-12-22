@@ -294,6 +294,22 @@ struct StyleHitTestMain {
         bounds.insetBy(dx: -40, dy: -40).contains(point)
       }
     }
+    final class Grabby: SceneBox {
+      override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        bounds.insetBy(dx: -20, dy: -20).contains(point) ? self : super.hitTest(point, with: event)
+      }
+    }
+    class Honest: UIView {
+      @objc var sceneHitArea: CGRect { bounds }
+      override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        sceneHitArea.contains(point)
+      }
+    }
+    final class Fibber: Honest {
+      override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -20, dy: -20).contains(point)
+      }
+    }
     func grow(_ host: SessionView, _ parent: UIView, _ depth: Int) {
       for _ in 0..<(depth > 4 ? 0 : roll(4)) {
         let w = span(0, 120)
@@ -302,7 +318,14 @@ struct StyleHitTestMain {
           x: span(-40, parent.bounds.width), y: span(-40, parent.bounds.height), width: w, height: h
         )
         let view: UIView
-        switch roll(7) {
+        switch roll(10) {
+        case 7: view = Grabby(frame: frame)
+        case 8: view = Fibber(frame: frame)
+        case 9 where depth < 3:
+          let nested = SessionView(frame: frame)
+          parent.addSubview(nested)
+          grow(nested, nested, depth + 1)
+          continue
         case 0:
           let control = SceneControl(frame: frame)
           control.slop = UIEdgeInsets(
@@ -327,7 +350,7 @@ struct StyleHitTestMain {
         if roll(5) == 0 { view.layer.zPosition = CGFloat(roll(5)) - 2 }
         if roll(6) == 0 {
           view.transform = CGAffineTransform(rotationAngle: span(-1, 1)).scaledBy(
-            x: span(0.5, 1.5), y: span(0.5, 1.5))
+            x: roll(4) == 0 ? 0 : span(0.5, 1.5), y: span(0.5, 1.5))
         }
         if roll(12) == 0 { view.isHidden = true }
         if roll(6) == 0 {
@@ -344,13 +367,24 @@ struct StyleHitTestMain {
         grow(host, view, depth + 1)
       }
     }
-    // Switching pruning drops cached reaches, so each pruned grid below starts from the cache
-    // the previous pruned grid left, unless the scene changed in a way that must drop it.
+    func everything(_ root: UIView) -> [UIView] {
+      var all: [UIView] = []
+      var pending = root.subviews
+      while let view = pending.popLast() {
+        all.append(view)
+        pending += view.subviews
+      }
+      return all
+    }
+    // Each point is hit twice, so the second hit uses the reaches the first one cached.
     func hits(_ host: SessionView, pruned: Bool) -> [UIView?] {
-      if host.prunesHits != pruned { host.prunesHits = pruned }
+      for case let session as SessionView in [host] + everything(host) {
+        session.prunesHits = pruned
+      }
       var found: [UIView?] = []
       for x in stride(from: CGFloat(-60), through: 320, by: 3.5) {
         for y in stride(from: CGFloat(-60), through: 320, by: 3.5) {
+          found.append(host.hitTest(CGPoint(x: x, y: y), with: nil))
           found.append(host.hitTest(CGPoint(x: x, y: y), with: nil))
         }
       }
@@ -381,26 +415,69 @@ struct StyleHitTestMain {
         host.hitTest(CGPoint(x: 140, y: 140), with: nil) === control,
         "scrolled content lost its tap")
     }
+    do {
+      let host = SessionView(frame: CGRect(x: 0, y: 0, width: 260, height: 260))
+      let scroll = SceneScroll(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+      scroll.clipsToBounds = true
+      scroll.contentSize = CGSize(width: 100, height: 300)
+      let row = SceneBox(frame: .zero)
+      let control = SceneControl(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+      scroll.host = host
+      row.host = host
+      host.addSubview(scroll)
+      scroll.addSubview(row)
+      row.addSubview(control)
+      check(host.hitTest(CGPoint(x: 60, y: 60), with: nil) !== control, "empty row took a hit")
+      // A list lays rows out again as it scrolls.
+      scroll.contentOffset = CGPoint(x: 0, y: 10)
+      control.frame.origin = CGPoint(x: 60, y: 60)
+      check(
+        host.hitTest(CGPoint(x: 60, y: 60), with: nil) === control,
+        "clipped list layout lost its tap")
+    }
+    do {
+      let host = SessionView(frame: CGRect(x: 0, y: 0, width: 260, height: 260))
+      let grabby = Grabby(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+      grabby.clipsToBounds = true
+      let fibber = Fibber(frame: CGRect(x: 100, y: 0, width: 20, height: 20))
+      fibber.tag = 7
+      fibber.clipsToBounds = true
+      let box = SceneBox(frame: CGRect(x: 0, y: 100, width: 20, height: 20))
+      let flat = SceneControl(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+      flat.transform = CGAffineTransform(scaleX: 0, y: 1)
+      box.host = host
+      host.addSubview(grabby)
+      host.addSubview(fibber)
+      host.addSubview(box)
+      box.addSubview(flat)
+      check(
+        host.hitTest(CGPoint(x: 30, y: 10), with: nil) === grabby,
+        "an overriding hit test lost its tap")
+      check(
+        host.hitTest(CGPoint(x: 130, y: 10), with: nil) === fibber,
+        "a control's own point(inside:) lost its tap")
+      let full: UIView? = {
+        host.prunesHits = false
+        defer { host.prunesHits = true }
+        return host.hitTest(CGPoint(x: 85, y: 110), with: nil)
+      }()
+      check(
+        host.hitTest(CGPoint(x: 85, y: 110), with: nil) === full, "a flattened child lost its tap")
+    }
     for round in 0..<40 {
       let host = SessionView(frame: CGRect(x: 0, y: 0, width: 260, height: 260))
       grow(host, host, 0)
       _ = hits(host, pruned: true)
       same(hits(host, pruned: false), hits(host, pruned: true), round, "at rest")
-      var all: [UIView] = []
-      var pending = host.subviews
-      while let view = pending.popLast() {
-        all.append(view)
-        pending += view.subviews
-      }
+      let all = everything(host)
       // Scrolling an unclipped list moves what reaches past it.
       for case let scroll as SceneScroll in all {
         scroll.contentOffset = CGPoint(x: span(-120, 120), y: span(-120, 120))
       }
       let scrolled = hits(host, pruned: true)
       same(hits(host, pruned: false), scrolled, round, "after scrolling")
-      // A revision that moves views drops the cache when it applies.
+      // Moving views starts a new burst of hit tests, at another point.
       for view in all where roll(3) == 0 { view.center.x += span(-60, 60) }
-      host.hitReaches.drop()
       let moved = hits(host, pruned: true)
       same(hits(host, pruned: false), moved, round, "after moving")
     }

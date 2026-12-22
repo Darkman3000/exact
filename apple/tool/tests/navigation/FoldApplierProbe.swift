@@ -290,6 +290,7 @@ final class SessionView: UIView {
   func applyNativeAppearances(_ touched: Set<UInt32>, _ gates: Set<UInt32>) {}
   func updateDocumentTitle(contextChanged: Bool, revision: SceneRevision) {}
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
+  func dropHitReaches() {}
   func syncReorderScene() {}
   func canvasViewType() -> UIView.Type? { nil }
   func tier2TextViewType(_ id: UInt32) -> UIView.Type? {

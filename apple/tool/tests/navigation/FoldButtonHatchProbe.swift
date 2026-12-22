@@ -397,6 +397,7 @@ final class SessionView: UIView {
   func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
   func style(_ id: UInt32) {}
+  func dropHitReaches() {}
   func needsTypographyDraw(_ id: UInt32) -> Bool { false }
   func viewShapeFlags() -> UInt32 { 0 }
   func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {

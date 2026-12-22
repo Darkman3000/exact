@@ -483,6 +483,7 @@ final class SessionView: UIView {
   func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
   func style(_ id: UInt32) {}
+  func dropHitReaches() {}
   func applyLabel(_ label: UILabel, _ id: UInt32) { label.text = snapshot?.text(id) }
   func controlFace(_ id: UInt32) {}
   func vectorFace(_ id: UInt32) {}

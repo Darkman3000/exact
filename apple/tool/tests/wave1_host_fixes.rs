@@ -210,8 +210,28 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     );
     let unscrolled = seed(
         "style_unscrolled_reach",
-        "if !clipsToBounds && origin != oldValue.origin { host?.hitReaches.drop() }",
+        "(host ?? above.lazy.compactMap { $0 as? SessionView }.first)?.hitReaches.drop()",
         "",
+    );
+    let clipped_layout = seed(
+        "style_clipped_layout_reach",
+        "if origin != oldValue.origin {\n        let above",
+        "if !clipsToBounds && origin != oldValue.origin {\n        let above",
+    );
+    let overriding = seed(
+        "style_overriding_hit_test",
+        "hitTest == sceneBoxHitTest || hitTest == sceneScrollHitTest",
+        "(hitTest != plainHitTest && (view is SceneBox || view is SceneScroll))",
+    );
+    let unvouched = seed(
+        "style_unvouched_hit_area",
+        "guard class_getMethodImplementation(owner, pointInsideSelector) == pointInside else {",
+        "guard true else {",
+    );
+    let singular = seed(
+        "style_singular_transform",
+        "let flat = invertible(view.layer.sublayerTransform) && invertible(child.layer.transform)",
+        "let flat = true",
     );
     let unmasked = seed(
         "style_unmasked_reach",
@@ -248,6 +268,10 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     expect_failure(&shallow, "scrolled content lost its tap");
     expect_failure(&unscrolled, "scrolled content lost its tap");
     expect_failure(&unmasked, "pruned hit differs");
+    expect_failure(&clipped_layout, "clipped list layout lost its tap");
+    expect_failure(&overriding, "an overriding hit test lost its tap");
+    expect_failure(&unvouched, "a control's own point(inside:) lost its tap");
+    expect_failure(&singular, "a flattened child lost its tap");
     expect_failure(&flattened, "positioned wrapper lost its paint rank");
     expect_failure(&seeded_bin, "higher zPosition child must win hitTest");
     expect_failure(
