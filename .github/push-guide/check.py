@@ -50,7 +50,10 @@ def supported(pin, runtimes):
     matches = [r for r in runtimes if r["identifier"] == pin["runtime"] and r["isAvailable"]]
     if not matches:
         return None
-    rt, = matches
+    if len(matches) != 1:
+        builds = ", ".join(r["buildversion"] for r in matches)
+        raise SystemExit(f"CoreSimulator lists several runtimes under the same ID ({builds}).")
+    rt = matches[0]
     phone, = [d for d in rt["supportedDeviceTypes"] if d["identifier"] == pin["device_type"]]
     return dict(version=rt["version"], build=rt["buildversion"], runtime=rt["identifier"], phone=phone)
 
@@ -68,31 +71,38 @@ def ready(release):
         listing = json.loads(run(name, "xcrun", "simctl", "list", "runtimes", "-j"))
         return supported(pin, listing["runtimes"])
 
-    print(f"Looking for iOS {version}", flush=True)
-    runtime = available("installed")
+    build = release.get("build")
     assert release["version"] == version
-    if runtime is None:
-        requests = [(version, mac["arch"]), *((release["build"], v) for v in release["variants"])]
-        for requested, variant in requests:
-            label = f"download-{requested}-{variant}"
-            print(f"Asking Xcode for iOS {requested} ({variant})", flush=True)
-            run(label, "xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", requested,
-                "-architectureVariant", variant, expect=(0,70))
-            status = json.loads((OUT/(label+".json")).read_bytes())
-            if status["code"] == 70:
-                error = gzip.decompress((OUT/(label+".stderr.gz")).read_bytes()).decode().strip()
-                if not error.endswith(" is not available for download."):
-                    raise SystemExit(f"Xcode could not install {variant}. See {label}.stderr.gz.")
-                print(error, flush=True)
-                continue
-            for i in range(24):
-                runtime = available(f"runtime-{i}")
-                if runtime: break
-                time.sleep(5)
+    wanted = f"iOS {version} ({build})" if build else f"iOS {version}"
+    print(f"Looking for {wanted}", flush=True)
+
+    def fits(runtime):
+        return runtime and runtime["version"] == version and (build is None or runtime["build"] == build)
+
+    runtime = available("installed")
+    requests = [(key, arch) for key in ((build, version) if build else (version,))
+                for arch in release["variants"]]
+    for key, arch in requests:
+        if fits(runtime):
             break
-    if not runtime:
-        raise SystemExit(f"Xcode could not install iOS {version} ({release['build']}).")
-    assert all(runtime[k] == release[k] for k in ("version", "build"))
+        label = f"download-{key}-{arch}"
+        print(f"Asking Xcode for {key} ({arch})", flush=True)
+        run(label, "xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", key,
+            "-architectureVariant", arch, expect=(0,70))
+        if json.loads((OUT/(label+".json")).read_bytes())["code"] == 70:
+            error = gzip.decompress((OUT/(label+".stderr.gz")).read_bytes()).decode().strip()
+            if not error.endswith(" is not available for download."):
+                raise SystemExit(f"Xcode could not install {wanted}. See {label}.stderr.gz.")
+            print(error, flush=True)
+            continue
+        for i in range(24):
+            runtime = available(f"{label}-catalog-{i}")
+            if fits(runtime):
+                break
+            time.sleep(5)
+    if not fits(runtime):
+        found = runtime["build"] if runtime else "no runtime"
+        raise SystemExit(f"Requested {wanted}. Xcode supplied {found}.")
     record("selected", dict(mac=mac, runtime=runtime))
     print(f"Using {runtime['phone']['name']}, iOS {version} ({runtime['build']})", flush=True)
     return pin

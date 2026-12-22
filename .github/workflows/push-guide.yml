@@ -1,82 +1,75 @@
-name: Does the list fit below its bar?
+name: Measure the first tap before the layout fix
 'on':
   push:
     branches:
-      - checks/push-from-a-hidden-bar-056e3a
+    - checks/time-the-same-phone-056e3a
     paths:
-      - .github/workflows/push-guide.yml
-      - .github/push-guide/**
+    - .github/workflows/push-guide.yml
+    - .github/push-guide/**
 permissions: {}
 jobs:
   page:
     if: github.repository == 'expo/exact'
-    name: Check ${{ matrix.suite }}
+    name: Open the original list
     runs-on: xcode-27
     timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [other]
     env:
-      SUITE: ${{ matrix.suite }}
+      SUITE: fit
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      BEFORE: 85f1b3addb9a34a9b80dc3357a4b96843fc08ee7
-      AFTER: af77324f67d78c0589c6bf097eb721bf4d0a7c77
       RUSTUP_TOOLCHAIN: 1.100.1
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: never
       EXACT_FEEDBACK: '0'
+      RELEASE: 016915d8018b4920a1382642b9df67d8d28a6eff
+      JUDGE_BASE: 7baf8799cba7e7d0a1dcc57a9a7bb86db7618172
     steps:
-      - name: Get the two releases and the tests
-        run: |
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          git clone --quiet --single-branch --no-tags --no-checkout --filter=blob:none https://github.com/expo/exact.git .
-          git fetch --quiet origin "$BEFORE" "$AFTER" "$GITHUB_SHA"
-          git merge-base --is-ancestor "$BEFORE" "$AFTER"
-          git merge-base --is-ancestor "$AFTER" "$GITHUB_SHA^"
-          git diff --quiet "$AFTER" "$GITHUB_SHA" -- . ':(exclude).github/push-guide/' ':(exclude).github/workflows/push-guide.yml'
-          git checkout --quiet --detach "$AFTER"
-          tests="$RUNNER_TEMP/push"
-          mkdir "$tests"
-          for file in check.py tests.json; do
-            blob="$(git rev-parse "$GITHUB_SHA:.github/push-guide/$file")"
-            git cat-file blob "$blob" >"$tests/$file"
-            test "$(git hash-object "$tests/$file")" = "$blob"
-          done
-      - name: Select the SDK and simulator
-        id: setup
-        run: python3 -I -B "$RUNNER_TEMP/push/check.py" setup
-      - name: Save the setup results
-        if: ${{ !cancelled() && steps.setup.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ matrix.suite }}-setup
-          path: ${{ runner.temp }}/results/setup
-          if-no-files-found: error
-          retention-days: 7
-      - name: Check the failure before the fix
-        id: before
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.suite == 'fit' }}
-        run: python3 -I -B "$RUNNER_TEMP/push/check.py" before
-      - name: Save the before results
-        if: ${{ !cancelled() && steps.before.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ matrix.suite }}-before
-          path: ${{ runner.temp }}/results/before
-          if-no-files-found: error
-          retention-days: 7
-      - name: Check the fix
-        id: after
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 -I -B "$RUNNER_TEMP/push/check.py" after
-      - name: Save the after results
-        if: ${{ !cancelled() && steps.after.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ matrix.suite }}-after
-          path: ${{ runner.temp }}/results/after
-          if-no-files-found: error
-          retention-days: 7
+    - name: Get the original release and the test
+      run: |
+        set -euo pipefail
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        git clone --quiet --single-branch --no-tags --no-checkout --filter=blob:none https://github.com/expo/exact.git .
+        git fetch --quiet origin "$RELEASE" "$GITHUB_SHA"
+        test "$(git show -s --format=%P "$GITHUB_SHA")" = "$JUDGE_BASE"
+        git diff --quiet "$JUDGE_BASE" "$GITHUB_SHA" -- . ':(exclude).github/push-guide/' ':(exclude).github/workflows/push-guide.yml'
+        git checkout --quiet --detach "$RELEASE"
+        tests="$RUNNER_TEMP/push"
+        mkdir "$tests"
+        for file in check.py tests.json; do
+          blob="$(git rev-parse "$GITHUB_SHA:.github/push-guide/$file")"
+          git cat-file blob "$blob" >"$tests/$file"
+          test "$(git hash-object "$tests/$file")" = "$blob"
+        done
+    - name: Select the SDK and simulator
+      id: setup
+      run: python3 -I -B "$RUNNER_TEMP/push/check.py" setup
+    - name: Save the setup results
+      if: ${{ !cancelled() && steps.setup.outcome != 'skipped' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: setup-before
+        path: ${{ runner.temp }}/results/setup
+        if-no-files-found: error
+        retention-days: 7
+    - name: Check the failure before the fix
+      id: before
+      if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+      run: python3 -I -B "$RUNNER_TEMP/push/check.py" before
+    - name: Save the Mac and simulator state
+      if: failure() && steps.before.outcome == 'failure'
+      timeout-minutes: 1
+      run: |-
+        {
+          uptime
+          df -h /
+          vm_stat
+          xcrun simctl list -j
+        } >"$RUNNER_TEMP/results/before/runner.txt" 2>&1
+    - name: Save the before results
+      if: ${{ !cancelled() && steps.before.outcome != 'skipped' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: first-tap
+        path: ${{ runner.temp }}/results/before
+        if-no-files-found: error
+        retention-days: 7
