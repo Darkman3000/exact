@@ -2,11 +2,12 @@
 pub use crate::screens::{DefaultScreen, DefaultSurface, Presented};
 #[cfg(feature = "wgpu")]
 use crate::world::VIEW;
-use crate::world::{Display, Note, Shown};
+use crate::world::{Display, Note, Presents, Shown};
 use crate::{Seed, Session};
 #[cfg(feature = "wgpu")]
 use exact_gpu_device::Size;
-use exact_gpu_device::{Command, Device, Frame, PresentTarget, ReplyBody, SubmissionId};
+use exact_gpu_device::{Command, Device, Frame, PresentTarget, Presentation};
+use exact_gpu_device::{Reply, ReplyBody, SubmissionId};
 #[cfg(feature = "wgpu")]
 use exact_gpu_wgpu::{WgpuDevice, WindowSurface};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -285,6 +286,8 @@ pub struct Gpu<D: Screen = DefaultScreen> {
     lost: (bool, bool, u32),
     /// Times the window's surface was configured or replaced.
     configured: u64,
+    /// In a timing run, what presents became ([`Display::presents`]).
+    presents: Option<Vec<(u64, Presentation)>>,
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
@@ -329,6 +332,7 @@ impl<D: Screen> Gpu<D> {
             window,
             lost,
             configured,
+            presents: None,
             seed,
         }
     }
@@ -390,8 +394,21 @@ impl<D: Screen> Gpu<D> {
 
     /// Takes the device as lost, its notice with it, to be recovered at the next frame.
     fn lose(&mut self) {
-        drop(self.device.poll());
+        self.poll();
         self.lost.0 = true;
+    }
+
+    /// The device's replies, once a timing run has noted those about a present.
+    fn poll(&mut self) -> Vec<Reply> {
+        let replies = self.device.poll();
+        if let Some(presents) = &mut self.presents {
+            for reply in &replies {
+                if let ReplyBody::Presentation(outcome) = &reply.body {
+                    presents.push((reply.submission.0, outcome.clone()));
+                }
+            }
+        }
+        replies
     }
 
     fn recover(&mut self) -> Result<Shown, String> {
@@ -459,7 +476,7 @@ impl<D: Screen> Display for Gpu<D> {
             committed && (got[0].is_some() || !reads) && (got[1].is_some() || !(armed && shown(d)))
         };
         while Instant::now() < deadline && !done(committed, &got, &self.device) {
-            for reply in self.device.poll() {
+            for reply in self.poll() {
                 match reply.body {
                     ReplyBody::DeviceLost { .. } => return self.recover(),
                     _ if reply.submission != id => {}
@@ -569,6 +586,14 @@ impl<D: Screen> Display for Gpu<D> {
 
     fn paced(&self) -> bool {
         self.window.is_some() && self.device.paces()
+    }
+
+    fn presents(&mut self, ended: bool) -> Option<Presents> {
+        if ended {
+            self.poll();
+        }
+        let answers = std::mem::take(self.presents.get_or_insert_default());
+        Some((self.submission, answers))
     }
 
     /// Waits for the window's next texture, once a surface made again is taken;

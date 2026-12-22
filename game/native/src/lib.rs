@@ -48,8 +48,8 @@ pub use start::{default_store, Run, Start};
 pub use window::Overlay;
 pub use window::Side;
 pub use world::{
-    Capture, Consume, Consumer, Display, Event, Got, Held, Next, Note, Shown, Summary, Surface,
-    Time, Timed, Wake,
+    Capture, Consume, Consumer, Display, Event, Got, Held, Next, Note, Presents, Shown, Summary,
+    Surface, Time, Timed, Wake,
 };
 pub use world::{World, VIEW};
 

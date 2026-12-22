@@ -7,7 +7,7 @@ use exact_game_durable::Store;
 pub use exact_game_session::Held;
 use exact_game_session::{At, Bindings, DeviceEvent, Pad, PointerButton};
 use exact_game_session::{PlayerSettings, Reader, Session, Turn, Unread};
-use exact_gpu_device::Frame;
+use exact_gpu_device::{Frame, Presentation};
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -49,6 +49,9 @@ fn next_deadline(previous: Option<Duration>, now: Duration, period: Duration) ->
             .saturating_add(period.saturating_mul(expired)),
     )
 }
+
+/// How long the end of a timing run waits to hear of its last frames.
+const SETTLES: Duration = Duration::from_millis(100);
 
 /// The one view a native host draws.
 pub const VIEW: ViewId = ViewId(0);
@@ -117,7 +120,17 @@ pub struct Timed {
     pub phase: f32,
     /// Width and height of the drawable in pixels.
     pub pixels: [u32; 2],
+    /// The display's number for the submission that presented the frame.
+    pub submission: u64,
+    /// What the display said became of the frame; none if the run ended first.
+    pub outcome: Option<Presentation>,
+    /// Since the frame before, a turn had nothing to draw or nowhere to show it.
+    pub after_still: bool,
 }
+
+/// The number of a display's last submission, and what became of each present
+/// answered since it was last asked, by the number of its submission.
+pub type Presents = (u64, Vec<(u64, Presentation)>);
 
 /// What a live world did, for a timing report. Only a timing run (`--seconds`)
 /// keeps each frame's times; the rest are counts.
@@ -237,6 +250,13 @@ pub trait Display {
     /// held: an acquire made at another count holds nothing.
     fn configured(&self) -> u64 {
         0
+    }
+    /// What a timing run's presents became. The first call starts the record, so
+    /// a run without timing keeps none. `ended` asks the device too, once no
+    /// frame follows to do it. None from a display whose device gives no such answer:
+    /// its frames are not reported.
+    fn presents(&mut self, _ended: bool) -> Option<Presents> {
+        None
     }
     /// The adapter and the surface, for a report.
     fn describe(&self) -> String;
@@ -399,6 +419,8 @@ pub struct World {
     pub frames: Option<Vec<u8>>,
     on: On,
     summary: Summary,
+    /// A turn of a timing run since the last frame was still ([`Timed::after_still`]).
+    still: bool,
     consumer: Option<(Reader, Consumer)>,
     surface: Option<SurfaceBridge>,
     turned: Option<Turn>,
@@ -465,6 +487,7 @@ impl World {
             frames: None,
             on,
             summary,
+            still: false,
             consumer: None,
             surface: None,
             turned: None,
@@ -910,6 +933,9 @@ impl World {
         self.follow()?;
         self.turned = None;
         self.summary.turns += 1;
+        if self.timing && self.summary.times.is_empty() {
+            self.display.presents(false);
+        }
         if self.on.suspended {
             self.summary.idle += 1;
             self.skip(|| "suspended");
@@ -982,6 +1008,9 @@ impl World {
         if done && self.timing {
             let (ticks, encode) = ([read, self.sim().tick().0], encoded);
             let (read, presented) = (now, now);
+            let told = self.display.presents(false);
+            let outcome = told.is_none().then_some(Presentation::NotReported);
+            let (submission, answers) = told.unwrap_or_default();
             self.summary.times.push(Timed {
                 start,
                 read,
@@ -990,7 +1019,11 @@ impl World {
                 ticks,
                 phase,
                 pixels: self.session.view(VIEW)?.size_pixels(),
+                submission,
+                outcome,
+                after_still: std::mem::take(&mut self.still),
             });
+            self.answered(answers);
         }
         if !done {
             self.skip(|| match shown {
@@ -1022,7 +1055,34 @@ impl World {
     /// Ordinary play never evaluates the reason or allocates a counter.
     fn skip(&mut self, why: impl FnOnce() -> &'static str) {
         if self.timing {
-            *self.summary.skipped.entry(why()).or_default() += 1;
+            let why = why();
+            let still = ["nothing to draw", "suspended", "covered", "minimised"];
+            self.still |= still.contains(&why);
+            *self.summary.skipped.entry(why).or_default() += 1;
+        }
+    }
+
+    /// Gives each frame of a timing run what its present became.
+    fn answered(&mut self, answers: Vec<(u64, Presentation)>) {
+        let times = &mut self.summary.times;
+        for (submission, outcome) in answers {
+            if let Ok(at) = times.binary_search_by_key(&submission, |t| t.submission) {
+                times[at].outcome.get_or_insert(outcome);
+            }
+        }
+    }
+
+    /// The last frames reach the display after the last turn: waits for their
+    /// answers, at most [`SETTLES`].
+    fn settle(&mut self) {
+        let until = Instant::now() + SETTLES;
+        while let Some((_, answers)) = self.display.presents(true) {
+            self.answered(answers);
+            let all = self.summary.times.iter().all(|t| t.outcome.is_some());
+            if all || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -1166,6 +1226,9 @@ impl World {
                 ));
             }
             self.summary.script_hash = Some(self.session.hash()?);
+        }
+        if self.timing {
+            self.settle();
         }
         self.summary.ticks = self.session.next_tick().map_or(0, |t| t.0);
         self.summary.period = self.on.period;
