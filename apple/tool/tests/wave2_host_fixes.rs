@@ -1302,6 +1302,17 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
     let sim = acquire_simulator();
     for (name, before, after) in [
         ("positive", "", ""),
+        (
+            "ground",
+            "fill = .systemGroupedBackground",
+            "fill = .systemBackground",
+        ),
+        (
+            "surface",
+            "? .secondarySystemGroupedBackground : nil",
+            "? .white : nil",
+        ),
+        ("edge", "? .separator : nil", "? .opaqueSeparator : nil"),
         ("direction", "row.flags & SceneFlag.layoutRtl != 0", "false"),
         ("symbol", "?.kind == 2", "?.kind != 0"),
         ("top", "site.grouped_edges & 2 == 0", "true"),

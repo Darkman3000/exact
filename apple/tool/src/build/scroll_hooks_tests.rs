@@ -418,3 +418,53 @@ fn mount_order_links_for_overlays_and_recycled_containers() {
         assert!(linked(&source, false), "{overlay}");
     }
 }
+
+#[test]
+fn only_generated_grouped_surfaces_request_uikit_colours() {
+    for (style, ground, section, expected) in [
+        ("grouped", "", "", vec![32, 32, 192]),
+        ("inset-grouped", "", "", vec![32, 32, 64]),
+        ("plain", "", "", vec![]),
+        (
+            "grouped",
+            r##" background-color="light-dark(#f2f2f7, #000000)""##,
+            "",
+            vec![32, 192],
+        ),
+        (
+            "inset-grouped",
+            "",
+            r#" background-color="transparent""#,
+            vec![32, 32],
+        ),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  home "/"
+component App:
+  view:
+    main navigationKey=`${{top(nav).id}}` width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}` navigationScroll="places" position="absolute" inset=0:
+          list id="places" listStyle="{style}"{ground}:
+            section{section}:
+              row:
+                text "Trail"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
+        use exact_core_plan::{presentation, AdmissionHost};
+        let policies = presentation::resolve_for(
+            &plan,
+            Some(presentation::css_declaration),
+            AdmissionHost::UIKit,
+        );
+        let actual: Vec<_> = policies
+            .iter()
+            .map(|(_, p)| p.grouped_edges & 224)
+            .filter(|&v| v != 0)
+            .collect();
+        assert_eq!(actual, expected, "{source}");
+    }
+}

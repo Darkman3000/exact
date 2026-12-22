@@ -101,6 +101,7 @@ object AndroidHybridRegressionTest {
         testQuietScrollWakeSuppression()
         testBidiUtf16SelectionPreservation()
         testTextareaViewport()
+        testKeyboardInsets()
         testFieldReveal()
         testFieldPlacement()
         testFieldBackgroundAndAutofocus()
