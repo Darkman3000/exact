@@ -1,7 +1,7 @@
 use super::{
     build, fixture, json, last,
     painted_backing::{appearance, near, samples},
-    prepare_native, walk, walk_capturing, Options, Result, Simulator,
+    prepare_native, walk, walk_capturing, Options, Result, Simulator, RELEASE,
 };
 
 #[test]
@@ -15,9 +15,8 @@ fn a_painted_stack_stays_inside_its_sheet() -> Result<()> {
     for development in [true, false] {
         let product = build::build_app_from(
             Options {
-                simulator: true,
                 development,
-                reference: false,
+                ..RELEASE
             },
             "painted-sheet",
             &source,
@@ -82,9 +81,8 @@ fn transparent_fullscreen_keeps_the_presenting_page_visible(device: &mut Simulat
     );
     let product = build::build_app_from(
         Options {
-            simulator: true,
             development: true,
-            reference: false,
+            ..RELEASE
         },
         "painted-fullscreen",
         &source,
@@ -116,15 +114,7 @@ fn transparent_fullscreen_keeps_the_presenting_page_visible(device: &mut Simulat
 
 fn first_sheet_preserves_the_home_link_frame(device: &mut Simulator) -> Result<()> {
     let source = fixture("sheet-return", include_str!("sheet_return.contract"));
-    let product = build::build_app_from(
-        Options {
-            simulator: true,
-            development: false,
-            reference: false,
-        },
-        "sheet-return",
-        &source,
-    )?;
+    let product = build::build_app_from(RELEASE, "sheet-return", &source)?;
     let steps = [
         json!({"press": "Open sheet", "wait-for-label": "Close"}),
         json!({"press": "Close"}),

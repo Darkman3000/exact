@@ -30,4 +30,8 @@ component Edit:
     button "Save" press=save testId="save"
 component Detail:
   view:
-    text "Details"
+    column position="absolute" inset=0 navigationBar="auto" navigationScroll="details":
+      header:
+        h2 "Details"
+      scroll id="details" flex=1 min-height=0:
+        link "Return home" href="/"
