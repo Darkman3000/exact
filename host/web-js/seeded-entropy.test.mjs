@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { open } from '../../scripts/agent.mjs';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
 import { webCompiler } from './module.mjs';
-import { runtimeSource } from '../web/tests/stand-ins.mjs';
+import { realAdmission, runtimeSource } from '../web/tests/stand-ins.mjs';
 mkdirSync(resolve(import.meta.dir, '../../target'), { recursive: true });
 
 test('module-body crypto refuses direct calls, helpers and async continuations before drawing browser entropy', async () => {
@@ -83,11 +83,7 @@ test('a crypto draw requires a pending turn and refuses before consuming entropy
   const root = resolve(import.meta.dir, '../..'), dir = mkdtempSync(resolve(root, 'target/entropy-lifetime-test-'));
   writeFileSync(resolve(dir, 'ts-fetch.js'), runtimeSource('ts-fetch.js'));
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};');
-  writeFileSync(resolve(dir, 'admission.js'), `export const overlaying = { on: false };
-export const inOverlay = api => new Error(api + ' in an overlay');
-export class FetchError extends Error {}
-export const fetchTarget = x => x, socketProtocols = null, fetchWith = null, ownWithout = null, redirectOf = null, signalDeadline = {};
-`);
+  writeFileSync(resolve(dir, 'admission.js'), realAdmission);
   const values = spyOn(globalThis.crypto, 'getRandomValues'), uuid = spyOn(globalThis.crypto, 'randomUUID');
   const ordinary = Object.getOwnPropertyDescriptor(globalThis, '__exact_ordinary');
   try {

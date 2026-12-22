@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
-import { runtimeSource } from '../web/tests/stand-ins.mjs';
+import { realAdmission, runtimeSource } from '../web/tests/stand-ins.mjs';
 
 // A data module's `scheduler` on the JS target (LLP 1141.001 D10), ts-fetch.js as it is: with no
 // browser `scheduler.yield` (Bun has none, nor has Safari), a yield resolves in a task of its own, after
@@ -16,7 +16,7 @@ test('a yield without the browser scheduler resolves in a later task; postTask a
   expect(globalThis.scheduler).toBeUndefined();
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-scheduler-'));
   writeFileSync(resolve(dir, 'ts-fetch.js'), runtimeSource('ts-fetch.js'));
-  writeFileSync(resolve(dir, 'admission.js'), `export { fetchTarget, ownWithout, redirectOf, signalDeadline, socketProtocols } from ${JSON.stringify(pathToFileURL(resolve(ROOT, 'host/web-js/admission.js')).href)};
+  writeFileSync(resolve(dir, 'admission.js'), `${realAdmission}
 export class FetchError extends Error {} export const overlaying = { on: false }; export const inOverlay = what => new Error(what + ' in an overlay');
 export const fetchWith = () => Promise.reject(new Error('no fetch'));\n`);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n');

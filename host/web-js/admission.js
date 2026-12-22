@@ -4,7 +4,7 @@ import { answeredFetch, captureSyncRequest, countFault, countHoldTimeout, delayF
 import { redirectFor, reachRefusal, UNATTRIBUTED } from '../web/address-space.js';
 import { loadOnce } from '../web/load-once.js';
 
-export { socketProtocols, admitsNetwork, admitsSecret, coversPath, createGrantSet, grantError, grantWords, hasGrant, rawGrantText, trimGrant, sameGrantDeclaration, scopedGrantSet, unionGrantSets } from '../web/grant-admission.js';
+export { captureBodyFrom, socketProtocols, admitsNetwork, admitsSecret, coversPath, createGrantSet, grantError, grantWords, hasGrant, rawGrantText, trimGrant, sameGrantDeclaration, scopedGrantSet, unionGrantSets } from '../web/grant-admission.js';
 // A driver's fixtures and faults answer only where the agent may drive the page: a release has none, and its bundle
 // drops their code (agent-gate.mjs writes this false).
 const AGENT_ADMITTED = true;
@@ -43,11 +43,10 @@ function deadlineOf(init) {
 }
 
 // `exactIndependentHttp.maxResponseBytes`: the largest body the fetch takes,
-// checked with Hermes's words (js/src/fetch.js); without it, the ordered
-// lane's 64 MiB, as on native. Browsers have no lanes, so only the bound applies.
-function ceilingOf(init) {
+// as Hermes checks it (js/src/fetch.js). The default is 1 MiB for a stream, 64 MiB for a single reply.
+export function ceilingOf(init, fallback) {
   const independent = init.exactIndependentHttp;
-  if (independent === undefined) return 64 * 1024 * 1024;
+  if (independent === undefined) return fallback;
   const n = independent?.maxResponseBytes;
   if (!Number.isInteger(n) || n <= 0 || n > 67108864) throw new TypeError('exactIndependentHttp.maxResponseBytes must be an integer from 1 to 67108864');
   return n;
@@ -138,8 +137,6 @@ export function keepaliveOf(input, init, hasFile = init?.exactBodyFrom !== undef
   if (bytes > 65536) throw new TypeError('keepalive: request body exceeds 64 KiB');
   return { body: sent?.body };
 }
-// For ts-fetch.js, whose tests stand in for this module but keep `fetchTarget`.
-Object.assign(fetchTarget, { captureBodyFrom, keepaliveOf, sentBody, requestBodies });
 
 // Read a response's clone to its end, refused the moment it passes `limit`
 // (LLP 1109 D3: a response over its size limit is `refused` on every host).
@@ -195,7 +192,7 @@ export async function fetchWith(set, input, init = {}, expires = null, redirect 
   const askedAt = clockNow();
   const exactDeadlineAt = rawDeadline ? askedAt + rawDeadline.ms : null;
   let until = expires ?? (rawDeadline ? { at: performance.now() + rawDeadline.ms, ms: rawDeadline.ms } : null);
-  const ceiling = ceilingOf(init);
+  const ceiling = ceilingOf(init, 67108864);
   if (kept === undefined) kept = keepaliveOf(input, init);
   try {
     asset = hostAsset(input, init);

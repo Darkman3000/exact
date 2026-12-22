@@ -1,6 +1,6 @@
 // App-module bindings, injected by the bundler, never installed as page-wide
 // globals. Host modules keep the browser's functions at every load time.
-import { socketProtocols, FetchError, fetchTarget, fetchWith, inOverlay, overlaying, ownWithout, redirectOf, signalDeadline } from './admission.js';
+import { captureBodyFrom, ceilingOf, keepaliveOf, requestBodies, sentBody, socketProtocols, FetchError, fetchTarget, fetchWith, inOverlay, overlaying, ownWithout, redirectOf, signalDeadline } from './admission.js';
 import { tsGrantSet } from './admission-data.js';
 // A stream or an upload takes the redirect mode as `fetch` is called, as Hermes
 // does: a bad one rejects before a file is read or a stream registered.
@@ -29,7 +29,7 @@ export function fetchReply(promise, call = currentContext()) {
 function fetchInCall(input, options) {
   let bodyFrom;
   try {
-    bodyFrom = fetchTarget.captureBodyFrom(options?.exactBodyFrom);
+    bodyFrom = captureBodyFrom(options?.exactBodyFrom);
     input = fetchTarget(input, options, bodyFrom !== undefined);
   } catch (error) { return Promise.reject(error); }
   if (globalThis.__exactRender && !globalThis.__exactProduction) {
@@ -42,7 +42,7 @@ function fetchInCall(input, options) {
   // Checked before any path, a mutation's captured fetch included (LLP 1016.000 D8).
   if (STREAM_REFUSAL && options?.exactStream !== undefined) return Promise.reject(new TypeError(STREAM_REFUSAL));
   let kept;
-  try { kept = fetchTarget.keepaliveOf(input, options, bodyFrom !== undefined); } catch (error) { return Promise.reject(error); }
+  try { kept = keepaliveOf(input, options, bodyFrom !== undefined); } catch (error) { return Promise.reject(error); }
   if (options?.exactLongPoll !== undefined && options.exactStream === undefined)
     return Promise.reject(new TypeError('exactLongPoll asks again for an answer that keeps coming: give exactStream too'));
   const upload = options?.exactUploadProgress; // LLP 1016.000 D10
@@ -332,7 +332,7 @@ const ModuleResponse = Response;
 // as measured (admission.js `sentBody`).
 const PageRequest = globalThis.Request;
 function sized(request, bytes) {
-  const { requestBodies } = fetchTarget, clone = request.clone;
+  const clone = request.clone;
   requestBodies.set(request, bytes);
   // The clone is of `this`, which need not be `request`: it takes `this`'s size, and none if `this` has none.
   Object.defineProperty(request, 'clone', { value: { clone() {
@@ -343,10 +343,10 @@ function sized(request, bytes) {
 }
 const ModuleRequest = PageRequest && new Proxy(PageRequest, {
   construct(T, args, to) {
-    const [input, init] = args, { requestBodies } = fetchTarget;
+    const [input, init] = args;
     let made = input instanceof PageRequest && requestBodies.has(input), bytes = made ? requestBodies.get(input) : undefined;
     if (init !== null && (typeof init === 'object' || typeof init === 'function')) {
-      const given = init.body, sent = given == null ? null : fetchTarget.sentBody(given), body = sent ? sent.body : given;
+      const given = init.body, sent = given == null ? null : sentBody(given), body = sent ? sent.body : given;
       if (sent) { made = true; bytes = sent.bytes; }
       // Its other members are read from the init itself, which may be a Request whose getters need it as `this`. The
       // proxy's target is a fresh object, since a proxy may not answer a frozen target's own `body` with another value.
@@ -364,11 +364,12 @@ function stream(input, init, bodyFrom, redirect, protocols) {
   const later = !!call?.ticket && !call.turn && !!call.flight && answers(call);
   if (!call?.turn && !later) return Promise.reject(new Error('fetch() with exactStream outside an answer: a stream starts in its answer\'s own turns (its source, its code after an `await` in an async function, its timer), before the answer gives its value or is let go'));
   if (call.stream) return Promise.reject(new Error('an answer streams one request'));
-  // An HTTP stream with no body can pick up the next file if the caller reuses the options before it opens.
-  if (/^https?:/i.test(input instanceof Request ? input.url : input)) {
-    try { init = captured(init, undefined, input); } catch (error) { return Promise.reject(error); }
-  }
-  call.stream = { input, init, bodyFrom, mapper: init.exactStream, redirect, protocols, origin: fetchOrigin() };
+  // Match and open the upload from the same snapshot, even if the app reuses its options.
+  try {
+    if (/^https?:/i.test(input instanceof Request ? input.url : input)) init = captured(init, undefined, input);
+    const maxResponseBytes = ceilingOf(init, 1048576);
+    call.stream = { input, init, bodyFrom, mapper: init.exactStream, redirect, protocols, origin: fetchOrigin(), maxResponseBytes };
+  } catch (error) { return Promise.reject(error); }
   if (later) try { call.late(); } catch (e) { call.stream = null; return Promise.reject(e); }
   return new Promise(() => {});
 }

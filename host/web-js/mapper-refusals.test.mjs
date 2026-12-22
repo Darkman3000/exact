@@ -144,7 +144,7 @@ function keptUpload(mapper, args, body = { body: 'x' }) {
   }, out, data, { n: 0 }, () => {});
   out[0]();
   return {
-    first, init, landed, opened: opened.promise,
+    ask, first, init, landed, opened: opened.promise,
     keep(args) {
       const next = ask(args);
       expect(next.upload).toBe(first.upload);
@@ -164,6 +164,28 @@ function keptUpload(mapper, args, body = { body: 'x' }) {
     },
   };
 }
+
+test('one upload can serve the same part, cache mode and reply limit', async () => {
+  const path = 'app:/data/a', part = { path, start: 0, end: 5 };
+  const running = keptUpload(() => e => e.type, [1, 0], { exactBodyFrom: part });
+  try {
+    await running.opened;
+    const ask = (exactBodyFrom, cache, exactIndependentHttp) => {
+      Object.assign(running.init, { exactBodyFrom, cache, exactIndependentHttp });
+      return running.ask([2, 0]);
+    };
+    const first = running.first.upload;
+    expect(ask({ end: 5, start: 0, path }, 'default', { maxResponseBytes: 1048576 }).upload).toBe(first);
+    for (const from of [path, { path, start: 0 }, { path, start: 1, end: 5 }, { path, start: 0, end: 4 }])
+      expect(ask(from).upload).not.toBe(first);
+    for (const cache of ['no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'])
+      expect(ask(part, cache).upload).not.toBe(first);
+    expect(ask(part, undefined, { maxResponseBytes: 4 }).upload).not.toBe(first);
+    const limits = [undefined, null, 0, NaN, 1048576n, { toJSON: () => 1048576 }];
+    for (const bad of [null, false, {}, ...limits.map(maxResponseBytes => ({ maxResponseBytes }))])
+      await expect(ask(part, undefined, bad).promise).rejects.toBeInstanceOf(TypeError);
+  } finally { await running.finish(); }
+});
 
 test('a kept upload lands each event with the arguments and call of its mapper', async () => {
   const started = Promise.withResolvers(), resume = Promise.withResolvers();

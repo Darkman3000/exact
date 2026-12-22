@@ -1,19 +1,18 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { runtimeSource } from '../web/tests/stand-ins.mjs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { realAdmission, runtimeSource } from '../web/tests/stand-ins.mjs';
 
 // LLP 1016.000 D7, the amendment of 2026-11-12: a mutation whose source sent on a socket may fetch in a later
 // turn, and that fetch waits for the commit that asked the answer. A view transition holds such a commit; here the
 // call is made by hand, as ts-data.js leaves one whose source sent and whose commit has not stood (answer-timers
 // loads ts-fetch.js the same way), beside an admission that records each request it is given.
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 async function load() {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-later-fetch-'));
   writeFileSync(resolve(dir, 'ts-fetch.js'), runtimeSource('ts-fetch.js'));
-  writeFileSync(resolve(dir, 'admission.js'), `export { fetchTarget, ownWithout, redirectOf, socketProtocols } from ${JSON.stringify(pathToFileURL(resolve(ROOT, 'host/web-js/admission.js')).href)};
+  writeFileSync(resolve(dir, 'admission.js'), `${realAdmission}
 export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } }
 export const overlaying = { on: false }; export const inOverlay = what => new Error(what); export const signalDeadline = { arm: () => undefined };
 export const fetchWith = (grants, input, init) => {
@@ -24,7 +23,12 @@ export const fetchWith = (grants, input, init) => {
 };
 `);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n');
-  writeFileSync(resolve(dir, 'ts-body-from.js'), "export const fromFile = (input, init, redirect) => { globalThis.requested.push([String(input), init.method, init.exactBodyTo, redirect]); return 'written'; };\n");
+  writeFileSync(resolve(dir, 'ts-body-from.js'), `
+export function fromFile(input, init, bodyFrom, redirect) {
+  globalThis.requested.push([String(input), init.method, init.exactBodyTo, bodyFrom, redirect]);
+  return 'written';
+}
+`);
   return { dir, tsf: await import(pathToFileURL(resolve(dir, 'ts-fetch.js')).href) };
 }
 const turn = () => new Promise(r => setTimeout(r));
@@ -51,15 +55,19 @@ test("a later turn's fetch waits for the commit that asked its answer, as the re
       expect(await answered).toBe('answered');
       expect(globalThis.requested.slice(before)).toEqual([['https://example.test/a', 'POST', 'first', 'first']]);
 
-      // A file's request too: the path, the method and the redirect mode are those of the call.
-      call = waiting();
-      const file = { method: 'GET', exactBodyTo: 'data/first.bin', redirect: 'manual' };
-      const written = tsf.fetch(new URL('https://example.test/file'), file);
-      tsf.answering.call = null;
-      file.method = 'POST'; file.exactBodyTo = 'data/second.bin'; file.redirect = 'error';
-      call.stood = true; call.waiting[0]();
-      expect(await written).toBe('written');
-      expect(globalThis.requested.at(-1)).toEqual(['https://example.test/file', 'GET', 'data/first.bin', 'manual']);
+      // The commit sees the file and range as they were when the caller asked.
+      const saved = { path: 'app:/recordings/first.wav', start: 44, end: 2044 };
+      for (const [method, range] of [['GET', undefined], ['PUT', saved]]) {
+        call = waiting();
+        const file = { method, exactBodyTo: 'app:/first.bin', exactBodyFrom: range && { ...range }, redirect: 'manual' };
+        const written = tsf.fetch(new URL('https://example.test/file'), file);
+        tsf.answering.call = null;
+        if (range) Object.assign(file.exactBodyFrom, { path: 'app:/next.wav', start: 0, end: 5 });
+        file.method = 'POST'; file.exactBodyTo = 'app:/second.bin'; file.redirect = 'error';
+        call.stood = true; call.waiting[0]();
+        expect(await written).toBe('written');
+        expect(globalThis.requested.at(-1)).toEqual(['https://example.test/file', method, 'app:/first.bin', range, 'manual']);
+      }
 
       // A `Request` too, with the signal it was given.
       call = waiting();
@@ -119,11 +127,12 @@ test("a later turn's fetch waits for the commit that asked its answer, as the re
       owner.ticket = {}; // a newer ask took its place
       call.stood = true; call.waiting[0]();
       expect(await gone).toBe('the answer was let go before this fetch');
-      expect(globalThis.requested.length - before).toBe(7);
 
       // A synchronous source still may not do both.
       tsf.answering.call = { mutation: true, turn: true, socketOps: [{}] };
       expect(await tsf.fetch('https://example.test/d', {}).then(() => 'answered', e => e.message)).toBe('a mutation cannot both send on a socket and fetch');
+      expect(globalThis.requested.slice(before).map(([url]) => url)).toEqual(
+        ['a', 'file', 'file', 'r', 'u', 'u', 'p', 'after'].map(path => `https://example.test/${path}`));
       tsf.answering.call = null;
     }
   } finally { delete globalThis.requested; delete globalThis.given; rmSync(dir, { recursive: true, force: true }); }

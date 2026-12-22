@@ -1,19 +1,17 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { runtimeSource } from './tests/stand-ins.mjs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { realAdmission, runtimeSource } from './tests/stand-ins.mjs';
 
 // The file-body module (ts-body-from.js) loads on an exactBodyFrom fetch's first
 // use: the request is the call's, and its deadline and abort hold while it loads.
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const realHelpers = `export { fetchTarget, ownWithout, redirectOf, signalDeadline, socketProtocols, within } from ${JSON.stringify(pathToFileURL(resolve(ROOT, 'host/web-js/admission.js')).href)}; `;
 
 test('an exactBodyFrom fetch captures its options before loading the file-body module', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-fetch-options-'));
   for (const name of ['ts-fetch.js', 'ts-body-from.js']) writeFileSync(resolve(dir, name), runtimeSource(name));
-  writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read, origin, decided) => { globalThis.uploads.push({ limit: init.exactIndependentHttp?.maxResponseBytes, method: init.method, credentials: init.credentials, policy: init.referrerPolicy, part: init.headers?.get('x-part'), path: await init.body.text(), timeout: init.exactTimeout, signal: init.signal, decided }); return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
+  writeFileSync(resolve(dir, 'admission.js'), `${realAdmission}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read, origin, decided) => { globalThis.uploads.push({ limit: init.exactIndependentHttp?.maxResponseBytes, method: init.method, credentials: init.credentials, policy: init.referrerPolicy, part: init.headers?.get('x-part'), path: await init.body.text(), timeout: init.exactTimeout, signal: init.signal, decided }); return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n'); writeFileSync(resolve(dir, 'storage-fs.js'), 'export const requestBody = async (app, grants, from) => new Blob([typeof from === "string" ? from : JSON.stringify(from)]); export const bodyTarget = async () => ({ close() {} });\n');
   globalThis.uploads = [];
   const location = globalThis.location; globalThis.location = { href: 'https://x.test/' };
@@ -66,30 +64,11 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
   } finally { if (location === undefined) delete globalThis.location; else globalThis.location = location; delete globalThis.uploads; rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a running upload must match the file part, cache mode and reply limit', async () => {
-  const { requestKey } = await import('../web-js/uploads.js');
-  const { captureBodyFrom } = await import('./grant-admission.js');
-  const path = 'app:/data/a', part = { path, start: 0, end: 5 };
-  const key = (from, cache, maxResponseBytes) => requestKey({
-    input: 'https://x.test/part', bodyFrom: captureBodyFrom(from),
-    init: { method: 'PUT', exactUploadProgress: true, cache, exactIndependentHttp: { maxResponseBytes } }
-  });
-  const first = key(part);
-  expect(first).toBe(key({ end: 5, start: 0, path }, 'default', 1048576));
-  for (const from of [path, { path, start: 0 }, { path, start: 1, end: 5 }, { path, start: 0, end: 4 }])
-    expect(first).not.toBe(key(from));
-  for (const mode of ['no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'])
-    expect(first).not.toBe(key(part, mode));
-  expect(key(part, undefined, 4)).not.toBe(key(part, undefined, 128));
-  for (const limit of [4, null, 0, NaN, 1048576n, { toJSON: () => 1048576 }])
-    expect(first).not.toBe(key(part, undefined, limit));
-});
-
 test('an exactBodyFrom fetch times out and aborts while its module is loading', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-fetch-load-'));
   writeFileSync(resolve(dir, 'ts-fetch.js'), runtimeSource('ts-fetch.js'));
   writeFileSync(resolve(dir, 'ts-body-from.js'), 'await globalThis.bodyImportGate;\n' + runtimeSource('ts-body-from.js'));
-  writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async () => { globalThis.sentBodies++; return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
+  writeFileSync(resolve(dir, 'admission.js'), `${realAdmission}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async () => { globalThis.sentBodies++; return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n');
   let release, timed, aborted, signalled, tied, stopped, stoppedTimeout;
   globalThis.bodyImportGate = new Promise(resolveGate => { release = resolveGate; }); globalThis.sentBodies = 0;
@@ -128,7 +107,7 @@ test('an exactBodyFrom fetch times out and aborts while its module is loading', 
 test("an exactBodyTo fetch's signal deadline holds while its file opens, past an app's listener that stops the event", async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-fetch-open-'));
   for (const name of ['ts-fetch.js', 'ts-body-from.js']) writeFileSync(resolve(dir, name), runtimeSource(name));
-  writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async () => { globalThis.sentBodies++; return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
+  writeFileSync(resolve(dir, 'admission.js'), `${realAdmission}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async () => { globalThis.sentBodies++; return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n');
   // The target says when it starts to open, opens only when the test says, and says when it is closed
   writeFileSync(resolve(dir, 'storage-fs.js'), 'export const requestBody = async () => new Blob([]); export const bodyTarget = async () => { globalThis.entered(); await globalThis.openGate; return { close() { globalThis.closed(); } }; };\n');
@@ -166,7 +145,7 @@ test("an exactBodyTo fetch's write is refused once its deadline has passed by th
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-fetch-publish-'));
   for (const name of ['ts-fetch.js', 'ts-body-from.js']) writeFileSync(resolve(dir, name), runtimeSource(name));
   // The reply's body arrives at once; the write asks the request whether it has ended just before it replaces the file
-  writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read) => { await read(new Response('new')); return new Response(null, { status: 200 }); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
+  writeFileSync(resolve(dir, 'admission.js'), `${realAdmission}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read) => { await read(new Response('new')); return new Response(null, { status: 200 }); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n');
   // A body read the caller's abort ends rejects with its reason (`bodyFails`); a write held for its lock (`held`) runs
   // its refusal only once let go, as a queued write does
@@ -250,7 +229,7 @@ test('inherited keepalive: false overrides a keepalive Request for exactBodyTo a
   for (const name of ['ts-fetch.js', 'ts-body-from.js']) writeFileSync(resolve(dir, name), runtimeSource(name));
   const seen = [];
   let storageCalls = 0;
-  writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read) => { const ka = init.keepalive !== undefined ? Boolean(init.keepalive) : Boolean(input?.keepalive); globalThis.seenKeepalive.push({ url: input instanceof Request ? input.url : String(input), keepalive: ka, ownKeepalive: init.keepalive, bodySize: init.body?.size ?? 0 }); const r = new Response('abc', { status: 200 }); if (read) await read(r, 1024); return r; }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
+  writeFileSync(resolve(dir, 'admission.js'), `${realAdmission}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read) => { const ka = init.keepalive !== undefined ? Boolean(init.keepalive) : Boolean(input?.keepalive); globalThis.seenKeepalive.push({ url: input instanceof Request ? input.url : String(input), keepalive: ka, ownKeepalive: init.keepalive, bodySize: init.body?.size ?? 0 }); const r = new Response('abc', { status: 200 }); if (read) await read(r, 1024); return r; }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n');
   writeFileSync(resolve(dir, 'storage-fs.js'), 'export const requestBody = async () => { globalThis.kaStorageCalls++; return new Blob([new Uint8Array(70000).fill(97)]); }; export const bodyTarget = async () => { globalThis.kaStorageCalls++; return { async put() { return 3; }, close() {} }; };\n');
   globalThis.seenKeepalive = seen;

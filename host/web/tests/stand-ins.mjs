@@ -27,6 +27,8 @@ export function stageHostHelpers(dir) {
 }
 // An app's Rust module for a test that stubs its instance: the module with no sections, which rust-data.js's `install`
 // compiles and finds no import in, and a loader of it with an empty bind plan.
+// A fixture can override one admission check and use the host’s other checks unchanged.
+export const realAdmission = `export * from ${JSON.stringify(new URL('../../web-js/admission.js', import.meta.url).href)};\n`;
 export const EMPTY_WASM = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
 export const loadEmpty = async path => path.endsWith('.wasm') ? EMPTY_WASM : new ArrayBuffer(0);
 // Names whose do-nothing function would break their caller: `router.js` spreads `launchVisits()`'s list, and

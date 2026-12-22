@@ -6,12 +6,10 @@
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { runtimeSource } from './tests/stand-ins.mjs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { realAdmission, runtimeSource } from './tests/stand-ins.mjs';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const realHelpers = `export { fetchTarget, ownWithout, redirectOf, signalDeadline, socketProtocols, within } from ${JSON.stringify(pathToFileURL(resolve(ROOT, 'host/web-js/admission.js')).href)}; `;
 
 const STRING_CODE = `// A copy of the globals written back, as a module may: the module's own, never the page's.
 for (const name of ['Function', 'eval', 'Date']) globalThis[name] = globalThis[name];
@@ -52,7 +50,7 @@ const expectRefused = ({ thrown, kept, constructor, prototype, evalNew }) => {
 test('the JS target\'s Function and eval throw as on Hermes, and Function is still a function', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-string-code-'));
   writeFileSync(resolve(dir, 'ts-fetch.js'), runtimeSource('ts-fetch.js'));
-  writeFileSync(resolve(dir, 'admission.js'), '' + realHelpers + 'export const fetchWith = () => Promise.reject(new Error("no fetch here")); export class FetchError extends Error {} export const coversPath = () => false; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n');
+  writeFileSync(resolve(dir, 'admission.js'), '' + realAdmission + 'export const fetchWith = () => Promise.reject(new Error("no fetch here")); export class FetchError extends Error {} export const coversPath = () => false; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n');
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = null;\n');
   const page = globalThis.Function, pageDate = globalThis.Date;
   try {
@@ -73,7 +71,7 @@ test('the JS target\'s Function and eval throw as on Hermes, and Function is sti
 test("the JS target's module global keeps its own names as properties, never the page's", async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-global-'));
   writeFileSync(resolve(dir, 'ts-fetch.js'), runtimeSource('ts-fetch.js'));
-  writeFileSync(resolve(dir, 'admission.js'), '' + realHelpers + 'export const fetchWith = () => Promise.reject(new Error("no fetch here")); export class FetchError extends Error {} export const coversPath = () => false; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n');
+  writeFileSync(resolve(dir, 'admission.js'), '' + realAdmission + 'export const fetchWith = () => Promise.reject(new Error("no fetch here")); export class FetchError extends Error {} export const coversPath = () => false; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n');
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = null;\n');
   const page = { Function: globalThis.Function, Date: globalThis.Date, Math: globalThis.Math, eval: globalThis.eval };
   const untouched = () => expect([globalThis.Function, globalThis.Date, globalThis.Math, globalThis.eval]).toEqual([page.Function, page.Date, page.Math, page.eval]);
@@ -127,7 +125,7 @@ test("code from a string throws in the wasm route's module realm as on Hermes", 
 test("exactProcess() returns a frozen per-document id inside answers, deterministic under seed, and refuses init/render", async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-process-'));
   writeFileSync(resolve(dir, 'ts-fetch.js'), runtimeSource('ts-fetch.js'));
-  writeFileSync(resolve(dir, 'admission.js'), '' + realHelpers + 'export const fetchWith = () => Promise.reject(new Error("no fetch here")); export class FetchError extends Error {} export const coversPath = () => false; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n');
+  writeFileSync(resolve(dir, 'admission.js'), '' + realAdmission + 'export const fetchWith = () => Promise.reject(new Error("no fetch here")); export class FetchError extends Error {} export const coversPath = () => false; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n');
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = null;\n');
   const prevId = globalThis.__exactProcessId;
   const prevRender = globalThis.__exactRender;

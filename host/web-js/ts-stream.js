@@ -13,11 +13,8 @@ const say = line => rt.journal.push(`t=${rt.clock.now} ${line}`);
 const KINDS = ['Response', 'Network', 'Refused', 'Unsupported', 'Aborted', , , , , , 'Timeout'], said = new TextDecoder(), utf8 = new TextEncoder();
 // Hermes's checks and words on `init` (js/src/fetch.js `request`): a
 // refusal ends the stream with that message, which fails the answer.
-function request(input, init, bodyFrom, redirect, protocols) {
+function request({ input, init, bodyFrom, redirect, protocols, maxResponseBytes }) {
   if (typeof init.exactStream !== 'function') throw new TypeError('exactStream maps each event to the answer: (event) => value');
-  const independent = init.exactIndependentHttp?.maxResponseBytes;
-  if (independent !== undefined && (!Number.isInteger(independent) || independent <= 0 || independent > 67108864))
-    throw new TypeError('exactIndependentHttp.maxResponseBytes must be an integer from 1 to 67108864');
   // `exactBodyFrom` (LLP 1108 D6 R2): read as the stream opens (http-body.js).
   if (bodyFrom !== undefined) {
     const refusal = bodyFromRefusal(input, init, bodyFrom);
@@ -49,7 +46,7 @@ function request(input, init, bodyFrom, redirect, protocols) {
   const streamOpen = init.exactStreamOpen; // LLP 1016.000 D12
   if (streamOpen !== undefined && streamOpen !== true && streamOpen !== false) throw new TypeError('exactStreamOpen is true or false');
   if (streamOpen && (upload || init.exactLongPoll !== undefined || (/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^https?:/i.test(url)))) throw new TypeError('exactStreamOpen: only an HTTP event or byte stream takes exactStreamOpen');
-  return { method, url, signal, headers: [...new Headers(init.headers ?? request?.headers ?? [])], raw, bodyFrom, credentials: init.credentials ?? request?.credentials, cache: init.cache ?? request?.cache, mode: init.mode ?? request?.mode, redirect, maxResponseBytes: independent ?? 1048576, longPoll: longPollOf(init.exactLongPoll, method, url), upload, streamOpen: streamOpen === true, timeoutMs, idleTimeoutMs: idle, protocols };
+  return { method, url, signal, headers: [...new Headers(init.headers ?? request?.headers ?? [])], raw, bodyFrom, credentials: init.credentials ?? request?.credentials, cache: init.cache ?? request?.cache, mode: init.mode ?? request?.mode, redirect, maxResponseBytes, longPoll: longPollOf(init.exactLongPoll, method, url), upload, streamOpen: streamOpen === true, timeoutMs, idleTimeoutMs: idle, protocols };
 }
 // `exactUploadProgress` (LLP 1016.000 D10), as js/src/binary.js `uploadOf` checks it.
 function uploadOf(init, method, url, redirect) {
@@ -251,9 +248,9 @@ function handle(transport, owner) {
 // (http-body.js `received`) through the mapper to the commit, and the stub
 // decode the mapper calls. A page with no agent has none of it.
 const gate = () => globalThis.exact?.streamGate;
-export function open({ input, init, bodyFrom, redirect, protocols, origin }, conv, grantSet, deliver, controller, currentAsk) {
+export function open(stream, conv, grantSet, deliver, controller, currentAsk) {
   let req;
-  try { req = request(input, init, bodyFrom, redirect, protocols); req.forced = !!controller.forced; req.origin = origin; } catch (e) { return Promise.resolve({ error: String(e?.message ?? e), code: failureCode(e), reason: failureReason(e) }); }
+  try { req = request(stream); req.forced = !!controller.forced; req.origin = stream.origin; } catch (e) { return Promise.resolve({ error: String(e?.message ?? e), code: failureCode(e), reason: failureReason(e) }); }
   // The caller's signal ends the stream too, before a body is read from a file
   // or after. The stream hears it, while it lasts, through a signal of its own
   // (ts-fetch.js `ownSignal`), whose abort event the app's listeners on the
@@ -261,7 +258,7 @@ export function open({ input, init, bodyFrom, redirect, protocols, origin }, con
   const own = req.signal, heard = ownSignal(own), abort = () => controller.abort(own.reason);
   if (own?.aborted) controller.abort(own.reason);
   else heard?.addEventListener('abort', abort, { once: true });
-  const map = init.exactStream;
+  const map = stream.init.exactStream;
   controller.upload = !!req.upload; // in flight until its reply, for every clock (rt.js)
   let socket;
   // An HTTP body that is not events is a byte stream (http-body.js `readBytes`).

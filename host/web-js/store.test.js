@@ -2,7 +2,7 @@
 import { test, expect, mock } from "bun:test";
 import { need } from '../../scripts/coverage.mjs';
 import { chromium } from '../../scripts/agent-launch.mjs';
-import { runtimeSource } from '../web/tests/stand-ins.mjs';
+import { realAdmission, runtimeSource } from '../web/tests/stand-ins.mjs';
 const chromeTest = need('chrome', chromium().unavailable);
 
 // The build copies navigation.js and prompt-glue.js in from host/web and writes names.js.
@@ -808,7 +808,7 @@ test("a lease's request with effects arms its recovery, and a safe one does not"
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-lease-fetch-'));
   try {
     writeFileSync(resolve(dir, 'ts-fetch.js'), runtimeSource('ts-fetch.js'));
-    writeFileSync(resolve(dir, 'admission.js'), `export { fetchTarget, ownWithout, redirectOf, socketProtocols } from ${JSON.stringify(pathToFileURL(resolve(import.meta.dir, 'admission.js')).href)};
+    writeFileSync(resolve(dir, 'admission.js'), `${realAdmission}
 export class FetchError extends Error {} export const overlaying = { on: false }; export const inOverlay = what => new Error(what);
 export const signalDeadline = { arm: null }; export const fetchWith = async () => new Response('sent');\n`);
     writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n');
