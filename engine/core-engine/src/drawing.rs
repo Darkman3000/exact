@@ -1024,12 +1024,13 @@ where
         }
     }
 
-    fn post(&mut self, event: Event) -> Verdict {
-        self.core.post(event)
-    }
-
-    fn post_worker(&mut self, event: Event, arrival: Option<Arrival>) -> Result<Verdict, Event> {
-        self.core.post_worker(event, arrival)
+    exact_core::forward_methods! { core;
+        fn post(&mut self, event: Event) -> Verdict;
+        fn post_worker(&mut self, event: Event, arrival: Option<Arrival>) -> Result<Verdict, Event>;
+        fn url(&self) -> String;
+        fn turns(&self, from: u64) -> Vec<Turn>;
+        fn next_turn_index(&self) -> u64;
+        fn forget_turns(&mut self, before: u64);
     }
 
     fn run(&mut self) -> Verdict {
@@ -1136,16 +1137,7 @@ where
         self.core
             .take_work()
             .into_iter()
-            .map(|work| Work {
-                capability: self.wrap_ordinary(work.capability, &work.target),
-                target: work.target,
-                method: work.method,
-                url: work.url,
-                headers: work.headers,
-                body: work.body,
-                forced: work.forced,
-                cacheable: work.cacheable,
-            })
+            .map(|work| work.map_capability(|cap, target| self.wrap_ordinary(cap, target)))
             .collect()
     }
 
@@ -1184,22 +1176,6 @@ where
         let canonical = self.core.open(url)?;
         self.committed_inputs();
         Ok(canonical)
-    }
-
-    fn url(&self) -> String {
-        self.core.url()
-    }
-
-    fn turns(&self, from: u64) -> Vec<Turn> {
-        self.core.turns(from)
-    }
-
-    fn next_turn_index(&self) -> u64 {
-        self.core.next_turn_index()
-    }
-
-    fn forget_turns(&mut self, before: u64) {
-        self.core.forget_turns(before);
     }
 }
 
@@ -1304,12 +1280,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> Calls
         self.core
             .take_calls()
             .into_iter()
-            .map(|call| Call {
-                capability: self.wrap_ordinary(call.capability, &call.target),
-                target: call.target,
-                source: call.source,
-                args: call.args,
-            })
+            .map(|call| call.map_capability(|cap, target| self.wrap_ordinary(cap, target)))
             .collect()
     }
 }
@@ -1319,20 +1290,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
-    fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict {
-        self.core.live_clock(now_ms)
-    }
-
-    fn deadline(&self) -> Option<Deadline> {
-        self.core.deadline()
-    }
-
-    fn armed_deadline(&mut self) -> Option<ArmedDeadline> {
-        self.core.armed_deadline()
-    }
-
-    fn post_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict {
-        self.core.post_deadline(arm, now_ms)
+    exact_core::forward_methods! { core;
+        fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict;
+        fn deadline(&self) -> Option<Deadline>;
+        fn armed_deadline(&mut self) -> Option<ArmedDeadline>;
+        fn post_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict;
     }
 }
 
@@ -1341,19 +1303,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
-    fn shown_identity(&mut self) -> ShownIdentity {
-        self.core.shown_identity()
-    }
-
-    fn post_shown(
-        &mut self,
-        shown: ShownIdentity,
-        revision: u64,
-        generation: u32,
-        input: impl Into<ShownInput>,
-    ) -> Verdict {
-        self.core.post_shown(shown, revision, generation, input)
-    }
+    exact_engine_api::forward_shown_inputs!(core);
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -1361,24 +1311,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
-    fn lifecycle_session(&self) -> u64 {
-        self.core.session_id()
-    }
-
-    fn lifecycle_posted_len(&self) -> usize {
-        self.core.posted_len()
-    }
-
-    fn lifecycle_clock_selected(&self) -> bool {
-        self.core.clock_selected()
-    }
-
-    fn lifecycle_queued_wake_owner(&self) -> Option<u64> {
-        self.core.queued_wake_owner()
-    }
-
-    fn lifecycle_turns_from_mut(&mut self, from: u64) -> &mut [Turn] {
-        self.core.turns_from_mut(from)
+    exact_core::forward_methods! { core;
+        fn lifecycle_session(&self) -> u64;
+        fn lifecycle_posted_len(&self) -> usize;
+        fn lifecycle_clock_selected(&self) -> bool;
+        fn lifecycle_queued_wake_owner(&self) -> Option<u64>;
+        fn lifecycle_turns_from_mut(&mut self, from: u64) -> &mut [Turn];
     }
 
     fn apply_posted_viewport(&mut self, viewport: Viewport) -> Verdict {

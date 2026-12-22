@@ -4,30 +4,8 @@ use exact_kernel_style::{Dimension, RowValue, StyleId, StyleProps};
 
 pub(super) fn supports(p: P) -> bool {
     (p.font_relative_length() && p != P::LETTER_SPACING)
-        || p.border_style_side().is_some()
-        || p.border_width_side().is_some()
-        || matches!(
-            p,
-            P::SHRINK
-                | P::FLEX_GROW
-                | P::BOX_SIZING
-                | P::APPEARANCE
-                | P::FLEX_DIRECTION
-                | P::WRAP
-                | P::ALIGN
-                | P::ALIGN_SELF
-                | P::JUSTIFY_ITEMS
-                | P::ALIGN_CONTENT
-                | P::JUSTIFY
-                | P::DISPLAY
-                | P::OVERFLOW_X
-                | P::POSITION
-                | P::WHITE_SPACE
-                | P::TEXT_OVERFLOW
-                | P::TEXT_DECORATION_LINE
-                | P::TEXT_TRANSFORM
-                | P::OPACITY
-        )
+        || exact_core_plan::box_operand(p)
+        || matches!(p, P::DISPLAY | P::OVERFLOW_X | P::TEXT_DECORATION_LINE)
 }
 
 fn units(n: f32, scale: f64) -> Option<i32> {

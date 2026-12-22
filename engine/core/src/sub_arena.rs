@@ -881,25 +881,41 @@ mod tests {
         table.advance_ack(epoch);
     }
 
+    fn interleave(
+        session: &mut CoreSession,
+        table: &mut SubArenaTable,
+        n: usize,
+        stride: usize,
+        profile: SubArenaProfile,
+        labels: [&str; 2],
+    ) -> (SubArenaId, SubArenaId, Vec<SlotId>) {
+        let fp = register(table, 1, FirstParty);
+        let other = register(table, 2, profile);
+        let mut slots = Vec::new();
+        for i in 0..n {
+            let slot = table
+                .run_turn(session, fp, FirstParty, |t| t.create_text(labels[0]))
+                .unwrap();
+            slots.push(slot);
+            if i % stride == 0 {
+                table
+                    .run_turn(session, other, profile, |t| t.create_text(labels[1]))
+                    .unwrap();
+            }
+        }
+        (fp, other, slots)
+    }
+
+    fn fault(cause: CoreFault) -> CoreVerdict {
+        CoreVerdict::Refused(RefusalCause::Fault(cause))
+    }
+
     #[test]
     fn bulk_eviction_and_refused_turn_preserve_slot_positions() {
         let mut session = CoreSession::new(900);
         let mut table = SubArenaTable::default();
-        let fp = register(&mut table, 1, FirstParty);
-        let sb = register(&mut table, 2, Sandboxed);
-
-        let mut fp_slots = Vec::new();
-        for i in 0..32usize {
-            let s1 = table
-                .run_turn(&mut session, fp, FirstParty, |t| t.create_text("fp"))
-                .unwrap();
-            fp_slots.push(s1);
-            if i % 2 == 0 {
-                table
-                    .run_turn(&mut session, sb, Sandboxed, |t| t.create_text("sb"))
-                    .unwrap();
-            }
-        }
+        let (fp, sb, fp_slots) =
+            interleave(&mut session, &mut table, 32, 2, Sandboxed, ["fp", "sb"]);
         assert!(table.slot_index_consistent(fp));
         assert!(table.slot_index_consistent(sb));
 
@@ -916,10 +932,7 @@ mod tests {
                 Err::<(), _>(CoreFault::BudgetExceeded)
             })
             .unwrap_err();
-        assert_eq!(
-            err,
-            CoreVerdict::Refused(RefusalCause::Fault(CoreFault::BudgetExceeded))
-        );
+        assert_eq!(err, fault(CoreFault::BudgetExceeded));
         assert!(table.slot_index_consistent(fp));
         assert_eq!(table.live_slots(fp), 32);
         assert_eq!(table.slot_usage.rows.pages.len(), 1);
@@ -974,34 +987,17 @@ mod tests {
 
     #[test]
     fn bulk_eviction_slot_probes_scale_linearly_from_512_to_2048() {
-        let measure_probes = |n: usize| -> usize {
+        for n in [512, 2048] {
             let mut session = CoreSession::new(901);
             let mut table = SubArenaTable::default();
-            let fp = register(&mut table, 1, FirstParty);
-            let other = register(&mut table, 2, FirstParty);
-            for i in 0..n {
-                table
-                    .run_turn(&mut session, fp, FirstParty, |t| t.create_text("a"))
-                    .unwrap();
-                if i % 8 == 0 {
-                    table
-                        .run_turn(&mut session, other, FirstParty, |t| t.create_text("b"))
-                        .unwrap();
-                }
-            }
+            let (fp, other, _) = interleave(&mut session, &mut table, n, 8, FirstParty, ["a", "b"]);
             table.slot_vec_probes = 0;
             table.evict_checked(&mut session, fp, FirstParty).unwrap();
             assert_eq!(table.live_slots(fp), 0);
             assert!(table.slot_index_consistent(fp));
             assert!(table.slot_index_consistent(other));
-            table.slot_vec_probes
-        };
-
-        let probes_512 = measure_probes(512);
-        let probes_2048 = measure_probes(2048);
-        assert_eq!(probes_512, 512);
-        assert_eq!(probes_2048, 2048);
-        assert_eq!(probes_2048, probes_512 * 4);
+            assert_eq!(table.slot_vec_probes, n);
+        }
     }
 
     #[test]
@@ -1029,12 +1025,7 @@ mod tests {
             assert_eq!(t.table.quarantined[0].count, 3);
             Err::<(), _>(CoreFault::BudgetExceeded)
         });
-        assert_eq!(
-            refused,
-            Err(CoreVerdict::Refused(crate::RefusalCause::Fault(
-                CoreFault::BudgetExceeded
-            )))
-        );
+        assert_eq!(refused, Err(fault(CoreFault::BudgetExceeded)));
         assert_eq!(table.live_slots(sb), 16);
         assert_eq!(table.bytes_used(sb), 16 * 4);
         assert_eq!(table.quarantined.len(), 0);
@@ -1061,12 +1052,7 @@ mod tests {
             assert_eq!(t.create_text("row"), Err(CoreFault::AllocationRefused));
             Ok(())
         });
-        assert_eq!(
-            result,
-            Err(CoreVerdict::Refused(crate::RefusalCause::Fault(
-                CoreFault::AllocationRefused
-            )))
-        );
+        assert_eq!(result, Err(fault(CoreFault::AllocationRefused)));
         assert_eq!(session.reader().len(), 0);
         assert_eq!(table.aggregate_sandboxed_slots(), 0);
         assert!(session.take_revision().is_none());

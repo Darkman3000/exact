@@ -16,6 +16,7 @@ use alloc::{
 pub mod reply_authority;
 
 use core::num::NonZeroU64;
+pub use exact_core::forward_methods;
 pub use exact_location::{location_of, Refusal};
 pub use exact_model::{
     CapabilityInfo, Class, InstanceKey, Kind, Life, Owner, OwnerId, OwnerKind, Recovery, Source,
@@ -485,6 +486,21 @@ pub struct Work<C> {
     #[serde(default)]
     pub cacheable: bool,
 }
+impl<C> Work<C> {
+    /// Wrap the capability for the issuing engine while preserving the request.
+    pub fn map_capability<D>(self, wrap: impl FnOnce(C, &str) -> D) -> Work<D> {
+        Work {
+            capability: wrap(self.capability, &self.target),
+            target: self.target,
+            method: self.method,
+            url: self.url,
+            headers: self.headers,
+            body: self.body,
+            forced: self.forced,
+            cacheable: self.cacheable,
+        }
+    }
+}
 /// How a request failed before a usable reply. `Status` and `Decode` give the app `error`;
 /// the others give `offline`, `timeout` and `refused`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -533,6 +549,17 @@ pub struct Call<C> {
     pub source: String,
     /// The arguments, as one list value in the plan's value encoding.
     pub args: Vec<u8>,
+}
+impl<C> Call<C> {
+    /// Wrap the capability for the issuing engine while preserving the request.
+    pub fn map_capability<D>(self, wrap: impl FnOnce(C, &str) -> D) -> Call<D> {
+        Call {
+            capability: wrap(self.capability, &self.target),
+            target: self.target,
+            source: self.source,
+            args: self.args,
+        }
+    }
 }
 /// Why an app source's function gave no value; what the app's resource or send then shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -954,6 +981,24 @@ pub trait ShownInputs: Engine {
         generation: u32,
         input: impl Into<ShownInput>,
     ) -> Verdict;
+}
+
+/// Keep the displayed target tied to the engine that captured it.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! forward_shown_inputs {
+    ($field:ident) => {
+        $crate::forward_methods! { $field;
+            fn shown_identity(&mut self) -> $crate::ShownIdentity;
+            fn post_shown(
+                &mut self,
+                identity: $crate::ShownIdentity,
+                revision: u64,
+                generation: u32,
+                input: impl Into<$crate::ShownInput>,
+            ) -> $crate::Verdict;
+        }
+    };
 }
 
 /// An engine whose plan has a timer. The host owns the wake-up: after each turn it reads

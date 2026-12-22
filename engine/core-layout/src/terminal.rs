@@ -144,16 +144,6 @@ pub fn install_grid_templates(
     Ok(Box::new(TerminalLayoutDriver(driver.0.with_columns(rows))))
 }
 
-macro_rules! forward_driver {
-    ($(fn $name:ident(&mut self $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)?;)*) => {
-        $(
-            fn $name(&mut self $(, $arg: $ty)*) $(-> $ret)? {
-                self.0.$name($($arg),*)
-            }
-        )*
-    };
-}
-
 impl LayoutDriver for TerminalLayoutDriver {
     fn retire(self: Box<Self>) -> LayoutRetirement {
         Box::new(self.0).retire()
@@ -185,14 +175,12 @@ impl LayoutDriver for TerminalLayoutDriver {
     ) -> LayoutFlush<'a> {
         self.0.flush(text, emit)
     }
-    fn flush_sync(
-        &mut self,
-        text: &TextSource,
-        emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
-    ) -> Result<DriverStats, CoreFault> {
-        self.0.flush_sync(text, emit)
-    }
-    forward_driver! {
+    exact_core::forward_methods! { 0;
+        fn flush_sync(
+            &mut self,
+            text: &TextSource,
+            emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
+        ) -> Result<DriverStats, CoreFault>;
         fn begin(&mut self);
         fn commit(&mut self) -> bool;
         fn rollback(&mut self) -> Option<u64>;
