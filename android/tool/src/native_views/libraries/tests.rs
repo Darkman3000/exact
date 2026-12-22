@@ -67,6 +67,10 @@ with zipfile.ZipFile(two/'widgets.aar', 'w') as z:
 "#]);
         let report = stage_android_native_views(&plan, &root, &out).unwrap_err();
         assert!(!out.exists());
+        let checked = crate::check_manifests(&plan, &root, 29).unwrap_err();
+        for issue in report.lines().filter(|line| line.contains("!/AndroidManifest.xml")) {
+            assert!(checked.lines().any(|line| line == issue), "{issue} missing from {checked}");
+        }
         report
     })
 }
@@ -97,7 +101,7 @@ fn seeded_aar_bad_jar_and_manifest_do_not_hide_other_entries() {
 #[test]
 fn seeded_aar_feature_after_an_unsupported_component() {
     let path = "local/one -> map.aar!/AndroidManifest.xml";
-    expect_issue(path, "application", "Use a library");
+    expect_issue(path, "application/provider", "use a library");
     expect_issue(path, "uses-feature android.hardware.wifi", "Use a library");
 }
 

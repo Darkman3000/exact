@@ -50,12 +50,20 @@ impl Libraries {
         Ok(())
     }
 
-    /// Only validated library files reach the resource compiler and DEX graph.
-    pub(super) fn stage(
+    pub(super) fn check(&self) -> Result<()> {
+        if self.refusals.is_empty() {
+            Ok(())
+        } else {
+            Err(self.refusals.join("\n"))
+        }
+    }
+
+    /// With no output directory, read only manifests already supplied by the app.
+    pub(super) fn inspect(
         &mut self,
         app: &Path,
         module: &Path,
-        out: &Path,
+        out: Option<&Path>,
         schema: &mut ModuleSchema,
         min_sdk: u32,
     ) -> Result<Vec<String>> {
@@ -66,30 +74,29 @@ impl Libraries {
         let artifacts: Vec<_> = inputs
             .iter()
             .filter(|p| {
-                p.parent() == Some(android.as_path()) && p.extension().is_some_and(|s| s != "kt")
+                p.parent() == Some(android.as_path())
+                    && p.extension()
+                        .is_some_and(|s| s != "kt" && (out.is_some() || s != "jar"))
             })
             .collect();
-        let has_sdk = inputs.iter().any(|p| p.starts_with(&sdk));
+        let has_sdk = out.is_some() && inputs.iter().any(|p| p.starts_with(&sdk));
         if artifacts.is_empty() && !has_sdk {
             return Ok(Vec::new());
         }
-        let scratch = tempfile::tempdir_in(out).map_err(|e| e.to_string())?;
-        if has_sdk {
-            gradle::resolve(&sdk, &inputs, scratch.path()).map_err(|e| format!("{id}: {e}"))?;
+        let mut command = std::process::Command::new("python3");
+        command.args(["-I", "-c", STAGE]);
+        let scratch;
+        if let Some(dir) = out {
+            scratch = tempfile::tempdir_in(dir).map_err(|e| e.to_string())?;
+            if has_sdk {
+                gradle::resolve(&sdk, &inputs, scratch.path()).map_err(|e| format!("{id}: {e}"))?;
+            }
+            command.arg(scratch.path());
+        } else {
+            command.arg("--check");
         }
-        let output = std::process::Command::new("python3")
-            .args(["-I", "-c", STAGE])
-            .arg(out)
-            .arg(scratch.path())
-            .arg(min_sdk.to_string())
-            .args(artifacts)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!("{id}: {}", String::from_utf8_lossy(&output.stderr)));
-        }
-        let result: Contribution =
-            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let output = crate::sdk::run(command.arg(min_sdk.to_string()).args(artifacts), id)?;
+        let result: Contribution = serde_json::from_str(&output).map_err(|e| e.to_string())?;
         self.refusals
             .extend(result.refusals.into_iter().map(|r| format!("{id} -> {r}")));
         for pin in result.pins {
@@ -109,8 +116,9 @@ from pathlib import Path
 import hashlib, io, json, os, re, sys, zipfile
 import xml.etree.ElementTree as ET
 
-out, scratch = map(Path, sys.argv[1:3])
-app_minimum = int(sys.argv[3])
+scratch = None if sys.argv[1] == '--check' else Path(sys.argv[1])
+out = scratch.parent if scratch else None
+app_minimum = int(sys.argv[2])
 requests = []
 refusals = []
 pins = []
@@ -150,7 +158,15 @@ def manifest(data, source):
             if minimum > app_minimum:
                 refuse(source, f'requires API {minimum} but the app selects API {app_minimum}',
                        'Choose a compatible library or raise host.android.minSdkVersion if supported')
-        elif len(node) or node.tag != 'application' or node.attrib:
+        else:
+            if node.tag == 'application':
+                for child in node:
+                    label = ('application/' + child.tag + ' ' + child.get(android+'name', '')).strip()
+                    refuse(source, 'unsupported Android contribution ' + label,
+                           'Module manifests cannot add children to <application> (LLP 1172.008.003 D2–D3). '
+                           'Remove this element or use a library without it')
+                if not node.attrib:
+                    continue
             label = (node.tag + ' ' + name).strip()
             refuse(source, 'unsupported Android contribution ' + label, 'Use a library without this manifest declaration')
     return root.get('package','')
@@ -201,7 +217,10 @@ def stage(source, data, product=False, nested=False):
             refuse(source, 'expected unique Android library entries and manifest', 'Supply a valid AAR with AndroidManifest.xml')
         else:
             namespace = manifest(z.read('AndroidManifest.xml'), source + '!/AndroidManifest.xml')
-            resources(z, source, data, namespace)
+            if out:
+                resources(z, source, data, namespace)
+        if not out:
+            return
         for entry in z.infolist():
             n = entry.filename
             if entry.is_dir() or n.startswith(('META-INF/', 'res/')) or not entry.file_size:
@@ -250,9 +269,9 @@ def locked(graph):
     product = Path(graph['product'])
     stage(product.name, product.read_bytes(), True)
 
-for path in map(Path, sys.argv[4:]):
+for path in map(Path, sys.argv[3:]):
     stage(path.name, path.read_bytes())
-if (scratch/'graph.json').is_file():
+if scratch and (scratch/'graph.json').is_file():
     locked(json.loads((scratch/'graph.json').read_text()))
 print(json.dumps(dict(requests=requests, refusals=refusals, pins=pins, archives=archives)))
 "#;

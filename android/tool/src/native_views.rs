@@ -238,6 +238,24 @@ fn needs_window_extensions(plan: &exact_plan::Plan) -> bool {
     false
 }
 
+/// Inspect selected modules without running Gradle or publishing provider files.
+pub fn check_manifests(plan: &exact_plan::Plan, app: &Path, min_sdk: u32) -> Result<()> {
+    let root = app.canonicalize().map_err(|e| e.to_string())?;
+    let mut libraries = libraries::Libraries::default();
+    for id in plan
+        .package_extensions()
+        .into_values()
+        .filter(|id| id.starts_with("local/"))
+    {
+        let module = root.join("modules").join(local::slug(id)?);
+        let mut schema = local::load(&root, id, Target::Android)?;
+        if let Err(error) = libraries.inspect(&root, &module, None, &mut schema, min_sdk) {
+            libraries.refusals.push(error);
+        }
+    }
+    libraries.check()
+}
+
 /// Stage a fresh directory outside the app. Publish it only after every provider passed.
 pub fn stage_android_native_views(
     plan: &exact_plan::Plan,
@@ -310,7 +328,7 @@ pub fn stage_hybrid(plan: &exact_plan::Plan, app: &Path, out: &Path) -> Result<(
             write(dir, &format!("provider_{idx}_{sources}.kt"), &src)?;
             sources += 1;
         }
-        let approved = match libraries.stage(&root, &module, dir, &mut schema, min_sdk) {
+        let approved = match libraries.inspect(&root, &module, Some(dir), &mut schema, min_sdk) {
             Ok(names) => names,
             Err(error) => {
                 libraries.refusals.push(error);
@@ -365,9 +383,7 @@ pub fn stage_hybrid(plan: &exact_plan::Plan, app: &Path, out: &Path) -> Result<(
             ));
         }
     }
-    if !libraries.refusals.is_empty() {
-        return Err(libraries.refusals.join("\n"));
-    }
+    libraries.check()?;
     if has_views && views.is_empty() {
         return Err("A native view tag alone has no Android implementation. Import the view from local/<slug> and add its provider under modules/<slug>/android/".into());
     }
