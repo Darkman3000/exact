@@ -4,7 +4,7 @@
 #[path = "jvm/tools.rs"]
 mod tools;
 
-#[cfg(exact_android_open_url)]
+#[cfg(all(exact_android_open_url, exact_android_haptics))]
 mod wire;
 
 use std::fs;
@@ -358,6 +358,7 @@ object PlainStubParityTest {
     let android = stub_classes.join("exact/android");
     fs::remove_file(android.join("SceneCommandsKt.class")).unwrap();
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
+    fs::remove_file(android.join("HapticsStubKt.class")).unwrap();
     fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
     fs::remove_file(android.join("ExactGradientsStubKt.class")).unwrap();
     fs::remove_file(android.join("ScrollSnapStubKt.class")).unwrap();
@@ -397,6 +398,7 @@ object PlainStubParityTest {
         let host = classes.join("exact/android");
         for name in [
             "GrowingEditText.class",
+            "HapticNative.class",
             "OpenUrlNative.class",
             "PageNative.class",
         ] {
@@ -409,6 +411,8 @@ object PlainStubParityTest {
                 .arg(host.join("ExactActivity.class")),
             "javap ExactActivity",
         );
+        assert_eq!(activity.contains("HapticNative.take:"), selected);
+        assert!(!activity.contains("HapticsStubKt."));
         assert_eq!(activity.contains("OpenUrlKt.drainOpenUrls:"), selected);
         assert!(!activity.contains("OpenUrlStubKt."));
         assert_eq!(activity.contains("exact.android.PageActivity"), selected);
@@ -623,12 +627,12 @@ object PlainStubParityTest {
     );
 }
 
-// Build and test exact-android with --cfg exact_android_canvas --cfg exact_android_open_url.
+// Build the host and test with the selections in android-hybrid-jvm.toml.
 // Point EXACT_ANDROID_JNI at the resulting host cdylib.
-#[cfg(exact_android_open_url)]
+#[cfg(all(exact_android_open_url, exact_android_haptics))]
 #[test]
 #[ignore = "loads the selected hybrid JNI library into the desktop JVM"]
-fn open_url_across_jni() {
+fn open_url_and_haptics_across_jni() {
     let jdk = tools::Jdk::resolve(&["java"]);
     let android_jar = tools::android_jar(36, false);
     let (kotlinc, stdlib) = tools::kotlin(&jdk);
@@ -644,6 +648,7 @@ fn open_url_across_jni() {
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
             .arg(std::env::join_paths([&android_jar, &stdlib]).unwrap())
             .arg(root.join("app/src/main/java/exact/android/url/OpenUrl.kt"))
+            .arg(root.join("app/src/main/java/exact/android/haptics/Haptics.kt"))
             .args(sources)
             .arg("-d")
             .arg(&jar),
@@ -673,9 +678,21 @@ component App
 component Home
   state label = "Open"
   action go
-{update}    openURL("app-settings:")
+    haptic("impact-heavy")
+    openURL("app-settings:")
+    haptic(label)
+{update}    haptic("selection")
+    haptic("impact")
+    haptic("impact-light")
     openURL("https://example.com")
+    haptic("impact-medium")
+    haptic("impact-soft")
+    haptic("impact-rigid")
+    haptic("success")
+    haptic("warning")
+    haptic("error")
     openURL("EDITOR://item/🚀")
+    haptic("impact-heavy")
   inject
     signOut: action
   view

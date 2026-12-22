@@ -20,6 +20,12 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
         ("PageNative", page, &["set"]),
         ("ExactPageStubKt", false, &[]),
         ("WallClockNative", wall_clock, &["create", "refresh"]),
+        (
+            "HapticNative",
+            exact_core_plan::haptic_commands_required(plan),
+            &["take"],
+        ),
+        ("HapticsStubKt", false, &[]),
         ("OpenUrlNative", open_url_required(plan), &["take"]),
     ];
     let exports: HashSet<_> = symbols

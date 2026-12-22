@@ -2,6 +2,8 @@ package exact.android
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.view.HapticFeedbackConstants.*
+import android.view.View
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -55,7 +57,29 @@ object OpenUrlTest {
         measure(text, size, weight, family, italic, line, spacing, tabular, max, maxLines, out)
     }
 
+    private fun checkHaptics(activity: ExactActivity, h: Long, mode: String) {
+        val view = View()
+        val queued = mutableListOf<Runnable>()
+        activity.posted = queued
+        var active = true
+        repeat(2) { activity.drainHaptics(h) { if (active) view else null } }
+        activity.posted = null
+        check(queued.size == 1 && view.played.isEmpty())
+        active = mode != "pause"
+        activity.isFinishing = mode == "finish"
+        queued.single().run()
+        activity.isFinishing = false
+        val expected = if (!active || mode == "finish") emptyList() else listOf(
+            LONG_PRESS, CLOCK_TICK, CONTEXT_CLICK, KEYBOARD_TAP, CONTEXT_CLICK,
+            KEYBOARD_TAP, CONTEXT_CLICK, CONFIRM, REJECT, REJECT, LONG_PRESS,
+        )
+        check(view.played == expected) { "$mode played ${view.played}" }
+    }
+
     @JvmStatic fun main(args: Array<String>) {
+        check(hapticFeedback(7, 29) == VIRTUAL_KEY)
+        check(hapticFeedback(8, 29) == LONG_PRESS)
+        check(hapticFeedback(9, 29) == LONG_PRESS)
         for (scheme in listOf("http", "https", "mailto", "tel", "editor", "own+app")) {
             check(openUrlScheme(scheme.uppercase() + "://example.com") == scheme)
         }
@@ -103,10 +127,12 @@ object OpenUrlTest {
                 val gen = first.int
                 check(Native.acknowledgeDelta(h, Native.inFlightSeq(h), rev, gen))
                 check(Native.press(h, rev, ids[0], ids[1], 10))
+                val next = Native.takeDelta(h)
+                checkHaptics(activity, h, mode)
                 if (mode == "command") {
-                    check(Native.takeDelta(h) == null)
+                    check(next == null)
                 } else {
-                    val frame = delta()
+                    val frame = ByteBuffer.wrap(checkNotNull(next)).order(ByteOrder.LITTLE_ENDIAN)
                     val seq = Native.inFlightSeq(h)
                     val revision = frame.long
                     val generation = frame.int
