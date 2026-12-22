@@ -13,14 +13,14 @@ jobs:
   open:
     name: ${{ matrix.stage }} on iPhone 17 Pro
     if: ${{ github.repository == 'expo/exact' }}
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         stage: [geometry, clock]
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       PRESS_STAGE: ${{ matrix.stage }}
     steps:
       - name: Read the pinned tests
