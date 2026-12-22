@@ -286,7 +286,8 @@ pub struct Gpu<D: Screen = DefaultScreen> {
     lost: (bool, bool, u32),
     /// Times the window's surface was configured or replaced.
     configured: u64,
-    /// Reuse this buffer between timed draws. Ordinary play leaves it absent.
+    /// A timing run's presentation replies, in a buffer reused between draws.
+    /// Ordinary play leaves it absent.
     presents: Option<Vec<(u64, Presentation)>>,
     #[doc(hidden)]
     pub seed: Option<Seed>,

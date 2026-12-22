@@ -122,7 +122,7 @@ pub struct Timed {
     pub pixels: [u32; 2],
     /// The display's number for the submission that presented the frame.
     pub submission: u64,
-    /// The display’s reply, or `None` if the run ended before it arrived.
+    /// The display's reply, or `None` if the run ended before it arrived.
     pub outcome: Option<Presentation>,
     /// Since the previous frame the view was hidden or a turn had nothing to draw.
     pub after_still: bool,
@@ -1062,7 +1062,8 @@ impl World {
         }
     }
 
-    /// Replies for rejected submissions have no matching frame.
+    /// Gives each frame the reply to its submission. A reply to a rejected
+    /// submission has no frame and is dropped.
     fn answered(times: &mut [Timed], (_, answers): Presents<'_>) {
         for (submission, outcome) in answers {
             if let Ok(at) = times.binary_search_by_key(&submission, |t| t.submission) {
