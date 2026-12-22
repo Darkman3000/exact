@@ -20,11 +20,16 @@ final class Observe: XCTestCase {
   @MainActor func testSheet100() throws { try visit("sheet-100") }
   @MainActor func testSheet300() throws { try visit("sheet-300") }
 
-  @MainActor private func visit(_ route: String) throws {
+  @MainActor func testZPageEnd() throws { try visit("page-600", scroll: true) }
+  @MainActor func testZSheetEnd() throws { try visit("sheet-300", scroll: true) }
+
+  @MainActor private func visit(_ route: String, scroll: Bool = false) throws {
     continueAfterFailure = false
     let env = ProcessInfo.processInfo.environment
     let labels = try XCTUnwrap(env["PRESS_LINKS"]).components(separatedBy: " ")
-    let mode = try XCTUnwrap(env["PRESS_MODE"])
+    // Verify the full list in a separate launch with the recorder off.
+    let mode = try XCTUnwrap(scroll ? "plain" : env["PRESS_MODE"])
+    let name = scroll ? route + "-end" : route
     let app = XCUIApplication(bundleIdentifier: "org.example.presscost")
 
     func mark(_ step: String, _ facts: [String: Any] = [:]) {
@@ -55,15 +60,15 @@ final class Observe: XCTestCase {
         "PRESS_MODE": mode, "PRESS_TAG": String(tag),
       ]
     }
-    mark("launch", ["route": route, "mode": mode, "tag": tag])
+    mark("launch", ["route": name, "mode": mode, "tag": tag])
     app.launch()
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
 
     let title = "\(n) rows"
     let home = find((sheet ? "Open a sheet of " : "Push a page of ") + title)
     let heading = find(title)
-    for press in 1...(mode == "calibration" ? 1 : 3) {
-      let visit = "\(route)-\(press)"
+    for press in 1...(scroll || mode == "calibration" ? 1 : 3) {
+      let visit = "\(name)-\(press)"
       XCTAssertTrue(home.wait(for: \.isHittable, toEqual: true, timeout: 30), app.debugDescription)
       XCTAssertFalse(heading.exists)
       mark("ready", ["visit": visit, "link": rect(home), "window": rect(app)])
@@ -87,6 +92,24 @@ final class Observe: XCTestCase {
       mark("opened", ["label": heading.label, "title": rect(heading)])
       capture(visit + "-destination")
 
+      if scroll {
+        let first = find("Row 1")
+        let next = find("Row 2")
+        let last = find("Row \(n)")
+        XCTAssertTrue(first.isHittable && next.isHittable)
+        XCTAssertFalse(last.isHittable)
+        mark("top", ["first": rect(first), "next": rect(next)])
+        var count = 0
+        while count < 36 && !last.isHittable {
+          app.swipeUp(velocity: .fast)
+          count += 1
+        }
+        XCTAssertTrue(last.isHittable && app.frame.contains(last.frame), app.debugDescription)
+        XCTAssertFalse(first.isHittable)
+        mark("bottom", ["swipes": count, "last": rect(last)])
+        capture(visit + "-last-row")
+      }
+
       if sheet {
         let close = find("Close")
         XCTAssertTrue(close.isHittable)
@@ -103,10 +126,10 @@ final class Observe: XCTestCase {
       mark("home", ["label": home.label])
     }
     Thread.sleep(forTimeInterval: 2.5)
-    capture(route + "-returned")
+    capture(name + "-returned")
     app.terminate()
     XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
-    mark("end", ["route": route])
+    mark("end", ["route": name])
   }
 
   private func keep(_ name: String, _ file: XCTAttachment) {

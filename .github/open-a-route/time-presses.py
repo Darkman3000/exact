@@ -1,6 +1,7 @@
 """PressCost from #3648. Each open follows a real link from the app's first page."""
 import gzip, json, math, shutil, stat, struct, traceback, uuid
 from pathlib import Path
+from native import comparators
 from visit import HERE, PHONE, SIM, devices, fresh_phone, logged, read, record, sha, tree, unpack_sealed, write
 
 ID = "org.example.presscost"
@@ -95,7 +96,7 @@ def collect(out, folder, mode, routes):
     return failures
 
 
-def press(udid, app, routes, mode, common, out):
+def press(udid, app, routes, mode, common, out, scroll=False):
     logged(out / "install.log", *SIM, "install", udid, app, timeout=180)
     installed = Path(read(*SIM, "get_app_container", udid, ID, "app")).resolve(strict=True)
     docs = Path(read(*SIM, "get_app_container", udid, ID, "data")).resolve(strict=True) / "Documents"
@@ -110,11 +111,14 @@ def press(udid, app, routes, mode, common, out):
     env = dict(PRESS_LINKS=" ".join(LINKS), PRESS_MODE=mode)
     if mode != "plain":
         env["PRESS_RECORDER"] = str(HERE / "clock.dylib")
+    tests = visits(routes)
+    if scroll:
+        tests += visits(["z-page-end", "z-sheet-end"])
     try:
         with record(udid, out):
             logged(out / "tests.log", "env", *[f"TEST_RUNNER_{k}={v}" for k, v in env.items()],
                    *common, "-destination", "id=" + udid, "-resultBundlePath", result,
-                   *visits(routes), "test-without-building", timeout=1500)
+                   *tests, "test-without-building", timeout=1500)
     finally:
         try:
             if result.exists():
@@ -133,15 +137,11 @@ def main():
     out = HERE.parent / "first-opens"
     out.mkdir()
     plan = json.loads((HERE / "opens.json").read_text())
-    assert set(plan["runs"]) <= {"plain", "clock", "phases", "touch", "calibration"}
-    for routes in plan["runs"].values():
-        assert len(routes) == len(set(routes)) > 0
-        assert set(routes) <= set(LINKS)
     write(out / "plan.json", dict(press=plan, tip=read("git", "log", "-1", "--format=%H %T"),
           sources={p.name:sha(p) for p in HERE.iterdir() if p.is_file()}, free=shutil.disk_usage(HERE).free,
           xcode=read("xcodebuild", "-version"), os=read("sw_vers"), arch=read("uname", "-m")))
     shutil.copyfile(HERE / "Observe.swift", out / "Formatted.swift")
-    app = signed(plan["pins"])
+    apps = comparators(out, signed(plan["pins"]))
     rid = runtime(out)
     recorder(out)
 
@@ -154,14 +154,20 @@ def main():
     failures = {}
     with fresh_phone(out / "template", rid, used) as template:
         logged(out / "shutdown.log", *SIM, "shutdown", template, timeout=300)
-        for mode, routes in plan["runs"].items():
-            print(mode, *routes, flush=True)
+        for which, (app, scroll) in plan["visits"].items():
+            calibration = which == "calibration"
+            routes = ["page-0"] if calibration else plan["routes"]
+            mode = "calibration" if calibration else "clock"
+            folder = out / which
+            print(which, app, *routes, flush=True)
             try:
-                with fresh_phone(out / mode, rid, used, template) as udid:
-                    press(udid, app, routes, mode, common, out / mode)
+                with fresh_phone(folder, rid, used, template) as udid:
+                    press(udid, apps[app], routes, mode, common, folder, scroll)
             except Exception:
-                failures[mode] = traceback.format_exc()
-                print(failures[mode], flush=True)
+                failures[which] = traceback.format_exc()
+                print(failures[which], flush=True)
+                if calibration:
+                    break
     write(out / "failures.json", failures)
     assert not failures, list(failures)
 

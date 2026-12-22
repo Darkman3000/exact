@@ -14,27 +14,19 @@
       "391af41b6400baa141d4cff2110297d79e962bf9"
     ]
   },
-  "runs": {
-    "calibration": [
-      "page-0"
-    ],
-    "phases": [
-      "page-0",
-      "page-600",
-      "sheet-0",
-      "sheet-300"
-    ],
-    "clock": [
-      "page-600",
-      "sheet-300"
-    ],
-    "touch": [
-      "page-600",
-      "sheet-300"
-    ],
-    "plain": [
-      "page-600",
-      "sheet-300"
-    ]
+  "routes": [
+    "page-0",
+    "page-600",
+    "sheet-0",
+    "sheet-300"
+  ],
+  "visits": {
+    "calibration": ["exact", false],
+    "eager": ["eager", false],
+    "exact": ["exact", false],
+    "table": ["table", false],
+    "table-again": ["table", true],
+    "exact-again": ["exact", true],
+    "eager-again": ["eager", true]
   }
 }

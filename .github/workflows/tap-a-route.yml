@@ -34,8 +34,9 @@ jobs:
           git show "$RECEIPTS:.github/date-face/capture.py" >"$d/receipts.py"
           cp -R apple/tool/tests/dialog_access/Observe.xcodeproj "$d/"
           cp "$d/Observe.swift" "$d/Submitted.swift"
-          xcrun swift-format format --in-place "$d/Observe.swift"
-          xcrun swift-format lint --strict "$d/Observe.swift"
+          cp "$d/Rows.swift" "$d/SubmittedRows.swift"
+          xcrun swift-format format --in-place "$d/Observe.swift" "$d/Rows.swift"
+          xcrun swift-format lint --strict "$d/Observe.swift" "$d/Rows.swift"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: 17505849852
