@@ -1,4 +1,4 @@
-"""Compare unsigned releases at the same paths with the same compiler."""
+"""Compare two releases at the same paths with the same compiler."""
 import json, os, shutil, gzip, sys, traceback
 from pathlib import Path
 
@@ -68,7 +68,7 @@ def size(name, first, source, cli, apple):
     old = results/"before"/name/"receipt.json"
     if first:
         assert build.sample(name) == app
-    new = build.build("device", app, cli, apple, source)
+    new = build.build(os.environ["PLATFORM"], app, cli, apple, source)
     text = f"{new['executable_bytes']:,} executable bytes"
     if first:
         return text

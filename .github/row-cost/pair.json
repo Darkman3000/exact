@@ -1,22 +1,23 @@
 {
   "before": {
-    "pin": "6aa340cd9f96574854c04dcc0ff0cb70face29a0",
-    "tree": "f7c8d5ff90ce5b157f3178e03afc2a307c1c0d32"
+    "pin": "7988c05b3de10a30a2f35b6b950d6077e80dac76",
+    "tree": "824aadaf1b58d70dab38617cb44e3a51ba113f5e"
   },
   "after": {
-    "pin": "af77324f67d78c0589c6bf097eb721bf4d0a7c77",
-    "tree": "1633719bd43c1c31dc2af306eea8ca6b649b3ad1"
+    "pin": "3711529d13f0ca3c3e655288b16d58efc8f4d9fa",
+    "tree": "34843af31678c7c26ed90eb2602ce421c1fcb1ca"
   },
   "groups": {
-    "plain": [
-      "hello",
-      "counter",
-      "reported"
-    ],
-    "lists": [
-      "rooms",
+    "screens": [
+      "presses",
+      "windowed",
       "shop",
-      "presses"
+      "notes"
+    ],
+    "device": [
+      "presses",
+      "windowed",
+      "counter"
     ],
     "budgets": []
   },

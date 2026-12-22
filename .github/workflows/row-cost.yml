@@ -1,11 +1,11 @@
-name: What does this page cost on device?
+name: Compare release apps before and after the first-tap fix
 'on':
   push:
     branches:
-      - checks/bytes-for-a-page-056e3a
+    - checks/what-resizes-during-a-push-056e3a
     paths:
-      - .github/workflows/row-cost.yml
-      - .github/row-cost/**
+    - .github/workflows/row-cost.yml
+    - .github/row-cost/**
 permissions: {}
 jobs:
   build:
@@ -17,7 +17,13 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        group: [budgets, plain, lists]
+        include:
+        - group: screens
+          platform: simulator
+        - group: device
+          platform: device
+        - group: budgets
+          platform: device
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       EXACT_ROOT: ${{ github.workspace }}
@@ -25,63 +31,67 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       GROUP: ${{ matrix.group }}
-      BASE_TREE: f7c8d5ff90ce5b157f3178e03afc2a307c1c0d32
-      BASE: 6aa340cd9f96574854c04dcc0ff0cb70face29a0
-      PRODUCT: af77324f67d78c0589c6bf097eb721bf4d0a7c77
-      TREE: 1633719bd43c1c31dc2af306eea8ca6b649b3ad1
+      BASE_TREE: 824aadaf1b58d70dab38617cb44e3a51ba113f5e
+      BASE: 7988c05b3de10a30a2f35b6b950d6077e80dac76
+      PRODUCT: 3711529d13f0ca3c3e655288b16d58efc8f4d9fa
+      TREE: 34843af31678c7c26ed90eb2602ce421c1fcb1ca
       PRESS: 7e41198cb5a0a7ff767f35d86c891cd1a6cc9abc
       WINDOW: c63b4c2ca155008c7b2faaa135e3b2456dd04a2e
+      PLATFORM: ${{ matrix.platform }}
+      RECIPE_BASE: d051e8626f79555bb13cff4955aa2b90f6762b37
     steps:
-      - name: Check out the SDK and the tests at their recorded commits
-        id: source
-        run: |
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          git clone --quiet --single-branch --no-tags --no-checkout --filter=blob:none https://github.com/expo/exact.git .
-          git fetch --quiet origin "$BASE" "$PRODUCT" "$PRESS" "$WINDOW" "$GITHUB_SHA"
-          git merge-base --is-ancestor "$BASE" "$PRODUCT"
-          git diff --quiet "$PRODUCT" "$GITHUB_SHA" -- . ':(exclude).github/row-cost/' ':(exclude).github/workflows/row-cost.yml'
-          git checkout --quiet --detach "$BASE"
-          test "$(git show -s --format='%H %T')" = "$BASE $BASE_TREE"
-          test "$(git show -s --format='%H %T' "$PRODUCT")" = "$PRODUCT $TREE"
+    - name: Check out the SDK and the tests at their recorded commits
+      id: source
+      run: |
+        set -euo pipefail
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        git clone --quiet --single-branch --no-tags --no-checkout --filter=blob:none https://github.com/expo/exact.git .
+        git fetch --quiet origin "$BASE" "$PRODUCT" "$PRESS" "$WINDOW" "$GITHUB_SHA"
+        test "$(git show -s --format=%P "$GITHUB_SHA")" = "$RECIPE_BASE"
+        test "$(git show -s --format=%P "$PRODUCT")" = "$BASE"
+        git diff --quiet "$RECIPE_BASE" "$GITHUB_SHA" -- . ':(exclude).github/row-cost/' ':(exclude).github/workflows/row-cost.yml'
+        git checkout --quiet --detach "$BASE"
+        test "$(git show -s --format='%H %T')" = "$BASE $BASE_TREE"
+        test "$(git show -s --format='%H %T' "$PRODUCT")" = "$PRODUCT $TREE"
 
-          cd "$RUNNER_TEMP"
-          mkdir results recipe presses
-          read_test_blob() {
-            git -C "$GITHUB_WORKSPACE" cat-file blob "$1" >"$2"
-            test "$(git -C "$GITHUB_WORKSPACE" hash-object --stdin <"$2")" = "$(git -C "$GITHUB_WORKSPACE" rev-parse "$1")"
-          }
-          git -C "$GITHUB_WORKSPACE" show -s --format='%H %T' "$GITHUB_SHA" "$BASE" "$PRODUCT" "$PRESS" "$WINDOW" >results/sources
-          for file in pair.json pair.py build.py reported.contract counter.contract rooms.contract; do
-            read_test_blob "$GITHUB_SHA:.github/row-cost/$file" "recipe/$file"
-          done
-          for file in app.contract app.test.contract app.json; do
-            read_test_blob "$PRESS:.github/sign-press/$file" "presses/$file"
-          done
-          read_test_blob "$WINDOW:.github/open-shop/build.py" recipe/open_shop.py
-      - name: Measure the release before the change
-        id: before
-        if: ${{ !cancelled() && steps.source.outcome == 'success' && matrix.group != 'budgets' }}
-        run: python3 -I -B "$RUNNER_TEMP/recipe/pair.py" before
-      - name: Keep the before measurements
-        id: saved_before
-        if: ${{ !cancelled() && steps.before.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ matrix.group }}-before
-          path: ${{ runner.temp }}/results/before
-          if-no-files-found: error
-          retention-days: 7
-      - name: Measure the release after the change
-        id: after
-        if: ${{ !cancelled() && steps.source.outcome == 'success' && (matrix.group == 'budgets' || steps.saved_before.outcome == 'success') }}
-        run: python3 -I -B "$RUNNER_TEMP/recipe/pair.py" after
-      - name: Keep the after measurements
-        id: saved_after
-        if: ${{ !cancelled() && steps.after.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ matrix.group }}-after
-          path: ${{ runner.temp }}/results/after
-          if-no-files-found: error
-          retention-days: 7
+        cd "$RUNNER_TEMP"
+        mkdir results recipe presses
+        read_test_blob() {
+          git -C "$GITHUB_WORKSPACE" cat-file blob "$1" >"$2"
+          test "$(git -C "$GITHUB_WORKSPACE" hash-object --stdin <"$2")" = "$(git -C "$GITHUB_WORKSPACE" rev-parse "$1")"
+        }
+        git -C "$GITHUB_WORKSPACE" show -s --format='%H %T' "$GITHUB_SHA" "$BASE" "$PRODUCT" "$PRESS" "$WINDOW" >results/sources
+        for file in pair.json pair.py build.py reported.contract counter.contract rooms.contract; do
+          read_test_blob "$GITHUB_SHA:.github/row-cost/$file" "recipe/$file"
+        done
+        for file in app.contract app.test.contract app.json; do
+          read_test_blob "$PRESS:.github/sign-press/$file" "presses/$file"
+        done
+        read_test_blob "$WINDOW:.github/open-shop/build.py" recipe/open_shop.py
+    - name: Measure the release before the change
+      id: before
+      if: ${{ !cancelled() && steps.source.outcome == 'success' && matrix.group != 'budgets' }}
+      run: python3 -I -B "$RUNNER_TEMP/recipe/pair.py" before
+    - name: Keep the before measurements
+      id: saved_before
+      if: ${{ !cancelled() && steps.before.outcome != 'skipped' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ matrix.group }}-before
+        path: ${{ runner.temp }}/results/before
+        if-no-files-found: error
+        retention-days: 7
+    - name: Measure the release after the change
+      id: after
+      if: ${{ !cancelled() && steps.source.outcome == 'success' && (matrix.group == 'budgets' || steps.saved_before.outcome
+        == 'success') }}
+      run: python3 -I -B "$RUNNER_TEMP/recipe/pair.py" after
+    - name: Keep the after measurements
+      id: saved_after
+      if: ${{ !cancelled() && steps.after.outcome != 'skipped' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ matrix.group }}-after
+        path: ${{ runner.temp }}/results/after
+        if-no-files-found: error
+        retention-days: 7
