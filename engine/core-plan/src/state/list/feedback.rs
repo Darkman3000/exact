@@ -490,16 +490,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .compare_unchanged = true;
     }
 
-    fn check_mounted_heights(&self, list: &List, index: &SizeIndex) -> Option<()> {
-        list.mounted.iter().try_for_each(|m| match m.child {
-            Child::Row(i) => {
-                let height = self.core.reader_frame(m.slot?)?[3];
-                (f64::from(height) == index.height(i)?).then_some(())
-            }
-            Child::Space(..) => Some(()),
-        })
-    }
-
     /// Return the offset and target to prepare before publication. Preparation
     /// measures the visible rows without firing scroll or reach handlers.
     pub fn window_preparation(&self, id: SlotId) -> Option<(f64, WindowTarget)> {
@@ -507,11 +497,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let port = self.core.scroll_port(id)?;
         let index = list.index.borrow();
         // Android has no separate measurement callback. UIKit can keep its
-        // offset unchanged when a shorter row exposes more rows.
+        // offset unchanged when a shorter row exposes more rows. Compare
+        // frames because the index can hold estimates after an edit.
         let remeasure = list.remeasure
             && (cfg!(exact_android_canvas) && crate::PLACES
                 || self.state.as_ref()?.region.as_ref()?.uikit
-                    && self.check_mounted_heights(list, &index).is_none());
+                    && list.mounted.iter().any(|m| {
+                        matches!(m.child, Child::Row(_))
+                            && m.slot.is_some_and(|id| self.core.pending_height_change(id))
+                    }));
         let height = f64::from(port.height);
         if list.len() == 0
             || port.width <= 0.
@@ -619,7 +613,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             // A paint change invalidates the height tokens too. Only skip reports
             // if every live wrapper still matches its indexed extent. The next
             // report must measure normally and record the current readers.
-            self.check_mounted_heights(list, &index)?;
+            for m in list.mounted.iter() {
+                if let Child::Row(i) = m.child {
+                    if f64::from(self.core.reader_frame(m.slot?)?[3]) != index.height(i)? {
+                        return None;
+                    }
+                }
+            }
         } else if !index.range_measured(first..(last + 1)) {
             return None;
         }

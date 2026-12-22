@@ -353,7 +353,7 @@ fn uikit_prepares_rows_exposed_by_a_shorter_header_without_scrolling() {
   state header = 1500
   state selected = false
   action select:
-    selected = true
+    selected = !selected
   action load:
     header = 40
     count = 30
@@ -368,6 +368,10 @@ fn uikit_prepares_rows_exposed_by_a_shorter_header_without_scrolling() {
         settle(&mut s, id, 0.);
         assert!(!mounted_rows(&s, id).contains(&5));
         s.action(ActionsId(1), &[]).unwrap();
+        if count == 30 {
+            // A repaint in the same revision must preserve the height change.
+            s.action(ActionsId(0), &[]).unwrap();
+        }
         if let Some((at, target)) = s.window_preparation(id) {
             s.measure_window(id, at, target).unwrap();
         }
@@ -387,6 +391,64 @@ fn uikit_prepares_rows_exposed_by_a_shorter_header_without_scrolling() {
             "only the colour changed"
         );
     }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_skips_measurement_when_a_zero_height_row_keeps_its_height() {
+    let (mut s, id) = uikit_list(
+        r#"component App:
+  state selected = false
+  state label = "old"
+  action repaint:
+    selected = !selected
+  action rename:
+    label = "new"
+  view:
+    list virtualized=true listStyle="none" height=640 width=120 estimated-item-height=88 testId="window":
+      for i in range(50) key=i:
+        view height=(i == 2 ? 0 : 88) background-color=(selected ? "blue" : "white"):
+          text label
+"#,
+        640,
+    );
+    settle(&mut s, id, 0.);
+    assert_eq!(s.list(id).unwrap().index.borrow().height(2), Some(0.));
+    for action in [0, 0, 0, 0, 0, 1] {
+        s.action(ActionsId(action), &[]).unwrap();
+        assert!(s.core().has_revision());
+        assert!(s.window_preparation(id).is_none());
+        drain(&mut s);
+    }
+}
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn uikit_skips_measurement_when_repainting_appended_rows_with_estimates() {
+    let (mut s, id) = uikit_list(
+        r#"component App:
+  state count = 4
+  state selected = false
+  action append:
+    count = 50
+  action repaint:
+    selected = true
+  view:
+    list virtualized=true listStyle="none" height=640 width=120 estimated-item-height=120 testId="window":
+      for i in range(count) key=i:
+        view height=88 background-color=(selected ? "blue" : "white")
+"#,
+        640,
+    );
+    settle(&mut s, id, 0.);
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.window_preparation(id).is_none());
+    drain(&mut s);
+    assert!(mounted_rows(&s, id).contains(&4));
+    assert_eq!(s.list(id).unwrap().index.borrow().height(4), Some(120.));
+    s.action(ActionsId(1), &[]).unwrap();
+    assert!(s.window_remeasures(id));
+    assert!(s.window_preparation(id).is_none());
 }
 
 #[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
