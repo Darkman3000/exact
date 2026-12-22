@@ -77,7 +77,15 @@ file-picker = [
     "windows/Win32_UI_Shell_Common",
     "windows/Win32_UI_WindowsAndMessaging",
 ]
+button-access = [
+    "dep:windows-core",
+    "windows/Win32_System_Com",
+    "windows/Win32_System_Ole",
+    "windows/Win32_System_Variant",
+    "windows/Win32_UI_Accessibility",
+]
 player = [
+    "button-access",
     "paired-arrows",
     "file-picker",
     "picker-result",

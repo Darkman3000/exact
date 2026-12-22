@@ -612,9 +612,14 @@ impl Model {
     pub fn key(&mut self, code: u32, _repeat: bool) {
         let Some(map) = &self.keyboard else { return };
         let k = map.translate(code);
-        #[cfg(feature = "wayland-routes")]
-        if self.routed && k.symbol == 0xff51 && !k.control && !k.shift && map.alt_only() {
-            if !_repeat && self.editor.as_ref().is_none_or(|e| e.mark.is_none()) {
+        if k.reserved {
+            #[cfg(feature = "wayland-routes")]
+            if self.routed
+                && k.symbol == 0xff51
+                && map.modifiers() == keyboard::ALT
+                && !_repeat
+                && self.editor.as_ref().is_none_or(|e| e.mark.is_none())
+            {
                 if let Some((hit, _)) = self.back_button() {
                     self.activate(hit);
                 }

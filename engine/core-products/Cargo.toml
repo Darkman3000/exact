@@ -10,6 +10,7 @@ description = "Compiled Core product fixtures, link-selection tests, and link-ma
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }
 
 [dev-dependencies]
+contract = { path = "../../contract/cli" }
 exact-core = { path = "../core" }
 exact-core-engine = { path = "../core-engine" }
 exact-core-eval = { path = "../core-eval" }

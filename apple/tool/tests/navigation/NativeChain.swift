@@ -98,6 +98,7 @@ typealias GeometryScrollBase = UIScrollView
 @MainActor func readsNativeHierarchy(_ view: SessionView) -> Bool { true }
 @MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { true }
 let readsOwnerBand = true
+let readsFirstSectionTop = true
 let readsVerticalBarEdge = true
 
 @MainActor private func expectedBarEdge(_ view: UIView) -> UInt8 {
@@ -918,6 +919,35 @@ extension FoldHostProbeMain {
   }
 
   static func verifyControllerMinimum(_ host: SessionView, _ controller: UIViewController) {
+    check(probe_first_top() == 35, "a controller without a bar lost the opening gap")
+    let page = UIViewController()
+    let nav = UINavigationController(rootViewController: page)
+    nav.navigationBar.prefersLargeTitles = true
+    page.navigationItem.largeTitleDisplayMode = .always
+    func gap() -> Float { controllerMargins(page, 0, 0).first_section_top }
+    check(gap() == 0, "a large title kept the opening gap")
+    nav.setNavigationBarHidden(true, animated: false)
+    check(gap() == 35, "a hidden bar suppressed the opening gap")
+    nav.setNavigationBarHidden(false, animated: false)
+    page.navigationItem.largeTitleDisplayMode = .never
+    if #available(iOS 27.1, *), page.traitCollection.verticalBarEdge != .unspecified {
+      check(gap() == 0, "a vertical bar kept the opening gap")
+    } else {
+      check(gap() == 35, "an inline title suppressed the opening gap")
+    }
+    let split = UISplitViewController(style: .doubleColumn)
+    if #available(iOS 17.0, *) { split.traitOverrides.horizontalSizeClass = .regular }
+    split.setViewController(nav, for: .primary)
+    split.setViewController(UIViewController(), for: .secondary)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
+    window.rootViewController = split
+    window.isHidden = false
+    split.view.layoutIfNeeded()
+    nav.setNavigationBarHidden(true, animated: false)
+    check(!split.isCollapsed && gap() == 0, "sidebar added a grouped gap")
+    split.setViewController(nil, for: .primary)
+    check(gap() == 35, "detached list kept the sidebar gap")
+    window.isHidden = true
     var row = ExactSceneControllerMargins()
     row.node = 93
     row.minimum = 2

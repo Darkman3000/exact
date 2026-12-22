@@ -107,7 +107,7 @@ impl CapturedInputs {
         let geometry = "void *, size_t *, ExactContentOwnerId *";
         let scroll = |output: &str| format!("void *, uint64_t, uint32_t, {output} *");
         let owner = "void *, ExactContentOwnerId, const ExactOwnerSample *";
-        let controller_args = format!("{owner}, float, float, const float *");
+        let controller_args = format!("{owner}, ExactControllerMargins, const float *");
         let regions = format!("{controller_args}, const ExactLayoutRegions *");
         let (create, measure) = if links.styled {
             ("create_styled_in_app", "ExactStyledMeasure")

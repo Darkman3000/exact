@@ -114,7 +114,7 @@ impl Clipboard {
         let Some(map) = &host.keyboard else {
             return false;
         };
-        if !host.window_active || !map.clipboard_chord() {
+        if !host.window_active || map.modifiers() != super::super::keyboard::CONTROL {
             return false;
         }
         let Some(e) = host.editor.as_ref().filter(|e| e.mark.is_none()) else {

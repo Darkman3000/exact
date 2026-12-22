@@ -927,6 +927,10 @@ fn build_at(
         }
         if dialog_sheet || (owner.reports_owners() && navigation) {
             sources.push(root().join("apple/swift/ControllerSample.swift"));
+            let opening = enabled(|p| {
+                selection::style_reads(p, |_, _, value| value == "-exact-grouped-section-top-first")
+            });
+            registry += &format!("\nlet readsFirstSectionTop = {opening}\n");
             sources.swift(owner.samples_bands(), "swift/NativeChain");
         }
         if worker_engine {

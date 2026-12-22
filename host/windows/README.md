@@ -86,6 +86,29 @@ The focused slider takes the arrows, Page Up, Page Down, Home and
 End before other unmodified shortcuts. Each key press makes one
 adjustment. This preview has no UI Automation range provider.
 
+## Expose command buttons to Windows UI Automation
+
+Enable the `button-access` feature and set `const COMMAND_BUTTONS: bool = true;`
+in your [`Sources` implementation](player/main.rs). Give each Contract
+button a visible title or an `aria-label` that describes the action.
+For example, [Player](../../apps/player/app.contract) names the speed
+button **Change speed. Normal**. Invoking it changes the name to
+**Change speed. 1.25 times** on the same element.
+
+The first request schedules a presentation, even in an idle window.
+A client can then find visible buttons, check their bounds and enabled
+state, request focus or invoke them. Only the active window reports
+keyboard focus. This preview excludes windows with native input fields,
+buttons inside scrolling content and other controls such as sliders.
+
+From a signed-in Windows session, check the name change and try the
+saved command again after closing Player. The test uses its own
+desktop and leaves playback stopped.
+
+```sh
+cargo test -p exact-windows --features player --test window -- --ignored --exact desktop::player::seeded_player_invokes_speed_without_starting_audio
+```
+
 ## Answer a Contract resource in a packaged app
 
 Embed the trusted plan in the product. Give each window an implementation
@@ -437,6 +460,13 @@ your question or draft. Both require a complete answer of at most
 
 Choose **Export chat** to review the complete exchanges still in this
 window, oldest first. Check for a warning about missing exchanges.
+To keep one question and reply, open that exchange first, then choose
+**Export chat**. When the preview contains several exchanges, choose
+**Only #1** for the oldest one if that was the exchange you opened.
+The number follows the order in the preview. Check the question and
+answer before saving. **All exchanges** restores the full preview.
+An earlier pair can fit even if the latest reply is too long.
+
 Editing the draft cancels the preview. **Save .json** opens a picker
 for a new file. It contains the displayed pairs in plain text and
 excludes your draft. Open it in [Chat](#read-a-conversation-offline)
@@ -758,8 +788,14 @@ For a total below the prices, select C2 and press Shift+Down five
 times. Choose **Sum in C8** beside the range address. This enters
 `=SUM(C2:C7)` in C8 and selects the result. Ctrl+Z removes it.
 For a row the total goes on the right. Select at least two cells
-in one row or column. The command needs an empty input and a blank
-destination inside the table.
+in one row or column. Leave the input empty. Sheet can write into
+an empty cell or add one row or column at the edge of the table.
+
+For example, open a three-row table and select B2 through B3.
+**Add sum · B4** creates row 4 and writes `=SUM(B2:B3)` in B4.
+Ctrl+Z removes both the formula and the new row. Sheet offers
+the command only when the enlarged table fits the same limits
+as a paste.
 
 For a running total, put `=SUM(D$2:D2)` in E2. Select E2 and press
 Shift+Down twice. Choose **Fill down** or press Ctrl+D in the grid.
@@ -850,6 +886,17 @@ row. The field keeps its own shortcuts. Copy includes hidden cells.
 To paste, match the entire selection, even for a one-cell column.
 If the draft would exceed 4,096 UTF-16 units, select a smaller range.
 
+With an empty draft, select a range to see the sum, average and
+number of numeric cells in the status line. Try B2 through B7 in
+[Market.tsv](../../apps/sheet/Market.tsv). The six quantities total
+139 and average 23.1667. Press Escape to return to one cell.
+
+The summary uses displayed values, even in formula view. It includes
+zeroes, skips labels and blanks, and reports errors in place of a
+partial total. It rounds to four decimal places and keeps tiny
+nonzero values visible. A formula can use more precision. Edit
+instructions and size warnings take priority over the summary.
+
 Sheet shows up to six columns at a time. Use the arrows beside the
 column letters to browse without moving the selection. Choose **Show**
 and the cell address to return. For example, from A1 press Shift+Right
@@ -899,11 +946,13 @@ six columns at 1,024 rows, 12 columns at 512 rows or all 26 columns
 at 236 rows. Press End to reach the last cell even when its column
 starts outside the view.
 Omit null characters. The original file stays unchanged.
-Each change recalculates every formula. For example, if you edit
-K512 and the first formula is in L512, the worker returns just row
-512. [Contract](../../apps/sheet/app.contract) keeps the first 511
-rows. [TypeScript](../../apps/sheet/app.ts) still reads the complete
-input and edit history so formulas and exports see the whole table.
+When you edit K512, the worker can return just row 512 even if
+every row has a running total. [Contract](../../apps/sheet/app.contract)
+keeps the earlier rows up to the first formula that reads a later
+row. For example, a total in B3 that reads A512 needs a new result
+when you change A512. [TypeScript](../../apps/sheet/app.ts) still
+replays the complete input and edit history. It skips retained rows
+with only literal cells before evaluating every formula in order.
 
 For a packaged app that needs to copy text, enable `copy-text` and
 embed [app.json](../../apps/sheet/app.json) in `Sources::MANIFEST`.
@@ -1308,8 +1357,9 @@ focus, Windows handles text and editing shortcuts. Tab and Shift+Tab
 use the display's reading order.
 
 To reveal a row after a resource loads, use a keyed change task
-like the one in [Files](../../apps/files/app.contract). With one
-native input, the task can run one `scrollIntoView` command. Use
+like the one in [Files](../../apps/files/app.contract). [Sheet](../../apps/sheet/app.contract)
+uses the same pattern with two native inputs to reveal a new row
+after recalculation. The task can run one `scrollIntoView` command. Use
 literal arguments or read state and derives directly. Put the
 condition in the task gate. This keeps the task from writing the
 draft, changing focus or triggering itself.
@@ -1362,7 +1412,10 @@ two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
 Press Ctrl+Shift+O in the editor or choose **File → Open notes folder**.
 Pick a local folder of Markdown notes. Notes reads only the top level.
 With up to 32 Markdown names (including `.MD`), you can search
-names and saved text. In a larger folder, search names only.
+names and saved text. For example, a 20 KiB journal appears as
+**Name only** beside a short note. You can search for the journal
+by name and open it. Only the short note offers a preview.
+In a larger folder, search names only.
 Press Enter to review the selected name, then Enter again to open
 the current file with that name. It may have changed since you
 chose the folder. The list fits up to 8,192 names and 1 MiB of
@@ -1381,10 +1434,10 @@ name. Cancelling leaves the folder unchanged.
 To start with a picker, run `.\Notes.exe --notes-folder` for a folder
 or `.\Notes.exe --find-notes` for individual files. Text search
 reads saved copies once. It skips unreadable files, invalid UTF-8
-and files over 16 KiB. In a larger folder, name search reads no text
-until you open one file. That file can use the full 16 MiB editor
-limit. Both limits include any UTF-8 byte order mark. Repeat the
-search to refresh the list.
+and files over 16 KiB. In folder results, files over 16 KiB
+through 16 MiB remain searchable by name. Opening a name reads
+the current file under the 16 MiB editor limit. Both limits include
+any UTF-8 byte order mark. Repeat the search to refresh the list.
 
 Press Ctrl+F and type part of a name or a phrase on one line. Press
 Enter in the search field to move to the results. Use Up, Down, Home
@@ -1582,6 +1635,12 @@ still respond where they appear. To run Hello, replace the source path with
 `apps/hello/app.contract` and use `target/hello.plan` in both commands.
 
 ## Try native labels and button titles
+
+Painted buttons center their labels by default. For a clickable
+row, put `text-align="start"` on the button so the name and
+excerpt share a reading edge. See [Notes search](../../apps/notes/document/search.contract).
+A child can still set its own alignment, as the row numbers do
+in [Files](../../apps/files/app.contract).
 
 Build the multilingual sample on Windows. The `directwrite` feature selects
 the reference renderer for the command-line runner.

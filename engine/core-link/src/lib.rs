@@ -28,7 +28,7 @@ use layout::driver;
 pub use layout::layout_link;
 mod native;
 pub use native::{
-    admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
+    admit_appkit, admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
     app_clipboard_writer, check_android_commands, check_android_source_plan, clipboard_writer,
     emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
     emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
@@ -50,15 +50,15 @@ pub use fonts::{
     plan_uses_select, serialize_custom_font_stacks,
 };
 pub use predicates::{
-    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_transforms,
-    plan_uses_border_patterns, plan_uses_button_face, plan_uses_color_scheme,
-    plan_uses_colour_roles, plan_uses_dialogs, plan_uses_element_scroll, plan_uses_field_commands,
-    plan_uses_glass_button, plan_uses_growing_textarea, plan_uses_host_commands, plan_uses_hrefs,
-    plan_uses_image_events, plan_uses_images, plan_uses_material, plan_uses_native_tab_bar,
-    plan_uses_native_views, plan_uses_open_window, plan_uses_paragraphs, plan_uses_refresh,
-    plan_uses_scroll_edge, plan_uses_set_scheme, plan_uses_standalone_translate, plan_uses_vectors,
-    plan_uses_video, plan_uses_video_controls, plan_uses_window_commands, refresh_sites,
-    video_control_sites,
+    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_overflow,
+    plan_uses_android_transforms, plan_uses_border_patterns, plan_uses_button_face,
+    plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs, plan_uses_element_scroll,
+    plan_uses_field_commands, plan_uses_glass_button, plan_uses_growing_textarea,
+    plan_uses_host_commands, plan_uses_hrefs, plan_uses_image_events, plan_uses_images,
+    plan_uses_material, plan_uses_native_tab_bar, plan_uses_native_views, plan_uses_open_window,
+    plan_uses_paragraphs, plan_uses_refresh, plan_uses_scroll_edge, plan_uses_set_scheme,
+    plan_uses_standalone_translate, plan_uses_vectors, plan_uses_video, plan_uses_video_controls,
+    plan_uses_window_commands, refresh_sites, video_control_sites,
 };
 pub use style::paint_values::{
     animation_bindings, plan_uses_animations, plan_uses_box_shadow, plan_uses_foreground_blur,
@@ -492,7 +492,7 @@ fn selected(enabled: bool, link: &str) -> &str {
     }
 }
 
-fn emit_for_with_sites(
+fn link_product<const EMIT: bool>(
     p: &Plan,
     terminal_surface: bool,
     with_images: bool,
@@ -502,6 +502,7 @@ fn emit_for_with_sites(
     module_development: bool,
     sites: &mut Vec<AdmissionSite>,
 ) -> Result<(String, bool, u32), String> {
+    let _batch = style::theme_batch::enter(p);
     let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     let host = target.presenter();
     // Admission and product emission must ask the same metric reader.
@@ -534,6 +535,9 @@ fn emit_for_with_sites(
     native::require_presenters(p, native_target)?;
     let session = exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, module_development)?;
+    if !EMIT {
+        return Ok((out, false, 0));
+    }
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
     let sheet_headers =
         host == AdmissionHost::UIKit && exact_core_plan::native_tables::needs_sheet_headers(p);
@@ -861,7 +865,17 @@ fn style_entries(
 ) -> Option<(String, bool)> {
     use exact_kernel_style::StyleId;
     use paint::PaintField as F;
+    let _batch = style::theme_batch::enter(p);
     let styles = base_links.styles?;
+    let rect_dims = std::cell::LazyCell::new(|| {
+        p.nodes
+            .iter()
+            .filter(|n| n.node_type == exact_kernel_style::NodeType::SvgRect as u8)
+            .flat_map(|n| n.bindings.iter().map(|id| p.binding(id)))
+            .filter(|r| r.kind == exact_plan::BindingKind::Style)
+            .map(|r| (r.id, r.expr.offset, r.expr.len))
+            .collect::<BTreeSet<_>>()
+    });
     let parse_fn = styles.parse;
     let metric = styles.metric?;
     let metric_cols: &[StyleColumn] = if terminal_surface {
@@ -1162,7 +1176,9 @@ fn style_entries(
                 continue;
             }
         }
-        if exact_core_plan::native_tables::rectangle_dimension(p, &b) {
+        if matches!(id, StyleId::Width | StyleId::Height)
+            && rect_dims.contains(&(b.id, b.expr.offset, b.expr.len))
+        {
             painted_edges.insert(b.id);
             open_edge = true;
         }

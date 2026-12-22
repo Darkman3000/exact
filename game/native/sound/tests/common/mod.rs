@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use exact_game_audio::{decode, Audio, Mixer, Rendered, Samples, Source};
-use exact_game_core::Tick;
+use exact_game_core::{Game, Tick};
 use exact_game_native::{Consumer, Event, Got, Start, Time, World, VIEW};
 use exact_game_native_sound::{Count, Counts, Format, Heard, Recorder, Seed};
 use exact_game_session::Reader;
@@ -26,6 +26,11 @@ macro_rules! ensure {
 
 /// The sounding game as its pinned digest was rendered: 64 bodies, the drift seed.
 pub fn start() -> Start<Sounding> {
+    start_of()
+}
+
+/// As `start`, for a game that passes its calls to the sounding game.
+pub fn start_of<G: Game<Args = Args>>() -> Start<G> {
     let args = Args {
         bodies: 64,
         ..Args::default()

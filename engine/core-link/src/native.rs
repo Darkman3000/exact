@@ -1,4 +1,4 @@
-use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
+use super::{link_product, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, Plan};
@@ -20,26 +20,17 @@ pub fn emit_native(
 /// for target archives compiled with `--cfg exact_no_scene_colours` (`LLP 1252` D2.2).
 pub fn emit_native_with_colours(
     p: &Plan,
-    with_images: bool,
+    images: bool,
     tier2: bool,
     native: bool,
-    scene_admission: bool,
-    literal_colours: bool,
+    scene: bool,
+    colours: bool,
 ) -> Result<String, String> {
-    let native_cfg = native.then_some(NativeTarget {
-        scene_admission: Some(scene_admission),
+    let target = native.then_some(NativeTarget {
+        scene_admission: Some(scene),
         host: AdmissionHost::Portable,
     });
-    emit_for(
-        p,
-        false,
-        with_images,
-        tier2,
-        native_cfg,
-        literal_colours,
-        false,
-    )
-    .map(|(src, _)| src)
+    emit_for(p, false, images, tier2, target, colours, false).map(|(src, _)| src)
 }
 
 #[derive(Clone, Copy)]
@@ -73,30 +64,31 @@ apple_emitter!(emit_uikit_development, UIKit, true);
 apple_emitter!(emit_appkit, AppKit, false);
 apple_emitter!(emit_appkit_development, AppKit, true);
 
+/// Check AppKit product admission without formatting Rust link source.
+pub fn admit_appkit(p: &Plan, images: bool, native: bool, scene: bool) -> Result<(), String> {
+    let target = Some(NativeTarget {
+        scene_admission: native.then_some(scene),
+        host: AdmissionHost::AppKit,
+    });
+    link_product::<false>(p, false, images, false, target, true, true, &mut Vec::new()).map(drop)
+}
+
 /// Return the generated links and their property mask for archive selection.
 pub fn emit_apple_with_sites(
     p: &Plan,
-    with_images: bool,
+    images: bool,
     tier2: bool,
     host: AdmissionHost,
     scene_admission: Option<bool>,
-    development: bool,
-    paint_gaps: &mut Vec<AdmissionSite>,
+    dev: bool,
+    gaps: &mut Vec<AdmissionSite>,
 ) -> Result<(String, u32), String> {
-    emit_for_with_sites(
-        p,
-        false,
-        with_images,
-        tier2,
-        Some(NativeTarget {
-            scene_admission,
-            host,
-        }),
-        true,
-        development,
-        paint_gaps,
-    )
-    .map(|(src, _, mask)| (src, mask))
+    let target = Some(NativeTarget {
+        host,
+        scene_admission,
+    });
+    link_product::<true>(p, false, images, tier2, target, true, dev, gaps)
+        .map(|(src, _, mask)| (src, mask))
 }
 
 /// Android supplies its native selection via the tool's own build configuration.
@@ -344,24 +336,16 @@ pub(super) fn admit_product(
 
 pub(super) fn emit_for(
     p: &Plan,
-    terminal: bool,
+    term: bool,
     images: bool,
     tier2: bool,
     target: Option<NativeTarget>,
-    literal_colours: bool,
-    development: bool,
+    colours: bool,
+    dev: bool,
 ) -> Result<(String, bool), String> {
-    emit_for_with_sites(
-        p,
-        terminal,
-        images,
-        tier2,
-        target,
-        literal_colours,
-        development,
-        &mut Vec::new(),
-    )
-    .map(|(src, data, _)| (src, data))
+    let mut sites = Vec::new();
+    link_product::<true>(p, term, images, tier2, target, colours, dev, &mut sites)
+        .map(|(src, data, _)| (src, data))
 }
 
 pub(super) fn supports_open_paint(
@@ -591,6 +575,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
     for site in super::refresh_sites(p) {
         record(Gap::PullToRefresh, site);
     }
+    let mut border_pattern = super::predicates::border_pattern(p);
     // The canvas receives final translations, rotations and opacity, and the width and colour of each edge.
     for (index, b) in p.bindings.iter().enumerate() {
         if b.kind != exact_plan::BindingKind::Style {
@@ -610,7 +595,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
             if known.is_none() {
                 record(Gap::OpenTransition, site);
             }
-        } else if super::predicates::border_pattern(p, &b) {
+        } else if border_pattern(b) {
             record(Gap::BorderPattern, site);
         }
     }

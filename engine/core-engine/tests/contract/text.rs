@@ -1023,6 +1023,40 @@ fn select_control_reports_bound_value_without_option_labels() {
     );
 }
 
+#[test]
+fn painted_button_labels_inherit_the_button_alignment() {
+    let plan = contract::compile(
+        r##"component App:
+  view:
+    column text-align="right":
+      button "Default" appearance="none"
+      button background-color="#DDDDDD":
+        text "Child"
+      button "Left" appearance="none" text-align="left"
+      button appearance="none" text-align="left":
+        text "Right" text-align="right"
+      button "Native"
+"##,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    received(&mut engine, &mut scene);
+    let column = scene.item(scene.tables().roots[0]).unwrap();
+    let alignments: Vec<_> = column
+        .children
+        .iter()
+        .map(|&button| {
+            let label = scene.item(button).unwrap().children[0];
+            scene
+                .row::<exact_scene::TextStyle>(label)
+                .map_or(0, |(style, _)| style.alignment)
+        })
+        .collect();
+    assert_eq!(alignments, [2, 2, 1, 3, 0]);
+}
+
 #[cfg(exact_native)]
 #[test]
 fn pressable_text_keeps_its_action_when_the_label_changes() {

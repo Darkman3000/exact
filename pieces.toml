@@ -3708,6 +3708,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [9, "List long journals beside searchable snapshots and open only the chosen name through the pinned folder (LLP 1197 D6)."],
   [14, "Share the saved text with the initial field while comparing the original signature on disk (LLP 1197 D6)."],
   [16, "Open one selected name at the editor limit on the document worker without raising the text search limit (LLP 1197 D6)."],
   [48, "Keep the folder handle and Markdown names until a choice in a large folder (LLP 1197 D6)."],
@@ -3859,6 +3860,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [634, "Expose named buttons from the last presentation to Windows UI Automation and retire stale commands (LLP 1197 D5)."],
   [63, "Set the window's playback speed after media opens and report acceptance or refusal for the current request (LLP 1197 D1)."],
   [30, "Check button bindings to the root arrow action and opt Files into individual keys on focused rows (LLP 1197 D1)."],
   [1, "Allow an empty list to clear a transient selection after the input assignment (LLP 1197 D2)."],

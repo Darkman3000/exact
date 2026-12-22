@@ -108,10 +108,10 @@ private func sceneHitChild(
   _ scrollSurface: inout UIView?
 ) -> UIView? {
   let p = child.convert(point, from: view)
+  if !mayHit(child, p, event) { return nil }
   guard
     let hit =
-      child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView))
-      ? sceneHit(child, p, event) : child.hitTest(p, with: event),
+      takesSceneHit(child) ? sceneHit(child, p, event) : child.hitTest(p, with: event),
     cssCanReceive(hit)
   else { return nil }
   let panSurface = (event?.type ?? .touches) == .touches && isSceneScrollSurface(hit)
@@ -122,6 +122,48 @@ private func sceneHitChild(
   // Keep the front scroll surface for a pan when no control takes the hit.
   if panSurface && scrollSurface == nil { scrollSurface = hit }
   return nil
+}
+@MainActor private func takesSceneHit(_ child: UIView) -> Bool {
+  child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView))
+}
+private let hitTestSelector = #selector(UIView.hitTest(_:with:))
+private let pointInsideSelector = #selector(UIView.point(inside:with:))
+private let plainHitTest = class_getMethodImplementation(UIView.self, hitTestSelector)
+private let plainPointInside = class_getMethodImplementation(UIView.self, pointInsideSelector)
+private let sceneBoxHitTest = class_getMethodImplementation(SceneBox.self, hitTestSelector)
+private let sceneScrollHitTest = class_getMethodImplementation(SceneScroll.self, hitTestSelector)
+
+// UIKit can move a row between two hits at the same point. Check its live geometry only
+// when the walk reaches it. Limit lookahead so deep overflow cannot cost a quadratic walk.
+@MainActor private func mayHit(
+  _ view: UIView, _ point: CGPoint, _ event: UIEvent?, remaining: Int = 4
+) -> Bool {
+  guard point.x.isFinite && point.y.isFinite else { return true }
+  if !(view is SceneControl) && type(of: view) != SceneBox.self {
+    // A custom point test or a native subtree can reach beyond the view's bounds.
+    guard class_getMethodImplementation(type(of: view), pointInsideSelector) == plainPointInside,
+      !isNativeViewContainer(view)
+    else { return true }
+    if !takesSceneHit(view) {
+      let hit = class_getMethodImplementation(type(of: view), hitTestSelector)
+      if hit == plainHitTest { return view.point(inside: point, with: event) }
+      if hit != sceneBoxHitTest && hit != sceneScrollHitTest { return true }
+    }
+  }
+  if view.isHidden { return false }
+  if view.point(inside: point, with: event) { return true }
+  if view.clipsToBounds { return false }
+  if remaining == 0 { return true }
+  // Convert the point in the same direction as the full walk, even for a singular transform.
+  if let mask = view.layer.mask as? CAShapeLayer, let path = mask.path {
+    return path.contains(view.layer.convert(point, to: mask))
+  }
+  for child in view.subviews {
+    if mayHit(child, child.convert(point, from: view), event, remaining: remaining - 1) {
+      return true
+    }
+  }
+  return false
 }
 @MainActor
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {

@@ -351,7 +351,7 @@ mod domain {
     use crate::{direct, vocab::StyleId};
     use alloc::collections::BTreeSet;
     use alloc::vec::Vec;
-    use exact_plan::{BindingsRow, Opcode, Plan, SlotsId, Value};
+    use exact_plan::{BindingsRow, Code, Opcode, Plan, SlotsId, Value};
     fn literal(p: &Plan, op: Opcode, arg: u64) -> Option<Value> {
         match op {
             Opcode::Number => Some(Value::Number(f64::from_bits(arg))),
@@ -448,6 +448,56 @@ mod domain {
         } else {
             0
         }
+    }
+
+    /// The open product reader accepts plain styles, numeric widths and RGB
+    /// literals. The shorthand repeats its guard on all three components.
+    pub fn plain_list_border(p: &Plan, style: Code, width: Code, ink: Code) -> bool {
+        let style = border_choice(p, style, |v| matches!(v.as_str(), Some("solid" | "none")));
+        let width = border_choice(
+            p,
+            width,
+            |v| matches!(v, Value::Number(n) if *n == f64::from(*n as u16)),
+        );
+        let ink = border_choice(p, ink, |v| {
+            v.as_str()
+                .and_then(|s| s.strip_prefix('#'))
+                .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        });
+        width == ink && style.is_some_and(|guard| width.is_some_and(|w| w.is_empty() || w == guard))
+    }
+
+    // A literal has an empty guard. A direct choice returns its entire predicate
+    // so the three comparisons include slot, item and threshold.
+    fn border_choice(p: &Plan, expr: Code, accepts: fn(&Value) -> bool) -> Option<Vec<Step>> {
+        use exact_plan::Stdlib;
+        use Opcode::{Call, Gt, Jump, JumpIfFalse, LoadItem, LoadSlot, Number, Str};
+        let (mut steps, ret) = decode(&p.code_at(expr))?;
+        let valid = |(_, op, arg)| literal(p, op, arg).is_some_and(|v| accepts(&v));
+        if let [one] = steps.as_slice() {
+            return valid(*one).then(Vec::new);
+        }
+        let [guard @ .., (_, JumpIfFalse, target), yes, (_, Jump, end), no] = steps.as_slice()
+        else {
+            return None;
+        };
+        if *target != no.0 || *end != ret || !valid(*yes) || !valid(*no) {
+            return None;
+        }
+        let [(_, LoadSlot, slot), test @ ..] = guard else {
+            return None;
+        };
+        let direct = match test {
+            [(_, Str | LoadItem, _), (_, Call, f)] => *f == Stdlib::Includes as u64,
+            [(_, Call, f), (_, Number, _), (_, Gt, _)] => *f == Stdlib::Length as u64,
+            _ => false,
+        };
+        let row = p.slots.get(*slot as usize)?;
+        if !direct || row.owner.is_some() || p.type_(row.ty).kind != exact_plan::TypeKind::List {
+            return None;
+        }
+        steps.truncate(guard.len());
+        Some(steps)
     }
 
     /// Numeric literals that can reach the result, including both arms of a choice.
@@ -788,7 +838,7 @@ mod domain {
     }
 }
 
-pub use domain::{display_toggles, literal_numbers, optional_displays};
+pub use domain::{display_toggles, literal_numbers, optional_displays, plain_list_border};
 pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
 
 pub(crate) use scalar::{boolean_choice, filter_choice};

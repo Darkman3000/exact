@@ -25,6 +25,25 @@ pub struct OwnerSample {
     pub cover: u32,
 }
 
+/// Physical controller minimums and the opening gap of a headerless grouped list, in points.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ControllerMargins {
+    pub left: f32,
+    pub right: f32,
+    pub first_section_top: f32,
+}
+
+impl From<[f32; 2]> for ControllerMargins {
+    fn from([left, right]: [f32; 2]) -> Self {
+        Self {
+            left,
+            right,
+            first_section_top: 0.,
+        }
+    }
+}
+
 /// One observation of a mounted scroll port, in native points.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

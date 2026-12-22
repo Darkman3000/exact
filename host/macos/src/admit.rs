@@ -5,7 +5,7 @@
 
 use crate::{build::select_for_plan, MacosAppConfig};
 pub use exact_apple_tool::admit::format_refusal_guidance;
-use exact_apple_tool::build::account_origin;
+use exact_apple_tool::build::{account_origin, clipboard::clipboard_writer, native_views::local};
 use exact_apple_tool::reject_if;
 use exact_core_plan::AdmissionSite;
 use exact_plan::Plan;
@@ -14,9 +14,8 @@ use std::path::Path;
 
 /// Check the complete AppKit presentation, including uses outside the candidate subtree.
 pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
-    map.select_native_scroll_views(plan, "macos", |p, linked| {
-        check_macos_plan(p, map.compiled_app_root(), Some(map), false, linked)
-    });
+    let inspect = macos_checker(map.compiled_app_root(), Some(map), false);
+    map.select_native_scroll_views(plan, "macos", inspect);
 }
 
 /// One structured macOS target admission refusal with actionable guidance.
@@ -82,11 +81,7 @@ pub(crate) fn collection_product(
 }
 
 /// Checks whether `plan` at `app_dir` is admitted for native macOS without invoking Cargo or Swift.
-pub fn admit_plan(
-    plan: &Plan,
-    app_dir: &Path,
-    is_origin: bool,
-) -> Result<(), Vec<MacosAdmissionRefusal>> {
+pub fn admit_plan(plan: &Plan, app_dir: &Path, is_origin: bool) -> AdmissionResult {
     check_macos_plan(plan, app_dir, None, is_origin, true)
 }
 
@@ -220,7 +215,6 @@ pub(super) fn plan_refusals(
         }
     }
     if exact_core_plan::clipboard_writer_required(plan) {
-        use exact_apple_tool::build::clipboard::clipboard_writer;
         let result = if is_origin {
             let why =
                 "copyText requires a standalone AppKit product with the clipboard writer linked";
@@ -251,6 +245,8 @@ pub(super) fn plan_refusals(
     (out, has_motion)
 }
 
+type AdmissionResult<T = ()> = Result<T, Vec<MacosAdmissionRefusal>>;
+
 /// Check AppKit presentation even when shared engine diagnostics already explain a link refusal.
 pub fn check_macos_plan(
     plan: &Plan,
@@ -258,44 +254,63 @@ pub fn check_macos_plan(
     map: Option<&contract::SourceMap>,
     is_origin: bool,
     check_links: bool,
-) -> Result<(), Vec<MacosAdmissionRefusal>> {
-    let refusal = |message, node: Option<_>| MacosAdmissionRefusal {
-        sites: node.into_iter().map(AdmissionSite::Node).collect(),
-        message,
-        ..Default::default()
-    };
-    let general = |message| vec![refusal(message, None)];
-    let config = MacosAppConfig::load(app_dir).map_err(general)?;
-    config.validate_workspace(plan).map_err(general)?;
-    crate::resources::plan(app_dir).map_err(general)?;
-    crate::launch::sources(app_dir, &config.launch).map_err(general)?;
-    crate::reader::documents(plan, app_dir, is_origin).map_err(general)?;
-    exact_apple_tool::build::native_views::local::check_macos(plan, app_dir).map_err(|errors| {
-        errors
-            .into_iter()
-            .map(|e| refusal(e.message, e.node))
-            .collect::<Vec<_>>()
-    })?;
-    crate::calls::compile_mapped(plan, app_dir, map, &config, is_origin, false).map_err(general)?;
-    if config.store {
-        crate::calls::store_package(app_dir, &config, false).map_err(general)?;
-    }
-    let (mut refusals, has_motion_refusal) = plan_refusals(plan, app_dir, is_origin);
-    if check_links && !is_origin {
-        let selected = select_for_plan(plan, &config, false);
-        let linked = crate::links_optional::list_placement_prefix(&selected).is_some();
-        refusals.extend(check_list_placement(plan, linked).err());
-        if let Err(err) = exact_core_link::emit_appkit(
-            plan,
-            selected.archive_plan.images,
-            selected.archive_plan.tier2,
-            selected.native_hints || has_motion_refusal,
-            selected.scene_admission,
-        ) {
-            refusals.push(link_refusal(err.to_string()));
+) -> AdmissionResult {
+    macos_checker(app_dir, map, is_origin)(plan, check_links)
+}
+
+// Scroll selection changes only node kinds. Reuse the manifest and preflight
+// for one plan, then check workspace roles and product links on each variant.
+fn macos_checker<'a>(
+    app_dir: &'a Path,
+    map: Option<&'a contract::SourceMap>,
+    is_origin: bool,
+) -> impl Fn(&Plan, bool) -> AdmissionResult + 'a {
+    let config = std::cell::LazyCell::new(move || MacosAppConfig::load(app_dir));
+    let preflight = std::cell::OnceCell::<AdmissionResult<_>>::new();
+    move |plan, check_links| {
+        let refusal = |message, node: Option<_>| MacosAdmissionRefusal {
+            sites: node.into_iter().map(AdmissionSite::Node).collect(),
+            message,
+            ..Default::default()
+        };
+        let general = |message| vec![refusal(message, None)];
+        let config = config.as_ref().map_err(|e| general(e.clone()))?;
+        config.validate_workspace(plan).map_err(general)?;
+
+        let (mut refusals, has_motion_refusal) = preflight
+            .get_or_init(|| {
+                crate::resources::plan(app_dir).map_err(general)?;
+                crate::launch::sources(app_dir, &config.launch).map_err(general)?;
+                crate::reader::documents(plan, app_dir, is_origin).map_err(general)?;
+                local::check_macos(plan, app_dir).map_err(|errors| {
+                    errors
+                        .into_iter()
+                        .map(|e| refusal(e.message, e.node))
+                        .collect::<Vec<_>>()
+                })?;
+                crate::calls::compile_mapped(plan, app_dir, map, config, is_origin, false)
+                    .map_err(general)?;
+                if config.store {
+                    crate::calls::store_package(app_dir, config, false).map_err(general)?;
+                }
+                Ok(plan_refusals(plan, app_dir, is_origin))
+            })
+            .clone()?;
+        if check_links && !is_origin {
+            let selected = select_for_plan(plan, config, false);
+            let linked = crate::links_optional::list_placement_prefix(&selected).is_some();
+            refusals.extend(check_list_placement(plan, linked).err());
+            if let Err(err) = exact_core_link::admit_appkit(
+                plan,
+                selected.archive_plan.images,
+                selected.native_hints || has_motion_refusal,
+                selected.scene_admission,
+            ) {
+                refusals.push(link_refusal(err));
+            }
         }
+        refusals.is_empty().then_some(()).ok_or(refusals)
     }
-    refusals.is_empty().then_some(()).ok_or(refusals)
 }
 
 pub(super) fn link_refusal(raw: String) -> MacosAdmissionRefusal {

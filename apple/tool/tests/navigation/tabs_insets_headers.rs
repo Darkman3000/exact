@@ -260,8 +260,8 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
         ),
         (
             "skip-unanimated-back",
-            "guard !installing else { return }\n    let stack = popStack(nav)",
-            "guard animated, !installing else { return }\n    let stack = popStack(nav)",
+            "let stack = installing ? nil : popStack(nav)",
+            "let stack = installing || !animated ? nil : popStack(nav)",
             "unanimated Back missed the destination bar",
         ),
         (

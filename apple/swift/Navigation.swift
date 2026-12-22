@@ -1240,17 +1240,25 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     if let posted = postedPops[id], change.map(ObjectIdentifier.init) != posted {
       postedPops[id] = nil
     }
-    guard !installing else { return }
-    let stack = popStack(nav)
+    let stack = installing ? nil : popStack(nav)
     #if NAV_CHROME
       preparePopChrome(nav, page, stack: stack, animated: animated)
+    #else
+      // Without projected items the primary bar only holds Back. An empty bar
+      // would add its height to the root page's safe area.
+      if navigation.values.contains(nav) {
+        let hidden = nav.viewControllers.first === page
+        if nav.isNavigationBarHidden != hidden {
+          nav.setNavigationBarHidden(hidden, animated: animated)
+        }
+      }
     #endif
+    guard let (outlet, entries) = stack else { return }
     // A Back tap commits before the slide ends. A swipe can still cancel after lift.
     guard animated, let change, !isInteractiveTransition(change), !change.isCancelled,
       postedPops[id] == nil, interactiveDivergedNavs[id] == nil,
       change.viewController(forKey: .to) === page,
       let from = change.viewController(forKey: .from), !guardsPop(from),
-      let (outlet, entries) = stack,
       transitionAwaitsBack(nav, from: from, to: page, entries: entries)
     else { return }
     postedPops[id] = ObjectIdentifier(change)

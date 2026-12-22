@@ -62,7 +62,7 @@ extension SessionView {
       let node = snapshot?.node(id), node.flags & SceneFlag.fieldSubmit != 0
     else { return }
     clearUnpostedFieldCapture(field)
-    if fieldValues[id] != nil { dirtyFields[id] = value }
+    if fieldValues[id] != nil { dirtyFields[id] = (value, .input) }
     objc_setAssociatedObject(field, SubmitObservation.key, value, .OBJC_ASSOCIATION_COPY_NONATOMIC)
   }
   func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {

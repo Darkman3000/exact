@@ -23,6 +23,16 @@ component App:
           button "Toggle" testId="toggle" press=toggle
 "#;
 
+fn as_list(source: &str, style: &str) -> String {
+    source
+        .replace(
+            "scroll id=\"photos\"",
+            &format!(r#"list listStyle="{style}" id="photos""#),
+        )
+        .replace("column padding-left=26 padding-right=26:", "section:")
+        .replace("view testId=", "row testId=")
+}
+
 #[test]
 fn dynamic_fit_keeps_primary_and_grouped_documents_inside_the_same_safe_width() {
     let source = ROUTE_SCROLL
@@ -31,13 +41,7 @@ fn dynamic_fit_keeps_primary_and_grouped_documents_inside_the_same_safe_width() 
             r#"viewport-fit=(custom ? "cover" : "auto")"#,
         )
         .replace("class=(custom ? Flush : Ordinary)", "padding-top=9");
-    let grouped = source
-        .replace(
-            "scroll id=\"photos\"",
-            "list listStyle=\"plain\" id=\"photos\"",
-        )
-        .replace("column padding-left=26 padding-right=26:", "section:")
-        .replace("view testId=", "row testId=");
+    let grouped = as_list(&source, "plain");
     for (source, column) in [
         (&source, Column::Web),
         (&source, Column::Ios),
@@ -146,6 +150,11 @@ fn named_route_scroll_pays_local_sides_without_widening_the_document() {
 fn named_route_scroll_keeps_vertical_overflow_and_leaves_other_policies_to_the_app() {
     let plain = ROUTE_SCROLL.replace("class=(custom ? Flush : Ordinary)", "EXTRA");
     let scroll = |attrs: &str| plain.replace("EXTRA", attrs);
+    let local = |policy: &str, attrs: &str| {
+        scroll(attrs)
+            .replace(r#"viewport-fit="cover""#, "")
+            .replace(r#"testId="owner""#, &format!(r#"testId="owner" {policy}"#))
+    };
     for (source, expected) in [
         (scroll(""), [30., 62.]),
         (scroll("padding-top=7 padding-bottom=13"), [30., 62.]),
@@ -178,6 +187,16 @@ fn named_route_scroll_keeps_vertical_overflow_and_leaves_other_policies_to_the_a
             scroll("class=Ordinary").replace(r#"background-color="white""#, r#"overflow-x="auto""#),
             [0., 0.],
         ),
+        (
+            local(
+                r#"-exact-safe-area-ignore="container left right""#,
+                "padding-right=0",
+            ),
+            [30., 0.],
+        ),
+        (local(r#"-exact-safe-area="none""#, ""), [30., 62.]),
+        (local(r#"-exact-safe-area-ignore="none""#, ""), [0., 0.]),
+        (local(r#"-exact-safe-area-ignore="keyboard""#, ""), [0., 0.]),
         (scroll("").replace(r#"viewport-fit="cover""#, ""), [0., 0.]),
         (
             scroll("").replace(
@@ -220,4 +239,122 @@ fn named_route_scroll_keeps_vertical_overflow_and_leaves_other_policies_to_the_a
             assert_eq!(node_frame(&mut engine, &scene, "port").3, 300.);
         }
     }
+}
+
+#[test]
+fn route_can_cover_its_own_sides_in_an_automatic_window() {
+    let source = ROUTE_SCROLL
+        .replace(r#"viewport-fit="cover""#, "")
+        .replace(
+            r#"testId="owner""#,
+            r#"testId="owner" -exact-safe-area-ignore=(custom ? "none" : "container left right")"#,
+        )
+        .replace("class=(custom ? Flush : Ordinary)", "");
+    let grouped = as_list(&source, "inset-grouped");
+    for (source, gutter) in [(grouped, 20.), (source, 26.)] {
+        let plan = compile(&source);
+        let mut engine = uikit(&plan, host(sample_at(364., 669.).viewport()));
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let owner = mounted(&mut engine, &scene, "owner");
+        let port = node_id(&mut engine, "port");
+        let sample = OwnerSample {
+            width: 364.,
+            height: 669.,
+            cover: 0,
+            safe_area: SafeAreaInsets {
+                right: 84.,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            engine.update_controller(owner, sample, None, [20., 20.]),
+            Verdict::Accepted
+        );
+        for (step, right) in [84., 0., 84.].into_iter().enumerate() {
+            if step != 0 {
+                press_toggle(&mut engine);
+            }
+            sync_snapshot(&mut engine, &mut scene);
+            let p = engine
+                .scroll_clearance(scene.header.revision, port)
+                .unwrap();
+            assert_eq!(node_frame(&mut engine, &scene, "port").2, 280. + right);
+            assert_eq!([p.padding.right, p.credit.right], [right; 2]);
+            assert_eq!(
+                node_frame(&mut engine, &scene, "cards").2,
+                280. - 2. * gutter
+            );
+        }
+    }
+}
+
+#[test]
+fn extending_a_nested_panel_credits_only_the_exposed_side_of_its_list() {
+    let source = r#"
+routes nav:
+  home "/"
+style Results:
+  -exact-safe-area-ignore="container right"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationScroll="results" position="absolute" inset=0 testId="owner" -exact-safe-area-ignore="keyboard":
+          column flex=1 class=Results:
+            column flex=1:
+              list id="results" listStyle="inset-grouped" flex=1 min-height=0 testId="port":
+                section:
+                  row height=52 testId="card"
+          list listStyle="inset-grouped" height=120 testId="sibling":
+            section:
+              row height=52 testId="other"
+"#;
+    let plan = compile(source);
+    let mut engine = uikit(&plan, host(sample_at(400., 669.).viewport()));
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    let original = node_frame(&mut engine, &scene, "card");
+    for (left, right) in [(36., 84.), (120., 0.), (0., 120.)] {
+        let sample = OwnerSample {
+            width: 400.,
+            height: 669.,
+            cover: 0,
+            safe_area: SafeAreaInsets {
+                left,
+                right,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            engine.update_controller(owner, sample, None, [20., 20.]),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            engine.update_controller(owner, sample, None, [20., 20.]),
+            Verdict::Idle
+        );
+        for (port, row, paid) in [("port", "card", right), ("sibling", "other", 0.)] {
+            let id = node_id(&mut engine, port);
+            let p = engine.scroll_clearance(scene.header.revision, id).unwrap();
+            assert_eq!(node_frame(&mut engine, &scene, port).2, 280. + paid);
+            assert_eq!(
+                [p.padding.left, p.padding.right, p.credit.right],
+                [0., paid, paid]
+            );
+            assert_eq!(node_frame(&mut engine, &scene, row).2, 240.);
+        }
+    }
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_frame(&mut engine, &scene, "card"), original);
+    let port = node_id(&mut engine, "port");
+    let p = engine
+        .scroll_clearance(scene.header.revision, port)
+        .unwrap();
+    assert_eq!([p.padding.right, p.credit.right], [0.; 2]);
 }

@@ -1077,7 +1077,18 @@ extension SessionView {
       func entryPlacement(_ node: UInt32) {
         guard let entry = entryByNode[node], let c = controllers[entry.visit] else { return }
         // The reported root already carries the controller's offset.
-        let rect: CGRect = acceptsOwner(self, entry.route) ? .zero : entryContent(entry)
+        let reported = acceptsOwner(self, entry.route)
+        let rect: CGRect = reported ? .zero : entryContent(entry)
+        if !reported && entry.column == 0 && entry.modal_group == 0 && node != entry.outlet {
+          var ancestor = snapshot.parent(node)
+          var origin = frame.origin
+          while ancestor != Int64(entry.outlet), let box = snapshot.node(ancestor) {
+            origin.x += CGFloat(box.x)
+            origin.y += CGFloat(box.y)
+            ancestor = snapshot.parent(ancestor)
+          }
+          if ancestor == Int64(entry.outlet) { frame.origin = origin }
+        }
         (parent, frame.origin.x) = (c.view, frame.origin.x + rect.minX)
         frame.origin.y += rect.minY
       }

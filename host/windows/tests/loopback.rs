@@ -567,6 +567,39 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(app.host.field_text(face.field.node), "Third");
     assert_eq!(app.host.text("reply").as_deref(), Some("Green tea"));
     press(&mut app, "older");
+    preview(&mut app, "save-chat");
+    let (x, y) = point(&app, "save-chat");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    press(&mut app, "export-scope");
+    wait(&mut app, "one exchange", &|app| {
+        app.host.find("save-chat").is_some() && app.host.find("answer-1").is_none()
+    });
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert!(saved.try_recv().is_err());
+    assert_eq!(app.host.text("prompt-0").as_deref(), Some(question));
+    assert_eq!(app.host.text("answer-0").as_deref(), Some("Ocha"));
+    let (x, y) = point(&app, "save-chat");
+    for event in [Input::Down(x, y), Input::Up(x, y)] {
+        app.dispatch(event, show).unwrap();
+    }
+    let (name, text) = saved.try_recv().unwrap();
+    assert_eq!(name, "Exchange.json");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+        serde_json::json!({"messages": [
+            {"role":"user", "content": question},
+            {"role":"assistant", "content":"Ocha"}
+        ]})
+    );
+    press(&mut app, "cancel-export");
+    preview(&mut app, "save-chat");
+    assert_eq!(app.host.text("answer-1").as_deref(), Some("Green tea"));
+    press(&mut app, "cancel-export");
+    assert_eq!(app.host.field_text(face.field.node), "Third");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     press(&mut app, "review");
     assert!(app.host.find("older").is_none());
     assert_eq!(app.host.text("outgoing").as_deref(), Some("Third"));
@@ -629,6 +662,30 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(pane(&app).offset, 0.);
     assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
     assert_eq!(app.host.field_text(face.field.node), "Third");
+
+    // A reply too long for the offline reader must not strand the earlier pair.
+    press(&mut app, "review");
+    press(&mut app, "send");
+    let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    let answer =
+        serde_json::json!({"done":true,"message":{"role":"assistant","content":"a".repeat(16385)}});
+    reply(&mut app, peer, &answer.to_string());
+    press(&mut app, "older");
+    preview(&mut app, "export-limit");
+    assert!(app.host.find("save-chat").is_none());
+    press(&mut app, "export-scope");
+    wait(&mut app, "shorter preview", &|app| {
+        app.host.find("save-chat").is_some()
+    });
+    assert_eq!(
+        app.host.text("answer-0").as_deref(),
+        Some("The newest two.")
+    );
+    assert!(app.host.find("answer-1").is_none());
+    press(&mut app, "export-scope");
+    assert!(app.host.find("save-chat").is_none());
+    assert!(app.host.find("export-limit").is_some());
+    press(&mut app, "cancel-export");
     press(&mut app, "back");
     press(&mut app, "discard");
     press(&mut app, "model-1");

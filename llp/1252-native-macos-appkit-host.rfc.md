@@ -351,8 +351,11 @@ release window and a virtualized list on the worker.
      Compare the assigned bytes without querying AppKit on every update.
    - **Reuse within a revision.** Prefer a compatible retiring view under
      the same parent. Pop each candidate in place so a run of siblings
-     takes one pass. Only a leaf may move to a different parent. A view
-     already claimed through either lookup cannot be claimed again.
+     takes one pass. Only a leaf may move to a different parent. If the
+     next leaf belongs to an unclaimed parent, try the opposite end of
+     the list. This keeps an early request from displacing a whole run
+     of card titles without excluding any leaf when cards turn into
+     plain labels. Neither lookup can claim a view twice.
      Reset interaction, accessibility and animation state on every adoption.
      An attached box can retain matching fill and border layers. A plain
      label can retain its glyph image while its drawing inputs still match.
@@ -360,7 +363,9 @@ release window and a virtualized list on the worker.
      differences in combining marks. When any line reaches the view width,
      use the full bitmap width and skip the per-run ink bounds queries.
      The AppKit wire and reuse test claims one of 32 siblings through
-     the other parent and takes the other 31 in order.
+     the other parent and takes the other 31 in order. It also checks
+     that a new label leaves a card its title and that a flat list can
+     take every title when no card returns.
    - **First mount.** Assemble new subtrees from the leaves up in sibling
      order. A whole revision then places every retained view, even when
      all containers survived a refused update. In an empty host, sibling

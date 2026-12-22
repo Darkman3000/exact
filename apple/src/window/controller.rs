@@ -13,13 +13,12 @@ macro_rules! controller_entry {
             raw: *mut c_void,
             owner: $crate::ContentOwnerId,
             sample: *const $crate::OwnerSample,
-            left: f32,
-            right: f32,
+            margins: $crate::ControllerMargins,
             keyboard: *const f32,
             $($arg: $ty,)*
         ) -> i32 {
             exact_session_update_controller_native(
-                raw, owner, sample, left, right, keyboard, $($value,)+ ::core::ptr::null(),
+                raw, owner, sample, margins, keyboard, $($value,)+ ::core::ptr::null(),
             )
         }
     };
@@ -44,8 +43,7 @@ macro_rules! controller_entry {
             raw: *mut c_void,
             owner: $crate::ContentOwnerId,
             sample: *const $crate::OwnerSample,
-            left: f32,
-            right: f32,
+            margins: $crate::ControllerMargins,
             keyboard: *const f32,
             regions: *const $crate::LayoutRegions,
             chain: *const $crate::NativeBand,
@@ -66,7 +64,7 @@ macro_rules! controller_entry {
                         owner,
                         report,
                         keyboard.as_ref().copied(),
-                        [left, right],
+                        margins,
                         regions.as_ref().copied().unwrap_or_default(),
                         entries,
                     )
@@ -76,7 +74,7 @@ macro_rules! controller_entry {
             #[cfg(exact_apple_canvas)]
             {
                 let _ = (
-                    raw, owner, sample, left, right, keyboard, regions, chain, count, reserved,
+                    raw, owner, sample, margins, keyboard, regions, chain, count, reserved,
                 );
                 -1
             }
