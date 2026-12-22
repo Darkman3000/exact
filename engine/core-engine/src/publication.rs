@@ -404,8 +404,6 @@ impl<const SELECT: u32> Sites<SELECT> {
             );
         }
         #[cfg(exact_native)]
-        self.publish_snap(core, numbers, &mut tables.sides);
-        #[cfg(exact_native)]
         if let Some(tree) = &mut navigation {
             tree.publish(
                 &reader,
@@ -421,7 +419,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             dialogs.publish(&mut tables, native_links, numbers, &rows, &reader, core)?;
         }
         #[cfg(exact_native)]
-        self.publish_reorder(core, numbers, &mut tables.sides);
+        self.publish_scene_wide(core, numbers, &mut tables);
         if SELECT & exact_core_plan::PAINT_ORDER != 0 {
             if let Some(stacking) = stacking {
                 stacking.publish(&mut tables, core);
@@ -443,11 +441,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         })
     }
 
-    /// Whether a structural delta changes no node's paint-order contribution: none of the
-    /// removed nodes carried an effective stacking input or paint-order row, nothing under a
-    /// parent whose children changed stacks, every updated node keeps its stacking inputs,
-    /// and every created node has neutral stacking inputs.
-    /// Returns any created dynamic stacking-capable sites to record in `stacking_inputs`.
+    /// Keep ranks when updated inputs agree, no edited parent held a stacking
+    /// descendant and all new inputs are neutral. Retain new dynamic inputs.
     pub(super) fn structure_keeps_stacking(
         &self,
         core: &exact_core_plan::paint::Reader<'_>,
@@ -459,39 +454,39 @@ impl<const SELECT: u32> Sites<SELECT> {
             return Some(Vec::new());
         }
         self.check_stacking_updates(core, None, last, &change.updated)?;
-        // A sibling's isolation depends on the order and potentials of the siblings before
-        // it, so a parent whose children changed keeps its ranks only when nothing it held
-        // stacks. Created nodes are checked below; a moved node was under a changed parent.
-        let reader = core.reader();
-        let mut under: Vec<usize> = change
-            .parents
-            .iter()
-            .filter_map(|&id| last.rows.index(id))
-            .collect();
-        while let Some(at) = under.pop() {
-            for &node in &last.tables.items[at].children {
-                let Some(id) = numbers.id(node) else { continue };
-                if let (Some(row), Some((kind, site))) = (reader.get(id), self.site(core, id)) {
-                    if Self::stacking_inputs(core, &row, kind, site).has_effect() {
-                        return None;
+        // A positioned descendant can isolate a later sibling of its wrapper.
+        // Each such source has a paint row even if its wrapper has none. The old
+        // subtree includes any removed or moved child. New children are checked below.
+        let ranks = &last.tables.sides.stacking;
+        if !ranks.is_empty() {
+            for &parent in &change.parents {
+                let start = last.rows.index(parent)?;
+                let mut end = start;
+                while let Some(&node) = last.tables.items[end].children.last() {
+                    end = last.rows.index(numbers.id(node)?)?;
+                }
+                // Items are in preorder. Probe the smaller of this interval and
+                // the sparse paint table, without fetching any retained core row.
+                let descendants = &last.tables.items[start + 1..end + 1];
+                if descendants.len() <= ranks.len() {
+                    for item in descendants {
+                        core.table_work().count(|c| c.entries_compared += 1);
+                        if ranks.contains_key(&u64::from(item.node.node)) {
+                            return None;
+                        }
+                    }
+                } else {
+                    for &key in ranks.keys() {
+                        core.table_work().count(|c| c.entries_compared += 1);
+                        let at = last.rows.index(numbers.id(key as u32)?)?;
+                        if start < at && at <= end {
+                            return None;
+                        }
                     }
                 }
-                under.extend(last.rows.index(id));
             }
         }
-        for &id in &change.removed {
-            let eff = last
-                .stacking_inputs
-                .as_ref()
-                .and_then(|m| m.get(&id))
-                .is_some_and(|i| i.has_effect());
-            let held = numbers
-                .held(id)
-                .is_some_and(|n| last.tables.sides.stacking.contains_key(&u64::from(n)));
-            if eff || held {
-                return None;
-            }
-        }
+        let reader = core.reader();
         let mut fresh = Vec::new();
         for &id in &change.created {
             let row = reader.get(id)?;
@@ -591,9 +586,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 .publish(tables, self.native.copied(), numbers, rows, &reader, core)?;
         }
         #[cfg(exact_native)]
-        if self.scene_wide() {
-            self.publish_scene_wide(core, numbers, &mut next.tables.sides);
-        }
+        self.publish_scene_wide(core, numbers, &mut next.tables);
         Ok(next)
     }
 

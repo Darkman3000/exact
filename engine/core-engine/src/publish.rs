@@ -185,7 +185,7 @@ where
         let (change, structural, stacking) =
             self.view
                 .pending_projection::<EDITS>(core, &self.view.numbers, based);
-        // Scene-wide rows are rebuilt beside a whole next projection, which the walk compares.
+        // A direct delta compares only the edited nodes. Snap and reorder rows can change elsewhere.
         let direct_structural = based
             && self.view.scene.based()
             && !self.view.sites.scene_wide()
@@ -324,13 +324,9 @@ where
                             &self.view.entries.pushed,
                             &self.view.sites.plan,
                         )?;
-                        if self.view.sites.scene_wide() {
-                            self.view.sites.publish_scene_wide(
-                                core,
-                                &numbers,
-                                &mut next.tables.sides,
-                            );
-                        }
+                        self.view
+                            .sites
+                            .publish_scene_wide(core, &numbers, &mut next.tables);
                         if self.view.sites.navigation {
                             self.view.sites.publish_tab_bars(
                                 &core.reader(),

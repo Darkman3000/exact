@@ -1566,6 +1566,22 @@ A product without that pass keeps
 the rank computed from the node itself
 (`a_label_update_keeps_the_verified_rank`).
 
+Reordering siblings can change isolation even when their own inputs
+stay fixed. A positioned descendant can affect the sibling after its
+wrapper. Check each changed parent’s previous subtree for paint rows
+by probing the smaller of the preorder interval and the paint table.
+When the two overlap, recompute the ranks. With four keyed rows,
+opacity on an unrelated box must add zero core row reads to a rotation
+(`unrelated_opacity_does_not_reread_the_rows_of_a_keyed_move`).
+
+A native delta projects the edited nodes before rebuilding snap and
+reorder rows from the current reader. A wrapper can move every snap
+target inside it. A list edit can change a handle’s row or index.
+Compare the resulting tables with the acknowledged scene. In
+`scene_wide_tests`, all 20 edits must match a full projection and
+each must project fewer nodes. Counting projected nodes excludes the
+side table scans and the copy of the previous projection.
+
 During a list refill, index a published row by slot and check its
 generation before using the stored position. Keep colliding generations
 under their full identities. Moving or retiring one generation leaves
