@@ -1,6 +1,8 @@
 import ObjectiveC
 import UIKit
 
+private func ordersMaterialChildren<T>(_: T.Type) -> Bool { false }
+
 // The two glass materials occupy slots 21 and 22 of the material table.
 private func isGlassMaterial(_ material: UInt32) -> Bool {
   material == 21 || material == 22
@@ -167,7 +169,7 @@ private final class GlassHost {
       effect = ev
       entries[id] = ev
       refreshGradient(hostView)
-      session.remountMaterialChildren(of: id)
+      if !ordersMaterialChildren(SessionView.self) { session.remountMaterialChildren(of: id) }
     }
 
     let old = effect.applied
@@ -221,6 +223,7 @@ private final class GlassHost {
     removed?.press?.detach()
     removed?.press = nil
     guard !keepingDisplay, let effect = removed else { return }
+    if ordersMaterialChildren(SessionView.self) { return effect.removeFromSuperview() }
     if !removingNode, let parent = parent ?? effect.superview {
       for child in effect.contentView.subviews { parent.addSubview(child) }
     }

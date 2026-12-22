@@ -13,9 +13,18 @@ fn contract_source(name: &str, contract: &str) -> Result<PathBuf> {
 fn fixture_products(
     name: &str,
     source: &Path,
-    mut check: impl FnMut(&mut pool::Device, &Product) -> Result<()>,
+    check: impl FnMut(&mut pool::Device, &Product) -> Result<()>,
 ) -> Result<()> {
     build::prebuild(true)?;
+    check_products(name, source, build::build_app_from, check)
+}
+
+fn check_products(
+    name: &str,
+    source: &Path,
+    build_product: fn(Options, &str, &Path) -> Result<Product>,
+    mut check: impl FnMut(&mut pool::Device, &Product) -> Result<()>,
+) -> Result<()> {
     let mut device = pool::Device::lease(
         Holder::current(name, source.parent().unwrap())?,
         "org.exact.skeleton.scene-admission.release",
@@ -24,7 +33,7 @@ fn fixture_products(
     )?;
     let mut failures = Vec::new();
     for development in [false, true] {
-        let product = build::build_app_from(
+        let product = build_product(
             Options {
                 simulator: true,
                 development,
@@ -251,4 +260,29 @@ fn move_row_before_reusing_its_container() -> Result<()> {
         assert_eq!(result["control"], json!([9, 8]), "{result}");
         Ok(())
     })
+}
+
+#[test]
+#[ignore = "changes a material and recycles its ancestor on UIKit"]
+fn material_children_follow_recycled_containers() -> Result<()> {
+    let source = contract_source("material-row", include_str!("material-row.contract"))?;
+    check_products(
+        "material-row",
+        &source,
+        build::build_app_core_from,
+        |device, product| {
+            let (tree, _) = launch(
+                device,
+                product,
+                "material-row.json",
+                &["--material-row"],
+                None,
+            )?;
+            let changes = &tree["materialChanges"];
+            if *changes != 2 {
+                return Err(format!("verified {changes} of two material changes").into());
+            }
+            Ok(())
+        },
+    )
 }

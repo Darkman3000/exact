@@ -167,6 +167,7 @@ extension SessionView {
       return parent === self ? -1 : Int64(parent.tag)
     }
     var containers = Set<Int64>()
+    orderMaterialMounts(self, revision, &containers, &oldChildren, &moving)
     #if NAVIGATION
       let removedEntries = Set(
         removals.filter { $0.table == SceneTable.entry.rawValue }.map(\.key))
@@ -1336,6 +1337,9 @@ extension SessionView {
 
   private func collectAutofocus<T>(_ node: T, replacing old: T?, into ids: inout [UInt32]) {}
 }
+private func orderMaterialMounts(
+  _: some UIView, _: Revision, _: inout Set<Int64>, _: inout [UInt32: [UInt32]], _: inout Bool
+) {}
 private func noteMountMove(_: some UIView, _: UInt32, _: Int64, _: inout Bool) {}
 private func movingMountRoots(_: some UIView, _ ids: [UInt32], _: Bool, _: Bool) -> [UInt32] {
   ids

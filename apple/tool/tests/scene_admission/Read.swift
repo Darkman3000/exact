@@ -1,5 +1,20 @@
 import UIKit
 
+// The old container is sometimes reused before UIKit moves the row. Check
+// the insertion order even when the pool happens to return a different view.
+private final class MaterialSibling: UIView {
+  weak var row: UIView?
+  weak var destination: UIView?
+  var movedInOrder: Bool?
+
+  override func didMoveToSuperview() {
+    super.didMoveToSuperview()
+    if superview != nil, movedInOrder == nil, let row {
+      movedInOrder = row.superview === destination
+    }
+  }
+}
+
 final class SceneAdmissionObserver {
   private var deliveryRevision: UInt64?
   private var rotating = false
@@ -12,6 +27,8 @@ final class SceneAdmissionObserver {
   private var headOrder: [String] = []
   private var backTitles: [[String]] = []
   private var firstHeadDepths: [Int] = []
+  private var materialViews: [UInt32: UIView] = [:]
+  private var materialChanges = 0
   private var openedAlert = false
   private var settledScope = false
   private var showingPlain = false
@@ -71,6 +88,44 @@ final class SceneAdmissionObserver {
         if #available(iOS 17, *) { window.updateTraitsIfNeeded() }
       }
     #endif
+    if CommandLine.arguments.contains("--material-row"), let session = controller.sessions.first,
+      let scroll = session.views[4] as? UIScrollView, let button = control("Toggle", in: session)
+    {
+      if materialViews.isEmpty {
+        scroll.contentOffset.y = 48
+        let sibling = MaterialSibling()
+        sibling.tag = 13
+        session.views[13]?.removeFromSuperview()
+        session.views[11]?.addSubview(sibling)
+        session.views[13] = sibling
+        sibling.row = session.views[8]
+        sibling.destination = session.views[5]
+      } else {
+        let views = session.views
+        let open = materialChanges == 0
+        guard (views[12] != nil) == open else { return true }
+        let effect = views[11]?.subviews.first { $0 is UIVisualEffectView } as? UIVisualEffectView
+        let content = effect?.contentView ?? views[11]
+        let valid =
+          (effect != nil) == open && (views[7] == nil) == open
+          && views[5]?.subviews.map(\.tag) == (open ? [6, 8] : [6, 7])
+          && views[8]?.superview === views[open ? 5 : 7] && views[10]?.superview === views[8]
+          && views[11]?.superview === views[10]
+          && content?.subviews.map(\.tag) == (open ? [12, 13] : [13])
+          && [4, 5, 6, 8, 10, 11, 13, 14].allSatisfy({ views[$0] === materialViews[$0] })
+          && (views[14] as? UILabel)?.text == "Row" && scroll.contentOffset.y == 48
+          && (!open || (views[13] as? MaterialSibling)?.movedInOrder == true)
+        if valid { materialChanges += 1 }
+        if !valid || !open {
+          observer.write(name, controller)
+          observer.link?.invalidate()
+          return true
+        }
+      }
+      materialViews = session.views
+      button.sendActions(for: .touchUpInside)
+      return true
+    }
     if CommandLine.arguments.contains("--head-order"), let session = controller.sessions.first {
       let buttons = ["Remove title", "Push detail", "Pop detail", "Clear title"]
       let step = headOrder.count
@@ -299,6 +354,7 @@ final class SceneAdmissionObserver {
     var row: [String: Any] = [
       "admission": session.admissionObservation(window), "rotationError": rotationError as Any,
     ]
+    if !materialViews.isEmpty { row["materialChanges"] = materialChanges }
     if CommandLine.arguments.contains("--safe-area-check"),
       let scroll = session.views.values.first(where: { $0 is UIScrollView }) as? UIScrollView,
       let marker = session.views.first(where: { $0.value.accessibilityLabel == "Scroll content" })?
