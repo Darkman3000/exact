@@ -1108,6 +1108,13 @@ where
         #[cfg(exact_core_no_std)]
         let arrival = None;
         let verdict = self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
+        #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
+        if queued.captured
+            && queued.order == clock_arm::PostedOrder::Arrival
+            && verdict == Verdict::Accepted
+        {
+            self.capture_module_activation();
+        }
         #[cfg(exact_engine_development)]
         if let Some((target, handler, old)) = dev_aimed {
             #[cfg(exact_native)]
@@ -1396,7 +1403,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .session
             .as_mut()
             .map_or_else(Vec::new, Session::take_calls);
-        calls
+        let projected = calls
             .into_iter()
             .map(|issued| {
                 let call = Call {
@@ -1407,7 +1414,10 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 };
                 project(self, call, issued.call.forced)
             })
-            .collect()
+            .collect();
+        #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
+        self.calls.activated.clear();
+        projected
     }
 }
 

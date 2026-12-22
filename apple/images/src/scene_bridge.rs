@@ -362,17 +362,7 @@ impl CoreImageScene {
         #[cfg(not(exact_native))]
         let use_shown = matches!(event, Event::Observed { .. });
         if !use_shown {
-            if engine.posted_len() != 0 {
-                return Verdict::OutOfOrder;
-            }
-            if !live_ok {
-                return Verdict::Dropped;
-            }
-            let posted = engine.post(event);
-            if posted != Verdict::Queued {
-                return posted;
-            }
-            return engine.run();
+            return engine.dispatch_published_shown(shown, target, event, |_, _| live_ok);
         }
         let Some(inner_rev) = self.inner_revision(target.revision) else {
             return Verdict::Dropped;

@@ -581,7 +581,9 @@ where
         if !self.queue.is_empty() {
             return Verdict::OutOfOrder;
         }
-        if matches!(event, Event::Shown { .. }) {
+        if matches!(event, Event::Shown { .. })
+            || matches!(event, Event::Press { node } if node != target.node)
+        {
             return Verdict::Dropped;
         }
         #[cfg(exact_native)]

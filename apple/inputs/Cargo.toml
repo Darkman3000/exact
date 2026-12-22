@@ -30,6 +30,9 @@ contract = { path = "../../contract/cli" }
 exact-core-engine = { path = "../../engine/core-engine" }
 exact-plan = { path = "../../plan" }
 
+[target.'cfg(not(any(exact_apple_canvas, exact_host_appkit)))'.dev-dependencies]
+exact-apple-session = { path = "..", features = ["app-modules"] }
+
 [target.'cfg(exact_native)'.dev-dependencies]
 exact-core-engine = { path = "../../engine/core-engine", features = ["development"] }
 
