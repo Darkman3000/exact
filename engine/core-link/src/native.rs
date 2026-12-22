@@ -436,6 +436,12 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
     use exact_core_plan::vocab::{NodeType, PropId, StyleId::*};
 
     let paragraphs = super::plan_uses_paragraphs(plan);
+    if plan.nodes.iter().any(|node| {
+        node.node_type != NodeType::View as u8
+            && exact_core_plan::node_bindings(plan, &node).any(|b| b.is_style(BackgroundImage))
+    }) {
+        return Err("Set background-image on a view containing the text or image.".into());
+    }
     let run_binding = |b: BindingsRow| {
         b.is_prop(PropId::Text)
             || b.is_prop(PropId::FontShorthand)
@@ -489,10 +495,16 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
             Some(Display | FlexDirection | AlignItems | JustifyContent) => true,
             Some(RowGap | ColumnGap) => true,
             Some(AccentColor | ColorScheme | BackgroundColor) => true,
-            Some(LineHeight | LineClamp | WhiteSpace | TextAlign) => !paragraphs,
+            Some(BackgroundImage) => true,
+            Some(
+                LineHeight | LineClamp | WhiteSpace | TextAlign | TextWrapStyle | OverflowWrap,
+            ) => !paragraphs,
             _ => run_binding(b),
         };
-        style && exact_core_plan::literal_value(plan, &b).is_some()
+        style
+            && exact_core_plan::literal_value(plan, &b).is_some_and(|value| {
+                !b.is_style(BackgroundImage) || super::parse_style(plan, &b, &value).is_some()
+            })
     };
     if !plan.nodes.iter().all(|n| {
         let button = exact_core_plan::button_box(plan, &n) || exact_core_plan::button(plan, &n);
@@ -515,8 +527,7 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
         || !plan.keyframes.is_empty()
         || plan.root_settings_required()
         || exact_core_plan::wakelock_required(plan)
-        || super::plan_needs_tier2_text(plan)
-        || super::plan_uses_gradient(plan)
+        || (paragraphs && super::plan_needs_tier2_text(plan))
     {
         return Err("Windows source builds support views, text, bundled images and buttons with local state. Supply --host-pack STAGE for another app.".into());
     }
