@@ -213,7 +213,7 @@ impl ImageSession {
             | Verdict::Dropped
             | Verdict::WrongSession
             | Verdict::StaleGeneration => Ok(verdict),
-            v => Err(format!("turn {v:?}; inspect the image input and queue")),
+            v => Err(self.base.engine()?.engine.turn_error(v)),
         }
     }
 

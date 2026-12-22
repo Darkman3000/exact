@@ -104,7 +104,7 @@ pub(crate) fn with_text_styles(
                 out.extend(roles::level_without_heading(tag, attrs).filter(|_| fresh));
                 out.extend(roles::keys(attrs, children, span, &controlled).filter(|_| fresh));
                 if fresh {
-                    line_height::multiplier(attrs, &mut out);
+                    style_warnings(attrs, &mut out);
                 }
                 transform_drag |= has(attrs, "transformDragFor");
                 let keyed = has(attrs, "navigationKey");
@@ -149,7 +149,9 @@ pub(crate) fn with_text_styles(
             }
         }
     }
-    (checked.file.styles.iter()).for_each(|s| line_height::multiplier(&s.attrs, &mut out));
+    for style in &checked.file.styles {
+        style_warnings(&style.attrs, &mut out);
+    }
     out.extend(screens::screen_by_state(checked));
     // A `replace` the router refuses on a root route's screen, a `select` after a push.
     out.extend(root_replace::router(checked));
@@ -233,6 +235,11 @@ struct Tokens {
     one: Vec<(String, String, bool)>,
     /// The tokens are a design's (`app.forma`), which can mark one, not an inline `theme`'s.
     design: bool,
+}
+
+fn style_warnings(attrs: &[Attr], out: &mut Vec<LowerError>) {
+    line_height::multiplier(attrs, out);
+    geometry::moving_insets(attrs, out);
 }
 
 fn has(attrs: &[Attr], name: &str) -> bool {

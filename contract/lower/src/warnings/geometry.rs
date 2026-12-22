@@ -14,9 +14,38 @@
 use super::literal;
 use crate::theme::scan::stmts;
 use crate::LowerError;
-use contract_syntax::{Expr, Node, Span};
+use contract_syntax::{Attr, Expr, Node, Span};
 use contract_types::Checked;
 use std::collections::BTreeSet;
+
+/// Only the local reading depends on where the box lands (LLP 1123 D9).
+pub(super) fn moving_insets(attrs: &[Attr], out: &mut Vec<LowerError>) {
+    use crate::shorthands::{literals, style_values};
+    use exact_kernel_style::style::env::{Edge, LOCAL_PREFIX};
+
+    for attr in attrs {
+        if attr.name != "inset" && Edge::from_name(&attr.name).is_none() {
+            continue;
+        }
+        let Ok(rows) = style_values(&attr.name, &attr.value) else {
+            continue;
+        };
+        for (id, value) in rows {
+            let edge = id.name();
+            for (text, span) in literals(&value).unwrap_or_default() {
+                if crate::var_tokens::reads_var(text, |name| {
+                    name.strip_prefix(&LOCAL_PREFIX[2..]) == Some(edge)
+                }) {
+                    out.push(LowerError {
+                        id: "lower-value-moves-reader",
+                        message: format!("Setting `{edge}` from `{LOCAL_PREFIX}{edge}` can move this box out of the area it measures. If layout keeps changing, the whole turn is refused. Use `padding-{edge}` on a stationary parent for local clearance or `env(safe-area-inset-{edge})` for the window."),
+                        span,
+                    });
+                }
+            }
+        }
+    }
+}
 
 /// The geometry reads that take an element's `id` as their first argument.
 const READS: [&str; 3] = ["frame", "rangeFrame", "measure"];

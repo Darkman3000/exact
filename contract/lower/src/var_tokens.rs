@@ -733,9 +733,13 @@ pub(crate) fn host_property(name: &str) -> bool {
 }
 
 pub(crate) fn reads_owner(text: &str) -> bool {
+    reads_var(text, host_property)
+}
+
+pub(crate) fn reads_var(text: &str, matches: impl Fn(&str) -> bool) -> bool {
     calls(text, false, &mut None)
         .iter()
-        .any(|call| matches!(call, Found::Call { name, .. } if host_property(name)))
+        .any(|call| matches!(call, Found::Call { name, .. } if matches(name)))
 }
 
 /// Each `var(` in `text` outside a quoted string, in order.

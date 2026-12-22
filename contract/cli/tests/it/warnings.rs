@@ -1401,3 +1401,46 @@ fn a_line_height_in_points_written_bare_is_named() {
         "{m}"
     );
 }
+
+#[test]
+fn only_placement_by_the_readers_own_inset_warns() {
+    let src = r#"style Badge:
+  left="var(--exact-safe-area-inset-left, 0px)"
+component App:
+  state docked = false
+  view:
+    main position="relative":
+      view position="absolute" top="var(--exact-safe-area-inset-top)"
+      view position="absolute" top="calc(var(--exact-safe-area-inset-top) + 8px)"
+      view position="absolute" right=(docked ? "max(8px, var(--exact-safe-area-inset-right))" : "0px")
+      view position="absolute" bottom="var(--exact-safe-area-inset-bottom)"
+      view position="absolute" class=Badge
+      view position="absolute" top="env(safe-area-inset-top)" left="var(--exact-safe-area-inset-right)"
+      view padding-top="var(--exact-safe-area-inset-top)" height="var(--exact-safe-area-inset-top)"
+      view position="absolute" inset="var(--exact-safe-area-inset-top) 0px 0px"
+"#;
+    let (plan, mut warnings) = contract::compile_warned(src);
+    plan.unwrap();
+    warnings.sort_by_key(|w| w.span.line);
+    let expected = [
+        (2, "left"),
+        (7, "top"),
+        (8, "top"),
+        (9, "right"),
+        (10, "bottom"),
+        (14, "top"),
+    ];
+    assert_eq!(warnings.len(), expected.len(), "{warnings:?}");
+    for (warning, (line, edge)) in warnings.iter().zip(expected) {
+        assert!(warning.is_warning());
+        assert_eq!(warning.id, "lower-value-moves-reader");
+        assert_eq!(warning.span.line, line);
+        assert!(warning
+            .message
+            .contains(&format!("--exact-safe-area-inset-{edge}")));
+        assert!(warning.message.contains(&format!("padding-{edge}")));
+        assert!(warning
+            .message
+            .contains(&format!("env(safe-area-inset-{edge})")));
+    }
+}

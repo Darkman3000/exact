@@ -169,3 +169,41 @@ fn replacement_refuses_image_reports_from_a_different_session_number() {
     assert!(turns > before.2);
     assert!(replacement.has_publication());
 }
+
+#[test]
+fn a_self_moving_inset_reports_the_layout_refusal_after_rollback() {
+    let plan = contract::compile(
+        r#"component App:
+  state visible = false
+  action show:
+    visible = true
+  view:
+    main width="100%" height="100%" viewport-fit="cover" position="relative":
+      button "Show" testId="show" press=show
+      if visible:
+        view position="absolute" top="calc(var(--exact-safe-area-inset-top) + 8px)" width=80 height=40
+"#,
+    ).unwrap().encode();
+    let mut host = Host::new(&plan, 1);
+    let session = host.session();
+    let engine = session.base.engine().unwrap();
+    let mut sample = engine.engine.viewport_sample();
+    sample.safe_area.top = 62.;
+    assert_eq!(engine.engine.resize_with_sample(sample), Verdict::Idle);
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "show".into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing button");
+    };
+    assert!(session.post_pending(Event::Press { node }, Pending::Engine));
+    let error = session.run::<0>(&mut false).unwrap_err();
+    assert!(
+        error.contains("layout.unstable-insets") && error.contains("padding"),
+        "{error}"
+    );
+    assert!(!error.contains("image"));
+    assert!(!host.has_publication());
+}
