@@ -14,8 +14,12 @@ from visit import (
 )
 
 
+def sim(*args):
+    return subprocess.check_output([*SIM, *args], timeout=240).decode().strip()
+
+
 def angle(phone, helper):
-    lines = read(*SIM, "spawn", phone, helper, "angle").splitlines()
+    lines = sim("spawn", phone, helper, "angle").splitlines()
     value, = [float(s) for s in lines if re.fullmatch(r"-?[0-9]+(?:[.][0-9]+)?", s)]
     assert 0 <= value <= 180, value
     return value
@@ -24,8 +28,8 @@ def angle(phone, helper):
 def closed_panel(phone, helper, out):
     before = angle(phone, helper)
     if before >= 1:
-        read(*SIM, "spawn", phone, helper, "fold", "0")
-    read(*SIM, "spawn", phone, helper, "orient", "portrait")
+        sim("spawn", phone, helper, "fold", "0")
+    sim("spawn", phone, helper, "orient", "portrait")
     current = angle(phone, helper)
     assert current < 1, current
 
@@ -45,18 +49,26 @@ def closed_panel(phone, helper, out):
     return flags
 
 
-def visit(phone, app, facts, helper, gauge, common, out):
+def install(phone, bundle, app, out):
+    read("codesign", "--verify", "--strict", app)
+    logged(out / "install.log", *SIM, "install", phone, app, timeout=300)
+    disk = Path(sim("get_app_container", phone, bundle, "app"))
+    read("codesign", "--verify", "--strict", disk)
+    expected, actual = tree(app), tree(disk)
+    write(out / "installed.json", dict(bundle=bundle, phone=phone, expected=expected, actual=actual))
+    assert expected == actual
+
+
+def visit(phone, app, facts, helper, common, out, seen):
     flags = closed_panel(phone, helper, out)
     write(out / "app.json", facts)
-    installed = {}
-    for bundle, path, name in [(GAUGE_ID, gauge, "gauge"), (facts["built"]["id"], app, "app")]:
-        read("codesign", "--verify", "--strict", path)
-        logged(out / f"{name}-install.log", *SIM, "install", phone, path, timeout=300)
-        disk = Path(read(*SIM, "get_app_container", phone, bundle, "app"))
-        read("codesign", "--verify", "--strict", disk)
-        installed[bundle] = [tree(path), tree(disk)]
-        assert len(set(installed[bundle])) == 1
-    write(out / "installed.json", installed)
+    bundle = facts["built"]["id"]
+    assert bundle != GAUGE_ID
+    install(phone, bundle, app, out)
+    data = Path(sim("get_app_container", phone, bundle, "data")).resolve(strict=True)
+    write(out / "container.json", str(data))
+    assert data not in seen, "reused a note store"
+    seen.add(data)
     runner = ["env", f"TEST_RUNNER_NOTES_CASE={facts['case']}",
               f"TEST_RUNNER_NOTES_BUNDLE={facts['built']['id']}", *common]
     try:
@@ -66,6 +78,57 @@ def visit(phone, app, facts, helper, gauge, common, out):
         end = angle(phone, helper)
         write(out / "finish.json", dict(degrees=end))
         assert end < 1, end
+    logged(out / "uninstall.log", *SIM, "uninstall", phone, bundle, timeout=300)
+
+
+def schedule(first, second, cases):
+    suite = []
+    for i, case in enumerate(cases):
+        arm = second if i % 2 else first
+        suite.append((f"{arm}-{case}", arm, case))
+    # Retest the other phone's first app at the end to detect OS state left
+    # by an earlier window on this phone.
+    suite.append((f"repeat-{second}-{cases[0]}", second, cases[0]))
+    return suite
+
+
+def group(out, first, second, pins, releases, os_id, used, template, helper, gauge, common):
+    suite = schedule(first, second, pins["cases"])
+    write(out / f"{first}-first.json", suite)
+    seen = set()
+    errors = {}
+    for attempt in (1, 2):
+        dest = out / f"{first}-first-{attempt}"
+        folder = None
+        try:
+            with fresh_phone(dest, os_id, used, template) as phone:
+                install(phone, GAUGE_ID, gauge, dest)
+                while suite:
+                    name, arm, case = suite[0]
+                    print(dest.name, name, flush=True)
+                    folder = dest / name
+                    folder.mkdir()
+                    with releases(arm) as source, source.app(tuple(case.split("-"))) as (app, facts):
+                        visit(phone, app, facts, helper, common, folder, seen)
+                    suite.pop(0)
+        except Exception:
+            trace = traceback.format_exc()
+            print(trace, flush=True)
+            errors[dest.name] = dict(trace=trace, visit=folder.name if folder else None,
+                                    in_test=test_failed(folder))
+            write(out / (dest.name + "-error.json"), errors[dest.name])
+            if not suite:
+                return dict(errors=errors, remaining=[], cleanup_failed=True)
+        else:
+            break
+    return dict(errors=errors, remaining=suite, cleanup_failed=False)
+
+
+def test_failed(folder):
+    if folder is None:
+        return False
+    step = folder / "tests.step.json"
+    return step.exists() and json.loads(step.read_bytes())["exit"] != 0
 
 
 def notes_in(pins):
@@ -108,26 +171,17 @@ def main():
 
     used = {uuid.UUID(d["udid"]) for group in devices().values() for d in group}
     os_id = runtime(pins, out)
-    failures = {}
+    groups = {}
+    a, b = pins["arms"]
     with fresh_phone(out / "clean", os_id, used) as template:
         logged(out / "stop.log", *SIM, "shutdown", template, timeout=300)
-        for i, case in enumerate(pins["cases"]):
-            for arm in (pins["arms"][::-1] if i % 2 else pins["arms"]):
-                name = f"{arm}-{case}"
-                folder = out / name
-                print(name, flush=True)
-                try:
-                    with releases(arm) as source, source.app(tuple(case.split("-"))) as (app, facts):
-                        with fresh_phone(folder, os_id, used, template) as phone:
-                            visit(phone, app, facts, helper, gauge, common, folder)
-                except Exception:
-                    failures[name] = traceback.format_exc()
-                    print(failures[name], flush=True)
-                write(out / "failures.json", failures)
-            if i == 0 and len(failures) == len(pins["arms"]):
-                raise SystemExit("Neither first menu completed. See both visits before retrying.")
-    if failures:
-        raise SystemExit(", ".join(failures))
+        for first, second in [(a, b), (b, a)]:
+            groups[first] = group(out, first, second, pins, releases, os_id, used, template, helper, gauge, common)
+    write(out / "visits.json", groups)
+    failed = [key for key, run in groups.items() if run["remaining"] or run["cleanup_failed"]
+              or any(e["in_test"] for e in run["errors"].values())]
+    if failed:
+        raise SystemExit(", ".join(failed))
 
 
 if __name__ == "__main__":

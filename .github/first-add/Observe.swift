@@ -55,14 +55,7 @@ final class Observe: XCTestCase {
     mark("calibrate", pose)
     XCTAssertEqual(pose["scene"] as? Int, id)
     XCTAssertEqual(pose["display"] as? [Int], [466, 678])
-    display = try XCTUnwrap(Displays.showing(panel))
-    let screens = XCUIScreen.screens.filter {
-      let object = $0 as NSObject
-      return object.responds(to: NSSelectorFromString("displayID"))
-        && object.value(forKey: "displayID") as? Int == display
-    }
-    XCTAssertEqual(screens.count, 1)
-    screen = try XCTUnwrap(screens.first)
+    XCTAssertEqual(Displays.showing(panel), display)
     try photo("calibration")
     let points = try XCTUnwrap(pose["points"] as? [[Double]])
     XCTAssertTrue(points.count == 4 && points.allSatisfy { $0.count == 2 })
@@ -122,7 +115,12 @@ final class Observe: XCTestCase {
 
   @MainActor func testAdd() throws {
     continueAfterFailure = false
+    try addTwoNotes()
     try calibrate()
+    mark("checked the display")
+  }
+
+  @MainActor private func addTwoNotes() throws {
     let env = ProcessInfo.processInfo.environment
     let bundle = try XCTUnwrap(env["NOTES_BUNDLE"])
     let tabs = try XCTUnwrap(env["NOTES_CASE"]).hasPrefix("tabs-")
@@ -132,6 +130,15 @@ final class Observe: XCTestCase {
     app.launch()
     mark("launched")
     defer { app.terminate() }
+    display = try XCTUnwrap(Displays.showing(panel))
+    let screens = XCUIScreen.screens.filter {
+      let object = $0 as NSObject
+      return object.responds(to: NSSelectorFromString("displayID"))
+        && object.value(forKey: "displayID") as? Int == display
+    }
+    XCTAssertEqual(screens.count, 1)
+    screen = try XCTUnwrap(screens.first)
+    mark("cover", ["display": display])
     tap(try read(app, "first", ["Add", "No notes yet"]))
     tap(try read(app, "choices", ["New note"]))
     var add = try read(app, "one", ["Add", "1 note"])
