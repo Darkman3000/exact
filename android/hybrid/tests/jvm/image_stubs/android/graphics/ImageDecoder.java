@@ -2,6 +2,7 @@ package android.graphics;
 
 import android.content.res.AssetManager;
 import android.util.Size;
+import java.awt.Rectangle;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
@@ -35,15 +36,25 @@ public class ImageDecoder {
     }
 
     public static Bitmap decodeBitmap(Source source, OnHeaderDecodedListener listener) throws IOException {
-        var image = source.file() != null
-            ? ImageIO.read(source.file())
-            : ImageIO.read(new ByteArrayInputStream(source.bytes()));
-        if (image == null) throw new IOException("invalid image");
-        var decoder = new ImageDecoder();
-        decoder.setTargetSize(image.getWidth(), image.getHeight());
-        listener.onHeaderDecoded(decoder, new ImageInfo(new Size(image.getWidth(), image.getHeight())), source);
-        var bitmap = Bitmap.createBitmap(decoder.width, decoder.height, Bitmap.Config.ARGB_8888);
-        bitmap.setPixel(0, 0, image.getRGB(0, 0));
-        return bitmap;
+        Object input = source.file() != null ? source.file() : new ByteArrayInputStream(source.bytes());
+        try (var stream = ImageIO.createImageInputStream(input)) {
+            var readers = ImageIO.getImageReaders(stream);
+            if (!readers.hasNext()) throw new IOException("invalid image");
+            var reader = readers.next();
+            try {
+                reader.setInput(stream);
+                var decoder = new ImageDecoder();
+                var size = new Size(reader.getWidth(0), reader.getHeight(0));
+                decoder.setTargetSize(size.getWidth(), size.getHeight());
+                listener.onHeaderDecoded(decoder, new ImageInfo(size), source);
+                var bitmap = Bitmap.createBitmap(decoder.width, decoder.height, Bitmap.Config.ARGB_8888);
+                var params = reader.getDefaultReadParam();
+                params.setSourceRegion(new Rectangle(1, 1));
+                bitmap.setPixel(0, 0, reader.read(0, params).getRGB(0, 0));
+                return bitmap;
+            } finally {
+                reader.dispose();
+            }
+        }
     }
 }

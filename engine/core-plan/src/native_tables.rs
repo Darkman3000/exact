@@ -1042,3 +1042,32 @@ pub fn workspace_columns(
     }
     Ok(ids.into_iter().map(alloc::string::String::from).collect())
 }
+
+/// Any two of width, height and a preferred ratio determine the image box.
+#[inline]
+pub fn needs_image_size(width: bool, height: bool, ratio: bool) -> bool {
+    !(width && height || ratio && (width || height))
+}
+
+#[inline]
+pub fn uses_image_sizes(plan: &Plan) -> bool {
+    use exact_schema::StyleId::{AspectRatio, Height, Width};
+    plan.nodes.iter().any(|node| {
+        if node.node_type != NodeType::Image as u8 {
+            return false;
+        }
+        let specified = |key| {
+            node_bindings(plan, &node).any(|b| {
+                b.is_style(key)
+                    && crate::lists::every_value(plan, &b, |v| {
+                        v.as_number().is_some()
+                            || v.as_str().is_some_and(|s| {
+                                !s.split_ascii_whitespace().any(|w| w == "auto")
+                                    && !matches!(s, "min-content" | "max-content" | "fit-content")
+                            })
+                    })
+            })
+        };
+        needs_image_size(specified(Width), specified(Height), specified(AspectRatio))
+    })
+}

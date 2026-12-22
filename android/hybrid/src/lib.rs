@@ -778,24 +778,6 @@ impl Session {
             .field_edit_queued(Target::new(revision, node, generation))
     }
 
-    /// The file header belongs to the source on the displayed mount, even when
-    /// the canvas decoded a smaller bitmap for its current frame.
-    #[cfg(exact_canvas_images)]
-    pub fn image_size(&mut self, target: Target, source: &str, width: u32, height: u32) -> Verdict {
-        let size = exact_scene::NaturalImageSize {
-            session: self.snapshot.header.session,
-            revision: target.revision,
-            node: target.node,
-            generation: target.generation,
-            source_offset: 0,
-            source_count: source.len() as u32,
-            width: width as f32,
-            height: height as f32,
-        };
-        self.engine
-            .image_sizes_raw(&self.snapshot, &[size], source.as_bytes())
-    }
-
     /// Post and run a captured-shown native event (including gesture commits, `LLP 1215.003` D3).
     pub fn native_event(
         &mut self,
@@ -986,4 +968,56 @@ fn style_warning(action: &str, reason: &str) -> Option<String> {
     };
     let action = action.replace(['\0', '\r', '\n'], " ");
     Some(format!("{action} refused. {repair}"))
+}
+
+#[cfg(exact_canvas_images)]
+impl Session {
+    fn image_size_flag(&self, node: u32, kind: u32) -> u32 {
+        if cfg!(any(exact_android_image_sizes, not(target_os = "android")))
+            && kind == exact_scene::Kind::Image as u32
+            && self.engine.image_needs_size(node)
+        {
+            FLAG_IMAGE_SIZE
+        } else {
+            0
+        }
+    }
+}
+
+/// Bit 6 is field-only on inputs. Images use it to request the file dimensions.
+pub const FLAG_IMAGE_SIZE: u32 = 1 << 6;
+
+#[cfg(all(
+    exact_canvas_images,
+    any(exact_android_image_sizes, not(target_os = "android"))
+))]
+impl Session {
+    /// Each record is five little-endian words and the UTF-8 source they name.
+    /// Validate the whole frame before handing it to layout in one turn.
+    pub fn image_sizes(&mut self, revision: u64, bytes: &[u8]) -> Verdict {
+        let mut sizes = Vec::new();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let Some((header, tail)) = rest.split_first_chunk::<20>() else {
+                return Verdict::AppRefused;
+            };
+            let word = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
+            let count = word(16);
+            let Some(next) = tail.get(count as usize..) else {
+                return Verdict::AppRefused;
+            };
+            sizes.push(exact_scene::NaturalImageSize {
+                session: self.snapshot.header.session,
+                revision,
+                node: word(0),
+                generation: word(4),
+                source_offset: (bytes.len() - tail.len()) as u32,
+                source_count: count,
+                width: word(8) as f32,
+                height: word(12) as f32,
+            });
+            rest = next;
+        }
+        self.engine.image_sizes_raw(&self.snapshot, &sizes, bytes)
+    }
 }

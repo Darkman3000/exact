@@ -362,10 +362,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scene-overflow --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --has-text-box --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-invokers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events --has-page --has-bundle-version \
+    --has-font-typography --has-text-box --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-invokers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events --has-image-sizes --has-page --has-bundle-version \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_video_controls has_transforms has_gradients has_scene_overflow has_scroll_snap has_layout_motion has_list_reveals has_field_commands has_placement has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography has_text_box material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_popovers has_invokers has_date_picker has_routes has_tier2 has_markdown has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events has_page has_bundle_version < "$stage/plan-flags"
+    has_font_typography has_text_box material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_popovers has_invokers has_date_picker has_routes has_tier2 has_markdown has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events has_image_sizes has_page has_bundle_version < "$stage/plan-flags"
 # The installed version travels with the launch sample before the first frame.
 if [ "$has_bundle_version" = "1" ]; then
     has_wall_clock=1
@@ -566,7 +566,8 @@ fi
 if [ "$has_page" = "1" ]; then
     jni_map_file="${jni_map_file%.map}-page.map"
 fi
-if [ "$has_images" = "1" ]; then
+if [ "$has_image_sizes" = "1" ]; then
+    rustflags="--cfg exact_android_image_sizes $rustflags"
     jni_map_file="${jni_map_file%.map}-images.map"
 fi
 if [ "$has_placement" = "1" ]; then
@@ -579,7 +580,7 @@ fi
     echo "{"
     echo "  global:"
     echo "    Java_exact_android_Native_*;"
-    if [ "$has_images" = "1" ]; then
+    if [ "$has_image_sizes" = "1" ]; then
         echo "    Java_exact_android_images_ImageNative_report;"
     fi
     if [ "$has_placement" = "1" ]; then
@@ -826,6 +827,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$has_image_events" = "1" ] && [ "$base" = "ImageEventsStub.kt" ]; then
         continue
     fi
+    if [ "$has_image_sizes" = "1" ] && [ "$base" = "ImageSizesStub.kt" ]; then
+        continue
+    fi
     if [ "$has_images" = "1" ] && [ "$base" = "ImageStoreStub.kt" ]; then
         continue
     fi
@@ -977,6 +981,9 @@ fi
 if [ "$has_images" = "1" ]; then
     set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/symbols/ExactSymbolRenderer.kt"
     for imf in "$root"/android/hybrid/app/src/main/java/exact/android/images/*.kt; do
+        if [ "$has_image_sizes" != "1" ] && [ "${imf##*/}" = ImageSizes.kt ]; then
+            continue
+        fi
         if [ "$has_image_events" != "1" ]; then
             case "${imf##*/}" in
                 ImageEvents.kt) continue ;;
@@ -1160,7 +1167,9 @@ compile_host() {
             rm "$stage/classes/exact/android/ExactProtocolKt.class"
         fi
     fi
-    # The image event stub has only a constant and unreachable extension functions.
+    if [ "$has_image_sizes" = 0 ]; then
+        rm -f "$stage/classes/exact/android/images/ImageSizesStubKt.class" "$stage/classes/exact/android/images/ImageSizesStub.class"
+    fi
     rm -f "$stage/classes/exact/android/ImageEventsStubKt.class" \
         "$stage/classes/exact/android/images/ImageResultsStubKt.class"
     # The default activity base is a compile-time Kotlin type alias.

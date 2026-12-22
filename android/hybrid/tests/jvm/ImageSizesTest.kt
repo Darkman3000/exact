@@ -1,6 +1,7 @@
 package exact.android
 
 import android.content.ContextWrapper
+import exact.android.images.FLAG_IMAGE_SIZE
 import exact.android.images.ImageMeasurement
 import exact.android.images.ImageStore
 import java.awt.image.BufferedImage
@@ -36,6 +37,7 @@ internal object ImageSizesTest {
             }
             val logo = SceneNode(1).apply {
                 kind = KIND_IMAGE
+                flags = FLAG_IMAGE_SIZE
                 generation = 1
                 imageUrl = "assets/logo.png"
                 height = 36f
@@ -53,6 +55,9 @@ internal object ImageSizesTest {
             val expected = ImageMeasurement(1, 1, logo.imageUrl, 600, 144)
             check(reports.single() == expected)
             pending.removeFirst()(false)
+            check(store.getOrFetch(logo.imageUrl, 300, 72, logo.objectFit) === thumbnail) {
+                "the measured frame requested a second decode of the same thumbnail"
+            }
             reports.clear()
             fun sync() {
                 scene.revision++
@@ -63,6 +68,7 @@ internal object ImageSizesTest {
             check(reports.isEmpty()) { "unchanged image measured twice" }
             logo.generation++
             sync()
+            check(ready.poll() != null) { "cached remount did not schedule a frame" }
             check(reports.single() == expected.copy(generation = 2)) { "cached remount lost its size" }
             // The acknowledgement for one mount can arrive after a row reuses the same URL.
             logo.generation++
@@ -78,6 +84,39 @@ internal object ImageSizesTest {
             check(reports.last() == ImageMeasurement(1, 3, "", 0, 0))
             pending.removeFirst()(false)
             check(pending.isEmpty())
+
+            // Fifty pending measurements share the file and the next frame. The fixed
+            // sibling uses the same bitmap but must never contribute to layout.
+            logo.imageUrl = "assets/logo.png"
+            val ids = (1..51).toMutableSet()
+            scene.imageNodesByUrl[logo.imageUrl] = ids
+            for (id in 2..51) {
+                scene.nodes[id] = SceneNode(id).apply {
+                    kind = KIND_IMAGE
+                    if (id <= 50) flags = FLAG_IMAGE_SIZE else width = 12f
+                    imageUrl = logo.imageUrl
+                    height = logo.height
+                }
+            }
+            // Evict after a cache hit and after a fresh decode, before either frame drains.
+            for (gen in 4..5) {
+                for (id in ids) scene.nodes.getValue(id).generation = gen
+                scene.revision++
+                reports.clear()
+                urls.clear()
+                ready.clear()
+                syncSceneImageDemands(scene, store, 2f, 390f, 844f)
+                check(ready.poll(5, TimeUnit.SECONDS) != null)
+                store.onTrimMemory(80)
+                store.drainReadyUrls(urls)
+                if (gen == 5) check(urls.single() == logo.imageUrl) { "missing fresh decode after eviction" }
+                check(reports.sortedBy { it.id } == (1..50).map { expected.copy(id = it, generation = gen) }) {
+                    "trim lost the natural dimensions for mount $gen"
+                }
+                check(pending.size == 1)
+                pending.removeFirst()(false)
+                check(pending.isEmpty())
+            }
         } finally {
             store.shutdown()
             transport.shutdown()

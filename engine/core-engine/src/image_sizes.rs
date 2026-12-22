@@ -760,4 +760,20 @@ where
         );
         verdict
     }
+
+    /// Layout can stretch an auto axis before decoding.
+    #[cfg(exact_canvas_images)]
+    pub fn image_needs_size(&self, node: u32) -> bool {
+        use exact_core::style_ir::StyleValue::{Auto, Keyword};
+        let Some((session, slot)) = self.mounted_node(node) else {
+            return false;
+        };
+        session.core().computed_style(slot).is_none_or(|style| {
+            exact_core_plan::native_tables::needs_image_size(
+                !matches!(style.width, Auto | Keyword(_)),
+                !matches!(style.height, Auto | Keyword(_)),
+                !style.aspect_ratio().0,
+            )
+        })
+    }
 }

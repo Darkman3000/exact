@@ -100,6 +100,7 @@ internal class ImageResults(
 }
 
 open class ImageTarget {
+    internal var nodeId = 0
     internal var request: ImageRequest? = null
 }
 

@@ -811,10 +811,7 @@ fn seeded_source_selects_link_flags_independently() {
         check_resource_plan(None, &plan).unwrap();
         let features = Features::for_plan(&plan);
         let map = features.jni_map();
-        assert_eq!(
-            map.contains("Java_exact_android_images_ImageNative_report;"),
-            body == CARD
-        );
+        assert!(!map.contains("Java_exact_android_images_ImageNative_report;"));
         assert_eq!(
             map.contains("Java_exact_android_DynamicPaletteNative_*;"),
             colours
@@ -989,4 +986,45 @@ fn relinking_hello_requires_restage_when_the_minimum_changes() {
         assert_eq!(fs::read(&output).unwrap(), original);
     }
     assert!(stale_calls.is_empty(), "{stale_calls:?}");
+}
+
+#[test]
+fn only_images_missing_an_axis_select_natural_size_reporting() {
+    let dir = tempfile::tempdir().unwrap();
+    for (dimensions, needs_size) in [
+        ("width=150 height=36", false),
+        (r#"height=36 aspect-ratio="2 / 1""#, false),
+        (r#"width="100%" aspect-ratio="3 / 4""#, false),
+        ("height=36", true),
+        ("width=150", true),
+        ("", true),
+        (r#"width="auto" height=36"#, true),
+    ] {
+        let body = format!(r#"image "assets/logo.png" {dimensions}"#);
+        let plan = hello_plan(dir.path(), &body);
+        let features = Features::for_plan(&plan);
+        let root = crate::workspace().unwrap().join(android::KOTLIN);
+        let files = features.kotlin_sources(&root, dir.path()).unwrap();
+        assert_eq!(
+            files.iter().any(|p| p.ends_with("ImageSizes.kt")),
+            needs_size
+        );
+        assert_eq!(
+            files.iter().any(|p| p.ends_with("ImageSizesStub.kt")),
+            !needs_size
+        );
+        assert_eq!(
+            features
+                .link_flags
+                .contains(&"--cfg=exact_android_image_sizes"),
+            needs_size
+        );
+        assert_eq!(
+            features
+                .jni_map()
+                .contains("Java_exact_android_images_ImageNative_report;"),
+            needs_size,
+            "{dimensions}"
+        );
+    }
 }

@@ -438,6 +438,8 @@ object PlainStubParityTest {
     image_kt.retain(|p| !p.ends_with("ImageStoreStub.kt") && !p.ends_with("ExactSymbolStub.kt"));
     image_kt.push(java.join("symbols/ExactSymbolRenderer.kt"));
     image_kt.push(java.join("images/AppFiles.kt"));
+    image_kt.retain(|p| !p.ends_with("ImageSizesStub.kt"));
+    image_kt.push(java.join("images/ImageSizes.kt"));
     image_kt.push(java.join("images/ImageStore.kt"));
     image_kt.push(java.join("images/ImageDiskCache.kt"));
     image_kt.push(root.join("android/hybrid/compile/ImageResultsStub.kt"));

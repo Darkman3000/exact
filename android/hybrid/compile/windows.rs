@@ -14,6 +14,7 @@ pub(crate) const KOTLIN: &str = "android/hybrid/app/src/main/java/exact/android"
 #[derive(Default)]
 pub(crate) struct Features {
     images: bool,
+    image_sizes: bool,
     paragraphs: bool,
     gradients: bool,
     tier2: bool,
@@ -36,6 +37,7 @@ fn kotlin_files(src: &Path) -> Result<Vec<PathBuf>> {
 impl Features {
     pub(crate) fn for_plan(plan: &Plan) -> Self {
         let images = link::plan_uses_images(plan);
+        let image_sizes = exact_core_plan::native_tables::uses_image_sizes(plan);
         let tier2 = link::plan_needs_tier2_text(plan);
         let colours = link::plan_uses_colour_roles(plan);
         let material = link::material_sp(plan);
@@ -52,11 +54,15 @@ impl Features {
         if images {
             flags.push("--cfg=exact_canvas_images");
         }
+        if image_sizes {
+            flags.push("--cfg=exact_android_image_sizes");
+        }
         if link::plan_uses_color_scheme(plan) || link::plan_uses_accent_color(plan) {
             flags.push("--cfg=exact_scene_admission");
         }
         Self {
             images,
+            image_sizes,
             tier2,
             gradients: link::plan_uses_gradient(plan),
             paragraphs: link::plan_uses_paragraphs(plan),
@@ -71,7 +77,7 @@ impl Features {
         if self.colours {
             map.push_str(" Java_exact_android_DynamicPaletteNative_*;");
         }
-        if self.images {
+        if self.image_sizes {
             map.push_str(" Java_exact_android_images_ImageNative_report;");
         }
         map.push_str(" local: *; };");
@@ -110,6 +116,10 @@ impl Features {
             sources.retain(|p| {
                 !p.ends_with("ExactSymbolStub.kt") && !p.ends_with("ImageStoreStub.kt")
             });
+            if self.image_sizes {
+                sources.retain(|p| !p.ends_with("ImageSizesStub.kt"));
+                sources.push(src.join("images/ImageSizes.kt"));
+            }
             sources.push(src.join("symbols/ExactSymbolRenderer.kt"));
             for name in ["AppFiles.kt", "ImageDiskCache.kt", "ImageStore.kt"] {
                 sources.push(src.join("images").join(name));

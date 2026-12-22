@@ -735,27 +735,6 @@ session_jni!(Java_exact_android_Native_hasPendingRevision(
     u8::from(session.has_pending_revision())
 });
 
-#[cfg(exact_canvas_images)]
-session_jni!(Java_exact_android_images_ImageNative_report(
-    env, session: &mut Session,
-    revision: JLong,
-    node: JInt,
-    generation: JInt,
-    source: JString,
-    width: JInt,
-    height: JInt,
-) -> JBoolean, fallback(0), reject(width < 0 || height < 0) {
-    use exact_engine_api::Verdict;
-    let Some(source) = try_read_jstring_utf16(env, source) else {
-        return 0;
-    };
-    let target = exact_scene::Target::new(revision as u64, node as u32, generation as u32);
-    u8::from(matches!(
-        session.image_size(target, &source, width as u32, height as u32),
-        Verdict::Accepted | Verdict::Idle | Verdict::Dropped
-    ))
-});
-
 session_jni!(Java_exact_android_Native_acknowledgeDelta(
     _env, session: &mut Session,
     flight_seq: JLong,
@@ -1240,3 +1219,22 @@ pub unsafe extern "system" fn Java_exact_android_OpenUrlNative_take(
     urls.clear();
     result
 }
+
+#[cfg(all(
+    exact_canvas_images,
+    any(exact_android_image_sizes, not(target_os = "android"))
+))]
+session_jni!(Java_exact_android_images_ImageNative_report(
+    env, session: &mut Session,
+    revision: JLong,
+    batch: JByteArray,
+) -> JBoolean, fallback(0) {
+    use exact_engine_api::Verdict;
+    let Some(bytes) = read_byte_array(env, batch) else {
+        return 0;
+    };
+    u8::from(matches!(
+        session.image_sizes(revision as u64, &bytes),
+        Verdict::Accepted | Verdict::Idle | Verdict::Dropped
+    ))
+});

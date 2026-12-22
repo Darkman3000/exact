@@ -8,7 +8,6 @@ import android.graphics.ImageDecoder
 import android.os.Build
 import android.os.SystemClock
 import android.util.LruCache
-import android.util.Size
 import exact.android.FIT_NONE
 import exact.android.HTTP_PRIORITY_HIGH
 import exact.android.HTTP_PRIORITY_LOW
@@ -17,10 +16,6 @@ import exact.android.HttpCallHandle
 import exact.android.HttpTransport
 import exact.android.IMAGE_BODY_CEILING_BYTES
 import exact.android.IMAGE_EVENTS
-import exact.android.KIND_IMAGE
-import exact.android.Native
-import exact.android.OwnerGate
-import exact.android.SceneState
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -39,32 +34,13 @@ data class ImageCacheKey(
     val fit: Int,
 )
 
-internal const val IMAGE_SIZES = true
-
-private class Decoded(val bitmap: Bitmap, val natural: Size)
-
-internal data class ImageMeasurement(
-    val id: Int,
-    val generation: Int,
-    val source: String,
-    val width: Int,
-    val height: Int,
-)
-
-private object ImageNative {
-    @JvmStatic external fun report(
-        handle: Long, revision: Long, id: Int, generation: Int, source: String, width: Int, height: Int,
-    ): Boolean
-}
-
 data class ImageDemandSpec(
-    val nodeId: Int,
     val url: String,
     val widthPx: Int,
     val heightPx: Int,
     val fit: Int,
     val priority: Int,
-) : ImageTarget()
+) : ImageSizeTarget()
 
 /**
  * Prioritized, decoupled Android image pipeline with size-bucketed RAM LRU, `onTrimMemory`
@@ -77,7 +53,7 @@ class ImageStore(
     private val transport: HttpTransport,
     private val address: (String) -> String,
     private val onBatchReady: () -> Unit,
-) : ImageEventHost() {
+) : ImageSizeHost() {
     private val maxRamBytes = (Runtime.getRuntime().maxMemory() / 8L)
         .coerceIn(12L * 1024L * 1024L, 32L * 1024L * 1024L)
         .toInt()
@@ -101,100 +77,6 @@ class ImageStore(
     private val seqGen = AtomicLong(0L)
     private val shutdown = AtomicBoolean(false)
     private val poolLock = Any()
-
-    private fun cached(key: ImageCacheKey): Decoded? =
-        if (key.url.startsWith("app:/")) appImages[key] else cache.get(key)
-
-    internal fun bindImageSizes(
-        scene: SceneState,
-        owner: OwnerGate,
-        handle: () -> Long,
-        drain: (() -> Unit) -> Unit,
-    ) {
-        observeSizes(scene) { revision, measurements, settled ->
-            owner.post {
-                val h = handle()
-                if (h == 0L) return@post
-                val busy = Native.hasPendingRevision(h)
-                if (!busy) for (m in measurements) {
-                    check(ImageNative.report(h, revision, m.id, m.generation, m.source, m.width, m.height)) {
-                        "Invalid natural image size for node ${m.id}"
-                    }
-                }
-                drain { settled(busy) }
-            }
-        }
-    }
-
-    private var sizes: ImageSizes? = null
-
-    internal fun observeSizes(
-        scene: SceneState,
-        post: (Long, List<ImageMeasurement>, (Boolean) -> Unit) -> Unit,
-    ) {
-        sizes = ImageSizes(scene, post)
-    }
-
-    // The UI reads the same cache entries as the canvas. A new mount can hit the
-    // cache without a worker completion, including a recycled row with the same URL.
-    private inner class ImageSizes(
-        val scene: SceneState,
-        val post: (Long, List<ImageMeasurement>, (Boolean) -> Unit) -> Unit,
-    ) {
-        private val sent = HashMap<Int, ImageMeasurement>()
-        private val waiting = HashMap<Int, ImageCacheKey>()
-        private var generation = scene.generation
-        private var posting = false
-
-        fun beginScene() {
-            waiting.clear()
-            if (generation != scene.generation) {
-                generation = scene.generation
-                sent.clear()
-            }
-            sent.values.removeAll {
-                val node = scene.nodes[it.id]
-                if (node?.imageUrl == "") scheduleBatch()
-                node?.generation != it.generation || node.kind != KIND_IMAGE
-            }
-        }
-
-        fun demand(id: Int, key: ImageCacheKey, hit: Decoded?) {
-            val prior = sent[id]
-            if (!posting && prior?.source == key.url && hit != null &&
-                prior.width == hit.natural.width && prior.height == hit.natural.height
-            ) return
-            waiting[id] = key
-            if (hit != null && !posting) scheduleBatch()
-        }
-
-        fun flush() {
-            if (posting || shutdown.get()) return
-            val batch = ArrayList<ImageMeasurement>()
-            for ((id, key) in waiting) {
-                val n = scene.nodes[id] ?: continue
-                if (n.kind != KIND_IMAGE || n.imageUrl != key.url) continue
-                val size = cached(key)?.natural ?: continue
-                val m = ImageMeasurement(id, n.generation, key.url, size.width, size.height)
-                if (sent[id] != m) batch.add(m)
-            }
-            for ((id, m) in sent) {
-                if (scene.nodes[id]?.imageUrl == "") batch.add(ImageMeasurement(id, m.generation, "", 0, 0))
-            }
-            if (batch.isEmpty()) return
-            posting = true
-            val captured = generation
-            post(scene.revision, batch) { retry ->
-                if (!retry && captured == generation) for (m in batch) {
-                    if (scene.nodes[m.id]?.generation != m.generation) continue
-                    if (m.source.isEmpty()) sent.remove(m.id) else sent[m.id] = m
-                    if (waiting[m.id]?.url == m.source) waiting.remove(m.id)
-                }
-                posting = false
-                flush()
-            }
-        }
-    }
 
     internal class Flight(
         val url: String,
@@ -305,9 +187,8 @@ class ImageStore(
             val url = pendingUrls.poll() ?: break
             out.add(url)
         }
-        if (shutdown.get()) return
-        sizes?.flush()
-        if (IMAGE_EVENTS) flushTargets()
+        if (IMAGE_SIZES && !shutdown.get()) sizes?.flush()
+        if (IMAGE_EVENTS && !shutdown.get()) flushTargets()
     }
 
     private fun scheduleBatch() {
@@ -345,24 +226,25 @@ class ImageStore(
         }
         // A file missing on the previous mount may be present for this one.
         appImages.sync(liveUrls)
-        sizes?.beginScene()
+        if (IMAGE_SIZES) sizes?.beginScene(liveUrls)
         for (spec in liveSpecs) {
             if (spec.url.isEmpty()) continue
             if (spec.url.startsWith("exact-vec:")) {
                 if (IMAGE_EVENTS && reportCached(spec, true)) scheduleBatch()
                 continue
             }
-            requestIfNeeded(cacheKey(spec.url, spec.widthPx, spec.heightPx, spec.fit), spec.priority, spec)
+            val key = cacheKey(spec.url, spec.widthPx, spec.heightPx, spec.fit)
+            if (IMAGE_SIZES && spec.measureId != 0) sizes?.demand(spec.measureId, key)
+            requestIfNeeded(key, spec.priority, spec)
         }
+        if (IMAGE_SIZES && sizes?.endScene() == true) scheduleBatch()
     }
 
     /** Non-blocking draw-time lookup (falls back to triggering a load only on dynamic size changes). */
     fun getOrFetch(url: String, reqWidthPx: Int, reqHeightPx: Int, fit: Int = 0): Bitmap? {
         val key = cacheKey(url, reqWidthPx, reqHeightPx, fit)
-        cached(key)?.let { return it.bitmap }
-        if (!shutdown.get()) {
-            requestIfNeeded(key, HTTP_PRIORITY_HIGH, null)
-        }
+        (if (url.startsWith("app:/")) appImages[key] else cache.get(key))?.let { return it.bitmap }
+        requestIfNeeded(key, HTTP_PRIORITY_HIGH, null)
         return null
     }
 
@@ -371,21 +253,22 @@ class ImageStore(
         val url = key.url
         val isHttp = url.startsWith("http://") || url.startsWith("https://")
         val appFile = url.startsWith("app:/")
-        val missed = appFile && !appImages.wanted(key)
-        val hit = cached(key)
-        if (spec != null) sizes?.demand(spec.nodeId, key, hit)
-        if (hit != null || missed) {
-            if (IMAGE_EVENTS && reportCached(spec, hit != null)) scheduleBatch()
+        if (appFile && !appImages.wanted(key)) {
+            if (IMAGE_SIZES) appImages[key]?.let { sizes?.decoded(key, it) }
+            if (IMAGE_EVENTS && reportCached(spec, appImages[key] != null)) scheduleBatch()
             return
         }
         val assetPath = if (isHttp || appFile) null else bundledAssetPath(url)
-        val failed = !appFile && if (isHttp) {
+        val hit = if (appFile) null else cache.get(key)
+        if (IMAGE_SIZES && hit != null) sizes?.decoded(key, hit)
+        val loaded = hit != null
+        val failed = !appFile && !loaded && if (isHttp) {
             failedHttp[url]?.let { isHttpRetrySuppressed(it, SystemClock.uptimeMillis()) } == true
         } else {
             assetPath == null || failedAssets.contains(url)
         }
-        if (failed) {
-            if (IMAGE_EVENTS && reportCached(spec, false)) scheduleBatch()
+        if (loaded || failed) {
+            if (IMAGE_EVENTS && reportCached(spec, loaded)) scheduleBatch()
             return
         }
 
@@ -632,9 +515,10 @@ class ImageStore(
             processed.add(key)
             if (flight.cancelled || shutdown.get()) return
             val decoded = appImages.load(key, IMAGE_BODY_CEILING_BYTES, { !flight.cancelled }) { bytes ->
-                decodeBitmap(bytes, null, key.bucketW, key.bucketH, key.fit)
+                decodeBitmap(bytes, null, key.bucketW, key.bucketH, key.fit)?.also { it.bitmap.prepareToDraw() }
             }
             if (decoded) {
+                if (IMAGE_SIZES) appImages[key]?.let { sizes?.decoded(key, it) }
                 if (IMAGE_EVENTS) flight.decoded(key)
                 loaded = true
             }
@@ -657,18 +541,22 @@ class ImageStore(
             val key = flight.nextUnprocessedOrComplete(processed) ?: break
             processed.add(key)
             if (flight.cancelled || shutdown.get()) return
-            if (cache.get(key) != null) {
+            val hit = cache.get(key)
+            if (hit != null) {
+                if (IMAGE_SIZES) sizes?.decoded(key, hit)
                 if (IMAGE_EVENTS) flight.decoded(key)
                 anyDecoded = true
                 continue
             }
             val bmp = decodeBitmap(bytes, assetPath, key.bucketW, key.bucketH, key.fit)
             if (bmp != null) {
+                bmp.bitmap.prepareToDraw()
                 synchronized(cache) {
                     // A scene commit can retire this request while ImageDecoder runs.
                     if (flight.cancelled || shutdown.get()) return
                     if (noStore) noStoreKeys.add(key) else noStoreKeys.remove(key)
                     cache.put(key, bmp)
+                    if (IMAGE_SIZES) sizes?.decoded(key, bmp)
                 }
                 if (IMAGE_EVENTS) flight.decoded(key)
                 anyDecoded = true
@@ -712,14 +600,12 @@ class ImageStore(
             } else {
                 return null
             }
-            lateinit var natural: Size
-            val bitmap = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+            decodeImage(src) { decoder, info, _ ->
                 // Software allocator keeps GestureController software-canvas rendering safe (LLP 1240.003 D3).
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
-                natural = info.size
-                val nw = natural.width
-                val nh = natural.height
+                val nw = info.size.width
+                val nh = info.size.height
                 if (fit != FIT_NONE && bucketW > 0 && bucketH > 0 && nw > 0 && nh > 0) {
                     val sx = bucketW.toFloat() / nw.toFloat()
                     val sy = bucketH.toFloat() / nh.toFloat()
@@ -731,8 +617,6 @@ class ImageStore(
                     }
                 }
             }
-            bitmap.prepareToDraw()
-            Decoded(bitmap, natural)
         } catch (_: Throwable) {
             null
         }
@@ -766,9 +650,11 @@ class ImageStore(
         if (fit == FIT_NONE) {
             return ImageCacheKey(url, 0, 0, fit)
         }
-        val bw = (((reqWidthPx.coerceIn(32, 2048) + 31) / 32) * 32)
-        val bh = (((reqHeightPx.coerceIn(32, 2048) + 31) / 32) * 32)
-        return ImageCacheKey(url, bw, bh, fit)
+        val bw = (reqWidthPx.coerceIn(32, 2048) + 31) and -32
+        val bh = (reqHeightPx.coerceIn(32, 2048) + 31) and -32
+        val key = ImageCacheKey(url, bw, bh, fit)
+        if (IMAGE_SIZES) return sizes?.reuse(key, cache, appImages) ?: key
+        return key
     }
 
     private fun bundledAssetPath(url: String): String? {

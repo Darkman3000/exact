@@ -75,10 +75,9 @@ component App
 
 #[cfg(all(exact_canvas_images, exact_typography))]
 #[test]
-fn natural_size_fills_the_missing_axis_of_the_displayed_image() {
-    use exact_android::{FixedMeasure, Session};
+fn only_unsized_images_contribute_a_natural_flex_minimum() {
+    use exact_android::{FixedMeasure, Session, FLAG_IMAGE_SIZE};
     use exact_engine_api::{SafeAreaInsets, Verdict, Viewport};
-    use exact_scene::Target;
 
     let plan = contract::compile(
         r#"component App:
@@ -86,7 +85,16 @@ fn natural_size_fills_the_missing_axis_of_the_displayed_image() {
     column:
       image "assets/logo.webp" height=36 align-self="flex-start" testId="logo"
       image "assets/logo.webp" width=125 align-self="flex-start" testId="wide"
-      image "assets/logo.webp" width=80 height=40 testId="fixed"
+      row width=200 height=36:
+        image "assets/logo.webp" width=150 height=36 flex-shrink=1 testId="fixed"
+        view width=150 flex-shrink=1 testId="first"
+      row width=200 height=36:
+        image "assets/logo.webp" height=36 flex-shrink=1 testId="natural"
+        view width=150 flex-shrink=1 testId="second"
+      row width=200 height=36:
+        image "assets/logo.webp" height=36 min-width=0 flex-shrink=1 testId="zero"
+        view width=150 flex-shrink=1 testId="third"
+      image "assets/logo.webp" height=36 aspect-ratio="2 / 1" align-self="flex-start" testId="ratio"
 "#,
     )
     .unwrap();
@@ -104,32 +112,51 @@ fn natural_size_fills_the_missing_axis_of_the_displayed_image() {
     .unwrap();
     let mut scene = wire::Mirror::default();
     scene.apply(&session.take_and_acknowledge_delta().unwrap());
-    let [logo, wide, fixed] = ["logo", "wide", "fixed"].map(|id| scene.by_test_id(id).unwrap());
-    let target = |node| Target::new(scene.revision, node, scene.nodes[&node].generation);
-    let mut stale = target(logo);
-    stale.generation += 1;
+    let [fixed, first, natural, second, zero, third, ratio] = [
+        "fixed", "first", "natural", "second", "zero", "third", "ratio",
+    ]
+    .map(|id| scene.by_test_id(id).unwrap());
+    let widths = |s: &wire::Mirror, a, b| [s.nodes[&a].frame[2], s.nodes[&b].frame[2]];
+    assert_eq!(widths(&scene, fixed, first), [100., 100.]);
+    let [logo, wide] = ["logo", "wide"].map(|id| scene.by_test_id(id).unwrap());
+    let revision = scene.revision;
+    let record = |id, generation, source: &str| {
+        let mut bytes = Vec::new();
+        for word in [id, generation, 600, 144, source.len() as u32] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend(source.as_bytes());
+        bytes
+    };
+    let measured = [logo, wide, fixed, natural, zero, ratio]
+        .into_iter()
+        .filter(|id| scene.nodes[id].flags & FLAG_IMAGE_SIZE != 0)
+        .collect::<Vec<_>>();
+    assert_eq!(measured, [logo, wide, natural, zero]);
     let source = "assets/logo.webp";
+    let generation = scene.nodes[&logo].generation;
+    for stale in [
+        record(logo, generation + 1, source),
+        record(logo, generation, "assets/other.webp"),
+    ] {
+        assert_eq!(session.image_sizes(revision, &stale), Verdict::Dropped);
+    }
+    let batch: Vec<_> = measured
+        .into_iter()
+        .flat_map(|id| record(id, scene.nodes[&id].generation, source))
+        .collect();
     assert_eq!(
-        session.image_size(stale, source, 600, 144),
-        Verdict::Dropped
-    );
-    assert_eq!(
-        session.image_size(target(logo), "assets/other.webp", 600, 144),
-        Verdict::Dropped
+        session.image_sizes(revision, &batch[..batch.len() - 1]),
+        Verdict::AppRefused
     );
     assert!(session.take_delta().is_none());
-    for node in [logo, wide, fixed] {
-        assert_eq!(
-            session.image_size(target(node), source, 600, 144),
-            Verdict::Accepted
-        );
-        assert_eq!(
-            session.image_size(target(node), source, 600, 144),
-            Verdict::Idle
-        );
-    }
+    assert_eq!(session.image_sizes(revision, &batch), Verdict::Accepted);
+    assert_eq!(session.image_sizes(revision, &batch), Verdict::Idle);
     scene.apply(&session.take_and_acknowledge_delta().unwrap());
     assert_eq!(scene.nodes[&logo].frame[2..], [150., 36.]);
     assert_eq!(scene.nodes[&wide].frame[2..], [125., 30.]);
-    assert_eq!(scene.nodes[&fixed].frame[2..], [80., 40.]);
+    assert_eq!(widths(&scene, fixed, first), [100., 100.]);
+    assert_eq!(widths(&scene, natural, second), [150., 50.]);
+    assert_eq!(widths(&scene, zero, third), [100., 100.]);
+    assert_eq!(scene.nodes[&ratio].frame[2..], [72., 36.]);
 }
