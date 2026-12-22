@@ -10,10 +10,11 @@ pub(super) fn restack(
     sent: &mut HashMap<u32, Vec<u32>>,
     mut changed: impl FnMut(u32),
 ) {
+    // Replacing a node also drops its old rank without a separate side-row removal.
     let cleared = rev
         .removals
         .iter()
-        .filter(|r| r.table == Table::PaintOrder as u32);
+        .filter(|r| matches!(Table::of(r.table), Some(Table::PaintOrder | Table::Node)));
     for child in rev
         .stacking
         .iter()

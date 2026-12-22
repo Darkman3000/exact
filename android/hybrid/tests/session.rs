@@ -421,9 +421,13 @@ fn sibling_paint_order_changes_without_reordering_accessibility() {
   action swap:
     raised = !raised
   view:
-    view position="relative" width=240 height=160:
-      button testId="red" aria-label="Red" press=swap position="absolute" top=0 left=0 width=160 height=100 z-index=(raised ? 2 : 1)
-      button testId="blue" aria-label="Blue" press=swap position="absolute" top=40 left=60 width=160 height=100 z-index=1
+    column:
+      row:
+        view testId="badge" width=20 height=20 z-index=(raised ? 2 : "auto")
+        view width=20 height=20
+      view position="relative" width=240 height=160:
+        button testId="red" aria-label="Red" press=swap position="absolute" top=0 left=0 width=160 height=100 z-index=(raised ? 2 : 1)
+        button testId="blue" aria-label="Blue" press=swap position="absolute" top=40 left=60 width=160 height=100 z-index=1
 "#,
     );
     let viewport = Viewport {
@@ -437,17 +441,18 @@ fn sibling_paint_order_changes_without_reordering_accessibility() {
     for (step, top) in ["red", "blue", "red"].into_iter().enumerate() {
         let update = scene.apply(&session.take_and_acknowledge_delta().unwrap());
         assert_eq!(update.whole, step == 0);
-        let red = scene.by_test_id("red").unwrap();
-        let blue = scene.by_test_id("blue").unwrap();
-        let buttons = |order: Vec<u32>| {
-            order
-                .into_iter()
-                .filter(|&n| n == red || n == blue)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(buttons(scene.reachable()), [red, blue]);
-        let painted = buttons(scene.painted());
-        assert_eq!(painted, buttons(session.snapshot().paint_order()));
+        let badge = scene.by_test_id("badge").unwrap();
+        assert_eq!(
+            session
+                .snapshot()
+                .row::<exact_scene::PaintOrder>(badge)
+                .is_some(),
+            top == "red",
+            "auto removes the flex item's rank"
+        );
+        assert_eq!(scene.reachable(), session.snapshot().all_reading_order());
+        let painted = scene.painted();
+        assert_eq!(painted, session.snapshot().paint_order());
         let hit = *painted.last().unwrap();
         assert_eq!(scene.nodes[&hit].test_id, top);
         if step < 2 {
