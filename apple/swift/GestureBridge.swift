@@ -435,8 +435,9 @@ final class GestureSessionHost {
   func reorderImage(_ originRow: UInt32, _ size: CGSize, in sv: SessionView) -> CALayer? {
     guard size.width > 0, size.height > 0 else { return nil }
     let img = UIGraphicsImageRenderer(size: size).image { ctx in
-      for layer in [sv.reorderPaintLayer(originRow), sv.views[originRow]?.layer].compactMap({ $0 })
-      {
+      let content = sv.views[originRow]?.layer
+      for layer in [sv.reorderPaintLayer(originRow), content].compactMap({ $0 })
+      where content == nil || layer.superlayer !== content {
         let saved = layer.opacity
         layer.opacity = 1
         layer.render(in: ctx.cgContext)
@@ -623,14 +624,15 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
 
   private func setVisual(_ transform: CATransform3D?, alpha: CGFloat) {
     hostSession.noAnim {
+      let paint = paintLayer?.superlayer === visual?.layer ? nil : paintLayer
       if let transform {
         visual?.layer.transform = transform
-        paintLayer?.transform = transform
+        paint?.transform = transform
       }
       guard targetDepth == 0 else { return }
       if let transform { syncGestureShadow(hostSession, nodeId, transform) }
       if let view, abs(view.alpha - alpha) > 1e-4 { view.alpha = alpha }
-      paintLayer?.opacity = Float(alpha)
+      paint?.opacity = Float(alpha)
     }
   }
 
@@ -976,7 +978,10 @@ final class ExactHeightDrag: UIPanGestureRecognizer, UIGestureRecognizerDelegate
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     resizeHeightDrag(sheetLayer, to: height, pinnedBottom: pinnedBottom)
-    if let separate { resizeHeightDrag(separate, to: height, pinnedBottom: pinnedBottom) }
+    if let separate {
+      resizeHeightDrag(
+        separate, to: height, pinnedBottom: pinnedBottom && separate.superlayer !== sheetLayer)
+    }
     CATransaction.commit()
   }
 

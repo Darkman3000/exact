@@ -57,7 +57,7 @@ final class TransformHost {
       view.layer.transform = matrix
     }
     #if APPEARANCE
-      if !session.layers.isEmpty, let paintLayer = session.layers[id] {
+      if !session.layers.isEmpty, let paintLayer = session.independentPaint(id) {
         paintLayer.transform = matrix
       }
     #endif
@@ -94,7 +94,7 @@ final class TransformHost {
       }
       view?.layer.transform = matrix
       #if APPEARANCE
-        if hasPaintLayers { session.layers[id]?.transform = matrix }
+        if hasPaintLayers { session.independentPaint(id)?.transform = matrix }
       #endif
       syncBoxShadowTransformHook(session, id, matrix)
     }
@@ -392,9 +392,11 @@ private final class PresentationPolicy {
     if !transformsOnly && row.transitions & 2 != 0 {
       fadingShadows = outerShadowLayers(host, row.node)
     }
+    let face = view?.layer ?? layers.last
     for layer in layers {
       if row.continuous != 0 { layer.cornerCurve = .continuous }
       guard row.transitions != 0 else { continue }
+      let nested = layer.superlayer === face
       let id = ObjectIdentifier(layer)
       var values = previous[id] ?? [:]
       let now = layer.convertTime(CACurrentMediaTime(), from: nil)
@@ -404,7 +406,7 @@ private final class PresentationPolicy {
         let old = values.updateValue(value, forKey: key)
         let name = "exact." + key
         // Only the face owns the fade, including its starting point on reversal.
-        let mirrors = key == "opacity" && layer === layers.last ? fadingShadows : []
+        let mirrors = key == "opacity" && layer === face ? fadingShadows : []
         func cancel() {
           layer.removeAnimation(forKey: name)
           for shadow in mirrors { shadow.removeAnimation(forKey: name) }
@@ -426,6 +428,7 @@ private final class PresentationPolicy {
         for shadow in mirrors { shadow.add(animation, forKey: name) }
       }
       if transformsOnly {
+        if nested { continue }
         if row.transitions & 32 != 0 {
           // Translation is the scale pivot correction. A resized box with the same
           // scale takes its new offset immediately, without moving the pivot.
@@ -449,7 +452,9 @@ private final class PresentationPolicy {
           update(keys[4], layer.transform.m42, row.translate_timing)
         }
       } else {
-        if row.transitions & 2 != 0 { update(keys[2], CGFloat(layer.opacity), row.opacity_timing) }
+        if !nested && row.transitions & 2 != 0 {
+          update(keys[2], CGFloat(layer.opacity), row.opacity_timing)
+        }
         if row.transitions & 16 != 0 {
           cancelFoldAnimations(host, layer, verticalOnly: false)
           update(keys[5], layer.bounds.height, row.layout_timing, layout: true)

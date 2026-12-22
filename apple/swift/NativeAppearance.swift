@@ -55,7 +55,8 @@ extension SessionView {
     guard let s = snapshot, let n = s.node(id) else { return }
     let r: ExactSceneEffect? = s.row(id, .effect)
     let alpha = CGFloat(r?.opacity ?? 1)
-    if let view = views[id] {
+    let view = views[id]
+    if let view {
       if view.alpha != alpha { view.alpha = alpha }
       if !nativeSearchField(view) && !(gated && r == nil) {
         let interactive = r?.interactive != 0
@@ -72,7 +73,11 @@ extension SessionView {
         applyTextAreaGate(self, view, enabled: enabled, node: n)
       }
     }
-    if let layer = layers[id], layer.opacity != Float(alpha) { layer.opacity = Float(alpha) }
+    if let layer = layers[id], view == nil || layer.superlayer !== view?.layer,
+      layer.opacity != Float(alpha)
+    {
+      layer.opacity = Float(alpha)
+    }
     for shadow in outerShadowLayers(self, id) where shadow.opacity != Float(alpha) {
       shadow.opacity = Float(alpha)
     }

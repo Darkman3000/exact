@@ -60,6 +60,9 @@ import UIKit
     var entry = entries[id] ?? Carriers()
     let (targetView, paintLayer) = (session.views[id], session.layers[id])
     let targetHostLayer = paintLayer ?? targetView?.layer
+    let face =
+      paintLayer?.superlayer === targetView?.layer
+      ? targetView?.layer ?? paintLayer : targetHostLayer
     let wireChanged = entry.wire != wire
     if wireChanged {
       guard let parsed = ShadowWire.decode(wire), !parsed.isEmpty else { return retire(id) }
@@ -75,7 +78,7 @@ import UIKit
           if inset {
             layer.masksToBounds = true
             layer.cornerCurve = .continuous
-          } else if let owner = targetHostLayer {
+          } else if let owner = face {
             layer.opacity = owner.opacity
             if let fade = owner.animation(forKey: "exact.opacity") {
               layer.add(fade, forKey: "exact.opacity")
@@ -106,8 +109,8 @@ import UIKit
       } ?? 0
     let sizeChanged = wireChanged || entry.size != frame.size
     let geometryChanged = sizeChanged || entry.baseCorner != baseCorner
-    let (z, transform) = (targetHostLayer?.zPosition ?? 0, targetHostLayer?.transform)
-    let anchor = paintLayer?.superlayer == nil ? targetView?.layer : paintLayer
+    let (z, transform) = (face?.zPosition ?? 0, face?.transform)
+    let anchor = face?.superlayer == nil ? targetView?.layer : face
 
     // Render outer layers in reverse authored order so layer 0 paints topmost behind the box.
     for (layer, spec) in zip(entry.outer, entry.outerSpecs.reversed()) {

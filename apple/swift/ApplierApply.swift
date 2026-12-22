@@ -1291,7 +1291,10 @@ extension SessionView {
     }
     #if APPEARANCE
       if let layer = layers[id] {
-        if let view {
+        var paintFrame = frame
+        if let view, layer.superlayer === view.layer {
+          paintFrame = view.bounds
+        } else if let view {
           if moved || layer.superlayer !== target.layer {
             placeLayer(layer, below: view.layer, in: target.layer)
             reordered(target)
@@ -1317,7 +1320,7 @@ extension SessionView {
           reordered(target)
           moved = true
         }
-        frameLayer(layer, frame)
+        frameLayer(layer, paintFrame)
       }
       // Updates may precede their parent. At mount all view boundaries
       // are known, including a wrapper that just changed tier or rank.

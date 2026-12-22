@@ -126,6 +126,7 @@ final class Snapshot {
   var paints: [UInt32: ExactScenePaint] = [:]
   #if APPEARANCE
     var materials: [UInt32: ExactSceneMaterial] = [:]
+    var effects: [UInt32: ExactSceneEffect] = [:]
   #endif
   #if COLOUR_SCOPES
     var scopes: [UInt32: ExactSceneColourScope] = [:]
@@ -137,6 +138,7 @@ final class Snapshot {
     switch table {
     #if APPEARANCE
       case .material: return materials[id] as? T
+      case .effect: return effects[id] as? T
     #endif
     #if COLOUR_SCOPES
       case .colourscope: return scopes[id] as? T
@@ -244,6 +246,35 @@ struct SolidDirectCornerMain {
   }
 }
 "#;
+
+#[test]
+fn opacity_composites_box_paint_and_contents_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = temp.path().join("Probe.swift");
+    fs::write(
+        &harness,
+        [BOX_HOST, include_str!("OpacityProbe.swift")].concat(),
+    )
+    .unwrap();
+    let bin = temp.path().join("opacity");
+    compile_scene_with_defines(
+        &[
+            &root().join("apple/swift/Style.swift"),
+            &root().join("apple/swift/NativeAppearance.swift"),
+            &harness,
+        ],
+        &bin,
+        true,
+        true,
+        &["VISUAL_STYLE"],
+    );
+    let run = Command::new(bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
 
 #[test]
 fn only_the_pressed_glass_gets_room_outside_the_scroll_clip() {

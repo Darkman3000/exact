@@ -225,15 +225,16 @@ extension MotionHost: AppleKeyframeTracks {
     from oldPose: MotionPose, to newPose: MotionPose, for id: UInt32, view: UIView?,
     paintLayer: CALayer?, on session: SessionView
   ) {
+    let independent = independentLayer(paintLayer, beside: view)
     if oldPose.opacity != nil && newPose.opacity == nil {
       let restAlpha = restingAlpha(for: id, on: session)
       view?.alpha = restAlpha
-      paintLayer?.opacity = Float(restAlpha)
+      independent?.opacity = Float(restAlpha)
     }
     if oldPose.hasTransform && !newPose.hasTransform {
       let base = baseTransform(for: id, on: session)
       view?.layer.transform = base
-      paintLayer?.transform = base
+      independent?.transform = base
       syncBoxShadowTransformHook(session, id, base)
     }
     if oldPose.background != nil && newPose.background == nil,
@@ -250,15 +251,16 @@ extension MotionHost: AppleKeyframeTracks {
   ) {
     restoreReleasedChannels(
       from: old, to: pose, for: id, view: view, paintLayer: paintLayer, on: session)
+    let independent = independentLayer(paintLayer, beside: view)
     if let op = pose.opacity {
       let clamped = min(max(CGFloat(op), 0), 1)
       view?.alpha = clamped
-      paintLayer?.opacity = Float(clamped)
+      independent?.opacity = Float(clamped)
     }
     if pose.hasTransform {
       let t = makeTransform(for: pose, restTransform: restTransform)
       view?.layer.transform = t
-      paintLayer?.transform = t
+      independent?.transform = t
       syncBoxShadowTransformHook(session, id, t)
     }
     if let bg = pose.background, let bgLayer = paintLayer ?? view?.layer {
@@ -268,7 +270,7 @@ extension MotionHost: AppleKeyframeTracks {
 
   func applyPoseTransform(_ pose: MotionPose, for id: UInt32, on session: SessionView) {
     let view = session.views[id]
-    let paintLayer = paintLayerFor(id, on: session)
+    let paintLayer = independentLayer(paintLayerFor(id, on: session), beside: view)
     let size = targetBoundsSize(for: id, view: view, on: session)
     let t = makeTransform(
       for: pose, restTransform: restingTransform(for: id, size: size, on: session))
@@ -286,7 +288,7 @@ extension MotionHost: AppleKeyframeTracks {
         layer.add(curve, forKey: key)
       }
     }
-    if let paint {
+    if let paint, paint.superlayer !== source {
       copy("exact.press.transform", to: paint)
       copy("exact.press.opacity", to: paint)
     }
@@ -612,6 +614,11 @@ extension MotionHost: AppleKeyframeTracks {
     #else
       return nil
     #endif
+  }
+
+  func independentLayer(_ paint: CALayer?, beside view: UIView?) -> CALayer? {
+    if let view, paint?.superlayer === view.layer { return nil }
+    return paint
   }
 
   func restingAlpha(for id: UInt32, on session: SessionView) -> CGFloat {
