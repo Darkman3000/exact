@@ -189,10 +189,9 @@ final class SessionView: UIView {
         if viewportCover { root = nil }
       #endif
       var ground = UIColor.systemBackground
-      if let root, let face = independentPaint(root) ?? views[root]?.layer,
-        face.superlayer === layer, !face.isHidden, face.opacity == 1, face.mask == nil,
-        let paint = layers[root] ?? views[root]?.layer,
-        paint.mask == nil, paint.cornerRadius == 0, face.frame.contains(bounds),
+      if let root, let paint = layers[root] ?? views[root]?.layer,
+        paint.superlayer === layer, !paint.isHidden, paint.opacity == 1,
+        paint.mask == nil, paint.cornerRadius == 0, paint.frame.contains(bounds),
         let fill = opaqueGroundColor(of: paint, in: host.traitCollection),
         snapshot?.row(root, .paint) as ExactScenePaint? != nil
       {

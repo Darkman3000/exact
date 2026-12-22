@@ -127,6 +127,7 @@ final class Snapshot {
   #if APPEARANCE
     var materials: [UInt32: ExactSceneMaterial] = [:]
     var effects: [UInt32: ExactSceneEffect] = [:]
+    var transform: ExactSceneTransform?
   #endif
   #if COLOUR_SCOPES
     var scopes: [UInt32: ExactSceneColourScope] = [:]
@@ -139,6 +140,7 @@ final class Snapshot {
     #if APPEARANCE
       case .material: return materials[id] as? T
       case .effect: return effects[id] as? T
+      case .transform: return transform as? T
     #endif
     #if COLOUR_SCOPES
       case .colourscope: return scopes[id] as? T
@@ -150,7 +152,9 @@ final class Snapshot {
     }
   }
   func parent(_ id: UInt32) -> Int64 { -1 }
-  func children(_ id: UInt32) -> [UInt32] { [] }
+  var childIDs: [UInt32: [UInt32]] = [:]
+  func children(_ id: UInt32) -> [UInt32] { childIDs[id] ?? [] }
+  func firstChild(_ id: UInt32) -> UInt32? { children(id).first }
 }
 final class SessionView: UIView {
   var snapshot: Snapshot? = Snapshot()
@@ -251,16 +255,31 @@ struct SolidDirectCornerMain {
 fn opacity_composites_box_paint_and_contents_once() {
     let temp = tempfile::tempdir().unwrap();
     let harness = temp.path().join("Probe.swift");
-    fs::write(
-        &harness,
-        [BOX_HOST, include_str!("OpacityProbe.swift")].concat(),
-    )
-    .unwrap();
+    let (link, _) = include_str!("../../../swift/Href.swift")
+        .split_once("final class LinkTextControl")
+        .unwrap();
+    let reorder = include_str!("../../../motion/AppleReorder.swift");
+    let preview = &reorder[reorder
+        .find("@MainActor final class ReorderPreview")
+        .unwrap()
+        ..reorder
+            .find("  func cancel(_ session: GestureSessionHost)")
+            .unwrap()];
+    let host = BOX_HOST.replace(
+        "SceneControlBase = UIControl",
+        "SceneControlBase = LinkFeedbackControl",
+    );
+    let probe = include_str!("OpacityProbe.swift");
+    fs::write(&harness, format!("{link}{host}{preview}}}\n{probe}")).unwrap();
     let bin = temp.path().join("opacity");
     compile_scene_with_defines(
         &[
             &root().join("apple/swift/Style.swift"),
             &root().join("apple/swift/NativeAppearance.swift"),
+            &root().join("apple/swift/GroupOpacity.swift"),
+            &root().join("apple/swift/FitSheet.swift"),
+            &root().join("apple/transform/TransitionTiming.swift"),
+            &root().join("apple/transform/TransformHost.swift"),
             &harness,
         ],
         &bin,

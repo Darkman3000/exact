@@ -41,7 +41,7 @@ final class SceneScroll: SceneScrollBase {
     var content = Set<CALayer>()
     while let id = pending.popLast() {
       content.formUnion(outerShadowLayers(host, id))
-      if let backing = host.independentPaint(id) { content.insert(backing) }
+      if let backing = host.layers[id], !groupedPaint(host, id, backing) { content.insert(backing) }
       if let view = host.views[id] {
         content.insert(view.layer)
       } else {
@@ -457,14 +457,14 @@ extension SessionView {
       }
     #endif
     if let view = views[id], view.layer.zPosition != z { view.layer.zPosition = z }
-    if let layer = independentPaint(id), layer.zPosition != z { layer.zPosition = z }
+    if let layer = layers[id], !groupedPaint(self, id, layer), layer.zPosition != z {
+      layer.zPosition = z
+    }
     return z
   }
 
-  // A background inside its view inherits placement, opacity and transforms.
-  func independentPaint(_ id: UInt32) -> CALayer? {
-    guard let layer = layers[id] else { return nil }
-    if let view = views[id], layer.superlayer === view.layer { return nil }
+  @inline(__always) func independentPaint(_ id: UInt32) -> CALayer? {
+    guard let layer = layers[id], !groupedPaint(self, id, layer) else { return nil }
     return layer
   }
 
@@ -529,10 +529,10 @@ extension SessionView {
     #else
       let solidDirect = true
     #endif
-    let borderless = p.top == 0 && p.right == 0 && p.bottom == 0 && p.left == 0
     if solidDirect, let view = views[id], view is SceneBox || view is UILabel,
       !separateTextPaint(self, view), view.layer.mask == nil,
-      borderless && p.top_left_x == p.top_left_y && p.top_left_x == p.top_right_x
+      p.top == 0 && p.right == 0 && p.bottom == 0 && p.left == 0
+        && p.top_left_x == p.top_left_y && p.top_left_x == p.top_right_x
         && p.top_left_x == p.top_right_y && p.top_left_x == p.bottom_right_x
         && p.top_left_x == p.bottom_right_y && p.top_left_x == p.bottom_left_x
         && p.top_left_x == p.bottom_left_y
@@ -546,7 +546,6 @@ extension SessionView {
     directBackground(nil)
     let current = layers[id]
     let placed = placement(id)
-    let frame = placed?.1 ?? n.frame
     #if COLOUR_SCOPES
       let layer =
         (current as? ScopedPaintLayer) ?? (takePooledLayer() as? ScopedPaintLayer)
@@ -557,36 +556,19 @@ extension SessionView {
     #endif
     suppressLayerActions(layer)
     layers[id] = layer
+    let grouped = groupPaint(self, layer, n, p)
+    if !grouped { frameLayer(layer, placed?.1 ?? n.frame) }
     let scale = window?.screen.scale ?? UIScreen.main.scale
+    // A border can create a sibling layer without a transform edit or a gesture tick.
+    if !grouped, presentsTransforms(self), current !== layer, let view = views[id] {
+      layer.transform = view.layer.transform
+    }
     if layer.contentsScale != scale { layer.contentsScale = scale }
-    if let view = views[id], view is SceneBox || view is SceneControl,
-      borderless || view.layer.mask == nil
-    {
-      // Composite the paint and children before fading. Keep the fill below negative paint ranks.
-      if layer.superlayer !== view.layer {
-        if current === layer { layer.removeAllAnimations() }
-        layer.transform = CATransform3DIdentity
-        layer.opacity = 1
-        layer.zPosition = -CGFloat(1 << 34)
-        view.layer.insertSublayer(layer, at: 0)
-      }
-      frameLayer(layer, CGRect(origin: view.bounds.origin, size: frame.size))
-    } else {
-      // A content mask can cut through the border. Keep that paint outside the clip.
-      if let view = views[id] {
-        if layer.superlayer === view.layer {
-          layer.removeFromSuperlayer()
-          layer.opacity = view.layer.opacity
-          layer.transform = view.layer.transform
-        } else if presentsTransforms(self), current !== layer {
-          layer.transform = view.layer.transform
-        }
-        if let parent = view.layer.superlayer {
-          placeLayer(layer, below: view.layer, in: parent)
-        }
-      }
-      frameLayer(layer, frame)
+    if !grouped {
       if layer.zPosition != z { layer.zPosition = z }
+      if let view = views[id], let parent = view.layer.superlayer {
+        placeLayer(layer, below: view.layer, in: parent)
+      }
     }
     paint(p, n.frame.size, on: layer)
     clipPaintCorners(id, layer)
@@ -909,3 +891,7 @@ private func paintGroupedLines(_: some UIView, _: UInt32) {}
   width
 }
 @MainActor private func hasMenuInteraction(_: some UIView) -> Bool { false }
+@inline(__always) func groupedPaint(_: some UIView, _: UInt32, _: CALayer) -> Bool { false }
+@inline(__always) private func groupPaint(
+  _: some UIView, _: CALayer, _: ExactSceneNode, _: ExactScenePaint
+) -> Bool { false }

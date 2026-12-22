@@ -2114,8 +2114,8 @@
         "leaves-loose-paint-behind"
       ],
       "infrastructure": false,
-      "find": "          #if APPEARANCE\n            if let layer = independentPaint(id) {\n              view.layer.superlayer?.insertSublayer(layer, below: view.layer)\n",
-      "replace": "          #if APPEARANCE\n            if let layer = independentPaint(id), !seeded(\"leaves-loose-paint-behind\") {\n              view.layer.superlayer?.insertSublayer(layer, below: view.layer)\n"
+      "find": "          #if APPEARANCE\n            if let layer = layers[id], !groupedPaint(self, id, layer) {\n              view.layer.superlayer?.insertSublayer(layer, below: view.layer)\n",
+      "replace": "          #if APPEARANCE\n            if let layer = layers[id], !groupedPaint(self, id, layer), !seeded(\"leaves-loose-paint-behind\") {\n              view.layer.superlayer?.insertSublayer(layer, below: view.layer)\n"
     },
     {
       "file": "Navigation.swift",

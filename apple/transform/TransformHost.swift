@@ -64,81 +64,37 @@ final class TransformHost {
     syncBoxShadowTransformHook(session, id, matrix)
   }
 
-  /// One model transform for the view, its paint and its shadows.
-  private func applyPixelOnlyDelta(
-    _ upserts: UnsafeBufferPointer<ExactSceneTransform>,
-    on session: SessionView
-  ) {
-    let views = session.views
-    #if APPEARANCE
-      let hasPaintLayers = !session.layers.isEmpty
-    #else
-      let hasPaintLayers = false
-    #endif
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    for row in upserts {
-      let id = row.node
-      let view = views[id]
-      if !hasPaintLayers && view == nil { continue }
-      let dx = CGFloat(row.tx)
-      let dy = CGFloat(row.ty)
-      let dz = CGFloat(row.tz)
-      let matrix: CATransform3D
-      if dx == 0 && dy == 0 && dz == 0 {
-        matrix = CATransform3DIdentity
-        active.remove(id)
-      } else {
-        matrix = CATransform3DMakeTranslation(dx, dy, dz)
-        if !active.contains(id) { active.insert(id) }
-      }
-      view?.layer.transform = matrix
-      #if APPEARANCE
-        if hasPaintLayers { session.independentPaint(id)?.transform = matrix }
-      #endif
-      syncBoxShadowTransformHook(session, id, matrix)
-    }
-    CATransaction.commit()
-  }
-
   private func applyRow(_ row: ExactSceneTransform, on session: SessionView) {
     let id = row.node
-    let dx: CGFloat
-    let dy: CGFloat
-    if row.tx_pct == 0 && row.ty_pct == 0 {
-      dx = CGFloat(row.tx)
-      dy = CGFloat(row.ty)
-    } else {
-      let bounds: CGSize
-      if let view = session.views[id] {
-        bounds = view.bounds.size
-      } else if let n = session.snapshot?.node(id) {
-        bounds = CGSize(width: CGFloat(n.width), height: CGFloat(n.height))
-      } else {
-        bounds = .zero
-      }
-      dx = CGFloat(row.tx) + CGFloat(row.tx_pct) * 0.01 * bounds.width
-      dy = CGFloat(row.ty) + CGFloat(row.ty_pct) * 0.01 * bounds.height
+    var dx = CGFloat(row.tx)
+    var dy = CGFloat(row.ty)
+    if row.tx_pct != 0 || row.ty_pct != 0 {
+      let size = session.views[id]?.bounds.size ?? session.snapshot?.node(id)?.frame.size ?? .zero
+      dx += CGFloat(row.tx_pct) * 0.01 * size.width
+      dy += CGFloat(row.ty_pct) * 0.01 * size.height
     }
     let dz = CGFloat(row.tz)
     if row.continuous != 0 || row.touch_action != 0 || row.transitions != 0 {
       let policy = policies[id] ?? PresentationPolicy(row)
       policies[id] = policy
       policy.sync(row, in: session)
-    } else {
+    } else if !policies.isEmpty {
       clear(id)
     }
-    let scale = CGFloat(row.scale)
+    // A translation needs one matrix, even when the view has a separate background.
     var matrix = CATransform3DMakeTranslation(dx, dy, dz)
     if row.angle != 0 {
       matrix = CATransform3DRotate(
         matrix, CGFloat(row.angle) * .pi / 180, CGFloat(row.axis_x), CGFloat(row.axis_y),
         CGFloat(row.axis_z))
     }
-    matrix = CATransform3DScale(matrix, scale, scale, 1)
+    if row.scale != 1 {
+      let scale = CGFloat(row.scale)
+      matrix = CATransform3DScale(matrix, scale, scale, 1)
+    }
     if CATransform3DIsIdentity(matrix) {
       active.remove(id)
-    } else {
+    } else if !active.contains(id) {
       active.insert(id)
     }
     applyMatrix(matrix, to: id, on: session)
@@ -166,22 +122,6 @@ final class TransformHost {
       removedIds.append(UInt32(truncatingIfNeeded: r.key))
     }
     guard !upserts.isEmpty || !removedIds.isEmpty else { return }
-    if removedIds.isEmpty {
-      var allPixel = true
-      for row in upserts {
-        if row.tx_pct != 0 || row.ty_pct != 0 || row.scale != 1 || row.angle != 0
-          || row.continuous != 0
-          || row.touch_action != 0 || row.transitions != 0 || policies[row.node] != nil
-        {
-          allPixel = false
-          break
-        }
-      }
-      if allPixel {
-        applyPixelOnlyDelta(upserts, on: session)
-        return
-      }
-    }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     for id in removedIds where release(id) {
@@ -392,17 +332,21 @@ private final class PresentationPolicy {
     if !transformsOnly && row.transitions & 2 != 0 {
       fadingShadows = outerShadowLayers(host, row.node)
     }
-    let face = view?.layer ?? layers.last
+    let face = layers.first
     for layer in layers {
       if row.continuous != 0 { layer.cornerCurve = .continuous }
       guard row.transitions != 0 else { continue }
-      let nested = layer.superlayer === face
       let id = ObjectIdentifier(layer)
       var values = previous[id] ?? [:]
       let now = layer.convertTime(CACurrentMediaTime(), from: nil)
       func update(
         _ key: String, _ value: CGFloat, _ timing: ExactSceneTransitionTiming, layout: Bool = false
       ) {
+        // Rejoining the parent must not restart a curve from stale sibling values.
+        if !layout, let face, layer.superlayer === face {
+          values[key] = previous[ObjectIdentifier(face)]?[key]
+          return
+        }
         let old = values.updateValue(value, forKey: key)
         let name = "exact." + key
         // Only the face owns the fade, including its starting point on reversal.
@@ -428,7 +372,6 @@ private final class PresentationPolicy {
         for shadow in mirrors { shadow.add(animation, forKey: name) }
       }
       if transformsOnly {
-        if nested { continue }
         if row.transitions & 32 != 0 {
           // Translation is the scale pivot correction. A resized box with the same
           // scale takes its new offset immediately, without moving the pivot.
@@ -452,9 +395,7 @@ private final class PresentationPolicy {
           update(keys[4], layer.transform.m42, row.translate_timing)
         }
       } else {
-        if !nested && row.transitions & 2 != 0 {
-          update(keys[2], CGFloat(layer.opacity), row.opacity_timing)
-        }
+        if row.transitions & 2 != 0 { update(keys[2], CGFloat(layer.opacity), row.opacity_timing) }
         if row.transitions & 16 != 0 {
           cancelFoldAnimations(host, layer, verticalOnly: false)
           update(keys[5], layer.bounds.height, row.layout_timing, layout: true)

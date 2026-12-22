@@ -186,22 +186,11 @@ extension MotionHost: AppleKeyframeTracks {
   // animation replay. Only replacements use a basic animation in this namespace.
   func clearPaintAnimations(_ layer: CALayer?) {
     guard let layer, let keys = layer.animationKeys(), !keys.isEmpty else { return }
-    var hasReplacement = false
-    for key in keys {
-      if key.hasPrefix("exact.keyframe."), layer.animation(forKey: key) is CABasicAnimation {
-        hasReplacement = true
-        break
-      }
+    func replacement(_ key: String) -> Bool {
+      key.hasPrefix("exact.keyframe.") && layer.animation(forKey: key) is CABasicAnimation
     }
-    if !hasReplacement {
-      layer.removeAllAnimations()
-    } else {
-      for key in keys
-      where !key.hasPrefix("exact.keyframe.") || !(layer.animation(forKey: key) is CABasicAnimation)
-      {
-        layer.removeAnimation(forKey: key)
-      }
-    }
+    if !keys.contains(where: replacement) { return layer.removeAllAnimations() }
+    for key in keys where !replacement(key) { layer.removeAnimation(forKey: key) }
   }
 
   static func parseKeyframeKey(_ key: String) -> (Int, Substring)? {
@@ -611,13 +600,9 @@ extension MotionHost: AppleKeyframeTracks {
   }
 
   func targetBoundsSize(for id: UInt32, view: UIView?, on session: SessionView) -> CGSize {
-    if let view, view.bounds.size != .zero {
-      return view.bounds.size
-    }
-    if let n = session.snapshot?.node(id) {
-      return CGSize(width: CGFloat(n.width), height: CGFloat(n.height))
-    }
-    return .zero
+    if let size = view?.bounds.size, size != .zero { return size }
+    guard let n = session.snapshot?.node(id) else { return .zero }
+    return CGSize(width: CGFloat(n.width), height: CGFloat(n.height))
   }
 
   // A spring sample is a presentation value. Only a change to its authored

@@ -846,7 +846,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     let content = host.controllers[entry.visit]?.viewIfLoaded,
     let frame = host.snapshot?.node(id)?.frame
   else {{ return }}
-  applyFitSheetGround(content, frame, host.layers[id] ?? host.views[id]?.layer, traits: {traits})
+  applyFitSheetGround(content, frame, host.independentPaint(id) ?? host.views[id]?.layer, traits: {traits})
 }}"#
             );
         }

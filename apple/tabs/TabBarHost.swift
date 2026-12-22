@@ -1141,7 +1141,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     } else {
       view.frame = CGRect(origin: .zero, size: size)
       #if APPEARANCE
-        if let layer = session.independentPaint(accessoryId) {
+        if let layer = session.layers[accessoryId], !groupedPaint(session, accessoryId, layer) {
           session.placeLayer(layer, below: view.layer, in: wrap.layer)
           layer.frame = view.frame
         }
@@ -1165,7 +1165,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     }
     func settleLayer() {
       #if APPEARANCE
-        if let layer = session.independentPaint(id) {
+        if let layer = session.layers[id], !groupedPaint(session, id, layer) {
           session.placeLayer(layer, below: view.layer, in: wrap.layer)
           session.frameLayer(layer, rect)
         }
@@ -1234,7 +1234,7 @@ extension SessionView {
     }
     if framing { frameView(object, CGRect(origin: .zero, size: frame.size)) }
     #if APPEARANCE
-      if let layer = independentPaint(id) {
+      if let layer = layers[id], !groupedPaint(self, id, layer) {
         if let parent = object.layer.superlayer {
           placeLayer(layer, below: object.layer, in: parent)
         }

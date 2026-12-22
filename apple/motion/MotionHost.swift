@@ -169,7 +169,7 @@ final class MotionHost: NSObject {
         let rest = authoredTransform(for: id, size: size, on: session)
         updateRestingTransform(rest, in: &anim)
         animStates[id] = anim
-        if hadTransform || anim.committedPose.hasTransform {
+        if hadTransform {
           applyPoseTransform(anim.committedPose, for: id, on: session)
         }
       }
@@ -723,28 +723,15 @@ final class MotionHost: NSObject {
     return heldByCompleted
   }
 
-  private func isOverriddenByLaterCompletedFill(
-    _ specIndex: Int, channel: PoseChannel, in state: AnimState
-  ) -> Bool {
-    for j in (specIndex + 1)..<state.enterSpecs.count {
-      let later = state.enterSpecs[j]
-      if state.completedSpecs.contains(j) && later.fillsAfter
-        && specTouches(later, channel: channel)
-      {
-        return true
-      }
-    }
-    return false
-  }
-
   private func clearSupersededIfNotOverridden(
     specIndex: Int, spec: MotionAnimSpec, in state: inout AnimState
   ) {
-    for channel in PoseChannel.allCases
-    where specTouches(spec, channel: channel)
-      && !isOverriddenByLaterCompletedFill(specIndex, channel: channel, in: state)
-    {
-      state.superseded.remove(channel)
+    for channel in PoseChannel.allCases where specTouches(spec, channel: channel) {
+      let overridden = state.completedSpecs.contains { j in
+        j > specIndex && state.enterSpecs[j].fillsAfter
+          && specTouches(state.enterSpecs[j], channel: channel)
+      }
+      if !overridden { state.superseded.remove(channel) }
     }
   }
 
@@ -777,10 +764,7 @@ final class MotionHost: NSObject {
     if spec.paused {
       return Self.directedProgress(spec, atLocalTime: state.pausedTimes[idx] ?? 0.0) != nil
     }
-    if state.completedSpecs.contains(idx) {
-      return spec.fillsAfter
-    }
-    return false
+    return state.completedSpecs.contains(idx) && spec.fillsAfter
   }
 
   private func pruneOverriddenEarlierKeys(
@@ -932,10 +916,7 @@ final class MotionHost: NSObject {
     }
 
     func targetLayers() -> [CALayer] {
-      var layers: [CALayer] = []
-      if let view { layers.append(view.layer) }
-      if let independent = independentLayer(paintLayer, beside: view) { layers.append(independent) }
-      return layers
+      [view?.layer, independentLayer(paintLayer, beside: view)].compactMap { $0 }
     }
 
     // A delayed or immediately completed spec requires a new sample of the committed pose.
