@@ -8,12 +8,11 @@ import { cargoEnv } from './line.mjs';
 
 export const DEFAULT_BUILD_JOBS = '4';
 
+const cacheId = key => createHash('sha256').update(key).digest('hex').slice(0, 16);
+
 /** Short deterministic key for a build configuration `(engineCommit, profile, target)`. */
 export function buildCacheKey({ engineCommit, profile = 'dev', target = 'host' }) {
-  return createHash('sha256')
-    .update(`${engineCommit}\0${profile}\0${target}`)
-    .digest('hex')
-    .slice(0, 16);
+  return cacheId(`${engineCommit}\0${profile}\0${target}`);
 }
 
 /**
@@ -21,8 +20,7 @@ export function buildCacheKey({ engineCommit, profile = 'dev', target = 'host' }
  * Lives strictly outside `game/` so it never dirties `line.mjs` `OUTPUTS.names` or `fs.watch`.
  */
 export function devCacheRoot(gameDir, env = process.env) {
-  const canonical = realpathSync(resolve(gameDir));
-  const id = createHash('sha256').update(canonical).digest('hex').slice(0, 16);
+  const id = cacheId(realpathSync(resolve(gameDir)));
   const base =
     env.EXACT_GAME_DEV_CACHE ||
     join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'exact3-game-dev');

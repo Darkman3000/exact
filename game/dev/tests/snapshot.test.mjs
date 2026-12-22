@@ -471,15 +471,13 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
   test('preview skips optimization only for the schema and omits debug information only for browser play', async () => {
     const snapshotDir = makeTemp('preview schema ');
     const calls = [];
-    const debug = [];
     const inputs = {
       game: { name: 'demo', dir: snapshotDir },
       snapshotDir,
       targetDir: join(snapshotDir, 'target'),
       env: {},
       spawn(args, { env }) {
-        debug.push(env.CARGO_PROFILE_DEV_DEBUG);
-        calls.push(args);
+        calls.push({ args, debug: env.CARGO_PROFILE_DEV_DEBUG });
         return { stdout: 'schema', stderr: '', exited: Promise.resolve(0) };
       },
     };
@@ -488,13 +486,12 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     await compileWasmCandidate(inputs);
     await compileNativeCandidate(inputs);
     const schema = ['--manifest-path', join(snapshotDir, 'Cargo.toml'), '--example', 'schema', '--quiet', '--config', 'profile.dev.opt-level=0'];
-    expect(calls[0]).toEqual(['cargo', 'run', ...schema]);
-    expect(calls[1]).toEqual(['cargo', 'build', ...schema]);
-    expect(calls[2]).not.toContain('--config');
-    expect(calls[3]).not.toContain('--config');
+    expect(calls[0].args).toEqual(['cargo', 'run', ...schema]);
+    expect(calls[1].args).toEqual(['cargo', 'build', ...schema]);
     await compileWasmCandidate({ ...inputs, profile: 'release' });
     await compileWasmCandidate({ ...inputs, env: { CARGO_PROFILE_DEV_DEBUG: '2' } });
-    expect(debug).toEqual([undefined, undefined, '0', undefined, undefined, '2']);
+    expect(calls.slice(2).flatMap(call => call.args)).not.toContain('--config');
+    expect(calls.map(call => call.debug)).toEqual([undefined, undefined, '0', undefined, undefined, '2']);
     expect(inputs.env).toEqual({});
   });
 
