@@ -286,7 +286,7 @@ pub struct Gpu<D: Screen = DefaultScreen> {
     lost: (bool, bool, u32),
     /// Times the window's surface was configured or replaced.
     configured: u64,
-    /// In a timing run, what presents became ([`Display::presents`]).
+    /// Reuse this buffer between timed draws. Ordinary play leaves it absent.
     presents: Option<Vec<(u64, Presentation)>>,
     #[doc(hidden)]
     pub seed: Option<Seed>,
@@ -398,7 +398,7 @@ impl<D: Screen> Gpu<D> {
         self.lost.0 = true;
     }
 
-    /// The device's replies, once a timing run has noted those about a present.
+    /// Save the whole batch before a device loss can end reply processing early.
     fn poll(&mut self) -> Vec<Reply> {
         let replies = self.device.poll();
         if let Some(presents) = &mut self.presents {
@@ -588,12 +588,12 @@ impl<D: Screen> Display for Gpu<D> {
         self.window.is_some() && self.device.paces()
     }
 
-    fn presents(&mut self, ended: bool) -> Option<Presents> {
+    fn presents(&mut self, ended: bool) -> Option<Presents<'_>> {
         if ended {
             self.poll();
         }
-        let answers = std::mem::take(self.presents.get_or_insert_default());
-        Some((self.submission, answers))
+        let answers = self.presents.get_or_insert_default();
+        Some((self.submission, answers.drain(..)))
     }
 
     /// Waits for the window's next texture, once a surface made again is taken;

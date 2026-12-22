@@ -264,7 +264,7 @@ impl Display for Count {
         self.drawable.lock().unwrap().1 = false;
         Ok(())
     }
-    fn presents(&mut self, _: bool) -> Option<Presents> {
+    fn presents(&mut self, _: bool) -> Option<Presents<'_>> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         None
     }
@@ -429,12 +429,11 @@ impl Board {
 }
 
 /// A device double that executes nothing. It answers each submission by its own
-/// identity: committed, with four zero bytes where it reads a texture back, and
-/// with its present's outcome: shown into a texture held, else the next one
-/// queued. A present to a lost surface not yet renewed is a fault. A resize and
-/// a renewal discard the texture held. A device lost at an acquire queues its
-/// notice, refuses every submission until restored, and is restored into the
-/// next generation; a present of a texture of another generation is a fault.
+/// identity, with four zero bytes where it reads a texture back and the next
+/// queued outcome for each present. A present to a lost surface before renewal
+/// is a fault. A resize or renewal discards the held texture. A device lost at
+/// acquire queues its notice and refuses submissions until restored into the
+/// next generation. Presenting a texture from another generation is a fault.
 pub struct Panel<S> {
     pub board: Arc<Mutex<Board>>,
     pub surface: Option<S>,
@@ -515,15 +514,18 @@ impl<S> Device for Panel<S> {
                         board.carried.push(carried(frame));
                     }
                     board.presents += 1;
-                    self.replies.extend(board.late.take());
+                    // An immediate answer can overtake a previous drawable's callback.
+                    let late = board.late.take();
                     let answer = board.answers.pop_front();
                     let answer = answer.unwrap_or(Presentation::NotReported);
                     let now = answer == Presentation::NotReported;
                     let answer = reply(ReplyBody::Presentation(answer));
-                    match now {
-                        true => self.replies.push(answer),
-                        false => board.late = Some(answer),
+                    if now {
+                        self.replies.push(answer);
+                    } else {
+                        board.late = Some(answer);
                     }
+                    self.replies.extend(late);
                     board.shown += u64::from(outcome == Presented::Shown);
                     board.lost = outcome == Presented::Lost;
                     self.last = Some((id, outcome));

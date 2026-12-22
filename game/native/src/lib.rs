@@ -467,31 +467,26 @@ fn turns_with_no_frame(summary: &Summary) -> Option<String> {
     Some(line)
 }
 
-/// The time between each two confirmed frames, in milliseconds. The time across
-/// a still turn is left out: the picture was meant to stay, or was not in view.
-fn between_confirmed(times: &[Timed]) -> Vec<f64> {
-    let (mut last, mut all) = (None::<u64>, vec![]);
-    for t in times {
-        last = last.filter(|_| !t.after_still);
-        if let Some(Presentation::Presented { at }) = t.outcome {
-            all.extend(last.map(|last| at.saturating_sub(last) as f64 / 1e6));
-            last = Some(at);
-        }
-    }
-    all
-}
-
-/// What the display said of the frames given to it, and the time between those
-/// it showed or why there is none. Nothing for a run that presented no frame.
+/// Count each accepted frame and measure intervals on the display clock.
 fn on_display(times: &[Timed]) -> String {
     if times.is_empty() {
         return String::new();
     }
     let kinds = ["confirmed", "unconfirmed", "unmeasured", "pending"];
     let mut counts = [0; 4];
+    let mut between = Vec::new();
+    let mut last = None;
     for t in times {
+        if t.after_still {
+            last = None;
+        }
         let kind = match t.outcome {
-            Some(Presentation::Presented { .. }) => 0,
+            Some(Presentation::Presented { at }) => {
+                if let Some(previous) = last.replace(at) {
+                    between.push(at.saturating_sub(previous) as f64 / 1e6);
+                }
+                0
+            }
             Some(Presentation::PresentSkipped) => 1,
             Some(Presentation::NotReported) => 2,
             None => 3,
@@ -500,7 +495,6 @@ fn on_display(times: &[Timed]) -> String {
     }
     let told = kinds.iter().zip(counts).filter(|(_, n)| *n > 0);
     let told: Vec<_> = told.map(|(kind, n)| format!("{kind} {n}")).collect();
-    let between = between_confirmed(times);
     let pacing = if !between.is_empty() {
         spread("between confirmed frames, ms", between, "intervals")
     } else if counts[2] == times.len() {

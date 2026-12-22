@@ -306,6 +306,18 @@ fn a_timing_run_counts_each_turn_with_no_frame_once_by_its_reason() -> Check {
         "a window covered once came back {} times",
         still(&summary)
     );
+    // A wait for a texture can span both events. No hidden turn runs then.
+    for (hide, show) in [
+        (Event::Visible(false), Event::Visible(true)),
+        (Event::Suspend(true), Event::Suspend(false)),
+        (zero(), Event::Size([544, 544], 1.0)),
+    ] {
+        let events = vec![(ms(301), hide), (ms(309), show)];
+        let summary = timed(moving, events, 0, true)?;
+        let after: Vec<_> = summary.times.iter().filter(|t| t.after_still).collect();
+        assert_eq!(after.len(), 1, "a hidden interval between turns");
+        assert_eq!(after[0].read, TICK * 19);
+    }
     let away = vec![(Duration::ZERO, Event::Suspend(true))];
     let summary = timed(moving, away, 0, true)?;
     ensure!(

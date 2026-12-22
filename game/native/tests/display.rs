@@ -429,12 +429,8 @@ fn seeded_ticks_skipped_at_a_failed_acquire_are_refused() {
     );
 }
 
-// A timing run learns what became of each frame from an answer that comes after
-// the frame's turn. Each frame gets its own: the first, answered at once, those
-// around a turn with no texture and a lost device, whose notice comes with an
-// answer, and the last, answered after the last turn. The answer to a present
-// that was not shown, which has no frame, goes to none.
-
+// The fourth reply overtakes the third. Other replies arrive with a device
+// loss and after the last turn. Submission six has no accepted frame.
 #[test]
 fn a_timing_run_gives_each_frame_the_answer_to_its_own_present() -> Check {
     use Presentation::{NotReported, PresentSkipped, Presented as At};
@@ -442,6 +438,7 @@ fn a_timing_run_gives_each_frame_the_answer_to_its_own_present() -> Check {
     (acquires[4], acquires[8]) = (Presented::Again, Presented::Device);
     let mut presents: Vec<_> = (1..=100).map(|at| (Presented::Shown, At { at })).collect();
     (presents[0].1, presents[2].1) = (NotReported, PresentSkipped);
+    presents[3].1 = NotReported;
     presents[5].0 = Presented::Again;
     let (board, summary, _) = on_panel(DriftArgs::default(), &acquires, &presents, None)?;
     accounted(&summary)?;
