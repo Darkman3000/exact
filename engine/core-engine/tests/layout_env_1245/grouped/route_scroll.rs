@@ -289,3 +289,72 @@ fn route_can_cover_its_own_sides_in_an_automatic_window() {
         }
     }
 }
+
+#[test]
+fn extending_a_nested_panel_credits_only_the_exposed_side_of_its_list() {
+    let source = r#"
+routes nav:
+  home "/"
+style Results:
+  -exact-safe-area-ignore="container right"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationScroll="results" position="absolute" inset=0 testId="owner" -exact-safe-area-ignore="keyboard":
+          column flex=1 class=Results:
+            column flex=1:
+              list id="results" listStyle="inset-grouped" flex=1 min-height=0 testId="port":
+                section:
+                  row height=52 testId="card"
+          list listStyle="inset-grouped" height=120 testId="sibling":
+            section:
+              row height=52 testId="other"
+"#;
+    let plan = compile(source);
+    let mut engine = uikit(&plan, host(sample_at(400., 669.).viewport()));
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    let original = node_frame(&mut engine, &scene, "card");
+    for (left, right) in [(36., 84.), (120., 0.), (0., 120.)] {
+        let sample = OwnerSample {
+            width: 400.,
+            height: 669.,
+            cover: 0,
+            safe_area: SafeAreaInsets {
+                left,
+                right,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            engine.update_controller(owner, sample, None, [20., 20.]),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            engine.update_controller(owner, sample, None, [20., 20.]),
+            Verdict::Idle
+        );
+        for (port, row, paid) in [("port", "card", right), ("sibling", "other", 0.)] {
+            let id = node_id(&mut engine, port);
+            let p = engine.scroll_clearance(scene.header.revision, id).unwrap();
+            assert_eq!(node_frame(&mut engine, &scene, port).2, 280. + paid);
+            assert_eq!(
+                [p.padding.left, p.padding.right, p.credit.right],
+                [0., paid, paid]
+            );
+            assert_eq!(node_frame(&mut engine, &scene, row).2, 240.);
+        }
+    }
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_frame(&mut engine, &scene, "card"), original);
+    let port = node_id(&mut engine, "port");
+    let p = engine
+        .scroll_clearance(scene.header.revision, port)
+        .unwrap();
+    assert_eq!([p.padding.right, p.credit.right], [0.; 2]);
+}

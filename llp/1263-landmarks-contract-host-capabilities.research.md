@@ -754,7 +754,9 @@ In R97 the page was 951 points wide. Its safe area excluded 320 points on the le
 | 0 | 867 | 340 | 527 | 20 |
 | 326 | 525 | 326 | 525 | 20 |
 
-The narrower list already clears the controller margin (R87). Let the results column extend under the sides as well as the top with `-exact-safe-area-ignore="container top left right"`. Give the border-box list and the stationary empty column left and right padding from their local `--exact-safe-area-inset-left` and `--exact-safe-area-inset-right`. Keep the empty column’s top padding. This leaves the card and section label on automatic margins (LLP 1263.004 D6).
+The narrower list already clears the controller margin (R87). Let the results column extend under the sides as well as the top with `-exact-safe-area-ignore="container top left right"`. The grouped list takes its side padding from the local safe area automatically (LLP 1245.000 S3). Give the stationary empty column its own local left, right and top padding. This leaves the card and section label on automatic margins (LLP 1263.004 D6).
+
+On the iOS 27.2 Duo simulator, leave both list sides unspecified. With the field focused, type `e`, fold, type `u`, reopen and type `r`. The first result moves from x = 340 to 20 and back to 340. Its width changes from 527 to 362 and back to 527. Its top stays 40⅓ points below the visible list edge. The query ends at `eur` without refocusing.
 
 In the R97 sequence, the port and reference both placed the first result at x = 340 with width 527 before and after Clear. Result 1004 travelled 230 points. With no matches the message started at (320, 82) and spanned 547 points. On an SE simulator running iOS 26.5 both first results started at (16, 60½) and spanned 343 points. The empty message containers differed in height by 1½ points there and 1⅔ on the open Duo.
 
@@ -883,6 +885,14 @@ On the SE simulator, the first gap was 35 with an inline title and zero with a l
 Open Mount Fuji and tap Info on the SE. Turn to landscape, choose Activities, return to portrait and choose Map. The sheet’s list starts at 71 points in landscape and 91 in portrait. Its Map heading carries its own space. The Activities card starts at 106 and 126, exactly 35 points from the list origin. The reference list and card each start half a point lower. The Map card returns to 131½ points. Changing the owner’s first margin at fixed size must leave an authored margin and the second gap alone. A repeated report must skip layout (LLP 1245.000 S3).
 
 Check a native split separately. On the open Duo an inline primary column 320 points wide gave an inset-grouped collection list 35 points and a sidebar collection list zero. Keep the first sidebar row at (20, 82) through selection (R29). On the SE the ordinary list opens at 74 and the first row begins at (16, 109). Giving both lists 35 points would move the sidebar row to 117.
+
+### R116. Which window receives a click in the landmark picker?
+
+On macOS 27.0.1, edit collection 1002 and open the picker. Deliver a mouse down and up at the center of Deadvlei through the active sheet. Choose Done and wait for the sheet to close. The editor stayed open with the new tile at 390 by 550, 540 by 420, 900 by 700 and 1100 by 840 points.
+
+In a 900 by 700 window, add 23 points above the sheet content, 31 on the left, 17 below and 11 on the right. The center moved from (450, 372) to (460, 349) in sheet coordinates. At 540 by 320 the center started at (280, −31). Asking AppKit to reveal the row brought it to (280, 51). Both clicks added the tile.
+
+In the nested sheets of R102, hit test row 5 in the front sheet at every stop. Deliver the mouse events to the hit view and check the sequence of selected row numbers. Scroll down 1600 points and select row 45. Using the document as the root of the hit test passed the inset checks but missed row 5 at (463, 389) on the first click.
 
 ## Confidence and exit criteria
 

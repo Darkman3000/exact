@@ -576,6 +576,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   answer fits the 64 KiB output limit even at three bytes per unit.
   On **Export chat**, preview every retained complete exchange in
   chronological order. Warn when any are missing. Exclude drafts.
+  When more than one pair remains, allow an explicit switch to the
+  complete exchange the reader had open. Use its number in the full
+  preview. Apply the same file limits to that pair. Require a new
+  save press after changing the selection. [Check the saved messages
+  and an oversized latest reply](../host/windows/tests/loopback.rs).
+  Reopening the preview starts with all retained pairs.
   Cancel the preview on edit or model change. Prepare the
   [offline conversation](../apps/local-chat/app.ts) on the verified
   script worker while the preview is open. Keep the GET and POST on
@@ -6264,8 +6270,14 @@ Never replace an existing note or create a file on cancellation.
 
 For text search, read each regular UTF-8 Markdown file once on a
 worker, up to 16 KiB with its signature.
-Count unreadable, invalid and oversized files as skipped. Hold the
-open files for identity checks. Leave the parent folder and paths
+Within a folder of up to 32 names, check the size on each open
+handle. For a file over 16 KiB through 16 MiB, keep only its name
+and place in the listing. Mark the row **Name only** and omit
+preview and body matches. Open it by the explicit name choice
+above. Keep these names separate from the searchable snapshots.
+Individual file selection still skips files over 16 KiB. Count
+other unreadable, invalid or oversized files as skipped. Keep the
+snapshot handles for identity checks. Leave the parent folder and paths
 out of the [embedded plan](../apps/notes/document/search.contract).
 
 Search the file names and saved text locally in lowercase. Show an

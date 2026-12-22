@@ -460,6 +460,13 @@ your question or draft. Both require a complete answer of at most
 
 Choose **Export chat** to review the complete exchanges still in this
 window, oldest first. Check for a warning about missing exchanges.
+To keep one question and reply, open that exchange first, then choose
+**Export chat**. When the preview contains several exchanges, choose
+**Only #1** for the oldest one if that was the exchange you opened.
+The number follows the order in the preview. Check the question and
+answer before saving. **All exchanges** restores the full preview.
+An earlier pair can fit even if the latest reply is too long.
+
 Editing the draft cancels the preview. **Save .json** opens a picker
 for a new file. It contains the displayed pairs in plain text and
 excludes your draft. Open it in [Chat](#read-a-conversation-offline)
@@ -1398,7 +1405,10 @@ two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
 Press Ctrl+Shift+O in the editor or choose **File → Open notes folder**.
 Pick a local folder of Markdown notes. Notes reads only the top level.
 With up to 32 Markdown names (including `.MD`), you can search
-names and saved text. In a larger folder, search names only.
+names and saved text. For example, a 20 KiB journal appears as
+**Name only** beside a short note. You can search for the journal
+by name and open it. Only the short note offers a preview.
+In a larger folder, search names only.
 Press Enter to review the selected name, then Enter again to open
 the current file with that name. It may have changed since you
 chose the folder. The list fits up to 8,192 names and 1 MiB of
@@ -1417,10 +1427,10 @@ name. Cancelling leaves the folder unchanged.
 To start with a picker, run `.\Notes.exe --notes-folder` for a folder
 or `.\Notes.exe --find-notes` for individual files. Text search
 reads saved copies once. It skips unreadable files, invalid UTF-8
-and files over 16 KiB. In a larger folder, name search reads no text
-until you open one file. That file can use the full 16 MiB editor
-limit. Both limits include any UTF-8 byte order mark. Repeat the
-search to refresh the list.
+and files over 16 KiB. In folder results, files over 16 KiB
+through 16 MiB remain searchable by name. Opening a name reads
+the current file under the 16 MiB editor limit. Both limits include
+any UTF-8 byte order mark. Repeat the search to refresh the list.
 
 Press Ctrl+F and type part of a name or a phrase on one line. Press
 Enter in the search field to move to the results. Use Up, Down, Home

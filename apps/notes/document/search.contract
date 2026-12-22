@@ -23,8 +23,9 @@ fn excerpt(text: string, at: number) -> string:
 fn snippet(text: string, lower: string, term: string) -> string:
   excerpt(text.length == lower.length ? text : lower, max(0, lower.indexOf(term)))
 
-fn preview(body: string, term: string) -> string:
-  body == "" ? "Empty" : term == "" ? excerpt(body, 0) : snippet(body, body.toLowerCase(), term)
+fn preview(note: Note, term: string) -> string:
+  (note.id.startsWith("name:") ? "Name only · Over 16 KiB" :
+  note.body == "" ? "Empty" : term == "" ? excerpt(note.body, 0) : snippet(note.body, note.body.toLowerCase(), term))
 
 fn before(parts: string[], term: string, index: number) -> string:
   parts.slice(0, index + 1).join(term)
@@ -40,6 +41,7 @@ component SearchNotes:
   derive term = query.trim().toLowerCase()
   derive matches = batch.notes.filter(note => term == "" || note.name.toLowerCase().includes(term) || note.body.toLowerCase().includes(term))
   derive current = selected(matches, cursor)
+  derive byName = current.id.startsWith("name:")
   derive content = current.body.toLowerCase()
   derive parts = term == "" ? [""] : content.split(term)
   derive count = parts.length - 1
@@ -67,7 +69,7 @@ component SearchNotes:
     if current.id != "":
       pick(cursor)
   action readNote(index: number):
-    if !batch.namesOnly && current.id != "" && index >= 0 && (index == 0 || index < count):
+    if !byName && current.id != "" && index >= 0 && (index == 0 || index < count):
       let target = count == 0 ? 0 : before(parts, term, index).split("\n").length
       reading = true
       occurrence = index
@@ -75,7 +77,7 @@ component SearchNotes:
       scrollIntoView("reader", max(0, target - 1), block="start", offset=-26)
   action openNote(id: string):
     if id != "" && current.id == id:
-      accepted = batch.namesOnly ? `name:${id}` : `${id}:${line}`
+      accepted = byName ? id : `${id}:${line}`
       close()
   action newNote:
     if canCreate:
@@ -152,24 +154,26 @@ component SearchNotes:
           for filter in [term] key=filter:
             list id="results" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=64 background-color="light-dark(#ffffff, #263431)":
               for hit, i in matches key=i:
-                button appearance="none" press=pick(i) width="100%" height=64 aria-label=`Select ${hit.name}, ${i == cursor && count > 0 ? passage : preview(hit.body, term)}` testId=`row-${i}` padding=0:
+                button appearance="none" press=pick(i) width="100%" height=64 aria-label=`Select ${hit.name}, ${i == cursor && count > 0 ? passage : preview(hit, term)}` testId=`row-${i}` padding=0:
                   row width="100%" height=64 align-items="center" gap=13 padding-right=14 box-sizing="border-box" background-color=(i == cursor ? "light-dark(#d8ebe3, #364f48)" : "light-dark(#ffffff, #263431)"):
                     column width=4 height=64 background-color=(i == cursor ? "light-dark(#317258, #abdbc7)" : "light-dark(#ffffff, #263431)")
                     column flex=1 min-width=0 gap=3:
                       text hit.name testId=`name-${i}` font-size=16 font-weight=600 color="light-dark(#263e36, #f2f4eb)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                      text (i == cursor && count > 0 ? passage : preview(hit.body, term)) testId=`snippet-${i}` font-size=14 color="light-dark(#455c55, #cedbd4)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                      text (i == cursor && count > 0 ? passage : preview(hit, term)) testId=`snippet-${i}` font-size=14 color="light-dark(#455c55, #cedbd4)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                     if term != "" && i == cursor:
                       text (line > 0 ? `Line ${line}` : "File name") testId=`line-${i}` font-size=14 color="light-dark(#415b53, #d7e6dd)"
       if !pending(batch) && !failed(batch):
         row height=38 align-items="center" gap=14:
           if batch.namesOnly:
             text (batch.notes.length == 0 ? "Choose individual files or cancel" : "Choose files to search inside up to 32 notes") font-size=14 color="light-dark(#455c55, #cedbd4)" flex=1
+          elif byName:
+            text "Open reads the current file with this name, up to 16 MiB." testId="open-current" flex=1 font-size=14 color="light-dark(#455c55, #cedbd4)"
           elif batch.folder && batch.notes.length == 0:
             button "Choose files…" press=chooseFiles testId="choose-files" width=146 height=36 font-size=15 font-weight=600 border-radius=6 appearance="none" display="flex" align-items="center" justify-content="center" background-color="light-dark(#285b49, #abdbc7)" color="light-dark(#ffffff, #162d26)"
           elif reading:
             text (count > 1 ? "← →  Matches · PgUp PgDn  Read · Esc  Back" : "PgUp PgDn  Read · Esc  Back") font-size=14 color="light-dark(#455c55, #cedbd4)" flex=1
           else:
-            text (batch.skipped == 0 ? "Disk copies only · Ctrl+F to search" : "Only readable UTF-8 .md files up to 16 KiB each") font-size=14 color="light-dark(#455c55, #cedbd4)" flex=1
+            text (batch.skipped == 0 ? "Disk copies only · Ctrl+F to search" : "Some files could not be searched") font-size=14 color="light-dark(#455c55, #cedbd4)" flex=1
             if current.id != "":
               button "Preview" press=readNote(occurrence) testId="preview" aria-keyshortcuts="Control+R" width=100 height=36 font-size=15 font-weight=600 border-radius=6 appearance="none" display="flex" align-items="center" justify-content="center" background-color="light-dark(#e5e8e1, #344542)" color="light-dark(#364d48, #edede4)"
           if current.id != "":

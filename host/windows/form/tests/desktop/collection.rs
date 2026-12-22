@@ -153,7 +153,10 @@ fn seeded_notebook_counts_candidates_before_reading_only_direct_markdown_notes()
     assert!(accepts("new") && !accepts("0:1"));
     fs::write(root.join("Draft-early.md.pending"), "Partial").unwrap();
     fs::write(root.join("Draft-early.md.previous"), "Displaced").unwrap();
-    fs::write(root.join("Large.md"), vec![b'x'; 16385]).unwrap();
+    fs::File::create(root.join("Large.md"))
+        .unwrap()
+        .set_len(exact_windows_form::DOCUMENT_BYTES + 1)
+        .unwrap();
     fs::write(root.join("Invalid.MD"), [0xff]).unwrap();
     let (mut view, notes) = open();
     assert_eq!(notes.len(), 30);
@@ -207,6 +210,50 @@ fn note_editor() -> exact_windows_form::Form {
         .unwrap()
         .open((420, 446))
         .unwrap()
+}
+
+#[test]
+fn seeded_mixed_folder_keeps_journals_by_name_and_searches_short_notes() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let journal = root.join("B.md");
+    let boundary = format!("\u{feff}River{}", "x".repeat(16376));
+    fs::write(root.join("A.md"), &boundary).unwrap();
+    fs::write(&journal, format!("{boundary}!")).unwrap();
+    fs::write(root.join("C.md"), "River").unwrap();
+    let (mut view, picked) = scope(vec![root.to_owned()], true);
+    assert_eq!(view.host.text("name-1").as_deref(), Some("B.md"));
+    assert!(view.host.text("snippet-1").unwrap().contains("Name only"));
+    assert!(view.host.find("skipped").is_none());
+    assert_eq!(picked.notes.len(), 2);
+    assert_eq!(resolve(picked.notes, "1:1").unwrap().0.text(), "River");
+    let mut query = search_field(&view);
+    query(&mut view, "river");
+    assert_eq!(view.host.text("name-1").as_deref(), Some("C.md"));
+    assert!(view.host.find("name-2").is_none());
+    let show = |f, _| Ok(f);
+    let [down, up] = pointer(&view, "open");
+    view.dispatch(down, show).unwrap();
+    query(&mut view, "b.md");
+    assert!(view.dispatch(up, show).unwrap());
+    assert_eq!(view.host.root_string("accepted"), Some(""));
+    assert!(view.host.find("preview").is_none());
+    assert!(view
+        .host
+        .text("open-current")
+        .unwrap()
+        .contains("current file"));
+    fs::write(&journal, "New text").unwrap();
+    let [down, up] = pointer(&view, "open");
+    view.dispatch(down, show).unwrap();
+    assert!(!view.dispatch(up, show).unwrap());
+    let names = picked.names.unwrap();
+    assert!(names.choose("name:1").is_err());
+    let note = names
+        .choose(view.host.root_string("accepted").unwrap())
+        .unwrap();
+    assert_eq!(note.path(), journal);
+    assert_eq!(note.text(), "New text");
 }
 
 #[test]

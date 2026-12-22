@@ -1102,12 +1102,19 @@ impl NavPlace {
                     NavPlace::InRoot(path(p), tabs.clone())
                 }
             }
-            other => other.clone(),
+            NavPlace::InRoute {
+                scroll,
+                cover_sides,
+            } => NavPlace::InRoute {
+                scroll: scroll.clone(),
+                cover_sides: *cover_sides || attrs.iter().any(covers_sides),
+            },
+            NavPlace::Outside => NavPlace::Outside,
         })
     }
 }
 
-// A route can extend under its own controls inside an automatic window.
+// A route or one of its panels can extend under its own controls inside an automatic window.
 // Computed policies read the remaining local depth, which can be zero.
 fn covers_sides(attr: &Attr) -> bool {
     use exact_kernel_style::safe_area::Ignore;

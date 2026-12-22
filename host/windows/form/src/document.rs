@@ -68,8 +68,10 @@ impl SelectedNote {
         open(path)
     }
 
+    pub const SEARCH_BYTES: u64 = 16 * 1024;
+
     pub fn snapshot(path: &Path, file: File) -> io::Result<Self> {
-        Self::capture(path, file, 16 * 1024)
+        Self::capture(path, file, Self::SEARCH_BYTES)
     }
 
     pub fn for_edit(path: &Path, file: File) -> io::Result<Self> {

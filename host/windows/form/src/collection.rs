@@ -80,7 +80,7 @@ pub(super) fn choose(folder: bool) -> Result<Option<crate::files::Document>, Str
     if let Some(dir) = directory.filter(|_| picked.can_create && choice == "new") {
         return crate::files::new_note(Default::default(), Some(&dir));
     }
-    if let Some(names) = picked.names {
+    if let Some(names) = picked.names.filter(|_| choice.starts_with("name:")) {
         return Ok(Some(Document::Named(names, choice)));
     }
     let (note, caret) = resolve(picked.notes, &choice).ok_or("Choose a note from this search.")?;
@@ -126,48 +126,56 @@ impl Calls for Selection {
         let _ = std::thread::Builder::new().spawn(move || {
             let mut notes = Vec::new();
             let mut names = None;
+            let mut rows = Vec::new();
+            let row = |id: String, name: &str, body: &str| {
+                Value::record(vec![id.into(), name.into(), body.into()])
+            };
             let count = if folder {
-                let Ok(list) = notebook(&paths[0]) else {
+                let Ok(mut list) = notebook(&paths[0]) else {
                     return answer.give(Err("Could not list the entire local folder.".into()));
                 };
                 let count = list.entries.len();
                 if count <= 32 {
-                    notes.extend(list.entries.iter().filter_map(|name| {
-                        let file = (list.open)(name).ok()?;
-                        SelectedNote::snapshot(&list.path.join(name), file).ok()
-                    }));
+                    for name in std::mem::take(&mut list.entries) {
+                        let Ok(file) = (list.open)(&name) else {
+                            continue;
+                        };
+                        let Ok(info) = file.metadata() else { continue };
+                        if info.len() <= SelectedNote::SEARCH_BYTES {
+                            if let Ok(note) = SelectedNote::snapshot(&list.path.join(&name), file) {
+                                rows.push(row(notes.len().to_string(), &name, note.text()));
+                                notes.push(note);
+                            }
+                        } else if info.len() <= exact_windows_form::DOCUMENT_BYTES {
+                            rows.push(row(format!("name:{}", list.entries.len()), &name, ""));
+                            list.entries.push(name);
+                        }
+                    }
                 } else if fits(&list.entries) {
+                    for (i, name) in list.entries.iter().enumerate() {
+                        rows.push(row(format!("name:{i}"), name, ""));
+                    }
+                } else {
+                    list.entries.clear();
+                }
+                if !list.entries.is_empty() {
                     names = Some(list);
                 }
                 count
             } else {
-                notes.extend(
-                    paths
-                        .iter()
-                        .filter_map(|path| SelectedNote::read(path).ok()),
-                );
+                for path in &paths {
+                    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if let Ok(note) = SelectedNote::read(path) {
+                        rows.push(row(notes.len().to_string(), name, note.text()));
+                        notes.push(note);
+                    }
+                }
                 paths.len()
             };
-            let row = |i: usize, name: &str, body: &str| {
-                Value::record(vec![i.to_string().into(), name.into(), body.into()])
-            };
-            let rows = if let Some(list) = &names {
-                list.entries
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| row(i, name, ""))
-                    .collect()
-            } else {
-                notes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, note)| {
-                        Some(row(i, note.path().file_name()?.to_str()?, note.text()))
-                    })
-                    .collect()
-            };
             let names_only = count > 32;
-            let skipped = if names_only { 0 } else { count - notes.len() };
+            let skipped = if names_only { 0 } else { count - rows.len() };
             let selection = Picked {
                 notes,
                 names,
