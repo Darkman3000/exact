@@ -2,122 +2,177 @@ import UIKit
 import XCTest
 
 final class Observe: XCTestCase {
-  @MainActor func testPortrait() { visit(.portrait) }
-  @MainActor func testHomeLeft() { visit(.landscapeLeft, throughHome: true) }
-  @MainActor func testHomeRight() { visit(.landscapeRight, throughHome: true) }
+  private var events = [[String: Any]]()
 
-  @MainActor private func visit(_ pose: UIDeviceOrientation, throughHome: Bool = false) {
-    continueAfterFailure = false
-    let device = XCUIDevice.shared
-    let id = "org.example.glassvisit"
-    let cold = XCUIApplication(bundleIdentifier: id)
-    let turn = XCUIApplication(bundleIdentifier: "org.example.measureturn")
-    var events = [[String: Any]]()
-
-    func mark(_ name: String, _ facts: [String: Any] = [:]) {
-      events.append([
-        "name": name, "at": Date().timeIntervalSince1970,
-        "uptime": ProcessInfo.processInfo.systemUptime,
-        "facts": facts,
-      ])
-    }
-    func capture(_ name: String) {
-      mark(name + "-start")
-      keep(name, XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
-      mark(name + "-end")
-    }
-    defer {
-      if let data = try? JSONSerialization.data(
-        withJSONObject: events, options: [.prettyPrinted, .sortedKeys])
-      {
-        keep("events", XCTAttachment(data: data, uniformTypeIdentifier: "public.json"))
-      } else {
-        XCTFail("Could not save launch times")
-      }
-    }
-    cold.terminate()
-    XCTAssertTrue(cold.wait(for: .notRunning, timeout: 10))
-    turn.launch()
-    device.orientation = pose
-    let gauge: String
-    switch pose {
-    case .portrait: gauge = "Portrait-402-874"
-    case .landscapeLeft: gauge = "Left-874-402"
-    case .landscapeRight: gauge = "Right-874-402"
-    default: return XCTFail("Unsupported starting pose")
-    }
-    XCTAssertTrue(turn.staticTexts[gauge].waitForExistence(timeout: 8), turn.debugDescription)
-    mark("pose", ["gauge": gauge, "frame": rect(turn), "throughHome": throughHome])
-    capture("pose")
-    let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    if throughHome {
-      device.press(.home)
-      XCTAssertTrue(home.icons["FirstSave"].waitForExistence(timeout: 8))
-      capture("home")
-    }
-    XCTAssertEqual(cold.state, .notRunning)
-    XCTAssertEqual(device.orientation, pose)
-    mark("launch", ["state": cold.state.rawValue, "pose": device.orientation.rawValue])
-    if throughHome {
-      home.icons["FirstSave"].tap()
-    } else {
-      cold.launch()
-    }
-    capture("opened")
-    // Let the screen settle on film before we ask FirstSave about its controls.
-    Thread.sleep(forTimeInterval: 1.5)
-    capture("untouched")
-
-    let app = XCUIApplication(bundleIdentifier: id)
-    XCTAssertTrue(app.staticTexts["Saved 0"].waitForExistence(timeout: 10))
-    let compare = app.buttons["Compare"]
-    XCTAssertTrue(compare.isHittable)
-    let inFront = app.wait(for: .runningForeground, timeout: 10)
-    mark("visible", ["inFront": inFront, "cold": cold.state.rawValue, "fresh": app.state.rawValue])
-    mark("zero", ["frame": rect(app)])
-    keep("tree-at-zero", XCTAttachment(string: app.debugDescription))
-    capture("zero")
-    XCTAssertFalse(app.buttons["fresh-account"].exists)
-    mark("compare", ["frame": rect(compare)])
-    compare.tap()
-    XCTAssertTrue(app.buttons["fresh-account"].waitForExistence(timeout: 8))
-    capture("compared")
-    keep("tree-compared", XCTAttachment(string: app.debugDescription))
-    for (i, name) in ["first-account", "fresh-account", "first-save", "fresh-save"].enumerated() {
-      let button = app.buttons[name]
-      XCTAssertTrue(button.isHittable)
-      mark("tap", ["id": name, "title": button.label, "frame": rect(button)])
-      button.tap()
-      #if MENU
-        let label = NSPredicate(format: "label == %@", "Save this copy")
-        let item = app.descendants(matching: .any).matching(label).firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 8), app.debugDescription)
-        capture("menu-" + name)
-        XCTAssertTrue(item.isHittable)
-        mark("choose", ["title": item.label, "frame": rect(item)])
-        item.tap()
-      #endif
-      let receipt = "Saved \(i + 1)"
-      XCTAssertTrue(app.staticTexts[receipt].waitForExistence(timeout: 5))
-      mark(receipt)
-    }
-    capture("four")
-    XCTAssertEqual(app.frame.size, CGSize(width: 402, height: 874))
-    XCTAssertEqual(app.buttons["fresh-account"].frame.size, CGSize(width: 318, height: 58))
-    app.terminate()
-    XCTAssertTrue(app.wait(for: .notRunning, timeout: 8))
-    mark("quit")
-    XCTAssertTrue(inFront, "XCTest could not confirm foreground state at Saved 0")
+  override func tearDownWithError() throws {
+    let data = try JSONSerialization.data(withJSONObject: events, options: .prettyPrinted)
+    save("events", XCTAttachment(data: data, uniformTypeIdentifier: "public.json"))
   }
 
-  private func keep(_ name: String, _ file: XCTAttachment) {
+  private func save(_ name: String, _ file: XCTAttachment) {
     file.name = name
     file.lifetime = .keepAlways
     add(file)
   }
 
-  @MainActor private func rect(_ element: XCUIElement) -> [Double] {
-    let f = element.frame
-    return [f.minX, f.minY, f.width, f.height]
+  private func mark(_ step: String, _ facts: [String: Any] = [:]) {
+    events.append([
+      "step": step, "at": Date().timeIntervalSince1970,
+      "uptime": ProcessInfo.processInfo.systemUptime, "facts": facts,
+    ])
+  }
+
+  private struct Drag {
+    let start: [Double]
+    let end: [Double]
+
+    static func up(_ x: Double) -> Drag {
+      Drag(start: [x, 502], end: [x, 285])
+    }
+  }
+
+  @MainActor private func drag(_ app: XCUIApplication, _ path: Drag, _ speed: Double) {
+    let zero = app.coordinate(withNormalizedOffset: .zero)
+    @MainActor func point(_ xy: [Double]) -> XCUICoordinate {
+      zero.withOffset(CGVector(dx: xy[0], dy: xy[1]))
+    }
+    mark("press", ["from": path.start, "to": path.end, "speed": speed])
+    point(path.start).press(
+      forDuration: 0, thenDragTo: point(path.end),
+      withVelocity: XCUIGestureVelocity(CGFloat(speed)),
+      thenHoldForDuration: 0)
+    mark("lift")
+  }
+
+  private var wide = UIDeviceOrientation.portrait
+  private var tall = UIDeviceOrientation.landscapeLeft
+
+  @MainActor private func gauge() throws -> (XCUIApplication, XCUIElement) {
+    let app = XCUIApplication(bundleIdentifier: "org.example.measureturn")
+    app.launch()
+    let poses: [UIDeviceOrientation] = [
+      .landscapeLeft, .landscapeRight, .portrait, .portraitUpsideDown,
+    ]
+    let id = "\(UIInterfaceOrientation.landscapeLeft.rawValue)-951-669-right-84"
+    // Measure which way to hold this panel in each interface orientation.
+    @MainActor func turn(_ first: UIDeviceOrientation, to target: String) -> UIDeviceOrientation? {
+      for pose in [first] + poses.filter({ $0 != first }) + [first] {
+        let reading = app.staticTexts["\(target)-held-\(pose.rawValue)"]
+        XCUIDevice.shared.orientation = pose
+        let matched = reading.waitForExistence(timeout: 4)
+        sample(app, "\(target)-\(pose.rawValue)")
+        mark("turn", ["device": pose.rawValue, "target": target, "matched": matched])
+        if matched && reading.exists {
+          mark("gauge", ["reading": reading.label])
+          return pose
+        }
+      }
+      return nil
+    }
+    tall = try XCTUnwrap(turn(tall, to: "\(UIInterfaceOrientation.portrait.rawValue)-669-951"))
+    wide = try XCTUnwrap(turn(wide, to: id))
+    return (app, app.staticTexts["last-touch"])
+  }
+
+  @MainActor private func measured(
+    _ path: Drag, _ speed: Double, on pad: (XCUIApplication, XCUIElement)
+  ) throws -> Double? {
+    let (app, note) = pad
+    let last = note.label
+    drag(app, path, speed)
+    let result = note.label
+    guard result != last else {
+      mark("no-touch")
+      return nil
+    }
+    let data = try JSONSerialization.jsonObject(with: Data(result.utf8))
+    let sample = try XCTUnwrap(data as? [String: Any])
+    mark("touch", sample)
+    func same(_ key: String, _ target: [Double]) -> Bool {
+      guard let at = sample[key] as? [Double], at.count == 2 else { return false }
+      return abs(at[0] - target[0]) < 2 && abs(at[1] - target[1]) < 2
+    }
+    if same("from", path.start), same("to", path.end),
+      let duration = sample["moving"] as? Double, duration > 0
+    {
+      return duration
+    }
+    return nil
+  }
+
+  @MainActor private func matchSpeed(on pad: (XCUIApplication, XCUIElement)) throws -> Double {
+    var speed = 217 / 0.58
+    var closest = Double.infinity
+    var best = speed
+    for _ in 0..<4 {
+      let time = try XCTUnwrap(measured(.up(690), speed, on: pad))
+      let miss = abs(time - 0.58)
+      if miss < closest {
+        best = speed
+        closest = miss
+      }
+      if miss < 1 / 60.0 { break }
+      speed *= time / 0.58
+    }
+    mark("nearest-speed", ["chosen": best, "error": closest])
+    return best
+  }
+
+  @MainActor private func sample(_ app: XCUIApplication, _ name: String) {
+    mark(name)
+    save(name, XCTAttachment(screenshot: app.screenshot()))
+    save("tree-" + name, XCTAttachment(string: app.debugDescription))
+    mark(name + "-end")
+  }
+
+  @MainActor private func visit(
+    _ name: String, _ path: Drag, _ speed: Double, checkRotation: Bool = false
+  ) {
+    let app = XCUIApplication(bundleIdentifier: "com.example.rail")
+    mark("open", ["case": name])
+    app.launch()
+    XCUIDevice.shared.orientation = wide
+    defer { app.terminate() }
+    @MainActor func ready(_ step: String, _ w: Int, _ h: Int) {
+      let size = CGSize(width: w, height: h)
+      let settled = app.wait(for: \.frame.size, toEqual: size, timeout: 10)
+      mark("size", ["settled": settled, "frame": NSStringFromCGRect(app.frame)])
+      sample(app, step)
+      XCTAssertEqual(app.frame.size, size)
+    }
+    ready(name + "-opened", 951, 669)
+    drag(app, path, speed)
+    sample(app, name + "-lifted")
+    if checkRotation {
+      XCUIDevice.shared.orientation = tall
+      ready("portrait", 669, 951)
+      drag(app, .up(350), speed)
+      sample(app, "portrait-lifted")
+      XCUIDevice.shared.orientation = wide
+      ready("back", 951, 669)
+    }
+    drag(app, .up(690), speed)
+    sample(app, name + "-control")
+  }
+
+  @MainActor func testReadAlongTheEdge() throws {
+    continueAfterFailure = false
+    let speed = try matchSpeed(on: gauge())
+    visit("rows", .up(690), speed, checkRotation: true)
+  }
+
+  @MainActor func testWhereTheListAnswers() throws {
+    continueAfterFailure = false
+    let pad = try gauge()
+    let speed = try matchSpeed(on: pad)
+    let checks: [(String, Drag)] = [
+      ("beside", .up(872)), ("middle", .up(905)), ("edge", .up(946)),
+      ("across", Drag(start: [690, 502], end: [473, 502])),
+    ]
+    for (name, path) in checks {
+      mark("check-surface", ["case": name])
+      _ = try measured(path, speed, on: pad)
+    }
+    for (name, path) in checks { visit(name, path, speed) }
   }
 }

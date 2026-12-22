@@ -1,55 +1,51 @@
-name: Read Save before the first tap
+name: Read the last column while scrolling
 on:
   push:
-    branches: [checks/see-first-save-056e3a]
+    branches: [checks/read-the-last-column-056e3a]
     paths: ['.github/cold-visit/**', .github/workflows/film-cold-start.yml]
 permissions:
   actions: read
 jobs:
   phone:
     if: github.repository == 'expo/exact'
-    name: ${{ matrix.case }}
-    strategy:
-      fail-fast: false
-      matrix:
-        case: [press-glass, menu-plain, press-plain]
-    runs-on: macos-26
-    timeout-minutes: 170
+    name: Drag on the unfolded Duo
+    runs-on: xcode-27
+    timeout-minutes: 260
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+      DUO: 83a3c4f89a4629112ce03d86db538dfdd53f6eab
     steps:
-      - name: Read the pinned tests
+      - name: Read the visit and Duo hinge helper at their pins
         shell: bash
         run: |
           git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-          for pin in "$RECEIPTS" "$GITHUB_SHA"; do
+          for pin in "$RECEIPTS" "$DUO" "$GITHUB_SHA"; do
             git fetch -q origin "$pin"
             test "$(git rev-parse FETCH_HEAD)" = "$pin"
           done
-          git sparse-checkout set --cone .github/cold-visit apple/tool/tests/dialog_access/Observe.xcodeproj
-          git checkout -q --detach "$GITHUB_SHA"
           d="$RUNNER_TEMP/visit"
-          cp -R .github/cold-visit "$d"
+          mkdir "$d"
+          git archive "$GITHUB_SHA:.github/cold-visit" | tar -x -C "$d"
+          git archive "$GITHUB_SHA:apple/tool/tests/dialog_access" Observe.xcodeproj | tar -x -C "$d"
           git show "$RECEIPTS:.github/date-face/capture.py" >"$d/receipts.py"
-          cp -R apple/tool/tests/dialog_access/Observe.xcodeproj "$d/"
-      - name: Check Swift style
-        run: xcrun swift-format lint --strict "$RUNNER_TEMP/visit/Observe.swift"
+          git show -s --format='%H %T' "$GITHUB_SHA" >"$d/recipe"
+          git checkout -q --detach "$DUO"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: 17488385709,17485855310,17483566384
-          run-id: 50899057909
+          artifact-ids: 17505941255
+          run-id: 50937344572
+          merge-multiple: true
           path: ${{ runner.temp }}/visit/products
           github-token: ${{ github.token }}
-      - name: Film the first frame on iOS 26.3.1
-        env:
-          SCREEN: ${{ matrix.case }}
-        run: python3 -u "$RUNNER_TEMP/visit/visit.py" "$SCREEN"
-      - name: Keep each visit, including failed cases
+      - name: Film the thumb and the rows on iOS 27.2
+        run: python3 -u "$RUNNER_TEMP/visit/visit.py"
+      - name: Keep the visits, including any failed cases
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.case }}
+          name: inner
           path: ${{ runner.temp }}/cold-results
-          retention-days: 5
+          retention-days: 7
+          compression-level: 1
           if-no-files-found: error
