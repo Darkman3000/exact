@@ -236,7 +236,7 @@ fn compile_only_classes(src: &Path) -> impl Iterator<Item = &'static str> {
         src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file();
     "ImageEventsStubKt images/ImageResultsStubKt SettingsStubKt ScrollSnapStubKt PopoverStubKt TextBoxStubKt
         orientation/ScreenActivityStubKt power/WakeActivityStubKt OpenUrlStubKt ExactGradientsStubKt
-        ExactPickerHostStubKt FieldCommandsStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
+        ExactPickerHostStubKt CaretStubKt FieldCommandsStubKt SceneOverflowStubKt ListRevealsStubKt PlacementStubKt
         ExactLocalCallsStubKt ExactWallClockStubKt ExactPageStubKt ExactNativeViewHostStubKt GrowingFieldStubKt"
         .split_whitespace()
         .chain(placement.then_some("PlacementStub"))
