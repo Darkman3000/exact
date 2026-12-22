@@ -305,6 +305,14 @@ struct StyleHitTestMain {
         sceneHitArea.contains(point)
       }
     }
+    class Slack: UIView {
+      override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -20, dy: -20).contains(point)
+      }
+    }
+    final class Narrow: Slack {
+      @objc var sceneHitArea: CGRect { bounds }
+    }
     final class Fibber: Honest {
       override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         bounds.insetBy(dx: -20, dy: -20).contains(point)
@@ -320,7 +328,7 @@ struct StyleHitTestMain {
         let view: UIView
         switch roll(10) {
         case 7: view = Grabby(frame: frame)
-        case 8: view = Fibber(frame: frame)
+        case 8: view = roll(2) == 0 ? Fibber(frame: frame) : Narrow(frame: frame)
         case 9 where depth < 3:
           let nested = SessionView(frame: frame)
           parent.addSubview(nested)
@@ -376,7 +384,6 @@ struct StyleHitTestMain {
       }
       return all
     }
-    // Each point is hit twice, so the second hit uses the reaches the first one cached.
     func hits(_ host: SessionView, pruned: Bool) -> [UIView?] {
       for case let session as SessionView in [host] + everything(host) {
         session.prunesHits = pruned
@@ -464,6 +471,44 @@ struct StyleHitTestMain {
       check(
         host.hitTest(CGPoint(x: 85, y: 110), with: nil) === full, "a flattened child lost its tap")
     }
+    do {
+      func fullHit(_ host: SessionView, _ point: CGPoint) -> UIView? {
+        host.prunesHits = false
+        defer { host.prunesHits = true }
+        return host.hitTest(point, with: nil)
+      }
+      let host = SessionView(frame: CGRect(x: 0, y: 0, width: 260, height: 260))
+      let narrow = Narrow(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+      narrow.tag = 8
+      narrow.clipsToBounds = true
+      let masked = SceneBox(frame: CGRect(x: 0, y: 100, width: 20, height: 20))
+      let mask = CAShapeLayer()
+      mask.path = UIBezierPath(rect: CGRect(x: 0, y: 0, width: 100, height: 100)).cgPath
+      mask.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+      mask.transform = CATransform3DMakeScale(0, 1, 1)
+      masked.layer.mask = mask
+      let under = SceneControl(frame: CGRect(x: 70, y: 0, width: 30, height: 20))
+      let wrapper = SceneBox(frame: CGRect(x: 100, y: 100, width: 20, height: 20))
+      let moving = SceneControl(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+      masked.host = host
+      wrapper.host = host
+      host.addSubview(narrow)
+      host.addSubview(masked)
+      masked.addSubview(under)
+      host.addSubview(wrapper)
+      wrapper.addSubview(moving)
+      check(
+        host.hitTest(CGPoint(x: 35, y: 10), with: nil) === narrow,
+        "a narrowed hit area lost its tap")
+      check(
+        host.hitTest(CGPoint(x: 85, y: 110), with: nil) === fullHit(host, CGPoint(x: 85, y: 110)),
+        "a flattened mask lost its tap")
+      _ = host.hitTest(CGPoint(x: 185, y: 110), with: nil)
+      moving.frame.origin.x = 80
+      check(
+        host.hitTest(CGPoint(x: 185, y: 110), with: nil) === moving,
+        "a moved control lost its tap")
+    }
     for round in 0..<40 {
       let host = SessionView(frame: CGRect(x: 0, y: 0, width: 260, height: 260))
       grow(host, host, 0)
@@ -476,7 +521,6 @@ struct StyleHitTestMain {
       }
       let scrolled = hits(host, pruned: true)
       same(hits(host, pruned: false), scrolled, round, "after scrolling")
-      // Moving views starts a new burst of hit tests, at another point.
       for view in all where roll(3) == 0 { view.center.x += span(-60, 60) }
       let moved = hits(host, pruned: true)
       same(hits(host, pruned: false), moved, round, "after moving")

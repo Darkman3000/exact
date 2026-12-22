@@ -200,7 +200,7 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     };
     let no_overflow = seed(
         "style_no_overflow",
-        "return !view.clipsToBounds && descendantReach(view, reaches).contains(point)",
+        "return !view.clipsToBounds && descendantReach(view).contains(point)",
         "return false",
     );
     let shallow = seed(
@@ -208,15 +208,10 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
         "if view.clipsToBounds || own.isInfinite { return own }",
         "return own",
     );
-    let unscrolled = seed(
-        "style_unscrolled_reach",
-        "(host ?? above.lazy.compactMap { $0 as? SessionView }.first)?.hitReaches.drop()",
-        "",
-    );
-    let clipped_layout = seed(
-        "style_clipped_layout_reach",
-        "if origin != oldValue.origin {\n        let above",
-        "if !clipsToBounds && origin != oldValue.origin {\n        let above",
+    let unmasked = seed(
+        "style_unmasked_reach",
+        "view.layer.convert(path.boundingBoxOfPath, from: mask)",
+        "path.boundingBoxOfPath",
     );
     let overriding = seed(
         "style_overriding_hit_test",
@@ -225,18 +220,18 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     );
     let unvouched = seed(
         "style_unvouched_hit_area",
-        "guard class_getMethodImplementation(owner, pointInsideSelector) == pointInside else {",
-        "guard true else {",
+        "definer(type, hitAreaSelector) === definer(type, pointInsideSelector)",
+        "true",
     );
     let singular = seed(
         "style_singular_transform",
-        "let flat = invertible(view.layer.sublayerTransform) && invertible(child.layer.transform)",
-        "let flat = true",
+        "guard !r.isInfinite, invertible(child.layer.transform) else",
+        "guard !r.isInfinite else",
     );
-    let unmasked = seed(
-        "style_unmasked_reach",
-        "reach = view.layer.convert(path.boundingBoxOfPath, from: mask)",
-        "reach = path.boundingBoxOfPath",
+    let singular_mask = seed(
+        "style_singular_mask",
+        "guard invertible(mask.transform) else { return .infinite }",
+        "",
     );
 
     let Some(sim) = acquire_simulator() else {
@@ -266,12 +261,11 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     }
     expect_failure(&no_overflow, "scrolled content lost its tap");
     expect_failure(&shallow, "scrolled content lost its tap");
-    expect_failure(&unscrolled, "scrolled content lost its tap");
     expect_failure(&unmasked, "pruned hit differs");
-    expect_failure(&clipped_layout, "clipped list layout lost its tap");
     expect_failure(&overriding, "an overriding hit test lost its tap");
     expect_failure(&unvouched, "a control's own point(inside:) lost its tap");
     expect_failure(&singular, "a flattened child lost its tap");
+    expect_failure(&singular_mask, "a flattened mask lost its tap");
     expect_failure(&flattened, "positioned wrapper lost its paint rank");
     expect_failure(&seeded_bin, "higher zPosition child must win hitTest");
     expect_failure(
@@ -751,7 +745,6 @@ extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func controlFace(_ id: UInt32) {}
   func refreshAppearance() {}
-  func dropHitReaches() {}
   func refreshImages() {}
   func layoutEntries(containersOnly: Bool = false) {}
   func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }
