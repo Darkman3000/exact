@@ -778,9 +778,9 @@ impl TextPresentation {
     pub fn aligned(self) -> bool {
         self.presence & 64 != 0
     }
-    /// Decide which text properties reach the scene. A compiler default can
-    /// affect presentation without counting as an authored override.
-    /// Native controls keep the platform's defaults for properties they omit.
+    /// The nearest declaration decides each text property, even when implied.
+    /// At a native control, inheritance stops for colour, size, weight,
+    /// alignment, leading and face so the platform supplies omitted values.
     fn author(
         &mut self,
         implied: u64,
@@ -822,8 +822,17 @@ impl TextPresentation {
         if written & bit(P::WEIGHT) == 0 {
             self.presence &= !8;
         }
-        if written & bit(P::TEXT_ALIGN) != 0
-            || (kind == K::ButtonBox && implied & bit(P::TEXT_ALIGN) != 0)
+        const CENTER: u8 = 2;
+        let align = bit(P::TEXT_ALIGN);
+        // A link without href gets the browser’s button default. A button
+        // with href carries its own implied centre alignment onto the link.
+        if kind == K::ButtonBox && (written | implied) & align == 0 {
+            self.alignment = CENTER;
+            *inherits &= !16;
+        }
+        if kind == K::ButtonBox
+            || written & align != 0
+            || (kind == K::Link && implied & align != 0 && self.alignment == CENTER)
         {
             self.presence |= 64;
         } else if unauthored(P::TEXT_ALIGN, true) {

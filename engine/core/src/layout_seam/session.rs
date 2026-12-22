@@ -1037,6 +1037,10 @@ impl Turn<'_> {
                 if let Some(driver) = s.layout_links.driver.as_mut() {
                     driver.set_kind(id, kind)?;
                 }
+                // A computed href can change the alignment inherited by the label.
+                if off == LayoutKind::ButtonBox {
+                    s.layout.restyle(id, j, &mut s.layout_links.driver)?;
+                }
                 s.layout
                     .sync_paragraph_runs(id, None, &mut s.layout_links.driver)?;
                 s.layout.needs_flush = true;
