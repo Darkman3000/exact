@@ -192,7 +192,7 @@ fn opening_style(p: &Plan) -> Option<(u32, u32)> {
 enum Part {
     Text(Box<str>),
     Item,
-    Index,
+    Index(i32),
 }
 
 fn caption(p: &Plan, expr: Code) -> Option<Vec<Part>> {
@@ -205,9 +205,19 @@ fn caption(p: &Plan, expr: Code) -> Option<Vec<Part>> {
             Opcode::Str => Part::Text(string(p, op)?.into()),
             Opcode::LoadItem if op.args[0] == 0 => Part::Item,
             Opcode::LoadIndex if op.args[0] == 0 => {
-                let cast = code.next()?.ok()?;
+                let mut cast = code.next()?.ok()?;
+                let mut offset = 0;
+                if cast.op == Opcode::Number {
+                    // The literal and the sum with any admitted index must stay
+                    // exact integers in the evaluator's number representation.
+                    offset = cast.number as i32;
+                    if f64::from(offset) != cast.number || code.next()?.ok()?.op != Opcode::Add {
+                        return None;
+                    }
+                    cast = code.next()?.ok()?;
+                }
                 (cast.op == Opcode::Call && cast.args[0] == Stdlib::ToString as u64)
-                    .then_some(Part::Index)?
+                    .then_some(Part::Index(offset))?
             }
             Opcode::Concat if depth >= 2 => {
                 depth -= 1;
@@ -498,10 +508,10 @@ fn expand<'a>(
             let text = match part {
                 Part::Text(s) => s.as_ref(),
                 Part::Item => item,
-                Part::Index => {
+                Part::Index(offset) => {
                     use std::fmt::Write;
                     let start = name.len();
-                    write!(name, "{}", rows.len()).ok()?;
+                    write!(name, "{}", rows.len() as i64 + i64::from(*offset)).ok()?;
                     bytes = bytes.checked_sub(name.len() - start)?;
                     continue;
                 }

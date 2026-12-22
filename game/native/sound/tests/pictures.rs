@@ -15,14 +15,24 @@
 //!   multiple of the tick rate, so a fixed count drifts.
 //! - Check that `Tape::new_play` is there and its tick is the one the run starts at.
 //!   Otherwise the recording missed part of the run.
+//! - To film from another camera, start a game that passes its calls to yours and sets
+//!   the camera in `view`, as [`Aside`] does. Use `Read::tick` for a pan that continues
+//!   while the actors stand still.
 //! - Keep the sender of the events until the run ends. Without it, a run that has to
 //!   draw a frame again can stop as if its window closed.
 mod common;
 
 use common::*;
-use exact_game_audio::tick_length;
-use exact_game_core::{data, InputEvent, InputKind, Player, Tick};
-use exact_game_native::{held, Command, Display, Event, Gpu, Options, Session, Shown, Start};
+use exact_game_audio::{tick_length, SoundId, Voice};
+use exact_game_core::math::{Pose, Vec3};
+use exact_game_core::{
+    data, Camera, Game, Input, InputEvent, InputKind, Lens, Player, PointerPhase, Present, Read,
+    Registration, Settings, Tick, ViewTick, World as State,
+};
+use exact_game_drift::Body;
+use exact_game_native::{
+    held, Bindings, Command, Display, Event, Gpu, Options, Session, Shown, Start, World, VIEW,
+};
 use exact_game_native_sound::{Format, Heard, Recorder, Seed, HELD};
 use exact_game_web_sounding::{Args, Sounding};
 use exact_gpu_device::{Command as GpuCommand, Frame};
@@ -146,7 +156,7 @@ impl Display for Commands {
 /// An odd width, whose rows a readback pads.
 const SIZE: [u32; 2] = [321, 181];
 
-fn options(start: Start<Sounding>) -> Options<Sounding> {
+fn options<G: Game>(start: Start<G>) -> Options<G> {
     Options {
         title: "Sounding",
         start,
@@ -155,10 +165,10 @@ fn options(start: Start<Sounding>) -> Options<Sounding> {
     }
 }
 
-fn recorded(recorder: &Recorder, seed: Option<Seed>) -> Start<Sounding> {
+fn recorded<G: Game<Args = Args>>(recorder: &Recorder, seed: Option<Seed>) -> Start<G> {
     let recorder = recorder.clone();
     recorder.tape().keep = true;
-    start().consumer(move |_, reader| {
+    start_of().consumer(move |_, reader| {
         let mut heard = Heard::held(&one_shots(), reader, recorder.clone());
         heard.seed = seed;
         Box::new(heard)
@@ -226,7 +236,7 @@ fn save_at(tick: u64, paused: bool) -> Result<Temporary, String> {
 /// Films ticks `from` to `to`, starting from `save` if one is given. The script
 /// resumes a save, which may be paused, and draws every tick but the last, which a
 /// held run draws itself.
-fn film(
+fn film<G: Game<Args = Args>>(
     screen: Box<dyn Display>,
     format: Format,
     [from, to]: [u64; 2],
@@ -247,7 +257,7 @@ fn film(
         ..command(to - from)
     };
     let recorder = Recorder::new(Some(format));
-    let options = options(recorded(&recorder, seed));
+    let options = options(recorded::<G>(&recorder, seed));
     let (shots, taken) = channel();
     let film = Box::new(Film {
         screen,
@@ -267,7 +277,7 @@ fn film(
 /// rounding, and the blip that tick 30 plays in the picture after it. A run from a
 /// save has the same samples once its repeated tick is dropped.
 fn matched(format: Format, seed: Option<Seed>) -> Check {
-    let (whole, drawn) = film(Box::new(Commands), format, [0, 120], None, seed)?;
+    let (whole, drawn) = film::<Sounding>(Box::new(Commands), format, [0, 120], None, seed)?;
     let ticks = |shots: &[Shot]| shots.iter().map(|s| s.tick).collect::<Vec<_>>();
     ensure!(
         ticks(&whole) == (1..=120).collect::<Vec<_>>(),
@@ -300,7 +310,7 @@ fn matched(format: Format, seed: Option<Seed>) -> Check {
     );
     for paused in [false, true] {
         let save = save_at(20, paused)?;
-        let (part, _) = film(Box::new(Commands), format, [20, 120], Some(&save), seed)?;
+        let (part, _) = film::<Sounding>(Box::new(Commands), format, [20, 120], Some(&save), seed)?;
         ensure!(
             ticks(&part) == (21..=120).collect::<Vec<_>>(),
             "from a save, paused {paused}, the pictures are of ticks {:?}",
@@ -338,7 +348,7 @@ fn each_picture_comes_with_its_ticks_samples() -> Check {
 #[test]
 fn seeded_a_late_recording_is_refused_before_the_first_picture() {
     for format in FORMATS {
-        let error = film(Box::new(Commands), format, [0, 2], None, Some(Seed::Late))
+        let error = film::<Sounding>(Box::new(Commands), format, [0, 2], None, Some(Seed::Late))
             .err()
             .expect("a late recording was accepted");
         assert!(error.contains("starts at tick 1"), "{error}");
@@ -355,19 +365,30 @@ fn seeded_a_repeated_tick_in_the_first_picture_is_refused() {
     }
 }
 
-/// The pixels are those of a run that ends at the picture's tick.
-#[test]
-fn a_filmed_picture_is_the_picture_a_run_to_its_tick_draws() -> Check {
+/// Whether this machine can draw. It reports `test` as not run where it cannot.
+fn draws(test: &str) -> bool {
     let Poll::Ready(adapter) =
         pin!(exact_gpu_wgpu::find_adapter()).poll(&mut Context::from_waker(Waker::noop()))
     else {
         panic!("an adapter request is pending; fix: run on a native backend")
     };
     if adapter.is_none() {
-        eprintln!("NOT RUN: a_filmed_picture_is_the_picture_a_run_to_its_tick_draws: this machine has no adapter");
+        eprintln!("NOT RUN: {test}: this machine has no adapter");
+    }
+    adapter.is_some()
+}
+
+fn shots<G: Game<Args = Args>>() -> Result<(Vec<Shot>, held::Drawn), String> {
+    film::<G>(Box::new(Gpu::offscreen(SIZE)?), HELD, [0, 40], None, None)
+}
+
+/// The pixels are those of a run that ends at the picture's tick.
+#[test]
+fn a_filmed_picture_is_the_picture_a_run_to_its_tick_draws() -> Check {
+    if !draws("a_filmed_picture_is_the_picture_a_run_to_its_tick_draws") {
         return Ok(());
     }
-    let (shots, _) = film(Box::new(Gpu::offscreen(SIZE)?), HELD, [0, 40], None, None)?;
+    let (shots, _) = shots::<Sounding>()?;
     for tick in [1, 31, 40] {
         let command = Command {
             screenshot: Some("not written".into()),
@@ -383,4 +404,178 @@ fn a_filmed_picture_is_the_picture_a_run_to_its_tick_draws() -> Check {
     }
     ensure!(shots[0].rgba != shots[39].rgba, "the picture never changes");
     Ok(())
+}
+
+/// The tick of the first picture through the second camera.
+const SHOT: u64 = 20;
+const UNSEEDED: u8 = 0;
+const PUSHES: u8 = 1;
+const SOUNDS: u8 = 2;
+const KEEPS: u8 = 3;
+const EARLY: u8 = 4;
+const STILL: u8 = 5;
+
+/// Sounding through its own camera until `SHOT`, then a cut to a moving camera.
+struct Aside<const SEED: u8>;
+
+impl<const SEED: u8> Game for Aside<SEED> {
+    type Args = Args;
+    fn registration() -> Registration {
+        Sounding::registration()
+    }
+    fn setup(world: &mut State, args: &Args) {
+        Sounding::setup(world, args);
+    }
+    fn tick(world: &mut State, input: &Input, args: &Args) {
+        Sounding::tick(world, input, args);
+        if SEED == PUSHES {
+            world
+                .query::<&mut Body>()
+                .for_each(|mut body| body.position.x += 1.0);
+        }
+    }
+    fn present(read: &Read, out: &mut Present, settings: &Settings) {
+        Sounding::present(read, out, settings);
+        if SEED == SOUNDS {
+            out.global(|out| {
+                out.instance("aside")
+                    .look(Voice::new(SoundId::named("blip")));
+            });
+        }
+    }
+    fn view(read: &Read, view: &mut ViewTick) {
+        Sounding::view(read, view);
+        let from = if SEED == EARLY { 0 } else { SHOT };
+        let Some(shown) = read.tick().0.checked_sub(from) else {
+            return;
+        };
+        if SEED == KEEPS {
+            return;
+        }
+        let speed = if SEED == STILL { 0.0 } else { 0.25 };
+        let eye = Pose {
+            translation: Vec3::new(1.0 + shown as f32 * speed, 0.0, 0.0),
+            ..Pose::IDENTITY
+        };
+        view.camera(Camera::new(eye, Lens::orthographic(20.0)));
+        if shown == 0 {
+            view.cut_camera();
+        }
+    }
+}
+
+fn filmed_aside<const SEED: u8>(own: &[Shot], hash: u64) -> Check {
+    let (aside, filmed) = shots::<Aside<SEED>>()?;
+    ensure!(hash == filmed.hash, "filming changed the world hash");
+    ensure!((own.len(), aside.len()) == (40, 40), "a picture is missing");
+    for (tick, (own, aside)) in (1..).zip(own.iter().zip(&aside)) {
+        ensure!(
+            own.tick == tick && aside.tick == tick,
+            "picture {tick} is out of order"
+        );
+        ensure!(
+            own.samples == aside.samples,
+            "tick {tick} has other samples"
+        );
+        ensure!(
+            (own.rgba == aside.rgba) == (tick < SHOT),
+            "picture {tick} is through the wrong camera"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_camera_changes_only_the_pictures() -> Check {
+    if !draws("a_second_camera_changes_only_the_pictures") {
+        return Ok(());
+    }
+    let (own, played) = shots::<Sounding>()?;
+    filmed_aside::<UNSEEDED>(&own, played.hash)
+}
+
+#[test]
+fn seeded_a_second_camera_that_changes_more_or_nothing_is_refused() -> Check {
+    if !draws("seeded_a_second_camera_that_changes_more_or_nothing_is_refused") {
+        return Ok(());
+    }
+    let (own, played) = shots::<Sounding>()?;
+    assert_eq!(
+        filmed_aside::<PUSHES>(&own, played.hash).unwrap_err(),
+        "filming changed the world hash"
+    );
+    assert_eq!(
+        filmed_aside::<SOUNDS>(&own, played.hash).unwrap_err(),
+        "tick 1 has other samples"
+    );
+    assert_eq!(
+        filmed_aside::<KEEPS>(&own, played.hash).unwrap_err(),
+        "picture 20 is through the wrong camera"
+    );
+    assert_eq!(
+        filmed_aside::<EARLY>(&own, played.hash).unwrap_err(),
+        "picture 1 is through the wrong camera"
+    );
+    Ok(())
+}
+
+/// A draw at phase 1 cannot show a missed cut. Inspect the cameras the renderer
+/// would interpolate between, first at the cut and then one tick into the pan.
+fn pointer_at_the_cut<const SEED: u8>() -> Check {
+    fn at_cut<G: Game<Args = Args>>() -> Result<World, String> {
+        let mut game = options(start_of::<G>());
+        game.bindings = Some(Bindings::new());
+        Ok(held::run(&game, &command(SHOT))?.0)
+    }
+
+    let mut own = at_cut::<Sounding>()?;
+    let mut aside = at_cut::<Aside<SEED>>()?;
+    let (&first, before) = aside.session.view(VIEW)?.camera().unwrap();
+    ensure!(before.is_none(), "the cut still blends the two cameras");
+    assert_eq!(own.sim().hash(), aside.sim().hash());
+
+    for game in [&mut own, &mut aside] {
+        game.apply(Event::Pointer([100.0, 80.0], PointerPhase::Down))?;
+    }
+    ensure!(
+        own.sim().hash() != aside.sim().hash(),
+        "the queued rays match"
+    );
+    ensure!(
+        own.session.save()? != aside.session.save()?,
+        "the saves omit the queued rays"
+    );
+
+    // Sounding ignores the ray, so the saves agree once the tick consumes it.
+    own.session.advance(1)?;
+    aside.session.advance(1)?;
+    assert_eq!(own.sim().hash(), aside.sim().hash());
+    ensure!(
+        own.session.save()? == aside.session.save()?,
+        "the saves differ after the tick consumed the rays"
+    );
+    let (_, before) = aside.session.view(VIEW)?.camera().unwrap();
+    ensure!(before == Some(&first), "the second camera did not pan");
+    Ok(())
+}
+
+#[test]
+fn a_pointer_at_the_cut_changes_the_save_until_the_tick_runs() -> Check {
+    pointer_at_the_cut::<UNSEEDED>()
+}
+
+#[test]
+fn seeded_a_missing_cut_ray_or_pan_is_refused() {
+    assert_eq!(
+        pointer_at_the_cut::<EARLY>().unwrap_err(),
+        "the cut still blends the two cameras"
+    );
+    assert_eq!(
+        pointer_at_the_cut::<KEEPS>().unwrap_err(),
+        "the queued rays match"
+    );
+    assert_eq!(
+        pointer_at_the_cut::<STILL>().unwrap_err(),
+        "the second camera did not pan"
+    );
 }
