@@ -1054,6 +1054,11 @@ fn painted_button_labels_inherit_the_button_alignment() {
         text "Computed button"
       link href="":
         text "Empty link"
+      list listStyle="inset-grouped":
+        section:
+          row:
+            button "Edit" testId="edit"
+            text "Notifications"
 "##,
     )
     .unwrap();
@@ -1066,8 +1071,9 @@ fn painted_button_labels_inherit_the_button_alignment() {
         received(&mut engine, &mut scene);
         let parent = scene.item(scene.roots()[0]).unwrap();
         let expected = [2, 2, 1, 3, 0, 2, 2, 3, 3, 3, 1, 1, 2, 3];
-        assert_eq!(parent.children.len(), expected.len());
-        for (&id, want) in parent.children.iter().zip(expected) {
+        let (_list, buttons) = parent.children.split_last().unwrap();
+        assert_eq!(buttons.len(), expected.len());
+        for (&id, want) in buttons.iter().zip(expected) {
             let label = scene.item(id).unwrap().children[0];
             let actual = scene
                 .row::<exact_scene::TextStyle>(label)
@@ -1075,6 +1081,12 @@ fn painted_button_labels_inherit_the_button_alignment() {
             let name = &scene.row::<Text>(label).unwrap().1;
             assert_eq!(actual, want, "{column:?} {name}");
         }
+        let button = super::find(&mut engine, "edit").unwrap();
+        let label = scene.item(button).unwrap().children[0];
+        assert_eq!(scene.row::<Text>(label).unwrap().1, "Edit");
+        let style = scene.row::<exact_scene::TextStyle>(label);
+        let expected = (column != Mac).then_some(5);
+        assert_eq!(style.map(|(s, _)| s.alignment), expected, "{column:?} Edit");
     }
 }
 

@@ -466,6 +466,9 @@ pub enum StyleValue {
     GridPlacement([u32; 2]),
 }
 impl StyleValue {
+    /// An implied declaration that wins the cascade without supplying an alignment.
+    pub const UNSET_ALIGNMENT: Self = Self::Keyword(0);
+
     pub fn math_input(self) -> Option<(u32, f64)> {
         match self {
             Self::Math(id) => Some((id, 0.)),
@@ -547,6 +550,7 @@ impl StylePropId {
             return Err(MalformedStyle);
         }
         let value = match operand {
+            StyleOperand::Implied(StyleValue::UNSET_ALIGNMENT) if self == Self::TEXT_ALIGN => None,
             StyleOperand::Value(v) | StyleOperand::Implied(v) => Some(v),
             StyleOperand::Var { token, fallback } => {
                 StylePropId::custom(token)?;
@@ -822,18 +826,10 @@ impl TextPresentation {
         if written & bit(P::WEIGHT) == 0 {
             self.presence &= !8;
         }
-        const CENTER: u8 = 2;
         let align = bit(P::TEXT_ALIGN);
-        // A link without href gets the browser’s button default. A button
-        // with href carries its own implied centre alignment onto the link.
-        if kind == K::ButtonBox && (written | implied) & align == 0 {
-            self.alignment = CENTER;
-            *inherits &= !16;
-        }
-        if kind == K::ButtonBox
-            || written & align != 0
-            || (kind == K::Link && implied & align != 0 && self.alignment == CENTER)
-        {
+        // A painted button keeps its implied centre even when href makes it a link.
+        let button = kind == K::ButtonBox || (kind == K::Link && self.alignment == 2);
+        if written & align != 0 || (button && implied & align != 0) {
             self.presence |= 64;
         } else if unauthored(P::TEXT_ALIGN, true) {
             self.presence &= !64;
