@@ -50,16 +50,20 @@ fn read_u64(bytes: &[u8], off: &mut usize) -> u64 {
 
 #[test]
 fn plain_labels_select_android_typography_without_a_font_or_line_height() {
-    for style in [
-        r#"white-space="nowrap""#,
-        "line-clamp=1",
-        r#"text-decoration="line-through""#,
-        r#"text-decoration-line="underline""#,
+    for (style, typography) in [
+        (r#"white-space="nowrap""#, true),
+        ("line-clamp=1", true),
+        (r#"text-decoration="line-through""#, true),
+        (r#"text-decoration-line="underline""#, true),
+        (r#"text-decoration="none""#, false),
+        (r#"text-decoration-line=(on ? "underline" : "none")"#, true),
     ] {
-        let source = format!("component App:\n  view:\n    text \"a label\" {style}\n");
+        let source =
+            format!("component App:\n  state on = false\n  view:\n    text \"a label\" {style}\n");
         let plan = contract::compile(&source).unwrap();
-        assert!(
+        assert_eq!(
             exact_core_link::plan_uses_android_typography(&plan),
+            typography,
             "{style}"
         );
         assert!(!exact_core_link::plan_uses_paragraphs(&plan), "{style}");
@@ -149,8 +153,13 @@ fn spacing_and_decoration_reach_the_canvas_and_clear_on_style_only_updates() {
     assert_eq!(mirror.nodes[&text].letter_spacing, 6.);
     assert_eq!(mirror.nodes[&text].max_lines, 2);
     assert_eq!(mirror.nodes[&caption].letter_spacing, -0.5);
-    assert_eq!(mirror.nodes[&price].text_flags & 0x0c, 8);
-    assert_eq!(mirror.nodes[&sale].text_flags & 0x0c, 4);
+    let (strike, underline) = if cfg!(exact_text_decoration) {
+        (8, 4)
+    } else {
+        (0, 0)
+    };
+    assert_eq!(mirror.nodes[&price].text_flags & 0x0c, strike);
+    assert_eq!(mirror.nodes[&sale].text_flags & 0x0c, underline);
     let rev = session.snapshot().header.revision;
     assert!(session.press(rev, button, mirror.nodes[&button].generation, 1));
     mirror.apply(&session.take_and_acknowledge_delta().unwrap());

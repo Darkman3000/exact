@@ -67,8 +67,10 @@ internal class InlineStyle(private val style: TextPaint) : MetricAffectingSpan()
     override fun updateDrawState(paint: TextPaint) {
         updateMeasureState(paint)
         paint.color = style.color
-        paint.isUnderlineText = style.isUnderlineText
-        paint.isStrikeThruText = style.isStrikeThruText
+        if (TEXT_DECORATION) {
+            paint.isUnderlineText = style.isUnderlineText
+            paint.isStrikeThruText = style.isStrikeThruText
+        }
     }
 }
 

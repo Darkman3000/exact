@@ -25,10 +25,12 @@ pub fn plan_uses_android_typography(p: &Plan) -> bool {
         StyleId::LetterSpacing,
         StyleId::LineHeight,
         StyleId::LineClamp,
-        StyleId::TextDecorationLine,
         StyleId::WhiteSpace,
     ];
-    plan_uses_font_typography(p) || crate::plan_uses_paragraphs(p) || binds_style(p, &styles)
+    plan_uses_font_typography(p)
+        || crate::plan_uses_paragraphs(p)
+        || binds_style(p, &styles)
+        || crate::plan_uses_text_decoration(p)
 }
 
 /// Serialize custom font stacks (`index >= 8`) and declared family face records from `plan`

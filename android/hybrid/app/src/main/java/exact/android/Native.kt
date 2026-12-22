@@ -247,27 +247,25 @@ open class TextMeasurer(
         }
     }
 
-    // Reserve four bits for tabular figures, italic, underline and strike. Check spacing and colour on a hit.
+    // Size, family, weight and flags fill the key. Check spacing and draw colour on a hash hit.
     private fun paintKey(
-        size: Float, weight: Int, fontFamily: Int, flags: Int, spacing: Float,
+        size: Float, weight: Int, fontFamily: Int, italic: Boolean, tabularNums: Boolean, spacing: Float,
     ): Long {
         return (size.toRawBits().toLong() shl 32) xor
             ((fontFamily.toLong() and 0xFFFFL) shl 16) xor
-            ((weight and 0xFFF).toLong() shl 4) xor
-            flags.toLong() xor
+            ((weight and 0x3FFF).toLong() shl 2) xor
+            (if (italic) 2L else 0L) xor
+            (if (tabularNums) 1L else 0L) xor
             spacing.toRawBits().toLong()
     }
 
-    private fun newPaint(size: Float, face: Typeface, flags: Int, spacing: Float): TextPaint {
-        // The scene carries Android's two decoration flags one bit lower.
-        val lines = (flags shl 1) and (Paint.UNDERLINE_TEXT_FLAG or Paint.STRIKE_THRU_TEXT_FLAG)
-        return TextPaint(Paint.ANTI_ALIAS_FLAG or lines).also {
+    private fun newPaint(size: Float, face: Typeface, tabularNums: Boolean, spacing: Float) =
+        TextPaint(TextPaint.ANTI_ALIAS_FLAG).also {
             it.textSize = size * density
             it.typeface = face
-            if (flags and 1 != 0) it.fontFeatureSettings = "tnum"
+            if (tabularNums) it.fontFeatureSettings = "tnum"
             if (spacing != 0f) it.letterSpacing = spacing
         }
-    }
 
     fun paintFor(
         fontSizeDp: Float,
@@ -289,12 +287,11 @@ open class TextMeasurer(
         val size = if (fontSizeDp > 0f) fontSizeDp else 14f
         val weight = if (fontWeight > 0) fontWeight else 400
         val spacing = spacingDp / size
-        val flags = (if (italic) 2 else 0) or (if (tabularNums) 1 else 0)
-        val key = paintKey(size, weight, fontFamily, flags, spacing)
+        val key = paintKey(size, weight, fontFamily, italic, tabularNums, spacing)
         lastPaint?.let { if (it.key == key && it.spacing == spacing) return it }
         val entry = paints[key]?.takeIf { it.spacing == spacing } ?: run {
             val face = typefaceFor(typefaces, fontFamily, weight, italic)
-            val paint = newPaint(size, face, flags, spacing)
+            val paint = newPaint(size, face, tabularNums, spacing)
             MeasuredPaint(key, spacing, paint).also { paints[key] = it }
         }
         lastPaint = entry
@@ -305,12 +302,17 @@ open class TextMeasurer(
         val size = if (node.fontSize > 0f) node.fontSize else 14f
         val weight = if (node.fontWeight > 0) node.fontWeight else 400
         val spacing = node.letterSpacing / size
-        val flags = node.paintFlags
-        val baseKey = paintKey(size, weight, node.fontFamily, flags, spacing)
+        var baseKey = paintKey(size, weight, node.fontFamily, node.italic, node.tabularNums, spacing)
+        // Bits 14 and 15 are free above the ten-bit weight and the two font flags.
+        if (TEXT_DECORATION) baseKey = baseKey xor ((node.textFlags and 12).toLong() shl 12)
         val fullKey = baseKey xor (argb.toLong() * 0x9E3779B97F4A7C15UL.toLong())
         drawPaints[fullKey]?.let { if (it.color == argb && it.letterSpacing == spacing) return it }
         val face = typefaceFor(drawTypefaces, node.fontFamily, weight, node.italic)
-        val created = newPaint(size, face, flags, spacing)
+        val created = newPaint(size, face, node.tabularNums, spacing)
+        if (TEXT_DECORATION) {
+            created.isUnderlineText = node.textFlags and 4 != 0
+            created.isStrikeThruText = node.textFlags and 8 != 0
+        }
         created.color = argb
         drawPaints[fullKey] = created
         return created

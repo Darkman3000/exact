@@ -1023,9 +1023,10 @@ impl Session {
                         if ts.line_height_set != 0 {
                             line_height = ts.line_height;
                         }
-                        text_flags = (ts.numeric & 1) as u8
-                            | (u8::from(ts.slant != 0) << 1)
-                            | ((ts.decoration & 3) as u8) << 2;
+                        text_flags = (ts.numeric & 1) as u8 | (u8::from(ts.slant != 0) << 1);
+                        if cfg!(exact_text_decoration) {
+                            text_flags |= ((ts.decoration & 3) as u8) << 2;
+                        }
                         max_lines = crate::measure::line_limit(ts.whitespace, ts.clamp);
                         // Bit 7 without bit 6 announces a multiline limit after font_family.
                         text_flags |= match max_lines {
@@ -1059,6 +1060,7 @@ impl Session {
                 push_f32(&mut buf, line_height);
                 // The alignment byte announces an optional spacing after the line limit.
                 buf.push(text_align | (u8::from(spacing != 0.) << 7));
+                // Bits 2 and 3 carry underline and line-through.
                 buf.push(text_flags | (has_text_color << 4));
                 push_f32(&mut buf, opacity);
                 buf.push(object_fit);

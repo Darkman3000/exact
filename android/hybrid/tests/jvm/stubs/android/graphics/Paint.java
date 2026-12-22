@@ -3,8 +3,6 @@ package android.graphics;
 public class Paint {
     public static final int ANTI_ALIAS_FLAG = 1;
     public static final int FILTER_BITMAP_FLAG = 2;
-    public static final int UNDERLINE_TEXT_FLAG = 8;
-    public static final int STRIKE_THRU_TEXT_FLAG = 16;
 
     public static class FontMetricsInt {
         public int ascent;
@@ -17,26 +15,31 @@ public class Paint {
         STROKE
     }
 
-    private final int flags;
+    private boolean underline;
+    private boolean strike;
     private int color;
     private Style style = Style.FILL;
     private Xfermode xfermode;
     private Shader shader;
 
-    public Paint() {
-        this(0);
-    }
+    public Paint() {}
 
-    public Paint(int flags) {
-        this.flags = flags;
-    }
+    public Paint(int flags) {}
 
     public boolean isUnderlineText() {
-        return (flags & UNDERLINE_TEXT_FLAG) != 0;
+        return underline;
+    }
+
+    public void setUnderlineText(boolean value) {
+        underline = value;
     }
 
     public boolean isStrikeThruText() {
-        return (flags & STRIKE_THRU_TEXT_FLAG) != 0;
+        return strike;
+    }
+
+    public void setStrikeThruText(boolean value) {
+        strike = value;
     }
 
     public void setColor(int color) {
