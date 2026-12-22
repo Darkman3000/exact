@@ -186,11 +186,22 @@ extension MotionHost: AppleKeyframeTracks {
   // animation replay. Only replacements use a basic animation in this namespace.
   func clearPaintAnimations(_ layer: CALayer?) {
     guard let layer, let keys = layer.animationKeys(), !keys.isEmpty else { return }
-    func replacement(_ key: String) -> Bool {
-      key.hasPrefix("exact.keyframe.") && layer.animation(forKey: key) is CABasicAnimation
+    var hasReplacement = false
+    for key in keys {
+      if key.hasPrefix("exact.keyframe."), layer.animation(forKey: key) is CABasicAnimation {
+        hasReplacement = true
+        break
+      }
     }
-    if !keys.contains(where: replacement) { return layer.removeAllAnimations() }
-    for key in keys where !replacement(key) { layer.removeAnimation(forKey: key) }
+    if !hasReplacement {
+      layer.removeAllAnimations()
+    } else {
+      for key in keys
+      where !key.hasPrefix("exact.keyframe.") || !(layer.animation(forKey: key) is CABasicAnimation)
+      {
+        layer.removeAnimation(forKey: key)
+      }
+    }
   }
 
   static func parseKeyframeKey(_ key: String) -> (Int, Substring)? {
@@ -210,46 +221,60 @@ extension MotionHost: AppleKeyframeTracks {
     }
   }
 
-  // A channel leaving the pose returns to its current authored value.
+  func restoreReleasedChannels(
+    from oldPose: MotionPose, to newPose: MotionPose, for id: UInt32, view: UIView?,
+    paintLayer: CALayer?, on session: SessionView
+  ) {
+    if oldPose.opacity != nil && newPose.opacity == nil {
+      let restAlpha = restingAlpha(for: id, on: session)
+      view?.alpha = restAlpha
+      independentLayer(paintLayer, beside: view)?.opacity = Float(restAlpha)
+    }
+    if oldPose.hasTransform && !newPose.hasTransform {
+      let base = baseTransform(for: id, on: session)
+      view?.layer.transform = base
+      independentLayer(paintLayer, beside: view)?.transform = base
+      syncBoxShadowTransformHook(session, id, base)
+    }
+    if oldPose.background != nil && newPose.background == nil,
+      let bgLayer = paintLayer ?? view?.layer
+    {
+      bgLayer.backgroundColor = restingBackgroundColor(for: id, view: view, on: session)
+    }
+  }
+
   func applyPose(
     _ pose: MotionPose, replacing old: MotionPose, for id: UInt32,
     view: UIView?, paintLayer: CALayer?, restTransform: MotionRestTransform,
     isDark: Bool, on session: SessionView
   ) {
-    let independent = independentLayer(paintLayer, beside: view)
-    if pose.opacity != nil || old.opacity != nil {
-      let alpha =
-        pose.opacity.map { min(max(CGFloat($0), 0), 1) } ?? restingAlpha(for: id, on: session)
-      view?.alpha = alpha
-      independent?.opacity = Float(alpha)
+    restoreReleasedChannels(
+      from: old, to: pose, for: id, view: view, paintLayer: paintLayer, on: session)
+    if let op = pose.opacity {
+      let clamped = min(max(CGFloat(op), 0), 1)
+      view?.alpha = clamped
+      independentLayer(paintLayer, beside: view)?.opacity = Float(clamped)
     }
-    if pose.hasTransform || old.hasTransform {
-      let t =
-        pose.hasTransform
-        ? makeTransform(for: pose, restTransform: restTransform)
-        : baseTransform(for: id, on: session)
+    if pose.hasTransform {
+      let t = makeTransform(for: pose, restTransform: restTransform)
       view?.layer.transform = t
-      independent?.transform = t
+      independentLayer(paintLayer, beside: view)?.transform = t
       syncBoxShadowTransformHook(session, id, t)
     }
-    if let bgLayer = paintLayer ?? view?.layer {
-      if let bg = pose.background {
-        bgLayer.backgroundColor = packedCGColor(isDark ? bg.1 : bg.0)
-      } else if old.background != nil {
-        bgLayer.backgroundColor = restingBackgroundColor(for: id, view: view, on: session)
-      }
+    if let bg = pose.background, let bgLayer = paintLayer ?? view?.layer {
+      bgLayer.backgroundColor = packedCGColor(isDark ? bg.1 : bg.0)
     }
   }
 
   func applyPoseTransform(_ pose: MotionPose, for id: UInt32, on session: SessionView) {
     let view = session.views[id]
-    let paintLayer = independentLayer(paintLayerFor(id, on: session), beside: view)
+    let paintLayer = paintLayerFor(id, on: session)
     let size = targetBoundsSize(for: id, view: view, on: session)
     let t = makeTransform(
       for: pose, restTransform: restingTransform(for: id, size: size, on: session))
     withoutMotionActions {
       view?.layer.transform = t
-      paintLayer?.transform = t
+      independentLayer(paintLayer, beside: view)?.transform = t
       syncBoxShadowTransformHook(session, id, t)
     }
   }
@@ -261,7 +286,7 @@ extension MotionHost: AppleKeyframeTracks {
         layer.add(curve, forKey: key)
       }
     }
-    if let paint, paint.superlayer !== source {
+    if let paint {
       copy("exact.press.transform", to: paint)
       copy("exact.press.opacity", to: paint)
     }
@@ -589,20 +614,19 @@ extension MotionHost: AppleKeyframeTracks {
     #endif
   }
 
-  func independentLayer(_ paint: CALayer?, beside view: UIView?) -> CALayer? {
-    if let view, paint?.superlayer === view.layer { return nil }
-    return paint
-  }
-
   func restingAlpha(for id: UInt32, on session: SessionView) -> CGFloat {
     guard let effect: ExactSceneEffect = session.snapshot?.row(id, .effect) else { return 1.0 }
     return min(max(CGFloat(effect.opacity), 0), 1)
   }
 
   func targetBoundsSize(for id: UInt32, view: UIView?, on session: SessionView) -> CGSize {
-    if let size = view?.bounds.size, size != .zero { return size }
-    guard let n = session.snapshot?.node(id) else { return .zero }
-    return CGSize(width: CGFloat(n.width), height: CGFloat(n.height))
+    if let view, view.bounds.size != .zero {
+      return view.bounds.size
+    }
+    if let n = session.snapshot?.node(id) {
+      return CGSize(width: CGFloat(n.width), height: CGFloat(n.height))
+    }
+    return .zero
   }
 
   // A spring sample is a presentation value. Only a change to its authored
@@ -685,4 +709,8 @@ extension MotionHost: AppleKeyframeTracks {
     guard let p: ExactScenePaint = session.snapshot?.row(id, .paint) else { return nil }
     return resolvePackedColor(p.background_light, p.background_dark, for: view, on: session).cgColor
   }
+}
+
+@_transparent func independentLayer(_ paint: CALayer?, beside _: (some UIView)?) -> CALayer? {
+  paint
 }

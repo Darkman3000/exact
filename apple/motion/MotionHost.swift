@@ -169,8 +169,16 @@ final class MotionHost: NSObject {
         let rest = authoredTransform(for: id, size: size, on: session)
         updateRestingTransform(rest, in: &anim)
         animStates[id] = anim
-        if hadTransform {
+        if anim.committedPose.hasTransform {
           applyPoseTransform(anim.committedPose, for: id, on: session)
+        } else if hadTransform {
+          let base = baseTransform(for: id, on: session)
+          withoutMotionActions {
+            session.views[id]?.layer.transform = base
+            independentLayer(paintLayerFor(id, on: session), beside: session.views[id])?.transform =
+              base
+            syncBoxShadowTransformHook(session, id, base)
+          }
         }
       }
       guard let press = pressStates[id] else { continue }
@@ -515,7 +523,7 @@ final class MotionHost: NSObject {
         || control.layer.animation(forKey: "exact.press.opacity") != nil
     {
       inheritPressRelease(
-        from: control.layer, to: paintLayerFor(id, on: session),
+        from: control.layer, to: independentLayer(paintLayerFor(id, on: session), beside: control),
         shadows: outerShadowLayers(session, id)
       )
     }
@@ -723,15 +731,28 @@ final class MotionHost: NSObject {
     return heldByCompleted
   }
 
+  private func isOverriddenByLaterCompletedFill(
+    _ specIndex: Int, channel: PoseChannel, in state: AnimState
+  ) -> Bool {
+    for j in (specIndex + 1)..<state.enterSpecs.count {
+      let later = state.enterSpecs[j]
+      if state.completedSpecs.contains(j) && later.fillsAfter
+        && specTouches(later, channel: channel)
+      {
+        return true
+      }
+    }
+    return false
+  }
+
   private func clearSupersededIfNotOverridden(
     specIndex: Int, spec: MotionAnimSpec, in state: inout AnimState
   ) {
-    for channel in PoseChannel.allCases where specTouches(spec, channel: channel) {
-      let overridden = state.completedSpecs.contains { j in
-        j > specIndex && state.enterSpecs[j].fillsAfter
-          && specTouches(state.enterSpecs[j], channel: channel)
-      }
-      if !overridden { state.superseded.remove(channel) }
+    for channel in PoseChannel.allCases
+    where specTouches(spec, channel: channel)
+      && !isOverriddenByLaterCompletedFill(specIndex, channel: channel, in: state)
+    {
+      state.superseded.remove(channel)
     }
   }
 
@@ -764,7 +785,10 @@ final class MotionHost: NSObject {
     if spec.paused {
       return Self.directedProgress(spec, atLocalTime: state.pausedTimes[idx] ?? 0.0) != nil
     }
-    return state.completedSpecs.contains(idx) && spec.fillsAfter
+    if state.completedSpecs.contains(idx) {
+      return spec.fillsAfter
+    }
+    return false
   }
 
   private func pruneOverriddenEarlierKeys(
@@ -916,7 +940,10 @@ final class MotionHost: NSObject {
     }
 
     func targetLayers() -> [CALayer] {
-      [view?.layer, independentLayer(paintLayer, beside: view)].compactMap { $0 }
+      var layers: [CALayer] = []
+      if let view { layers.append(view.layer) }
+      if let paint = independentLayer(paintLayer, beside: view) { layers.append(paint) }
+      return layers
     }
 
     // A delayed or immediately completed spec requires a new sample of the committed pose.
@@ -1132,9 +1159,9 @@ final class MotionHost: NSObject {
     for key in state.keys { removeKeyframe(key, view: view, paintLayer: paintLayer) }
     guard !state.committedPose.isEmpty else { return }
     withoutMotionActions {
-      applyPose(
-        MotionPose(), replacing: state.committedPose, for: id, view: view, paintLayer: paintLayer,
-        restTransform: state.lastRestingTransform, isDark: state.isDark, on: session)
+      restoreReleasedChannels(
+        from: state.committedPose, to: MotionPose(), for: id, view: view,
+        paintLayer: paintLayer, on: session)
     }
   }
 

@@ -41,7 +41,7 @@ final class SceneScroll: SceneScrollBase {
     var content = Set<CALayer>()
     while let id = pending.popLast() {
       content.formUnion(outerShadowLayers(host, id))
-      if let backing = host.layers[id], !groupedPaint(host, id, backing) { content.insert(backing) }
+      if let backing = host.layers[id], !groupedPaint(host, id) { content.insert(backing) }
       if let view = host.views[id] {
         content.insert(view.layer)
       } else {
@@ -461,15 +461,14 @@ extension SessionView {
       }
     #endif
     if let view = views[id], view.layer.zPosition != z { view.layer.zPosition = z }
-    if let layer = layers[id], !groupedPaint(self, id, layer), layer.zPosition != z {
+    if let layer = layers[id], !groupedPaint(self, id), layer.zPosition != z {
       layer.zPosition = z
     }
     return z
   }
 
-  @inline(__always) func independentPaint(_ id: UInt32) -> CALayer? {
-    guard let layer = layers[id], !groupedPaint(self, id, layer) else { return nil }
-    return layer
+  @_transparent func independentPaint(_ id: UInt32) -> CALayer? {
+    groupedPaint(self, id) ? nil : layers[id]
   }
 
   private func removePaintLayer(_ id: UInt32) {
@@ -904,7 +903,7 @@ private func paintGroupedLines(_: some UIView, _: UInt32) {}
   width
 }
 @MainActor private func hasMenuInteraction(_: some UIView) -> Bool { false }
-@inline(__always) func groupedPaint(_: some UIView, _: UInt32, _: CALayer) -> Bool { false }
+@_transparent func groupedPaint(_: some UIView, _: UInt32) -> Bool { false }
 @inline(__always) private func groupPaint(
   _: some UIView, _: CALayer, _: ExactSceneNode, _: ExactScenePaint
 ) -> Bool { false }

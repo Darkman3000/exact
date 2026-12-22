@@ -1,8 +1,8 @@
 import UIKit
 
-@MainActor func groupedPaint(_ host: SessionView, _ id: UInt32, _ paint: CALayer) -> Bool {
+@MainActor func groupedPaint(_ host: SessionView, _ id: UInt32) -> Bool {
   guard let view = host.views[id] else { return false }
-  return paint.superlayer === view.layer
+  return host.layers[id]?.superlayer === view.layer
 }
 
 @MainActor func groupPaint(
@@ -44,4 +44,13 @@ import UIKit
   }
   if inside { host.frameLayer(layer, host.paintBounds(node.node, view)) }
   return inside
+}
+
+func inheritsPose(_: SessionView, _ layer: CALayer, _ layers: [CALayer]) -> Bool {
+  layer.superlayer === layers.first
+}
+
+func fadeOwner(_ layers: [CALayer]) -> CALayer? {
+  guard let paint = layers.last else { return nil }
+  return paint.superlayer === layers.first ? layers.first : paint
 }
