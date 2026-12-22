@@ -1,0 +1,7 @@
+component App:
+  view:
+    column width="100%" height="100%" padding-right="env(safe-area-inset-right)" background-color="white":
+      scroll -exact-scroll-indicator-adjustment="none" -exact-scroll-vertical-indicator-insets="0 -84px 0 0" flex=1 min-height=0 overflow-x="hidden":
+        for i in range(40) key=i:
+          column height=64 flex-shrink=0:
+            text `Row ${i}`
