@@ -273,3 +273,31 @@ fn only_macos_release_archives_merge_functions_and_tails() {
         }
     }
 }
+
+pub(super) fn ios_dynamic(catalogue: &str, images: bool) -> Vec<String> {
+    dynamic_recipe("out", "aarch64-apple-ios", catalogue, "inputs", images, &[])
+}
+
+#[test]
+fn device_template_links_image_sizes_without_vectors() {
+    let plan = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
+    let mut device = Selected::of(&BuildAction::LinkOwn(Own::DynamicCore));
+    let (images, events) = images::select(&plan, &device, false, None);
+    assert!(images && events.load && events.error);
+    for action in [
+        BuildAction::LinkOwn(Own::Core),
+        BuildAction::ModuleHost(Path::new("kit")),
+    ] {
+        let (enabled, events) = images::select(&plan, &Selected::of(&action), false, None);
+        assert!(!enabled && !events.any());
+    }
+    let (_, swift) = register(&mut device, &plan, images, true, false, ("", ""));
+    assert!(swift.contains("exact_images_snapshot_source"));
+    let catalogue = swift_hooks::scene_catalogue(false, false, true, true, images);
+    let args = ios_dynamic(&catalogue, device.config.images);
+    assert!(
+        args.iter().any(|a| a.contains("exact_canvas_images")),
+        "{args:?}"
+    );
+    assert!(!args.iter().any(|a| a.contains("exact_vectors")));
+}

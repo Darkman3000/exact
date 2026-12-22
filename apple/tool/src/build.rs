@@ -257,7 +257,6 @@ fn build_at(
 ) -> Result<Option<Product>> {
     let compile_only = matches!(action, BuildAction::Compile);
     let mut own = core_product::Selected::for_build(&action, options.development);
-    let stamp_device = own.is_dynamic_core() && !own.module_host;
     let probe = match action {
         BuildAction::LinkOriginProbe(source) => Some(source),
         _ => None,
@@ -519,7 +518,6 @@ fn build_at(
     let canvas_product = selected_canvas.or(standalone_canvas.as_ref());
     let canvas = canvas_product.is_some();
     let canvas_config = canvas_product.map(|product| product.configuration);
-    let canvas_images = canvas_config.is_some_and(|config| config.images);
     let canvas_field_events = canvas_config.is_some_and(|config| config.field_events);
     if let Some(canvas) = canvas_product {
         fs::write(
@@ -543,8 +541,8 @@ fn build_at(
             sources.push(root().join("apple/vectors/Host.swift"));
             sources.swift(vector_acceptance, "tool/tests/vectors/Checks");
         }
-        let images = canvas_images
-            || !canvas && (is_resident || stamp_device || selection::native(&plan, "Image"));
+        let (images, image_events) =
+            images::select(&plan, &own, is_resident, canvas_config.map(|c| c.images));
         let mut hooks = swift_link::select_opt_in_hosts(
             &plan,
             app_dir,
@@ -591,10 +589,9 @@ fn build_at(
             .enumerate()
             .any(|(i, _)| exact_vector::lower::has_bound_path(&plan, i as u32));
         own.config.date_picker = hooks.date_picker.any();
-        flags.image_control_hit = images && (is_resident || selection::image_control_hit(&plan));
         let reloadable = is_resident || dynamic_core;
         let enabled = |test: fn(&exact_plan::Plan) -> bool| reloadable || test(&plan);
-        let image_events = images::ImageEvents::select(&plan, images, is_resident && !canvas);
+        flags.image_control_hit = images && enabled(selection::image_control_hit);
         hooks.accessibility = enabled(selection::accessibility);
         hooks.test_identifiers = enabled(selection::test_identifiers);
         hooks.visual_effects = is_resident || selection::visual_effects(&plan);
@@ -953,13 +950,8 @@ fn build_at(
             );
         }
         own.emit_wall_clock(session_archive, worker_engine, &mut header, &mut registry);
-        own.emit_image_sizes(
-            images,
-            selected_inputs,
-            worker_engine,
-            &mut header,
-            &mut registry,
-        );
+        let prefix = haptics::action_prefix(origin.as_ref(), selected_inputs, worker_engine);
+        own.emit_image_sizes(prefix, &mut header, &mut registry);
         let captured_inputs = selected_inputs.filter(|_| origin.is_none());
         let captured = captured_inputs.is_some();
         let placement = list_placement::select(&plan, captured, is_resident, &mut sources)?;
@@ -1258,7 +1250,6 @@ fn build_at(
         }
         hooks.emit(&mut registry);
         let haptic_commands = own.select_haptic_commands(&plan, &hooks);
-        let prefix = haptics::action_prefix(origin.as_ref(), selected_inputs, worker_engine);
         if own.config.delivery_check {
             delivery::link_checks(prefix, &mut header, &mut registry);
         }

@@ -383,7 +383,7 @@ fn classify_template(
 }
 
 #[test]
-fn stock_dice_requires_the_features_linked_in_each_template() {
+fn seeded_image_plans_require_a_reader_or_export_on_core_hosts() {
     let app = TempDir::new().unwrap();
     write_hello_app(
         app.path(),
@@ -403,7 +403,7 @@ fn stock_dice_requires_the_features_linked_in_each_template() {
             .unwrap()
             .remove("images")
             .unwrap();
-        let legacy = serde_json::from_value(data).unwrap();
+        let legacy = serde_json::from_value(data.clone()).unwrap();
         let result = classify_template(app.path(), sdk, &legacy);
         assert_eq!(result.stampable, sdk == SdkTarget::Simulator);
         if sdk == SdkTarget::Device {
@@ -411,6 +411,16 @@ fn stock_dice_requires_the_features_linked_in_each_template() {
                 .native_reasons
                 .iter()
                 .any(|r| r.kind == "images_unsupported"));
+            data["hosts"][0]["surface_set"]["entries"] = serde_json::json!([{
+                "package_id": "exact/images",
+                "provider": "ios",
+                "slice": "default",
+                "symbol_kind": "view",
+                "symbol_name": "image",
+                "target_schema_digest": "0".repeat(64)
+            }]);
+            let exported = serde_json::from_value(data).unwrap();
+            assert!(classify_template(app.path(), sdk, &exported).stampable);
         }
     }
 }

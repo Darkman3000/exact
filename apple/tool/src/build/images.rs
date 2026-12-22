@@ -53,6 +53,18 @@ pub(super) fn uses_edges(plan: &exact_plan::Plan) -> bool {
     selection::native_property(plan, &[PropId::SafeAreaExtend])
 }
 
+pub(super) fn select(
+    plan: &exact_plan::Plan,
+    product: &core_product::Selected,
+    resident: bool,
+    canvas_images: Option<bool>,
+) -> (bool, ImageEvents) {
+    let template = resident || (product.is_dynamic_core() && !product.module_host);
+    let enabled = canvas_images.unwrap_or_else(|| template || selection::native(plan, "Image"));
+    let events = ImageEvents::select(plan, enabled, template && canvas_images.is_none());
+    (enabled, events)
+}
+
 pub(super) fn attach_sources(sources: &mut Vec<PathBuf>, image_load: bool) {
     sources.group("swift", &["ImageLoader", "ImageView", "ImageHost"]);
     sources.group(

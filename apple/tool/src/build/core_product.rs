@@ -426,8 +426,8 @@ impl Selected {
         if !self.text_root && !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
+        self.config.images = images;
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
-            self.config.images = images;
             self.config.markdown_runs = crate::selection::markdown_labels(plan);
             self.config.select_control = exact_core_link::plan_uses_select(plan);
             self.config.key_routes = crate::selection::window_keys(plan);
@@ -498,23 +498,14 @@ impl Selected {
     /// archive's real `image_sizes` entry instead of a no-op stub (`LLP 1224.000` D2).
     pub(super) fn emit_image_sizes(
         &self,
-        images: bool,
-        selected_inputs: Option<captured_inputs::CapturedInputs>,
-        worker_engine: bool,
+        prefix: &str,
         header: &mut String,
         registry: &mut String,
     ) {
-        if !images || !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
+        if !self.config.images {
             return;
         }
-        let symbol = if worker_engine {
-            "exact_worker_image_sizes".to_owned()
-        } else {
-            match selected_inputs {
-                Some(selected) => format!("{}image_sizes", selected.prefix()),
-                None => "exact_session_image_sizes".to_owned(),
-            }
-        };
+        let symbol = format!("{prefix}image_sizes");
         *header += &format!(
             "bool {symbol}(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n"
         );
@@ -554,9 +545,7 @@ impl Selected {
         host_requires_std: bool,
     ) -> Result<PathBuf> {
         match self.own {
-            Some(Own::DynamicCore) => {
-                dynamic_archive(out, options, (catalogue, piece), self.module_host)
-            }
+            Some(Own::DynamicCore) => dynamic_archive(out, options, (catalogue, piece), self),
             Some(_) => {
                 let plan = self.ios_plan(
                     options.development,
@@ -769,6 +758,7 @@ fn dynamic_recipe(
     target: &str,
     catalogue: &str,
     piece: &str,
+    images: bool,
     extra_cfgs: &[&str],
 ) -> Vec<String> {
     let mut args = core_archive_args(directory, target, piece);
@@ -792,7 +782,7 @@ fn dynamic_recipe(
         (ios, "exact_grouped_rows"),
         (true, "exact_select_control"),
     ]));
-    catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
+    catalogue_flags(&mut flags, catalogue, images);
     if flags.contains(&"exact_native") {
         flags.extend(["--cfg", "exact_apple_markdown"]);
     }
@@ -805,13 +795,15 @@ fn dynamic_archive(
     out: &Path,
     options: Options,
     (catalogue, piece): (&str, &str),
-    module_host: bool,
+    selected: &Selected,
 ) -> Result<PathBuf> {
     let (_, library) = admit(options.development, catalogue, piece)?;
     let dir = out.join(DYNAMIC_DIRECTORY);
     let target = catalogue::target(options.simulator);
-    let mut args = dynamic_recipe(archive_path(&dir)?, target, catalogue, piece, &[]);
-    if module_host {
+    let path = archive_path(&dir)?;
+    let images = selected.config.images;
+    let mut args = dynamic_recipe(path, target, catalogue, piece, images, &[]);
+    if selected.module_host {
         args.extend(strings(&[
             "--features",
             if piece == "session" {
@@ -1028,7 +1020,8 @@ pub fn build_target_dynamic_core_archive(
             "exact_geometry_observers",
         ]);
     }
-    let mut args = dynamic_recipe(archive_path(&directory)?, target, catalogue, piece, &cfgs);
+    let path = archive_path(&directory)?;
+    let mut args = dynamic_recipe(path, target, catalogue, piece, true, &cfgs);
     let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;
     if let Some(deploy) = deployment_target {
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
