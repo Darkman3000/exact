@@ -139,6 +139,9 @@ pub fn font_face(
     let weight = match weight {
         Some("bold" | "700") => 700,
         Some("normal" | "400") => 400,
+        // The user agent gives strong a relative weight of bolder.
+        _ if name == "strong" && inherited_weight >= 700 => 900,
+        _ if name == "strong" => 700,
         _ if heading(name).is_some() => 700,
         _ => inherited_weight,
     };
@@ -233,6 +236,7 @@ pub fn size_keyword(value: &str) -> Option<SizeKeyword> {
         "max-content" => Some(SizeKeyword::MaxContent),
         "fit-content" => Some(SizeKeyword::FitContent),
         "stretch" => Some(SizeKeyword::Stretch),
+        "content" => Some(SizeKeyword::Content),
         _ => None,
     }
 }

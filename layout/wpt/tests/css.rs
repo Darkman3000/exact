@@ -298,6 +298,18 @@ fn declarations(input: &mut Parser<'_>) -> Result<Vec<RawDeclaration>, String> {
 pub struct Rule(Selectors, Result<Vec<RawDeclaration>, String>);
 
 impl Rule {
+    pub fn class_list(&self) -> bool {
+        self.0.class_list()
+    }
+
+    pub fn scoped_to_classes(&self) -> bool {
+        use scraper::selector::ToCss;
+        !self.reads_attributes()
+            && self.0.parts.iter().all(|(subject, selector, _)| {
+                *subject == Subject::Element && selector.to_css_string().starts_with('.')
+            })
+    }
+
     pub fn styles_first_line(&self) -> bool {
         self.0
             .parts
@@ -542,6 +554,16 @@ impl Cascade {
         let Some(overrides) = overrides else {
             return Ok(self.physical(writing));
         };
+        // CSSOM can move a physical shorthand past a logical longhand.
+        // The reading has already resolved the logical edges.
+        if overrides.contains_key("border-width")
+            && self.winners.keys().any(|name| {
+                (name.starts_with("border-block-") || name.starts_with("border-inline-"))
+                    && name.ends_with("-width")
+            })
+        {
+            return Err("script".into());
+        }
         let mut winners = self.physical_winners(writing);
         let mut rules = BTreeMap::new();
         for (prop, value) in overrides {

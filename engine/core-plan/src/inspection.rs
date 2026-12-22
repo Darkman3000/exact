@@ -85,6 +85,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     });
     let writer = links.property_mask & CLIPBOARD_WRITER != 0;
     let mut required = None;
+    let mut export = None;
     let mut admits_clipboard = |site| {
         (preview || host.supports_clipboard())
             && links
@@ -100,10 +101,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 return;
             }
             let key = catalog::qualified(prefix, value);
-            site(
-                AdmissionSite::ModuleSource(p.sources[row.source.0 as usize].name),
-                &key,
-            );
+            let source = p.sources[row.source.0 as usize].name;
+            site(AdmissionSite::ModuleSource(source), &key);
             record(&key, 1);
         });
     }
@@ -150,9 +149,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     _ if copy && (!writer || controls()) => {}
                     _ if copy => record("command.copyText", count),
                     _ if controls() && name != support::ROOT_FONT_COMMAND => {}
-                    #[cfg(feature = "text-export")]
-                    ("saveFile", 4) if p.module_named(name).is_none() => {
-                        record("command.saveFile.text", count)
+                    ("saveFile", 4) if host.splits_text_export(p) => {
+                        if host.counts_text_export(p, &mut export) {
+                            record("command.saveFile.text", count)
+                        }
                     }
                     ("openURL", 2) if one_way_url => record("command.openURL.reply", count),
                     ("setSelectionRange", 4) if commands && uikit => {
@@ -451,8 +451,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             (key, rule, 0, [0u16; 4])
         });
         rules.by_index_mut(rule_idx).2 += 1;
-        let (key, rule, _, _) = rules.by_index(rule_idx);
-        let rule = *rule;
+        let &(ref key, rule, _, _) = rules.by_index(rule_idx);
         if styled
             && b.is_style(StyleId::SafeArea)
             && code::binding_values::<SELECT>(p, &b, None, true, false, |value| {
@@ -580,15 +579,11 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
                 Err(code::ExpressionError::Shape) => emit("expression.literal-shape"),
                 Err(code::ExpressionError::Opcode(op)) => {
+                    use exact_core::scene_delta::{Field, StringProperty::NavigationBar};
                     if words
                         && matches!(
                             rule,
-                            Lower::Property(
-                                support::Field::Role
-                                    | support::Field::String(
-                                        exact_core::scene_delta::StringProperty::NavigationBar
-                                    )
-                            )
+                            Lower::Property(Field::Role | Field::String(NavigationBar))
                         )
                     {
                         let initial = state::direct(&code_at(b.expr), Opcode::LoadSlot)
@@ -703,16 +698,21 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && !(matches!(rule, Lower::ControlType) && theme::contextual(links))
                         && exact_core_eval::supported_opcode(op)
                     {
-                        if matches!(rule, Lower::ControlType) {
-                            emit(&format!("value.{key}"));
-                        } else {
-                            emit(if edge_missing {
+                        match rule {
+                            Lower::ControlType => emit(&format!("value.{key}")),
+                            #[cfg(any(test, exact_android_diagnostics))]
+                            _ if b.is_style(StyleId::Animation) => emit("animation.unreadable"),
+                            #[cfg(any(test, exact_android_diagnostics))]
+                            _ if b.is_style(StyleId::BackgroundImage) => {
+                                emit("background-image.unreadable")
+                            }
+                            _ => emit(if edge_missing {
                                 "style.border-binding-unlinked"
                             } else if paint || style.is_some() {
                                 binding_gap(paint, closed)
                             } else {
                                 "style-binding.computed"
-                            });
+                            }),
                         }
                     }
                 }
@@ -856,9 +856,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let has_submit = lookup("handlers.event.submit").is_some();
     let has_error = lookup("handlers.event.error").is_some();
     #[cfg(feature = "desktop-audio")]
-    let audio = host == AdmissionHost::Portable && links.native.is_some_and(|t| t.desktop_audio);
-    #[cfg(feature = "desktop-audio")]
-    let timed = audio && links.native.is_some_and(|t| t.media_time);
+    let media = links
+        .native
+        .filter(|t| host == AdmissionHost::Portable && t.desktop_audio);
     let has_drag_start = lookup("handlers.event.scrolldragstart").is_some();
     let has_refresh = lookup("handlers.event.refresh").is_some();
     #[cfg(not(exact_core_no_std))]
@@ -958,17 +958,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
         #[cfg(feature = "desktop-audio")]
-        let listening = audio
-            && name == Some("Video")
-            && links
-                .native
-                .is_some_and(|t| native_tables::desktop_media(p, &n, t));
+        let listening =
+            name == Some("Video") && media.is_some_and(|t| native_tables::desktop_media(p, &n, t));
         #[cfg(not(feature = "desktop-audio"))]
         let listening = false;
         if name == Some("Video") && !listening {
             let sound = native_tables::is_audio(p, &n);
             #[cfg(feature = "desktop-audio")]
-            if audio && !sound {
+            if media.is_some() && !sound {
                 a.count_str("node.UnsupportedVideo", 1, true);
             }
             if sound && (host != UIKit || !native_tables::foreground_audio(p, &n)) {
@@ -1022,7 +1019,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 E::Drop if !node_bindings(p, &n).any(|b| b.is_prop(PropId::DropAccept)) => {
                     Some("handlers.drop-target")
                 }
-                E::Selectionchange if uikit && !native_tables::is_textarea(p, &n) => {
+                E::Selectionchange if uikit && !native_tables::editor(p, &n, Site::SELECTION) => {
                     Some("handlers.selectionchange-target")
                 }
                 E::Submit
@@ -1038,13 +1035,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     Some("handlers.submit-target")
                 }
                 #[cfg(feature = "desktop-audio")]
-                E::Ended if audio && !listening => Some("handlers.ended-target"),
-                #[cfg(feature = "desktop-audio")]
-                E::Timeupdate | E::Durationchange if timed && !listening => {
-                    Some("handlers.media-time-target")
-                }
-                #[cfg(feature = "desktop-audio")]
-                E::Error if audio && !listening && links.property_mask & IMAGE_ERRORS == 0 => {
+                E::Error
+                    if media.is_some() && !listening && links.property_mask & IMAGE_ERRORS == 0 =>
+                {
                     Some("handlers.error-target")
                 }
                 E::Error if has_error && name != Some("Image") && !listening => {
@@ -1056,6 +1049,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 E::Refresh if has_refresh && !is_refresh_owner(n.node_type) => {
                     Some("handlers.refresh-target")
                 }
+                #[cfg(feature = "desktop-audio")]
+                event if !listening => media.and_then(|t| t.media_target_error(event)),
                 _ => None,
             } {
                 a.count_str(key, 1, true);
@@ -1472,9 +1467,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if let Some(native) = links.native.filter(|_| native_required != 0) {
         native.admit(p, sheet_host, &mut a);
     }
-    #[cfg(not(any(exact_native, exact_core_no_std)))]
+    #[cfg(not(any(exact_core_no_std, all(exact_native, exact_core_product))))]
     if words {
-        native_tables::check_sheet_bindings(p, sheet_host, &mut a);
+        native_tables::check_dialog_bindings(p, sheet_host, &mut a, &mut site);
     }
     if DATA
         && !p.fetches.is_empty()

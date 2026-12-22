@@ -489,6 +489,10 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     press(&mut app, "switch-part");
     assert!(app.host.find("reply").is_none());
     assert!(app.host.find("save-reply").is_none());
+    assert!(
+        app.host.find("reuse-question").is_none(),
+        "keep the edited draft"
+    );
     press(&mut app, "latest");
     assert_eq!(app.host.text("reply").as_deref(), Some("Green tea"));
     assert!(!app.host.take_post_attention());
@@ -563,6 +567,39 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(app.host.field_text(face.field.node), "Third");
     assert_eq!(app.host.text("reply").as_deref(), Some("Green tea"));
     press(&mut app, "older");
+    preview(&mut app, "save-chat");
+    let (x, y) = point(&app, "save-chat");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    press(&mut app, "export-scope");
+    wait(&mut app, "one exchange", &|app| {
+        app.host.find("save-chat").is_some() && app.host.find("answer-1").is_none()
+    });
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert!(saved.try_recv().is_err());
+    assert_eq!(app.host.text("prompt-0").as_deref(), Some(question));
+    assert_eq!(app.host.text("answer-0").as_deref(), Some("Ocha"));
+    let (x, y) = point(&app, "save-chat");
+    for event in [Input::Down(x, y), Input::Up(x, y)] {
+        app.dispatch(event, show).unwrap();
+    }
+    let (name, text) = saved.try_recv().unwrap();
+    assert_eq!(name, "Exchange.json");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+        serde_json::json!({"messages": [
+            {"role":"user", "content": question},
+            {"role":"assistant", "content":"Ocha"}
+        ]})
+    );
+    press(&mut app, "cancel-export");
+    preview(&mut app, "save-chat");
+    assert_eq!(app.host.text("answer-1").as_deref(), Some("Green tea"));
+    press(&mut app, "cancel-export");
+    assert_eq!(app.host.field_text(face.field.node), "Third");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     press(&mut app, "review");
     assert!(app.host.find("older").is_none());
     assert_eq!(app.host.text("outgoing").as_deref(), Some("Third"));
@@ -625,6 +662,30 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(pane(&app).offset, 0.);
     assert_eq!(app.host.text("reply").as_deref(), Some("The newest two."));
     assert_eq!(app.host.field_text(face.field.node), "Third");
+
+    // A reply too long for the offline reader must not strand the earlier pair.
+    press(&mut app, "review");
+    press(&mut app, "send");
+    let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    let answer =
+        serde_json::json!({"done":true,"message":{"role":"assistant","content":"a".repeat(16385)}});
+    reply(&mut app, peer, &answer.to_string());
+    press(&mut app, "older");
+    preview(&mut app, "export-limit");
+    assert!(app.host.find("save-chat").is_none());
+    press(&mut app, "export-scope");
+    wait(&mut app, "shorter preview", &|app| {
+        app.host.find("save-chat").is_some()
+    });
+    assert_eq!(
+        app.host.text("answer-0").as_deref(),
+        Some("The newest two.")
+    );
+    assert!(app.host.find("answer-1").is_none());
+    press(&mut app, "export-scope");
+    assert!(app.host.find("save-chat").is_none());
+    assert!(app.host.find("export-limit").is_some());
+    press(&mut app, "cancel-export");
     press(&mut app, "back");
     press(&mut app, "discard");
     press(&mut app, "model-1");
@@ -743,6 +804,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
 
     // Fill the history, then lose the reply that displaces its oldest pair.
     for i in 1..=9 {
+        let area = app.input_face().unwrap().0.area;
         press(&mut app, "review");
         press(&mut app, "send");
         let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
@@ -751,10 +813,27 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
             peer,
             &format!(r#"{{"done":true,"message":{{"role":"assistant","content":"reply {i}"}}}}"#),
         );
+        assert_eq!(
+            app.input_face().unwrap().0.area,
+            area,
+            "reply must not rewrap the draft"
+        );
         assert!(
             app.host.find("new-message").is_some(),
             "offer a fresh draft"
         );
+        if i == 3 {
+            press(&mut app, "older");
+            press(&mut app, "switch-part");
+            let (x, y) = point(&app, "reuse-question");
+            app.dispatch(Input::Down(x, y), |f, _| Ok(f)).unwrap();
+            press(&mut app, "older");
+            press(&mut app, "switch-part");
+            assert_eq!(point(&app, "reuse-question"), (x, y));
+            app.dispatch(Input::Up(x, y), |f, _| Ok(f)).unwrap();
+            assert!(app.take_replacement().is_none());
+            press(&mut app, "latest");
+        }
         if i == 2 {
             press(&mut app, "older");
             assert!(app.host.find("new-message").is_none());
@@ -773,7 +852,25 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
                 listener.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
             );
-            let edit = draft.replace(0..0, "Next").unwrap().unwrap();
+            press(&mut app, "older");
+            assert!(app.host.find("reuse-question").is_none());
+            press(&mut app, "switch-part");
+            let expected = app.host.text("question").unwrap();
+            press(&mut app, "reuse-question");
+            let (revision, reuse) = app.take_replacement().unwrap();
+            assert_eq!(revision, draft.revision());
+            assert_eq!(reuse.range, Some([0, 4096]));
+            assert_eq!(reuse.text, expected);
+            let edit = draft.replace(0..0, &reuse.text).unwrap().unwrap();
+            app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+            assert!(app.host.find("reuse-question").is_none());
+            assert!(app.host.find("send").is_none());
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            press(&mut app, "latest");
+            let edit = draft.replace(0..draft.units(), "Next").unwrap().unwrap();
             app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
         }
     }

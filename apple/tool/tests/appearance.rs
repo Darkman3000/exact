@@ -104,7 +104,7 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                     }
                 }
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 149, "{row}");
+                    assert_eq!(row["comparisons"], 165, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(
@@ -388,7 +388,12 @@ final class HoverEvent: UIEvent {
 }
 
 final class Snapshot {
-    var entries: [ExactSceneEntry] = []
+    var mounts: [UInt32: ExactSceneEntry] = [:]
+    var entryReads = 0
+    var entries: [ExactSceneEntry] {
+        entryReads += 1
+        return Array(mounts.values)
+    }
     let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
     deinit { raw.deallocate() }
     var nodesMap: [UInt32: ExactSceneNode] = [:]
@@ -408,6 +413,8 @@ final class Snapshot {
     func children(_ id: UInt32) -> [UInt32] { childrenMap[id] ?? [] }
     func role(_ id: UInt32) -> SceneRole { .none }
     func name(_ id: UInt32) -> String { "" }
+    var link: UInt32?
+    var styledPress = false
     var reader: ExactSceneText?
     var readerText = "One mountain"
     func text(_ id: UInt32) -> String { id == reader?.node ? readerText : "" }
@@ -421,6 +428,8 @@ final class Snapshot {
         nodesMap[id].map { NativeTarget(target: ExactSceneTarget(revision: 1, node: id, generation: $0.generation)) }
     }
     func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+        if table == .href, id == link { return ExactSceneHref() as? T }
+        if table == .pressfeedback, styledPress { return ExactScenePressFeedback() as? T }
         if table == .text, id == reader?.node { return reader as? T }
         if table == .lineargradient, id == gradient?.node { return gradient as? T }
         if table == .effect { return effects[id] as? T }
@@ -485,6 +494,7 @@ final class SessionView: UIView {
     let dialogues = DialogStub()
     let modals = ProbeSheets()
     var controllers = [UInt64: UIViewController]()
+    var entryByNode: [UInt32: ExactSceneEntry] { snapshot?.mounts ?? [:] }
     func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
         fatalError("unexpected sheet dismissal")
     }
@@ -575,6 +585,40 @@ final class SessionView: UIView {
         check(window.hitTest(overlap, with: nil) === rearControl, "front scroller hides overflowing control behind it")
         check(window.hitTest(background, with: nil) === front, "unoccupied front scroller loses its touch surface")
         front.addSubview(frontControl)
+        if fault == "baseline" {
+            let layer = frontControl.layer
+            func feedback() -> CABasicAnimation? { layer.animation(forKey: "exact.link") as? CABasicAnimation }
+            s.link = 34
+            frontControl.alpha = 0.8
+            hrefFace(34)
+            frontControl.isHighlighted = true
+            let dim = feedback()
+            check(dim?.isAdditive == true && abs((dim?.fromValue as? Float ?? 0) + 0.28) < 0.001,
+                  "a pressed link did not dim relative to its opacity")
+            frontControl.isHighlighted = false
+            check(feedback()?.duration == 0.2 && layer.opacity == 0.8
+                  && (feedback()?.beginTime ?? 0) >= (dim?.beginTime ?? 0) + 0.099,
+                  "a quick tap lost its release or changed the model opacity")
+            frontControl.isHighlighted = true
+            frontControl.cancelTracking(with: nil)
+            frontControl.isHighlighted = false
+            check(feedback() == nil, "a cancelled link stayed dim")
+            frontControl.isHighlighted = true
+            s.styledPress = true
+            hrefFace(34)
+            check(feedback() == nil, "authored feedback inherited a held dim")
+            frontControl.isHighlighted = false
+            frontControl.isHighlighted = true
+            check(feedback() == nil, "link dim took over authored press feedback")
+            frontControl.isHighlighted = false
+            s.styledPress = false
+            s.link = nil
+            hrefFace(34)
+            frontControl.isHighlighted = true
+            check(feedback() == nil, "reused control inherited a link's dim")
+            frontControl.isHighlighted = false
+            frontControl.alpha = 1
+        }
         check(window.hitTest(overlap, with: nil) === frontControl, "front scroller's control loses to the control behind it")
         frontControl.removeFromSuperview()
 
@@ -1025,7 +1069,12 @@ final class SessionView: UIView {
         checkTranslation(check)
         checkParagraph(s, check)
         checkGradient(s, check)
-        if fault == "baseline" { checkVoice(s, check) }
+        if fault == "baseline" {
+            let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
+            let host = SessionView(frame: rect, identity: 1, exactApp: nil, isPrimary: true, rooted: true)
+            GestureInput().checkLift(in: host, check)
+            checkVoice(s, check)
+        }
         checkScalePivot(s, check)
         checkScrollHits(window, s, check)
 
@@ -1192,7 +1241,7 @@ final class SessionView: UIView {
         entry.node = 20
         entry.visit = 2
         entry.modal_group = 1
-        s.entries = [entry]
+        s.mounts[20] = entry
         controllers[2] = sheetVC
         s.add(20, parent: -1, kind: .box, flags: 0, frame: bounds)
         let (sBtn, sField, sLink, sUnder, sHover, _, sRestored) = mountControls(in: sheetContent, base: 20, s: s)
@@ -1201,16 +1250,19 @@ final class SessionView: UIView {
         rootVC.present(sheet, animated: false) {
             window.layoutIfNeeded()
             check(published().isEmpty, "the sheet exposed its presenter to accessibility")
-            s.entries[0].order = 1 << 30
+            s.mounts[20]!.order = 1 << 30
             let caption = UIAccessibilityElement(accessibilityContainer: sheetContent)
             let route = self.rootAccessibility { [rBtn, sBtn, caption] }
             check(route.contains { $0 as? UIView === rBtn }, "an undimmed sheet hid the presenter")
             check(!route.contains { $0 as? UIView === sBtn || $0 as? UIAccessibilityElement === caption },
                   "the presenter repeated a sheet control or caption")
-            s.entries[0].visit = 3
+            sheetContent.tag = 21
+            check(published().isEmpty, "a replaced sheet node exposed the route")
+            sheetContent.tag = 20
+            s.mounts[20]!.visit = 3
             check(published().isEmpty, "a stale sheet exposed the presenter")
-            s.entries[0].visit = 2
-            s.entries[0].order = 0
+            s.mounts[20]!.visit = 2
+            s.mounts[20]!.order = 0
             check(published().isEmpty, "a raised sheet left the presenter accessible")
             check(!sheetContent.isDescendant(of: self), "sheet setup: expected sheet outside SessionView")
             let hitSheetBtn = window.hitTest(self.center(of: sBtn, in: window), with: nil)
@@ -1247,12 +1299,52 @@ final class SessionView: UIView {
                       "the sheet gradient disagreed with UIKit’s presentation override")
                 if owner === window { check(!dark, "the window overrode the sheet gradient") }
             }
-            sheet.dismiss(animated: false) {
-                check(published().contains(rBtn), "the dismissed sheet hid the route")
-                nav.willMove(toParent: nil)
-                nav.view.removeFromSuperview()
-                nav.removeFromParent()
-                report(failures)
+            func finish() {
+                sheet.dismiss(animated: false) {
+                    check(published().contains(rBtn), "the dismissed sheet hid the route")
+                    nav.willMove(toParent: nil)
+                    nav.view.removeFromSuperview()
+                    nav.removeFromParent()
+                    report(failures)
+                }
+            }
+            guard self.fault == "baseline" || self.fault == "only-top-sheet" else { return finish() }
+
+            let page = UIViewController()
+            let inner = UINavigationController(rootViewController: page)
+            inner.modalPresentationStyle = .pageSheet
+            let button = UIButton()
+            page.view.addSubview(button)
+            var innerEntry = ExactSceneEntry()
+            innerEntry.node = 30
+            innerEntry.visit = 3
+            innerEntry.modal_group = 2
+            innerEntry.order = 1 << 30
+            page.view.tag = 30
+            s.mounts[30] = innerEntry
+            self.controllers[3] = page
+            self.modals.navigation[2] = inner
+            sheet.present(inner, animated: false) {
+                // A live upper sheet cannot expose a route blocked by the lower sheet.
+                if self.fault == "only-top-sheet" { self.modals.navigation[1] = nil }
+                check(published().isEmpty, "the inner sheet bypassed the outer sheet")
+                self.modals.navigation[1] = sheet
+                s.mounts[20]!.order = 1 << 30
+                let innerCaption = UIAccessibilityElement(accessibilityContainer: button)
+                let reads = s.entryReads
+                let elements = self.rootAccessibility { [rBtn, sBtn, caption, button, innerCaption] }
+                check(s.entryReads == reads, "reading sheets copied the route table")
+                check(elements.filter { $0 as? UIView === rBtn }.count == 1,
+                      "two undimmed sheets lost or repeated the route")
+                check(!elements.contains { $0 as? UIView === sBtn || $0 as? UIView === button ||
+                    $0 as? UIAccessibilityElement === caption || $0 as? UIAccessibilityElement === innerCaption },
+                    "the route repeated an element from a nested sheet")
+                s.mounts[30]!.order = 0
+                check(published().isEmpty, "a blocking inner sheet exposed the route")
+                inner.dismiss(animated: false) {
+                    check(published().contains(rBtn), "the detached inner sheet still covered the route")
+                    finish()
+                }
             }
         }
     }
@@ -1339,6 +1431,7 @@ final class SessionView: UIView {
             source("transform/TransformHost.swift"),
             source("transform/LayoutPan.swift"),
             source("transform/AxisLayoutPan.swift"),
+            source("transform/PanSelection.swift"),
             source("swift/GestureScroll.swift"),
             source("tool/tests/appearance/Gradient.swift"),
             source("tool/tests/appearance/TransitionChoices.swift"),
@@ -1372,6 +1465,7 @@ final class SessionView: UIView {
         device.install(&product)?;
         let expected = serde_json::json!({
             "baseline": [],
+            "only-top-sheet": ["the inner sheet bypassed the outer sheet"],
             "stale-gradient": ["the gradient reversed or missed the box"],
             "flush-gesture": ["gesture drew before the rest of the frame"],
             "omit-fade-shadow": ["the outer shadows did not follow the highlight opacity"],

@@ -791,6 +791,9 @@ fn main() {
         }
         generate_pair(native, &format!("-{catalogue}"));
     }
+    select_standalone(&mut table, |name| {
+        !runtime.native && env::var_os(format!("CARGO_CFG_EXACT_{}", name.to_uppercase())).is_some()
+    });
     runtime.filter(&mut table);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
         && env::var_os("CARGO_CFG_EXACT_SDUI").is_none()
@@ -975,41 +978,65 @@ fn focus_extension_layouts(table: &Value) {
     fs::write(out.join("scene-focus-layouts.rs"), rust).unwrap();
 }
 
-// Optional per-app UIKit rows (audio, hatches) carry version bits and matching
-// generated header selectors so archive and Swift readers cannot disagree.
+// The native catalogue already includes these rows. A smaller product
+// can request them independently without selecting the other native rows.
+fn select_standalone(table: &mut Value, selected: impl Fn(&str) -> bool) {
+    for row in table["tables"].as_array_mut().unwrap() {
+        if row["standalone"].as_str().is_some_and(&selected) {
+            row["feature"] = row["standalone"].take();
+        }
+    }
+}
+
 fn optional_headers(source: &Value, out: &std::path::Path) {
     let mut arms = String::new();
-    for (audio, hatches) in [(true, false), (false, true), (true, true)] {
+    let pairs = [(true, false), (false, true), (true, true)];
+    let native = pairs.map(|pair| (pair, (false, false)));
+    let standalone = pairs.map(|pair| ((false, false), pair));
+    for ((audio, hatches), (shortcuts, advisory)) in native.into_iter().chain(standalone) {
+        let native = audio || hatches;
         let mut base = source.clone();
+        select_standalone(&mut base, |name| match name {
+            "shortcuts" => shortcuts,
+            "advisory" => advisory,
+            _ => unreachable!(),
+        });
         if !audio {
             omit(&mut base, &["tables"], "audio");
         }
         if !hatches {
             omit(&mut base, &["tables"], "hatches");
         }
-        for vectors in [false, true] {
-            for admission in [false, true] {
-                for tier2 in [false, true] {
-                    for images in [false, true] {
-                        let runtime = Runtime {
-                            admission,
-                            native: true,
-                            typography: true,
-                            images,
-                            vectors,
-                            tier2_text: tier2,
-                        };
-                        let mut selected = runtime.catalogue(&base);
-                        runtime.filter(&mut selected);
-                        let table = runtime.reader_table(selected);
-                        let key =
-                            format!("{audio},{hatches},{admission},{vectors},{images},{tier2}");
-                        let suffix = format!("-opt-{}", key.replace(',', "-"));
-                        generate(&table, &suffix);
-                        w!(arms, "({key}) => scene_header_pair!({suffix:?}),\n");
-                    }
+        for mask in 0..16 {
+            let [vectors, extra, tier2, images] = [1, 2, 4, 8].map(|bit| mask & bit != 0);
+            let runtime = Runtime {
+                admission: native && extra,
+                native,
+                typography: native || extra,
+                images,
+                vectors,
+                tier2_text: tier2,
+            };
+            let mut selected = runtime.catalogue(&base);
+            runtime.filter(&mut selected);
+            // Like the regular image headers, preserve the image schema for
+            // plain text and the core schema for Tier 2 without typography.
+            let table = if images && !runtime.typography {
+                if tier2 {
+                    selected["version"] = selected["core_version"].clone();
                 }
-            }
+                selected
+            } else {
+                runtime.reader_table(selected)
+            };
+            let key = if native {
+                format!("Native({audio},{hatches},{extra},{vectors},{images},{tier2})")
+            } else {
+                format!("Standalone({shortcuts},{advisory},{extra},{vectors},{images},{tier2})")
+            };
+            let suffix = format!("-opt-{}", key.replace([',', '(', ')'], "-"));
+            generate(&table, &suffix);
+            w!(arms, "{key} => scene_header_pair!({suffix:?}),\n");
         }
     }
     fs::write(
@@ -1114,11 +1141,10 @@ fn generate(table: &Value, suffix: &str) {
 }
 fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let mut version = table["version"].as_u64().unwrap();
-    if list(&table["tables"]).iter().any(|row| row["feature"] == "audio") {
-        version |= table["audio_version_bit"].as_u64().unwrap();
-    }
-    if list(&table["tables"]).iter().any(|row| row["feature"] == "hatches") {
-        version |= table["hatches_version_bit"].as_u64().unwrap();
+    for feature in ["audio", "hatches", "shortcuts", "advisory"] {
+        if list(&table["tables"]).iter().any(|row| row["feature"] == feature) {
+            version |= table[format!("{feature}_version_bit")].as_u64().unwrap();
+        }
     }
     let mut rust = format!("pub const SCHEMA: u32 = {version};\n");
     let mut c = String::from("#pragma once\n#include <stdint.h>\n");

@@ -23,10 +23,11 @@ pub(crate) fn any_instruction(plan: &Plan, mut pred: impl FnMut(Instruction) -> 
 fn action_command(
     plan: &exact_plan::Plan,
     id: exact_plan::ActionsId,
-    matches: impl Fn(&str) -> bool,
+    matches: impl Fn(&str, u64) -> bool,
 ) -> bool {
-    Scan::instructions(&plan.read_code_at(plan.action(id).body).0)
-        .any(|ins| ins.op == Opcode::Command && matches(plan.str(StrId(ins.args[0] as u32))))
+    Scan::instructions(&plan.read_code_at(plan.action(id).body).0).any(|ins| {
+        ins.op == Opcode::Command && matches(plan.str(StrId(ins.args[0] as u32)), ins.args[1])
+    })
 }
 
 #[path = "code_wheel.rs"]
@@ -38,7 +39,7 @@ pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Key, Keycapture};
     plan.handlers.iter().any(|h| {
         !matches!(h.event, Key | Keycapture)
-            && action_command(plan, h.action, |name| name == "stopPropagation")
+            && action_command(plan, h.action, |name, _| name == "stopPropagation")
     })
 }
 
@@ -54,7 +55,7 @@ pub fn bubbling_keys(
         .filter(|h| {
             let params = plan.action(h.action).params;
             params.len > h.args.len + 1
-                || action_command(plan, h.action, |name| {
+                || action_command(plan, h.action, |name, _| {
                     matches!(name, "stopPropagation" | "preventDefault")
                 })
         })
@@ -79,6 +80,26 @@ pub fn native_action_entries(
         .chain(plan.mutations.iter().filter_map(|m| m.then))
         .chain(plan.mutation_failures.iter().map(|m| m.action))
         .filter(move |action| seen.insert(*action))
+}
+
+fn text_export(name: &str, n: u64) -> bool {
+    name == "saveFile" && n == 4
+}
+
+fn has_save_file(plan: &Plan) -> bool {
+    plan.strings.iter().any(|s| s == "saveFile") && plan.module_named("saveFile").is_none()
+}
+
+/// Only a callable text overload needs a native save panel.
+pub fn text_export_required(plan: &Plan) -> bool {
+    has_save_file(plan)
+        && native_action_entries(plan).any(|action| action_command(plan, action, text_export))
+}
+
+/// The archive must also recognize an unused declaration when it checks the bundled plan.
+#[cfg(not(exact_core_no_std))]
+pub fn declares_text_export(plan: &Plan) -> bool {
+    has_save_file(plan) && crate::any_command(plan, text_export)
 }
 
 /// The native writer implements only the SDK's unit effect taking { text: string }.
@@ -127,7 +148,7 @@ fn clipboard_required_for<const PACKAGES: bool>(plan: &exact_plan::Plan) -> bool
         return false;
     }
     native_action_entries(plan).any(|action| {
-        action_command(plan, action, |name| {
+        action_command(plan, action, |name, _| {
             clipboard_command_for::<PACKAGES>(plan, name)
         })
     })
@@ -253,20 +274,7 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
                 {
                     return
                 }
-                Opcode::LoadResource
-                | Opcode::PendingResource
-                | Opcode::FailedResource
-                | Opcode::FailureResource
-                | Opcode::CurrentResource
-                | Opcode::HasMoreResource
-                | Opcode::CappedResource
-                | Opcode::PendingMoreResource
-                | Opcode::FailedMoreResource
-                | Opcode::FailureMoreResource
-                    if DATA =>
-                {
-                    n + s.args[0] as usize
-                }
+                op if DATA && exact_core_eval::reads_resource(op) => n + s.args[0] as usize,
                 _ => return,
             };
             order.reads(i, source);
@@ -343,7 +351,7 @@ mod domain {
     use crate::{direct, vocab::StyleId};
     use alloc::collections::BTreeSet;
     use alloc::vec::Vec;
-    use exact_plan::{BindingsRow, Opcode, Plan, SlotsId, Value};
+    use exact_plan::{BindingsRow, Code, Opcode, Plan, SlotsId, Value};
     fn literal(p: &Plan, op: Opcode, arg: u64) -> Option<Value> {
         match op {
             Opcode::Number => Some(Value::Number(f64::from_bits(arg))),
@@ -440,6 +448,56 @@ mod domain {
         } else {
             0
         }
+    }
+
+    /// The open product reader accepts plain styles, numeric widths and RGB
+    /// literals. The shorthand repeats its guard on all three components.
+    pub fn plain_list_border(p: &Plan, style: Code, width: Code, ink: Code) -> bool {
+        let style = border_choice(p, style, |v| matches!(v.as_str(), Some("solid" | "none")));
+        let width = border_choice(
+            p,
+            width,
+            |v| matches!(v, Value::Number(n) if *n == f64::from(*n as u16)),
+        );
+        let ink = border_choice(p, ink, |v| {
+            v.as_str()
+                .and_then(|s| s.strip_prefix('#'))
+                .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        });
+        width == ink && style.is_some_and(|guard| width.is_some_and(|w| w.is_empty() || w == guard))
+    }
+
+    // A literal has an empty guard. A direct choice returns its entire predicate
+    // so the three comparisons include slot, item and threshold.
+    fn border_choice(p: &Plan, expr: Code, accepts: fn(&Value) -> bool) -> Option<Vec<Step>> {
+        use exact_plan::Stdlib;
+        use Opcode::{Call, Gt, Jump, JumpIfFalse, LoadItem, LoadSlot, Number, Str};
+        let (mut steps, ret) = decode(&p.code_at(expr))?;
+        let valid = |(_, op, arg)| literal(p, op, arg).is_some_and(|v| accepts(&v));
+        if let [one] = steps.as_slice() {
+            return valid(*one).then(Vec::new);
+        }
+        let [guard @ .., (_, JumpIfFalse, target), yes, (_, Jump, end), no] = steps.as_slice()
+        else {
+            return None;
+        };
+        if *target != no.0 || *end != ret || !valid(*yes) || !valid(*no) {
+            return None;
+        }
+        let [(_, LoadSlot, slot), test @ ..] = guard else {
+            return None;
+        };
+        let direct = match test {
+            [(_, Str | LoadItem, _), (_, Call, f)] => *f == Stdlib::Includes as u64,
+            [(_, Call, f), (_, Number, _), (_, Gt, _)] => *f == Stdlib::Length as u64,
+            _ => false,
+        };
+        let row = p.slots.get(*slot as usize)?;
+        if !direct || row.owner.is_some() || p.type_(row.ty).kind != exact_plan::TypeKind::List {
+            return None;
+        }
+        steps.truncate(guard.len());
+        Some(steps)
     }
 
     /// Numeric literals that can reach the result, including both arms of a choice.
@@ -569,52 +627,18 @@ mod domain {
                     op,
                     Opcode::LoadSlot
                         | Opcode::LoadDerive
-                        | Opcode::LoadResource
-                        | Opcode::PendingResource
-                        | Opcode::FailedResource
-                        | Opcode::CurrentResource
-                        | Opcode::HasMoreResource
-                        | Opcode::CappedResource
-                        | Opcode::PendingMoreResource
-                        | Opcode::FailedMoreResource
-                        | Opcode::FailureMoreResource
                         | Opcode::PendingMutation
                         | Opcode::FailedMutation
                         | Opcode::LoadItem
                         | Opcode::LoadIndex
                         | Opcode::LoadBound
                         | Opcode::LoadParam
-                        | Opcode::Field
-                        | Opcode::Str
-                        | Opcode::Number
-                        | Opcode::Bool
-                        | Opcode::Some
-                        | Opcode::None
-                        | Opcode::Add
-                        | Opcode::Sub
-                        | Opcode::Mul
-                        | Opcode::Div
-                        | Opcode::Rem
-                        | Opcode::Neg
-                        | Opcode::Eq
-                        | Opcode::Ne
-                        | Opcode::Lt
-                        | Opcode::Le
-                        | Opcode::Gt
-                        | Opcode::Ge
-                        | Opcode::Not
-                        | Opcode::LoadLocal
-                        | Opcode::BindLocal
-                        | Opcode::DropLocal
-                        | Opcode::Unwrap
-                        | Opcode::Pop
-                        | Opcode::Concat
-                        | Opcode::List
-                        | Opcode::Record
-                ) || (jump
-                    && at < arg
-                    && arg <= *decision
-                    && (arg == *decision || guard.binary_search_by_key(&arg, |s| s.0).is_ok()))
+                ) || exact_core_eval::local_expression(op)
+                    || exact_core_eval::ResourcePart::from_opcode(op).is_some()
+                    || (jump
+                        && at < arg
+                        && arg <= *decision
+                        && (arg == *decision || guard.binary_search_by_key(&arg, |s| s.0).is_ok()))
                     || (p.surface == "terminal"
                         && (jump || op == Opcode::Map)
                         && (arg <= *decision || arg == *other))
@@ -814,7 +838,7 @@ mod domain {
     }
 }
 
-pub use domain::{display_toggles, literal_numbers, optional_displays};
+pub use domain::{display_toggles, literal_numbers, optional_displays, plain_list_border};
 pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
 
 pub(crate) use scalar::{boolean_choice, filter_choice};

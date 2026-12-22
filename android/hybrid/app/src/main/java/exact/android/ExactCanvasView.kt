@@ -1001,20 +1001,14 @@ class ExactCanvasView(
             primitives.drawButtonCaption(canvas, scene, node, wPx, hPx, symbols, ink())
         }
         if (node.kind == KIND_TEXT && wPx > 0f) {
-            // Shape at the committed width once. Only the visible bounds change on a frame.
-            val edges = node.fieldHints
-            val textWidth = (node.width - (edges?.left ?: 0f) - (edges?.right ?: 0f)).coerceAtLeast(0f) * density
-            val clipped = node.animatingLayout || (node.singleLine && !node.ellipsize)
-            if (clipped || edges != null) canvas.save()
-            if (clipped) canvas.clipRect(0f, 0f, wPx, hPx)
-            if (edges != null) canvas.translate(edges.left * density, edges.top * density)
-            if (!scene.tier2.draw(canvas, node, density, isDarkMode)) {
+            canvas.drawLabel(node, density, wPx, hPx, drawGlyphs = {
+                scene.tier2.draw(canvas, node, density, isDarkMode)
+            }) { textWidth ->
                 when {
                     INLINE_PARAGRAPHS && node.children.isNotEmpty() -> primitives.drawParagraph(canvas, scene, node, textWidth, ink())
                     node.text.isNotEmpty() -> primitives.drawTextFast(canvas, node, textWidth, ink())
                 }
             }
-            if (clipped || edges != null) canvas.restore()
         }
 
         if (node.isScrollable) {
@@ -1368,7 +1362,7 @@ class ExactCanvasView(
         return super.onTouchEvent(event)
     }
 
-    private fun hitTest(xDp: Float, yDp: Float): CanvasHitResult =
+    internal fun hitTest(xDp: Float, yDp: Float): CanvasHitResult =
         hitTestScene(
             scene,
             renderRootOverride,

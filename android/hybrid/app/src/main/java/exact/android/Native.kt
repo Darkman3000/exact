@@ -1,5 +1,6 @@
 package exact.android
 
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -335,6 +336,10 @@ open class TextMeasurer(
             if (natural <= width) {
                 val fm = entry.metrics
                 singleLineMetrics(natural, fm.ascent, fm.descent, lineHeight, density, out)
+                if (TEXT_BOX && maxLines < 0) {
+                    out[1] = (-fm.ascent + lineLeadingShiftPx(fm.ascent, fm.descent, lineHeight * density)) / density
+                    out[2] = out[1]
+                }
                 return
             }
         }
@@ -353,9 +358,8 @@ open class TextMeasurer(
             if (ellipsize) builder.setEllipsize(TextUtils.TruncateAt.END)
         }
         if (lineHeight.isFinite() && lineHeight > 0f) {
-            // StaticLayout advances in whole pixels. Round the target before subtracting the face's advance.
-            val natural = paint.getFontMetricsInt(null)
             val pitch = (lineHeight * density).roundToInt()
+            val natural = paint.layoutAdvancePx(pitch)
             if (natural > 0) builder.setLineSpacing((pitch - natural).toFloat(), 1f)
         }
         return builder.build()
@@ -365,7 +369,8 @@ open class TextMeasurer(
         content: CharSequence, paint: TextPaint, widthPx: Int, lineHeight: Float, maxLines: Int, out: FloatArray,
     ) {
         val fm = paint.fontMetrics
-        val layout = layout(content, paint, widthPx, lineHeight, maxLines)
+        // JNI uses the sign bit of the line limit to request an alphabetic end edge.
+        val layout = layout(content, paint, widthPx, lineHeight, if (TEXT_BOX) maxLines and Int.MAX_VALUE else maxLines)
         var widest = 0f
         for (i in 0 until layout.lineCount) {
             val lw = layout.getLineWidth(i)
@@ -375,6 +380,7 @@ open class TextMeasurer(
         multilineMetrics(
             widest,
             layout.height,
+            layout.spacingAdd,
             layout.lineCount,
             firstBaseline,
             fm.ascent,
@@ -384,7 +390,20 @@ open class TextMeasurer(
             density,
             out,
         )
+        if (TEXT_BOX && maxLines < 0 && layout.lineCount > 0) {
+            val shift = lineLeadingShiftPx(fm.ascent, fm.descent, lineHeight * density)
+            out[1] = (layout.getLineBaseline(layout.lineCount - 1) + shift) / density
+            out[2] = clampBaseline((firstBaseline + shift) / density, out[1])
+        }
     }
+}
+
+internal fun TextPaint.layoutAdvancePx(pitch: Int): Int {
+    val metrics = Paint.FontMetricsInt()
+    val withGap = getFontMetricsInt(metrics)
+    val advance = metrics.descent - metrics.ascent
+    // Android omits the gap between baselines. Preserve the existing negative spacing for tight lines.
+    return if (pitch < advance) withGap else advance
 }
 
 internal fun clampBaseline(baseline: Float, height: Float): Float {
@@ -426,6 +445,7 @@ internal fun singleLineMetrics(
 internal fun multilineMetrics(
     widestPx: Float,
     layoutHeightPx: Int,
+    spacingAddPx: Float,
     lines: Int,
     firstBaselinePx: Int,
     ascentPx: Float,
@@ -440,7 +460,11 @@ internal fun multilineMetrics(
     val targetLinePx = if (explicit) lineHeight * scale else descentPx - ascentPx
     val heightPx = paragraphHeight(layoutHeightPx, lines, targetLinePx, explicit, styled)
     val height = if (explicit && !styled) {
-        ceil((lines * lineHeight).coerceAtLeast(0f))
+        val requested = ceil(lines * lineHeight)
+        // Each advance rounds independently. Extend only a frame that falls short in pixels.
+        if (lines > 1 && spacingAddPx >= 0f && (requested * scale).roundToInt() < layoutHeightPx) {
+            layoutHeightPx / scale
+        } else requested
     } else {
         ceil((heightPx / scale).coerceAtLeast(0f))
     }

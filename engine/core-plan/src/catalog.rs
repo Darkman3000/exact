@@ -31,6 +31,19 @@ pub enum AdmissionHost {
 }
 
 impl AdmissionHost {
+    pub(crate) fn splits_text_export(self, plan: &Plan) -> bool {
+        let selected = match self {
+            Self::AppKit => crate::MAC_TEXT_EXPORT || cfg!(exact_mac_export_check),
+            _ => cfg!(feature = "text-export"),
+        };
+        selected && plan.module_named("saveFile").is_none()
+    }
+
+    // AppKit can omit the panel when only unreachable actions mention it.
+    pub(crate) fn counts_text_export(self, plan: &Plan, required: &mut Option<bool>) -> bool {
+        self != Self::AppKit || *required.get_or_insert_with(|| crate::text_export_required(plan))
+    }
+
     pub(crate) fn supports_clipboard(self) -> bool {
         matches!(
             self,

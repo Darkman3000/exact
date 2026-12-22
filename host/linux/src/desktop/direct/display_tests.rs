@@ -1,24 +1,52 @@
 use super::*;
 
+fn output(waiting: usize, urgent: bool) -> Output {
+    Output {
+        #[cfg(feature = "wayland-fields")]
+        clipboard: None,
+        viewport: None,
+        waiting,
+        urgent,
+    }
+}
+
 #[test]
 fn seeded_click_combines_focus_and_reply_without_stalling() {
-    assert!(defer_focus(true, 0, false, false));
-    assert!(!defer_focus(false, 0, false, false));
-    assert!(!defer_focus(true, 1, false, false));
-    assert!(!defer_focus(true, 0, true, false));
-    assert!(!defer_focus(true, 0, false, true));
+    assert!(output(0, false).defer_focus(true, false, false));
+    assert!(!output(0, false).defer_focus(false, false, false));
+    assert!(!output(1, false).defer_focus(true, false, false));
+    assert!(!output(0, false).defer_focus(true, true, false));
+    assert!(!output(0, false).defer_focus(true, false, true));
+    assert!(!output(0, true).defer_focus(true, false, false));
     // An idle compositor can fire a callback before the action returns.
     // During that gap a reply, scroll or timeout can draw, but focus alone waits.
-    assert!(!ready(0, false, true, false));
-    assert!(ready(0, false, true, true));
-    assert!(ready(0, true, true, false));
-    assert!(ready(0, false, false, false));
-    assert!(!ready(1, false, true, true));
-    assert!(!ready(1, false, false, true));
-    assert!(!ready(1, false, true, false));
-    assert!(ready(1, true, false, false));
-    assert!(!ready(2, true, false, true));
-    assert!(!ready(2, true, true, true));
+    assert!(!output(0, false).ready(true, false));
+    assert!(output(0, false).ready(true, true));
+    assert!(output(0, true).ready(true, false));
+    assert!(output(0, false).ready(false, false));
+    assert!(!output(1, false).ready(true, true));
+    assert!(!output(1, false).ready(false, true));
+    assert!(!output(1, false).ready(true, false));
+    assert!(output(1, true).ready(false, false));
+    assert!(!output(2, true).ready(false, true));
+    assert!(!output(2, true).ready(true, true));
+}
+
+#[test]
+fn seeded_edit_reply_can_follow_the_local_field_frame() {
+    let mut output = output(1, false);
+    output.on_reply(8, 8, false);
+    assert!(!output.ready(false, true));
+    output.on_reply(8, 0, false);
+    assert!(!output.urgent);
+    output.on_reply(8, 9, true);
+    assert!(!output.ready(false, true));
+    output.on_reply(8, 9, false);
+    assert!(output.ready(false, true));
+    output.on_reply(9, 9, true);
+    assert!(output.urgent);
+    output.waiting = 2;
+    assert!(!output.ready(false, true));
 }
 
 #[test]
@@ -31,4 +59,84 @@ fn seeded_redraw_erases_old_controls_only_on_matching_pages() {
     assert_eq!(redraw(old, Some((0, [1; 4], moved))), None);
     assert_eq!(redraw(old, None), None);
     assert_eq!(redraw(None, next), None);
+}
+
+delegate_noop!(Surface: ignore wl_registry::WlRegistry);
+
+#[test]
+fn seeded_finger_distance_belongs_to_its_pointer_frame() {
+    use std::os::unix::net::UnixStream;
+    use wl_pointer::{Axis, AxisSource, Event};
+    let (client, _server) = UnixStream::pair().unwrap();
+    let conn = Connection::from_socket(client).unwrap();
+    let q = conn.new_event_queue::<Surface>();
+    let h = q.handle();
+    let registry = conn.display().get_registry(&h, ());
+    let compositor: wl_compositor::WlCompositor = registry.bind(1, 4, &h, ());
+    let window = compositor.create_surface(&h, ());
+    let shell = Shell {
+        compositor,
+        shm: registry.bind(2, 1, &h, ()),
+        base: registry.bind(3, 1, &h, ()),
+        shapes: None,
+    };
+    let seat: wl_seat::WlSeat = registry.bind(4, 5, &h, ());
+    let pointer = seat.get_pointer(&h, ());
+    let mut state = Surface::open("Test", "app.test", shell, window, output(0, false), &h);
+    let send = |state: &mut Surface, event| {
+        Surface::event(state, &pointer, event, &(), &conn, &h);
+    };
+    let axis = |value| Event::Axis {
+        time: 0,
+        axis: WEnum::Value(Axis::VerticalScroll),
+        value,
+    };
+    let finger = || Event::AxisSource {
+        axis_source: WEnum::Value(AxisSource::Finger),
+    };
+    state.pointer = (3., 8.);
+    send(&mut state, axis(48.));
+    assert!(state.input.is_empty(), "axis delivered before its source");
+    send(&mut state, finger());
+    send(&mut state, Event::Frame);
+    assert!(matches!(
+        state.input.pop(),
+        Some(Input::Scroll(3., 8., 48., true))
+    ));
+    send(&mut state, finger());
+    send(&mut state, axis(-2.5));
+    send(&mut state, axis(-0.25));
+    send(&mut state, Event::Frame);
+    assert!(matches!(
+        state.input.pop(),
+        Some(Input::Scroll(_, _, -2.75, true))
+    ));
+    send(&mut state, axis(15.));
+    send(&mut state, Event::Frame);
+    assert!(matches!(
+        state.input.pop(),
+        Some(Input::Scroll(_, _, 15., false))
+    ));
+    send(&mut state, finger());
+    send(&mut state, Event::Frame);
+    send(
+        &mut state,
+        Event::AxisSource {
+            axis_source: WEnum::Value(AxisSource::Wheel),
+        },
+    );
+    send(&mut state, axis(-15.));
+    send(&mut state, Event::Frame);
+    assert!(matches!(
+        state.input.pop(),
+        Some(Input::Scroll(_, _, -15., false))
+    ));
+    // Old pointers have neither axis source nor a terminating frame event.
+    let old: wl_seat::WlSeat = registry.bind(5, 4, &h, ());
+    let old_mouse = old.get_pointer(&h, ());
+    Surface::event(&mut state, &old_mouse, axis(2.), &(), &conn, &h);
+    assert!(matches!(
+        state.input.as_slice(),
+        [Input::Scroll(_, _, 2., false)]
+    ));
 }

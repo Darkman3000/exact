@@ -11,6 +11,22 @@ static NAVIGATION: LazyLock<exact_plan::Plan> = LazyLock::new(|| {
 });
 
 #[test]
+fn macos_trim_selects_styled_measurement_and_ink_overflow() {
+    for trim in ["", r#" text-box="trim-end text alphabetic""#] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    text \"Daily goal\"{trim}\n"
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("caption"), true);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains("func alphabetic("), !trim.is_empty());
+        if !trim.is_empty() {
+            assert!(selected.typography && selected.styled_measure);
+        }
+    }
+}
+
+#[test]
 fn bitmap_cache_links_only_for_scroll_or_shadow_plans() {
     for (body, expected) in [
         (r#"text "Plain""#, false),
@@ -85,8 +101,10 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
     assert!(selected.worker_engine);
     let (_, links) = emit_links(&selected);
     let base = &links[links.find("typealias MacTextBase =").unwrap()..];
+    let stub = &links[links.find("typealias MacTextBox =").unwrap()..];
     let source = [
         &vector_sources(true),
+        &stub[..stub.find("\n}").unwrap() + 2],
         include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/BitmapCache.swift"),
         cache,
@@ -104,8 +122,9 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn appkit_idle_layer_memory_and_pixel_parity() {
+fn macos_appkit_idle_layer_memory_and_pixel_parity() {
     run_appkit(&[
+        include_str!("../swift/TextBox.swift"),
         include_str!("../swift/ActualSize.swift"),
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/Borders.swift"),
@@ -163,6 +182,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../../../apple/list-placement/AppliedPlacement.swift"),
         include_str!("../swift/StripReader.swift"),
         include_str!("../swift/DeferredDisplays.swift"),
+        include_str!("../../../apple/list-placement/SectionPinning.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
         include_str!("../swift/MacRefresh.swift"),
@@ -189,10 +209,13 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_frame_wakes_follow_the_active_display_link() {
-    run_appkit(&[
-        include_str!("../swift/Wake.swift"),
-        include_str!("FrameWindow.swift"),
-    ]);
+    for worker in [false, true] {
+        run_appkit(&[
+            &format!("let macCoreOffMain = {worker}"),
+            include_str!("../swift/Wake.swift"),
+            include_str!("FrameWindow.swift"),
+        ]);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -725,6 +748,34 @@ for sibling in siblings.dropLast().reversed() {{
 precondition(siblingPool.take(2, preferredParent: parent) == nil)
 siblingPool.detachUnclaimed {{ _, _ in preconditionFailure("detached a claimed sibling") }}
 
+// A new label outside a retiring card cannot break up a reusable card.
+let oldList = NSView()
+let card = AppSceneControl()
+let title = SceneTextView()
+let legend = NSView()
+let spare = SceneTextView()
+oldList.addSubview(card)
+card.addSubview(title)
+legend.addSubview(spare)
+private var pressure = MacRetirePool()
+for view in [spare as NSView, title, card] {{ precondition(pressure.add(view)) }}
+precondition(pressure.take(2, preferredParent: NSView()) === spare, "unrelated label stole a card title")
+precondition(pressure.take(1, preferredParent: oldList) === card)
+precondition(pressure.take(2, preferredParent: card) === title)
+pressure.detachUnclaimed {{ _, _ in preconditionFailure("detached a claimed card") }}
+
+// When the old cards disappear, their titles remain available to a flat list.
+let lastCard = AppSceneControl()
+let lastTitle = SceneTextView()
+oldList.addSubview(lastCard)
+lastCard.addSubview(lastTitle)
+private var flat = MacRetirePool()
+for view in [lastTitle as NSView, lastCard, title, card] {{ precondition(flat.add(view)) }}
+let flatList = NSView()
+precondition(flat.take(2, preferredParent: flatList) === lastTitle)
+precondition(flat.take(2, preferredParent: flatList) === title)
+precondition(flat.take(2, preferredParent: flatList) == nil)
+
 // 3. MacRetirePool same-parent reuse, leaf-only cross-parent cycle guard, and subtree-root detach.
 let parentA = NSView()
 let parentB = NSView()
@@ -751,7 +802,7 @@ precondition(pool.take(0, preferredParent: parentA) === boxA1)
 precondition(pool.take(0, preferredParent: parentB) == nil, "non-empty container must not reuse cross-parent")
 // Cross-parent fallback for slot 2 DOES return leaf textA1.
 let crossText = pool.take(2, preferredParent: parentB)
-precondition(crossText === textA1 || crossText === childInBoxA2)
+precondition(crossText === textA1)
 // Unclaimed detach: boxA2 (parent=parentA, not unclaimed) MUST unlink; childInBoxA2 (if unclaimed
 // and parent=boxA2 which IS unclaimed) must NOT individually unlink.
 var unlinked: [ObjectIdentifier] = []
@@ -761,9 +812,7 @@ pool.detachUnclaimed {{ view, unlink in
 }}
 precondition(unlinked.contains(ObjectIdentifier(boxA2)), "unclaimed root boxA2 must unlink from surviving parentA")
 precondition(unlinked.contains(ObjectIdentifier(ctrlA1)), "unclaimed ctrlA1 must unlink from surviving parentA")
-if crossText === textA1 {{
-  precondition(keptUnlinked.contains(ObjectIdentifier(childInBoxA2)), "unclaimed child of unclaimed parent skips redundant unlink")
-}}
+precondition(keptUnlinked.contains(ObjectIdentifier(childInBoxA2)), "unclaimed child of unclaimed parent skips redundant unlink")
 "#,
         shadow_swift = exact_scene::SHADOW_SWIFT,
         exgl_swift = exact_scene::EXGL_SWIFT,

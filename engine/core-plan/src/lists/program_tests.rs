@@ -108,7 +108,7 @@ fn seeded_live_rows_reject_ambiguous_data_and_old_inputs() {
             "  state picked",
             &format!("  state colors = {data}\n  state picked"),
         );
-    let program = build(&source).unwrap();
+    let program = build(&source.replace("${i}", "${i + 1}")).unwrap();
     let values = |items: &[&str]| Value::list(items.iter().map(|s| Value::from(*s)).collect());
     let a = values(&["#123", "#456"]);
     let b = values(&["#456", "#123"]);
@@ -131,6 +131,8 @@ fn seeded_live_rows_reject_ambiguous_data_and_old_inputs() {
     assert!(program.current(&first, |_| Some(&a)).is_none());
     assert!(program.current(&next, |_| Some(&b)).is_some());
     assert_eq!(next.fill(0), 0x445566ff);
+    assert_eq!(next.rows[0].caption, "Seat 1 • open");
+    assert_eq!(first.rows[1].caption, "Seat 2 • open");
     assert!(read(&values(&["#abc", "#abc"])).is_none());
     assert!(read(&values(&["#123", "invalid"])).is_none());
     assert!(read(&values(&[])).is_none());
@@ -200,10 +202,10 @@ fn seeded_caption_alphabet_tracks_the_displayed_text() {
 fn seeded_row_expansion_keeps_each_raw_name_and_renders_every_index() {
     let template = [
         Part::Text("Seat ".into()),
-        Part::Index,
+        Part::Index(0),
         Part::Text(" ".into()),
         Part::Item,
-        Part::Index,
+        Part::Index(0),
     ];
     let cases = [
         "A", "   B\t ", "C界", "D", "\u{a0}א", "F", "G", "H", "I", "J", "K",
@@ -228,4 +230,22 @@ fn seeded_row_expansion_keeps_each_raw_name_and_renders_every_index() {
         [Some("A"), Some("\0")].into_iter()
     )
     .is_none());
+}
+
+#[test]
+fn seeded_numbered_caption_offsets_only_the_printed_index() {
+    let source = LIST.replace("Seat ${i}", "Seat  ${i + 1} of ${i + 30}, row ${i}");
+    let plan = contract::compile(&source).unwrap();
+    let first = Opening::lower(&plan).expect("compile the numbered caption");
+    assert_eq!(first.table.rows[0].name(), "Seat  1 of 30, row 0 • open");
+    let program = Program::compile(&plan).unwrap();
+    let picked = program.snapshot(|_| Some(&Value::Number(1.))).unwrap();
+    assert_eq!(picked.rows[1].caption, "Seat 2 of 31, row 1 • open");
+    assert_eq!(picked.fill(0), 0xaabbccff);
+    assert_eq!(picked.fill(1), 0xff0000ff);
+    assert_eq!(picked.rows[2].name(), "Seat  3 of 32, row 2 • open");
+    for expr in ["i + picked", "i + 0.5", "i * 2", "i + 4294967296"] {
+        let other = LIST.replace("${i}", &format!("${{{expr}}}"));
+        assert!(build(&other).is_none(), "{expr}");
+    }
 }

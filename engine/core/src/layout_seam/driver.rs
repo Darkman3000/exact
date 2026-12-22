@@ -51,6 +51,8 @@ pub struct OwnerBlock {
     pub reserved: u8,
     /// Physical left and right system minimums, independent of the safe band.
     pub minimum_margins: Option<[i32; 2]>,
+    /// Opening gap before the first headerless grouped card, in layout units.
+    pub first_section_top: i32,
     /// A local list margin lets the list consume the distance to the controller edge.
     pub grouped_card_floor: Option<i32>,
     /// Physical regions for this allocation, in the document region order.

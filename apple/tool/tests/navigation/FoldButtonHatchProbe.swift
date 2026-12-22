@@ -390,6 +390,7 @@ final class SessionView: UIView {
   func poolRemovedView(_ id: UInt32, _ view: UIView) -> Bool { false }
   func takePooledView(_ type: UIView.Type) -> UIView? { nil }
   func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }
+  func updateShortcutMenu(_: Revision, _: Bool, _: [UInt32]) {}
   func updateDocumentTitle(contextChanged: Bool, revision: SceneRevision) {}
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
   func syncReorderScene() {}
@@ -437,6 +438,7 @@ final class SessionView: UIView {
   func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] { [] }
   func headingFont(_ id: UInt32) -> UIFont? { nil }
   func clearDepartingLayers() {}
+  func applyButtonHint(_ view: UIView, _ node: ExactSceneNode, _ scene: Snapshot) {}
   func presentAccess(_ view: UIView, _ id: UInt32, inert: Bool? = nil) {}
   func announceModal() {}
   func frameView(_ view: UIView, _ frame: CGRect) { view.frame = frame }

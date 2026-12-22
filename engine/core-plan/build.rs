@@ -155,6 +155,12 @@ fn binding_index(out: &mut String, keys: &[String], kind: &str, rows: &[(u16, &s
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_invokers)");
+    if env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+        || env::var_os("CARGO_CFG_EXACT_CORE_DYNAMIC").is_some()
+    {
+        println!("cargo:rustc-cfg=exact_invokers");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rerun-if-changed=tables/admission.in");
     println!("cargo:rerun-if-changed=src/paint_field.rs");
@@ -181,6 +187,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_delivery_check)");
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_text_export)");
+    println!("cargo:rustc-check-cfg=cfg(exact_mac_export_check)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");

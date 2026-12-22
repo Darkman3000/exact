@@ -77,6 +77,7 @@ futures-channel = { version = "0.3", optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
 rustix = { version = "1.1", features = ["event", "fs", "time"] }
 wayland-client = "0.31"
+xcursor = "0.3.12"
 # `staging` and `unstable` hold the protocol that gives the pointer its image.
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
@@ -105,6 +106,7 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
+smooth-pictures = []
 paired-arrows = []
 follow-end = []
 list-seek = ["exact-core-engine/display-list-seek"]
@@ -158,6 +160,8 @@ script = ["commands", "exact-linux-api/script", "script-worker"]
 documents = ["script", "dep:sha2"]
 account = ["exact-linux-api/account", "exact-secrets/linux-service", "dep:url", "origin", "reads", "dep:exact-auth-door", "dep:exact-auth-oauth", "dep:exact-secrets"]
 origin = ["desktop", "dep:exact-store-api", "dep:exact-engine-origin", "dep:exact-origin-start", "dep:exact-origin-state", "dep:exact-partition-writer", "dep:exact-store-file-host", "dep:exact-collection-door", "dep:getrandom"]
+wayland-routes = ["wayland-desktop"]
+wayland-fields = ["wayland-desktop"]
 wayland-desktop = ["desktop", "dep:accesskit", "dep:accesskit_unix", "dep:unicode-segmentation"]
 desktop = ["dep:memmap2", "dep:exact-image-api", "dep:exact-vector", "gtk4", "gtk4/v4_14", "dep:pangocairo", "dep:exact-linux-api"]
 http-tls = ["dep:ureq", "ureq/rustls", "ureq/platform-verifier"]

@@ -778,11 +778,9 @@ impl TextPresentation {
     pub fn aligned(self) -> bool {
         self.presence & 64 != 0
     }
-    /// A text row is authored by the nearest box that declares it, and only when its
-    /// author wrote the declaration: a declaration the compiler implied decides the row
-    /// and authors nothing. A native control keeps the platform's rows, so a colour,
-    /// size, weight, alignment, leading or face it does not write is stopped at the
-    /// control boundary rather than inherited from above.
+    /// Decide which text properties reach the scene. A compiler default can
+    /// affect presentation without counting as an authored override.
+    /// Native controls keep the platform's defaults for properties they omit.
     fn author(
         &mut self,
         implied: u64,
@@ -824,7 +822,9 @@ impl TextPresentation {
         if written & bit(P::WEIGHT) == 0 {
             self.presence &= !8;
         }
-        if written & bit(P::TEXT_ALIGN) != 0 {
+        if written & bit(P::TEXT_ALIGN) != 0
+            || (kind == K::ButtonBox && implied & bit(P::TEXT_ALIGN) != 0)
+        {
             self.presence |= 64;
         } else if unauthored(P::TEXT_ALIGN, true) {
             self.presence &= !64;
@@ -868,8 +868,7 @@ impl TextPresentation {
             0
         }
     }
-    /// The alignment the scene's row carries: none unless an author wrote an alignment or
-    /// a direction, and under a written direction the computed alignment resolved.
+    /// Resolve the scene's alignment against the text direction.
     pub fn alignment(self, direction: Direction) -> u32 {
         let rtl = direction == Direction::Rtl;
         if !self.aligned() && !self.directed() {

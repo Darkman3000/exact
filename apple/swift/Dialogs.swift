@@ -101,7 +101,7 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
       controllerIDs[ObjectIdentifier(vc)].map { ($0, vc) }
     }
   }
-  private func presentedChain() -> [UInt32] {
+  func presentedChain() -> [UInt32] {
     rawChain().compactMap { id, vc in !vc.isBeingDismissed && presented[id] != nil ? id : nil }
   }
   @discardableResult private func detach(_ id: UInt32, retiring: Bool = false) -> Presentation? {
@@ -1188,9 +1188,27 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
     .none
   }
 
-  func presentationControllerShouldDismiss(_: UIPresentationController) -> Bool { false }
+  func presentationControllerShouldDismiss(_ presentation: UIPresentationController) -> Bool {
+    guard presentation is UIPopoverPresentationController else { return false }
+    let vc = presentation.presentedViewController
+    guard let id = controllerIDs[ObjectIdentifier(vc)], let dialog = row(id) else { return true }
+    return dialog.kind == 3 && dialog.closedby == 2 && !hasActiveDismiss(vc)
+  }
+  func presentationControllerWillDismiss(_ presentation: UIPresentationController) {
+    let vc = presentation.presentedViewController
+    guard presentation is UIPopoverPresentationController, !hasActiveDismiss(vc),
+      vc.transitionCoordinator?.isInteractive != true,
+      let id = controllerIDs[ObjectIdentifier(vc)], pending?.1 != id, let target = detach(id)
+    else { return }
+    reportStack()
+    retire(target)
+  }
   func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
     reconcilePresented(report: true)
+    retryPendingShows()
+    #if NAVIGATION
+      host?.presentWaitingModals()
+    #endif
   }
   func presentationControllerDidAttemptToDismiss(_ presentation: UIPresentationController) {
     let key = ObjectIdentifier(presentation.presentedViewController)

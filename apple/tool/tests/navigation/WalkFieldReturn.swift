@@ -216,7 +216,7 @@ final class WalkKeyboard {
           }), let text = field.text, h.fieldValues[id] == text,
           h.acknowledgement == nil, h.postedRuns == 0, h.dirtyFields[id] == nil
         else { throw NSError(domain: "the two Returns need acknowledged edits", code: 1) }
-        if step["hold-first-field"] == "yes" { h.dirtyFields[id] = text }
+        if step["hold-first-field"] == "yes" { h.dirtyFields[id] = (text, .input) }
         walk[walk.count - 1]["heldFirstFieldEdit"] = h.dirtyFields[id] != nil
         if let later = step["second-return-buffer"] {
           field.text = later
@@ -284,10 +284,69 @@ final class WalkKeyboard {
 #endif
 
 extension FrameObserver {
+  @MainActor func sampleSheetMotion(
+    _ layer: CALayer, _ window: UIWindow, _ host: SessionView,
+    _ guide: CGRect, _ frame: CGRect, scroll: CGFloat?, trackPage: Bool
+  ) {
+    let checkpoint = walk.count - 1
+    if let scroll {
+      let peak = walk[checkpoint]["peakSheetScrollY"] as? CGFloat ?? 0
+      walk[checkpoint]["peakSheetScrollY"] = max(peak, abs(scroll))
+    }
+    var sample = [rect(guide), rect(frame)]
+    if trackPage, let screen = window.layer.presentation() {
+      sample.append(rect(layer.convert(layer.bounds, to: screen)))
+      sample.append(rect(host.bounds))
+    }
+    var samples = walk[checkpoint]["sheetFrames"] as? [[[Double]]] ?? []
+    if sample != samples.last {
+      samples.append(sample)
+      walk[checkpoint]["sheetFrames"] = samples
+    }
+  }
+
+  @MainActor func walkSheetAccess(_ host: SessionView, _ sheet: UIViewController?) -> [[String]] {
+    func buttons(_ root: NSObject) -> [String] {
+      if root.accessibilityElementsHidden { return [] }
+      if root.isAccessibilityElement {
+        guard root.accessibilityTraits.contains(.button), let label = root.accessibilityLabel else {
+          return []
+        }
+        return [label]
+      }
+      return (root.accessibilityElements ?? []).compactMap { $0 as? NSObject }.flatMap(buttons)
+    }
+    let page = (sheet as? UINavigationController)?.topViewController?.viewIfLoaded
+    return [buttons(host), page.map(buttons) ?? []]
+  }
+
+  @MainActor private func regionActivity(_ owner: UIView?) -> [String] {
+    #if compiler(>=6.4)
+      if #available(iOS 27.1, *), let owner {
+        var readings: [String] = []
+        for (kind, name) in [
+          (UIView.ReservedRegion.Kind.division, "division"), (.occlusion, "occlusion"),
+        ] {
+          for region in owner.reservedRegions(kind: kind, options: .includeInactive) {
+            readings.append(name + (region.isActive ? " active" : " inactive"))
+          }
+        }
+        return readings.sorted()
+      }
+    #endif
+    return ["Unavailable"]
+  }
+
   @MainActor func readWalkFields(
     _ h: SessionView, _ window: UIWindow, _ steps: [[String: String]],
     into reading: inout [String: Any]
-  ) {
+  ) throws {
+    if steps.first?["check-sheet-access"] != nil {
+      let sheet = window.rootViewController?.presentedViewController as? UINavigationController
+      reading["pageRegions"] = regionActivity(
+        h.navigation.values.first?.topViewController?.viewIfLoaded)
+      reading["sheetRegions"] = regionActivity(sheet?.topViewController?.viewIfLoaded)
+    }
     if let field = h.views.values.compactMap({ $0 as? UITextField }).first(where: {
       $0.window === window
     }) {
@@ -331,6 +390,24 @@ extension FrameObserver {
           $0.accessibilityLabel == "Mirror"
         })
         .flatMap { ($0 as? UITextField)?.text }
+      }
+    #endif
+
+    #if DEVELOPMENT
+      if walkNext > 0, steps[walkNext - 1]["field-turns"] != nil {
+        reading["fieldTurns"] = try turns(h)
+      }
+      if walkNext > 0, let secret = steps[walkNext - 1]["edit-secure-field"] {
+        let rows = try turns(h)
+        let encoded = try JSONSerialization.data(withJSONObject: rows)
+        let captured = String(decoding: encoded, as: UTF8.self)
+        let octets = secret.utf8.map(String.init).joined(separator: ",")
+        reading["secureCapture"] =
+          !rows.isEmpty && !captured.contains(secret) && !captured.contains(octets)
+      }
+      if walk.count > 0, steps[walk.count - 1]["field-generation"] != nil {
+        let previous = walk[walk.count - 1]["turnsBefore"] as! Int
+        reading["editTurns"] = Array(try turns(h).dropFirst(previous))
       }
     #endif
   }

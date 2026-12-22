@@ -42,7 +42,8 @@ import UIKit
 }
 "#;
 
-const KEYBOARD_RESIZE_HARNESS_SWIFT: &str = r#"
+const KEYBOARD_RESIZE_HARNESS_SWIFT: &str = concat!(
+    r#"
 import Foundation
 import UIKit
 
@@ -52,36 +53,6 @@ func observeLaunchForeground(_ screen: ScreenController) {}
 func prepareAppTransport(_ screen: ScreenController) {}
 func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
 
-struct ExactSafeAreaInsets {
-  var top: Float = 0; var right: Float = 0; var bottom: Float = 0; var left: Float = 0
-}
-struct ExactLayoutRegions {
-  var present: Bool = false
-  var edges: (
-    (Float, Float, Float, Float),
-    (Float, Float, Float, Float),
-    (Float, Float, Float, Float),
-    (Float, Float, Float, Float),
-    (Float, Float, Float, Float)
-  ) = ((0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0))
-}
-struct ExactSegmentRect { var x: Float = 0; var y: Float = 0; var width: Float = 0; var height: Float = 0 }
-struct ExactViewportFold {
-  var posture: UInt8 = 0; var cols: UInt8 = 1; var rows: UInt8 = 1
-  var separating: Bool = false; var segment_count: UInt8 = 0
-  var hinge_x: Float = 0; var hinge_w: Float = 0; var hinge_y: Float = 0; var hinge_h: Float = 0
-  var segments: (ExactSegmentRect, ExactSegmentRect, ExactSegmentRect, ExactSegmentRect) = (
-    ExactSegmentRect(), ExactSegmentRect(), ExactSegmentRect(), ExactSegmentRect()
-  )
-}
-struct ExactViewportSample {
-  var width: Float; var height: Float; var font: Float
-  var safe_area: ExactSafeAreaInsets; var regions: ExactLayoutRegions
-  var keyboard_height: Float; var fold: ExactViewportFold
-  var preferences: UInt32 = 0
-}
-struct ExactColumnRect { var column: UInt32 = 0; var x_px: Float = 0; var width_px: Float = 0; var visible: Bool = false }
-struct ExactNativeBand {}
 func exact_session_resize_placed_chain(
   _ session: UnsafeMutableRawPointer?, _ sample: UnsafePointer<ExactViewportSample>?, _ gap: Float,
   _ bands: UnsafePointer<ExactNativeBand>?, _ count: Int
@@ -139,11 +110,12 @@ struct FocusScene {
   func node(_ id: UInt32) -> FocusScene? { id == 7 ? self : nil }
   func fieldInert(_ id: UInt32) -> Bool { blocked }
 }
-@MainActor protocol TextInputView: UIView {
+@MainActor protocol TextInputView: UIView, UITextInput {
   var textInputHost: SessionView? { get }
   var textInputIsEnabled: Bool { get }
 }
 @MainActor final class SearchEvents {
+  var disabledObservation: NSKeyValueObservation?
   static let key = unsafeBitCast(SearchEvents.self, to: UnsafeRawPointer.self)
   weak var editor: UISearchTextField?
   weak var host: SessionView?
@@ -161,9 +133,11 @@ final class HeaderSearch: UISearchController {
   var openSearch = true
   let events = SearchEvents()
 }
-final class SearchEditor: UISearchTextField, TextInputView {
+extension UISearchTextField: TextInputView {
   var textInputHost: SessionView? { searchFieldOwner(self) }
   var textInputIsEnabled: Bool { true }
+}
+final class SearchEditor: UISearchTextField {
   var editingNow = true
   var marked: UITextRange?
   override var markedTextRange: UITextRange? { marked }
@@ -216,6 +190,7 @@ func acknowledgeFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: inout Exa
 #endif
 
 final class SessionView: UIView {
+  func flushWindowResize() {}
   #if VIEWPORT
     var rotatingFrom: CGSize?
     let session = UnsafeMutableRawPointer(bitPattern: 1)
@@ -959,7 +934,9 @@ struct KeyboardResizeMain {
     exit(0)
   }
 }
-"#;
+"#,
+    include_str!("navigation/ViewportTypes.swift")
+);
 
 #[test]
 #[ignore = "runs production and seeded hosts on a dedicated iOS simulator"]
@@ -971,29 +948,27 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     .unwrap();
     let fold_sdk = exact_apple_tool::build::fold_sdk_source(&sdk).unwrap();
     let triple = sim_target();
-    let swift_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../swift");
-    let app_src = fs::read_to_string(swift_dir.join("App.swift"))
-        .unwrap()
-        .replacen(
-            "@main\nfinal class AppDelegate",
-            "final class AppDelegate",
-            1,
-        );
-    let kb_src = fs::read_to_string(swift_dir.join("KeyboardHost.swift")).unwrap();
-    let field_src = fs::read_to_string(swift_dir.join("FieldCommands.swift")).unwrap();
-    let focus = fs::read_to_string(swift_dir.join("FieldFocus.swift")).unwrap();
-    let autofocus = fs::read_to_string(swift_dir.join("FieldAutofocus.swift")).unwrap();
+    let app = include_str!("../../swift/App.swift");
+    let app_src = app.replacen("@main\n", "", 1);
+    let kb_src = include_str!("../../swift/KeyboardHost.swift");
+    let field_src = include_str!("../../swift/FieldCommands.swift");
+    let focus = include_str!("../../swift/FieldFocus.swift");
+    let autofocus = include_str!("../../swift/FieldAutofocus.swift");
     let search = include_str!("../../swift/HeaderSearch.swift");
     let start = search
         .find("@MainActor\nfunc floatingSearchEditor(")
         .unwrap();
     let end = search.find("@MainActor\nfunc applySearchGate(").unwrap();
+    let field = include_str!("../../swift/Field.swift");
+    let offsets = &field[field.find("extension TextInputView {").unwrap()
+        ..field.find("extension Snapshot {").unwrap()];
     let owners = &search[start..end];
     let (rotation, _) = include_str!("../../swift/Viewport.swift")
         .split_once("#if SCROLL && VIEWPORT")
         .expect("rotation helper before viewport scrolling");
-    let kb_src = format!("{rotation}\n{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{owners}");
-    let fold_src = fs::read_to_string(swift_dir.join("FoldHost.swift")).unwrap();
+    let kb_src =
+        format!("{rotation}\n{kb_src}\n{field_src}\n{focus}\n{autofocus}\n{offsets}\n{owners}");
+    let fold_src = include_str!("../../swift/FoldHost.swift");
 
     let compile_full = |dir: &Path, kb: &str, name: &str| -> PathBuf {
         let app_path = dir.join("App.swift");
@@ -1004,7 +979,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         let bin_path = dir.join(name);
         fs::write(&app_path, &app_src).unwrap();
         fs::write(&kb_path, kb).unwrap();
-        fs::write(&fold_path, &fold_src).unwrap();
+        fs::write(&fold_path, fold_src).unwrap();
         fs::write(&links_path, KEYBOARD_LINKS_SWIFT).unwrap();
         fs::write(
             &harness_path,
@@ -1070,7 +1045,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let no_kb_harness_path = tmp.path().join("HarnessNoKb.swift");
     let no_kb_bin = tmp.path().join("ios_keyboard_no_kb");
     fs::write(&no_kb_app, &app_src).unwrap();
-    fs::write(&no_kb_fold, &fold_src).unwrap();
+    fs::write(&no_kb_fold, fold_src).unwrap();
     fs::write(&no_kb_harness_path, &no_kb_harness).unwrap();
     let no_kb_out = Command::new("xcrun")
         .args([
@@ -1382,13 +1357,13 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         ),
         (
             "keyboard_hidden",
-            " || view.accessibilityElementsHidden",
+            ", !view.accessibilityElementsHidden",
             "",
             "covered editor remained accessible",
         ),
         (
             "keyboard_duplicate",
-            "view === nav.navigationBar || ",
+            "view !== nav.navigationBar, ",
             "",
             "navigation bar published the editor twice",
         ),
@@ -1451,6 +1426,12 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             "guard let end, end == observedFrame",
             "guard let end",
             "stale completion must be ignored",
+        ),
+        (
+            "keyboard_child_dock",
+            "let root = source.controller?.viewIfLoaded",
+            "let root = Optional(host)",
+            "floating keyboard spanning a child reserved its bottom edge",
         ),
         (
             "keyboard_partial_width",

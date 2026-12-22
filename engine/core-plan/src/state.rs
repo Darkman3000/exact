@@ -221,7 +221,8 @@ mod settlement;
 mod splits;
 pub use geometry::{
     geometry_bar, geometry_chrome, geometry_hierarchy, geometry_keyboard, geometry_keyboard_guide,
-    geometry_keyboard_tracking, geometry_view, NativeBand,
+    geometry_keyboard_tracking, geometry_reserved, geometry_view, NativeBand, NativeReport,
+    NativeSnapshot, ReservedRegion,
 };
 pub use splits::OwnerBlock;
 mod timers;
@@ -536,12 +537,23 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         payload: Option<Value>,
         now: Option<f64>,
     ) -> Result<Vec<SlotsId>, ActionError> {
+        self.dispatch_input(target, kind, payload, now, None)
+    }
+
+    fn dispatch_input(
+        &mut self,
+        target: SlotId,
+        kind: EventKind,
+        payload: Option<Value>,
+        now: Option<f64>,
+        mouse: Option<&dyn Fn() -> Value>,
+    ) -> Result<Vec<SlotsId>, ActionError> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             // Only the resolved action determines whether it takes a trailing record.
             let input = payload.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
             let (action, mut args, context) = if kind == EventKind::Press {
-                s.press_invocation(target, payload)?
+                s.press_invocation(target, || payload.or_else(|| mouse.map(|read| read())))?
             } else {
                 s.invocation(target, kind, payload)?
             };
@@ -1272,31 +1284,11 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
         }
         Ok(value)
     }
-    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.context
-            .bound(depth)
-            .cloned()
-            .ok_or(Trap::BadScope { pc, depth })
-    }
-    fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.context
-            .item(depth)
-            .map(|(v, _)| v.clone())
-            .ok_or(Trap::BadScope { pc, depth })
-    }
-    fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.context
-            .item(depth)
-            .map(|(_, i)| Value::Number(i as f64))
-            .ok_or(Trap::BadScope { pc, depth })
-    }
+    exact_core_eval::context_reads!();
     fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
         let plan = self.state.plan.as_deref()?;
         let row = plan.unsettled_body(id)?;
         self.state.bodies.resolve(plan, row.body).ok()
-    }
-    fn cut(&self, region: Option<u32>) -> Option<u16> {
-        self.context.cut(region)
     }
     fn derive(&mut self, i: u32, pc: usize) -> Result<Value, Trap> {
         let derived = self

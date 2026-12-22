@@ -36,6 +36,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub back_guards: bool,
     pub drawn_bars: bool,
     uikit: bool,
+    #[cfg(exact_dynamic_slider_text)]
+    slider_text: bool,
     #[cfg(exact_canvas_images)]
     pub portable_symbols: bool,
     #[cfg(exact_native)]
@@ -44,6 +46,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub history_policy: bool,
     #[cfg(exact_native)]
     pub dialogs: bool,
+    #[cfg(all(exact_native, exact_invokers))]
+    pub invokers: bool,
     #[cfg(exact_native)]
     pub submit: bool,
     #[cfg(exact_native)]
@@ -175,10 +179,14 @@ impl<const SELECT: u32> Sites<SELECT> {
             back_guards: false,
             drawn_bars: false,
             uikit: links.uikit_scene(),
+            #[cfg(exact_dynamic_slider_text)]
+            slider_text: links.uikit_scene() && exact_core_plan::needs_slider_text(plan),
             #[cfg(exact_canvas_images)]
             portable_symbols: false,
             #[cfg(exact_native)]
             navigation,
+            #[cfg(all(exact_native, exact_invokers))]
+            invokers: exact_core_plan::native_tables::uses_invokers(plan),
             #[cfg(all(exact_native, exact_host_appkit))]
             history_policy: has("prop.navigationHistory"),
             #[cfg(exact_native)]
@@ -455,7 +463,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            dialogs.publish(&mut tables, native_links, numbers, &rows, &reader)?;
+            dialogs.publish(&mut tables, native_links, numbers, &rows, &reader, core)?;
         }
         #[cfg(exact_native)]
         if self.reorder {
@@ -530,34 +538,6 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         Some(fresh)
-    }
-
-    pub(super) fn update_stacking_inputs(
-        &self,
-        projection: &mut Projection,
-        removed: &[SlotId],
-        created: Vec<(SlotId, crate::stacking::Inputs)>,
-    ) {
-        if removed.is_empty() && created.is_empty() {
-            return;
-        }
-        if projection.stacking_inputs.is_none() && !created.is_empty() {
-            projection.stacking_inputs = Some(alloc::rc::Rc::new(crate::stacking::Retained::new(
-                &self.stacking_written,
-            )));
-        }
-        if let Some(rc) = &mut projection.stacking_inputs {
-            let map = alloc::rc::Rc::make_mut(rc);
-            for id in removed {
-                map.remove(id);
-            }
-            for (id, inputs) in created {
-                map.insert(id, inputs);
-            }
-            if map.is_empty() {
-                projection.stacking_inputs = None;
-            }
-        }
     }
 
     pub(super) fn stacking_inputs(
@@ -639,13 +619,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
-            next.dialogs.publish(
-                &mut next.tables,
-                self.native.copied(),
-                numbers,
-                &next.rows,
-                &reader,
-            )?;
+            let (tables, rows) = (&mut next.tables, &next.rows);
+            next.dialogs
+                .publish(tables, self.native.copied(), numbers, rows, &reader, core)?;
         }
         Ok(next)
     }
@@ -1143,11 +1119,23 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         #[cfg(exact_native)]
-        if SELECT & exact_core_plan::CARRIED != 0 {
-            if let Some(fc) =
-                crate::carried::form_control_row(node, kind, &row.properties, &mut state)
-            {
-                side(sides, fc);
+        {
+            // A file input can listen for cancellation without any carried properties.
+            let cancel = cfg!(any(not(exact_core_product), exact_file_cancel))
+                && kind == Kind::File
+                && self
+                    .plan
+                    .node(exact_plan::NodesId(site.declaration))
+                    .handlers
+                    .iter()
+                    .any(|id| self.plan.handler(id).event == exact_plan::EventKind::Cancel);
+            if SELECT & exact_core_plan::CARRIED != 0 || cancel {
+                if let Some(mut fc) =
+                    crate::carried::form_control_row(node, kind, &row.properties, &mut state)
+                {
+                    fc.flags |= u32::from(cancel) << 6;
+                    side(sides, fc);
+                }
             }
         }
         #[cfg(exact_native)]
@@ -1281,6 +1269,17 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_native)]
         let fields = {
             let mut fields = fields;
+            #[cfg(any(exact_slider_text, exact_dynamic_slider_text))]
+            if kind == Kind::Range {
+                #[cfg(exact_dynamic_slider_text)]
+                let carried_ref = carried_ref.filter(|_| self.slider_text);
+                if let Some(text) = carried_ref
+                    .and_then(|set| carried::column_text(set, PropId::AccessibilityValueText))
+                    .filter(|text| !text.with_str(str::is_empty))
+                {
+                    fields.text = Some(text.try_string().map_err(fault)?);
+                }
+            }
             fields.role = fields.role.or(implicit_role);
             fields
         };
@@ -1307,10 +1306,19 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(label) = fields.label {
             insert(sides, exact_scene::Label::new(node), label);
         }
+        #[cfg(exact_shortcuts)]
+        if let Some(keys) = carried::shortcut_prop(&row.properties) {
+            insert(sides, exact_scene::Shortcut::new(node), keys);
+        }
+        #[cfg(exact_advisory)]
+        if let Some(hint) = carried::button_hint(kind, carried_ref).map_err(fault)? {
+            insert(sides, exact_scene::AdvisoryTitle::new(node), hint);
+        }
         #[cfg(exact_native)]
         if let Some(carried) = carried_ref {
             #[cfg(exact_host_appkit)]
             crate::carried::keyboard_hints(carried, node, sides);
+            #[cfg(not(exact_advisory))]
             if let Some(help) = crate::carried::column_text(carried, PropId::Title) {
                 let help = help.try_string().map_err(fault)?;
                 if !help.is_empty() {
@@ -1350,7 +1358,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some((level, size, weight)) = fields.heading {
             side(sides, exact_scene::Heading::new(node, level, size, weight));
         }
-        let is_markdown = kind == Kind::Text && crate::carried::markdown_in(carried_ref);
+        let is_markdown = kind == Kind::Text && carried::markdown_in(carried_ref);
         if let Some(mut text) = fields.text {
             let record = Text::new(node);
             #[cfg(exact_native)]
@@ -1366,16 +1374,10 @@ impl<const SELECT: u32> Sites<SELECT> {
                     let pieces = exact_markdown::pieces(&text);
                     #[cfg(exact_native)]
                     if record.selectable != 0 && transform == 0 {
-                        crate::carried::publish_markdown_links(
-                            sides,
-                            node,
-                            &row.properties,
-                            &pieces,
-                        );
+                        carried::publish_markdown_links(sides, node, &row.properties, &pieces);
                     }
                     #[cfg(exact_apple_markdown)]
-                    let displayed =
-                        crate::carried::markdown::publish(pieces, core, row.id, node, sides)?;
+                    let displayed = carried::markdown::publish(pieces, core, row.id, node, sides)?;
                     #[cfg(not(exact_apple_markdown))]
                     let displayed = pieces.into_iter().map(|piece| piece.text).collect();
                     text = displayed;

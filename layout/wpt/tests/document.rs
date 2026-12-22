@@ -8,6 +8,7 @@ use exact_layout::Display;
 use regex::Regex;
 use scraper::{ElementRef, Html};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
 };
@@ -150,7 +151,24 @@ fn script_characters(source: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn unwrap_mutation_script(source: &str) -> Result<(When, &str), String> {
+fn script_body(source: &str) -> Result<(&str, bool), String> {
+    static SETUP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^setup\(\s*\{\s*explicit_done\s*:\s*true\s*,?\s*\}\s*\)\s*(?:;|$)").unwrap()
+    });
+    let mut body = skip_comments(source)?;
+    for directive in [r#""use strict";"#, "'use strict';"] {
+        if let Some(rest) = body.strip_prefix(directive) {
+            body = skip_comments(rest)?;
+            break;
+        }
+    }
+    match SETUP.find(body) {
+        Some(prefix) => Ok((skip_comments(&body[prefix.end()..])?, true)),
+        None => Ok((body, false)),
+    }
+}
+
+fn unwrap_mutation_script(mut body: &str) -> Result<(When, &str), String> {
     static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s)^document\.fonts\.ready\.then\(\s*\(\s*\)[\t\x0B\x0C \u{A0}\u{FEFF}\p{Zs}]*=>\s*\{(.*)\}\s*\)\s*;?$")
             .unwrap()
@@ -164,20 +182,6 @@ fn unwrap_mutation_script(source: &str) -> Result<(When, &str), String> {
         )
         .unwrap()
     });
-    static SETUP_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?s)^setup\(\s*\{\s*explicit_done\s*:\s*true\s*,?\s*\}\s*\)\s*;?\s*(.*)$")
-            .unwrap()
-    });
-    let mut body = skip_comments(source)?;
-    for directive in [r#""use strict";"#, "'use strict';"] {
-        if let Some(rest) = body.strip_prefix(directive) {
-            body = skip_comments(rest)?;
-            break;
-        }
-    }
-    if let Some(caps) = SETUP_PREFIX.captures(body) {
-        body = skip_comments(caps.get(1).unwrap().as_str())?;
-    }
     let mut when = When::Here;
     if let Some(caps) = LOAD_LISTENER
         .captures(body)
@@ -214,17 +218,11 @@ fn parse_script(source: &str) -> Result<(When, Vec<Call>, bool), String> {
     static CALL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"^\s*(?:window\.)?checkLayout\s*\(\s*(?:'([^'\\]*)'|"([^"\\]*)")\s*(?:,\s*(true|false)\s*)?\)\s*(;|$)"#).unwrap()
     });
-    static SETUP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^setup\(\s*\{\s*explicit_done\s*:\s*true\s*,?\s*\}\s*\)\s*;?$").unwrap()
-    });
-    let mut body = skip_comments(source)?;
-    for directive in [r#""use strict";"#, "'use strict';"] {
-        if let Some(rest) = body.strip_prefix(directive) {
-            body = skip_comments(rest)?;
-            break;
+    let (mut body, setup) = script_body(source)?;
+    if setup {
+        if !body.is_empty() {
+            return Err("script".into());
         }
-    }
-    if SETUP.is_match(body) {
         return Ok((When::Here, vec![], true));
     }
     let mut when = When::Here;
@@ -312,7 +310,9 @@ pub struct Document<'a> {
     pub calls: usize,
     pub ahem: AhemLoad,
     pub inline_call: bool,
-    html: &'a Html,
+    /// The script creates this contiguous subtree or list of siblings in preorder.
+    pub constructed: std::ops::Range<usize>,
+    html: Cow<'a, Html>,
 }
 
 pub struct DomNode {
@@ -367,7 +367,9 @@ pub fn default_display(name: &str) -> Option<Display> {
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" | "hr" => Display::Block,
         _ if crate::replaced::is_replaced_tag(name) => Display::Inline,
-        "span" | "em" | "a" | "br" | "code" | "label" | "container" | "item" => Display::Inline,
+        "span" | "em" | "a" | "br" | "code" | "label" | "strong" | "container" | "item" => {
+            Display::Inline
+        }
         // The script grammar excludes custom element registration and shadow trees.
         _ if hyphenated_name(name) => Display::Inline,
         _ => return None,
@@ -481,6 +483,7 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             ("input", "size")
             | ("select", "multiple" | "size")
             | ("textarea", "cols")
+            | ("td", "rowspan")
             | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
@@ -728,7 +731,8 @@ impl<'a> Document<'a> {
             calls: 0,
             ahem: AhemLoad::Unavailable,
             inline_call: false,
-            html,
+            constructed: 0..0,
+            html: Cow::Borrowed(html),
         };
         let mut stack = vec![(html.root_element(), 1)];
         while let Some((element, depth)) = stack.pop() {
@@ -855,7 +859,6 @@ impl<'a> Document<'a> {
                                     return Err("script before document is ready".into());
                                 }
                                 inline_time = Some(when);
-                                result.inline_call = true;
                             }
                             calls.extend(found);
                         }
@@ -883,13 +886,41 @@ impl<'a> Document<'a> {
             _ if implied_row_starts(html, source) => (),
             _ => return Err("HTML parse error".into()),
         }
-        // An inline mutation may prepare expectations for the body load handler.
-        if !raw_inline_scripts.is_empty() {
+        let constructed = match raw_inline_scripts.as_slice() {
+            [(index, true, script)]
+                if !quirks
+                    && last_layout_input == Some(*index)
+                    && calls.is_empty()
+                    && load_calls.is_empty()
+                    && onload_fn.is_none()
+                    && !setup
+                    && !font_sheet
+                    && !style_change_loaded =>
+            {
+                mutations::construct::expand(script, html, &result.rules)
+            }
+            _ => None,
+        };
+        if let Some((tree, selectors, range)) = constructed {
+            result.push(tree.root_element(), None);
+            result.html = Cow::Owned(tree);
+            result.constructed = range;
+            inline_time = Some(When::Here);
+            calls.push(Call {
+                selectors,
+                done: true,
+            });
+        } else if !raw_inline_scripts.is_empty() {
             if quirks || !calls.is_empty() || raw_inline_scripts.len() != 1 {
                 return Err("script".into());
             }
             result.push(html.root_element(), None);
             let (script_index, in_body, source) = raw_inline_scripts.pop().unwrap();
+            let (body, has_setup) = script_body(&source)?;
+            if setup && has_setup {
+                return Err("script order".into());
+            }
+            setup |= has_setup;
             let (when, parsed) = if !load_calls.is_empty() {
                 let [(When::Load, found)] = load_calls.as_slice() else {
                     return Err("script".into());
@@ -915,7 +946,7 @@ impl<'a> Document<'a> {
                 (When::Load, parsed)
             } else if let Some(handler) = onload_fn {
                 let parsed =
-                    mutations::parse_script(&source, Some(&handler), style_change_loaded, &result)?;
+                    mutations::parse_script(body, Some(&handler), style_change_loaded, &result)?;
                 let when = if handler.waits_fonts {
                     When::LoadAndFonts
                 } else {
@@ -927,7 +958,7 @@ impl<'a> Document<'a> {
                 (When::Load, parsed)
             } else {
                 // Check for inline `window.onload = function() { ... }` or `document.fonts.ready.then(() => { ... })` or straight-line body script.
-                let (when, body_str) = unwrap_mutation_script(&source)?;
+                let (when, body_str) = unwrap_mutation_script(body)?;
                 let parsed = if when == When::Here
                     && body_str.starts_with("test(")
                     && !style_change_loaded
@@ -937,6 +968,7 @@ impl<'a> Document<'a> {
                     result.harness_tests = 1;
                     parsed
                 } else if let Some(parsed) = mutations::flex::auto_height(&source, &result)
+                    .or_else(|| mutations::flex::border_recheck(&source, &result))
                     .or_else(|| mutations::select::measurements(&source, &result))
                     .filter(|_| when == When::Here && !setup && !style_change_loaded)
                 {
@@ -1003,6 +1035,8 @@ impl<'a> Document<'a> {
             result.actions = parsed.actions;
             result.grid_resize = parsed.grid_resize;
             return Ok(result);
+        } else {
+            result.push(html.root_element(), None);
         }
         if let Some(name) = markers.first() {
             return Err(format!("attribute div.{name}"));
@@ -1010,6 +1044,7 @@ impl<'a> Document<'a> {
         if onload_fn.is_some() {
             return Err("script".into());
         }
+        result.inline_call = inline_time.is_some();
         if let Some((when, found)) = load_calls.pop() {
             if !calls.is_empty() || !load_calls.is_empty() {
                 return Err("script order".into());
@@ -1025,7 +1060,6 @@ impl<'a> Document<'a> {
         {
             return Err("checkLayout sequence".into());
         }
-        result.push(html.root_element(), None);
         if quirks
             && (calls.len() != 1
                 || !calls[0].selectors.quirks_safe()
@@ -1177,7 +1211,7 @@ impl<'a> Document<'a> {
             .root_element()
             .descendants()
             .filter_map(ElementRef::wrap);
-        let mut html = self.html.clone();
+        let mut html = self.html.as_ref().clone();
         let id = original.clone().nth(index)?.id();
         let mut node = html.tree.get_mut(id)?;
         let scraper::Node::Element(element) = node.value() else {

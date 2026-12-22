@@ -1,4 +1,4 @@
-use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
+use super::{link_product, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, Plan};
@@ -20,26 +20,17 @@ pub fn emit_native(
 /// for target archives compiled with `--cfg exact_no_scene_colours` (`LLP 1252` D2.2).
 pub fn emit_native_with_colours(
     p: &Plan,
-    with_images: bool,
+    images: bool,
     tier2: bool,
     native: bool,
-    scene_admission: bool,
-    literal_colours: bool,
+    scene: bool,
+    colours: bool,
 ) -> Result<String, String> {
-    let native_cfg = native.then_some(NativeTarget {
-        scene_admission: Some(scene_admission),
+    let target = native.then_some(NativeTarget {
+        scene_admission: Some(scene),
         host: AdmissionHost::Portable,
     });
-    emit_for(
-        p,
-        false,
-        with_images,
-        tier2,
-        native_cfg,
-        literal_colours,
-        false,
-    )
-    .map(|(src, _)| src)
+    emit_for(p, false, images, tier2, target, colours, false).map(|(src, _)| src)
 }
 
 #[derive(Clone, Copy)]
@@ -73,30 +64,31 @@ apple_emitter!(emit_uikit_development, UIKit, true);
 apple_emitter!(emit_appkit, AppKit, false);
 apple_emitter!(emit_appkit_development, AppKit, true);
 
+/// Check AppKit product admission without formatting Rust link source.
+pub fn admit_appkit(p: &Plan, images: bool, native: bool, scene: bool) -> Result<(), String> {
+    let target = Some(NativeTarget {
+        scene_admission: native.then_some(scene),
+        host: AdmissionHost::AppKit,
+    });
+    link_product::<false>(p, false, images, false, target, true, true, &mut Vec::new()).map(drop)
+}
+
 /// Return the generated links and their property mask for archive selection.
 pub fn emit_apple_with_sites(
     p: &Plan,
-    with_images: bool,
+    images: bool,
     tier2: bool,
     host: AdmissionHost,
     scene_admission: Option<bool>,
-    development: bool,
-    paint_gaps: &mut Vec<AdmissionSite>,
+    dev: bool,
+    gaps: &mut Vec<AdmissionSite>,
 ) -> Result<(String, u32), String> {
-    emit_for_with_sites(
-        p,
-        false,
-        with_images,
-        tier2,
-        Some(NativeTarget {
-            scene_admission,
-            host,
-        }),
-        true,
-        development,
-        paint_gaps,
-    )
-    .map(|(src, _, mask)| (src, mask))
+    let target = Some(NativeTarget {
+        host,
+        scene_admission,
+    });
+    link_product::<true>(p, false, images, tier2, target, true, dev, gaps)
+        .map(|(src, _, mask)| (src, mask))
 }
 
 /// Android supplies its native selection via the tool's own build configuration.
@@ -344,24 +336,16 @@ pub(super) fn admit_product(
 
 pub(super) fn emit_for(
     p: &Plan,
-    terminal: bool,
+    term: bool,
     images: bool,
     tier2: bool,
     target: Option<NativeTarget>,
-    literal_colours: bool,
-    development: bool,
+    colours: bool,
+    dev: bool,
 ) -> Result<(String, bool), String> {
-    emit_for_with_sites(
-        p,
-        terminal,
-        images,
-        tier2,
-        target,
-        literal_colours,
-        development,
-        &mut Vec::new(),
-    )
-    .map(|(src, data, _)| (src, data))
+    let mut sites = Vec::new();
+    link_product::<true>(p, term, images, tier2, target, colours, dev, &mut sites)
+        .map(|(src, data, _)| (src, data))
 }
 
 pub(super) fn supports_open_paint(
@@ -428,7 +412,113 @@ fn paint_message(fields: &str, repair: &str) -> String {
     format!("The specialized iOS product has no paint reader for {fields}. {repair}")
 }
 
-pub struct AndroidPresenterRefusal {
+#[path = "android_interactive.rs"]
+mod interactive;
+
+/// Admission for the Android source host (LLP 1209.002 D1).
+pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
+    use exact_core_plan::vocab::{NodeType, PropId, StyleId::*};
+
+    let paragraphs = super::plan_uses_paragraphs(plan);
+    if plan.nodes.iter().any(|node| {
+        node.node_type != NodeType::View as u8
+            && exact_core_plan::node_bindings(plan, &node).any(|b| b.is_style(BackgroundImage))
+    }) {
+        return Err("Set background-image on a view containing the text or image.".into());
+    }
+    let run_binding = |b: BindingsRow| {
+        b.is_prop(PropId::Text)
+            || b.is_prop(PropId::FontShorthand)
+            || matches!(
+                b.style_id(),
+                Some(
+                    FontSize
+                        | FontWeight
+                        | FontStyle
+                        | FontFamily
+                        | FontVariantNumeric
+                        | LetterSpacing
+                        | TextColor
+                )
+            )
+    };
+    // Android measures and paints each run as a span with no layout box of its own.
+    let text = |id| plan.node(id).node_type == NodeType::Text as u8;
+    if exact_core_plan::mount_parents(plan).any(text)
+        || plan.nodes.iter().any(|node| {
+            node.parent.is_some_and(text)
+                && (node.node_type != NodeType::Text as u8
+                    || !exact_core_plan::node_bindings(plan, &node).all(run_binding))
+        })
+    {
+        return Err("An inline text run supports text, color, font styles and letter spacing. Set padding and background-color on the paragraph. Place images outside it.".into());
+    }
+    let supported = |b: BindingsRow, button: bool| {
+        if button
+            && !b.written
+            && (b.is_prop(PropId::Type)
+                || b.is_prop(PropId::AccessibilityRole)
+                || b.is_style(Appearance)
+                || b.is_style(BoxSizing))
+        {
+            return b.direct_text(plan).is_some();
+        }
+        if b.is_prop(PropId::TestId) {
+            return b.direct_text(plan).is_some();
+        }
+        if b.is_prop(PropId::ImageSource) {
+            return b
+                .direct_text(plan)
+                .is_some_and(|src| src.starts_with("assets/"));
+        }
+        if b.is_prop(PropId::Text) {
+            return b.direct_text(plan).is_some() || interactive::local_read(plan, b.expr);
+        }
+        let style = match b.style_id() {
+            Some(Width | Height | PaddingTop | PaddingRight | PaddingBottom | PaddingLeft) => true,
+            Some(Display | FlexDirection | AlignItems | JustifyContent) => true,
+            Some(RowGap | ColumnGap) => true,
+            Some(AccentColor | ColorScheme | BackgroundColor) => true,
+            Some(BackgroundImage) => true,
+            Some(
+                LineHeight | LineClamp | WhiteSpace | TextAlign | TextWrapStyle | OverflowWrap,
+            ) => !paragraphs,
+            _ => run_binding(b),
+        };
+        style
+            && exact_core_plan::literal_value(plan, &b).is_some_and(|value| {
+                !b.is_style(BackgroundImage) || super::parse_style(plan, &b, &value).is_some()
+            })
+    };
+    if !plan.nodes.iter().all(|n| {
+        let button = exact_core_plan::button_box(plan, &n) || exact_core_plan::button(plan, &n);
+        (button
+            || (n.handlers.is_empty()
+                && matches!(
+                    NodeType::from_wire(n.node_type),
+                    Some(NodeType::View | NodeType::Text | NodeType::Image)
+                )))
+            && exact_core_plan::node_bindings(plan, &n).all(|b| supported(b, button))
+    }) || !plan.looks.iter().all(|look| {
+        look.bindings
+            .iter()
+            .all(|id| supported(plan.binding(id), false))
+    }) || !interactive::supported(plan)
+        || !plan.resources.is_empty()
+        || !plan.routes.is_empty()
+        || !plan.timers.is_empty()
+        || !plan.sources.is_empty()
+        || !plan.keyframes.is_empty()
+        || plan.root_settings_required()
+        || exact_core_plan::wakelock_required(plan)
+        || (paragraphs && super::plan_needs_tier2_text(plan))
+    {
+        return Err("Windows source builds support views, text, bundled images and buttons with local state. Supply --host-pack STAGE for another app.".into());
+    }
+    Ok(())
+}
+
+pub struct PresenterRefusal {
     pub key: String,
     pub message: String,
     pub repair: String,
@@ -463,7 +553,7 @@ const REFRESH_REPAIR: &str =
     "Remove `refresh` and `refreshing`. Use a button to run the refresh action.";
 
 /// Android check and the APK linker must reject the same missing presenters.
-pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
+pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text};
     use exact_motion::{Property, Transitions};
     use std::collections::BTreeMap;
@@ -485,6 +575,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
     for site in super::refresh_sites(p) {
         record(Gap::PullToRefresh, site);
     }
+    let mut border_pattern = super::predicates::border_pattern(p);
     // The canvas receives final translations, rotations and opacity, and the width and colour of each edge.
     for (index, b) in p.bindings.iter().enumerate() {
         if b.kind != exact_plan::BindingKind::Style {
@@ -504,7 +595,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
             if known.is_none() {
                 record(Gap::OpenTransition, site);
             }
-        } else if super::predicates::border_pattern(p, &b) {
+        } else if border_pattern(b) {
             record(Gap::BorderPattern, site);
         }
     }
@@ -539,7 +630,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
                 REFRESH_REPAIR.into(),
             ),
         };
-        AndroidPresenterRefusal { key, message, repair, sites }
+        PresenterRefusal { key, message, repair, sites }
     })
 }
 

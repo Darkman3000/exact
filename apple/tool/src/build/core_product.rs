@@ -1,5 +1,6 @@
 //! Select a catalogue session or compile the links for a dedicated product (LLP 1190 C8).
 use super::*;
+use std::process::Command;
 
 /// A product with a session archive of its own: Hello on the incremental core, the same
 /// build with the current engine in the core's place, or the stampable `dev-device` host
@@ -209,14 +210,9 @@ impl Selected {
         standalone: bool,
     ) -> std::result::Result<(), String> {
         self.config.timer_delays = plan.has_timer_delays();
-        if standalone && self.config.timer_delays && self.own.is_none() {
-            self.own = Some(Own::Core);
-        }
+        self.config.button_hints = selection::button_hints(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
         self.config.button_metrics = per_app && super::button_metrics::sized(plan);
-        if self.config.button_metrics && self.own.is_none() {
-            self.own = Some(Own::Core);
-        }
         self.config.audio = crate::admit::audio(plan, manifest, per_app)?;
         let local = (!self.account_files && super::native_views::local::has_calls(plan))
             || super::native_views::local::has_views(plan);
@@ -247,6 +243,7 @@ impl Selected {
             && !hatches
             && !(standalone && self.config.clipboard_writer)
             && !screen
+            && !(per_app && self.config.timer_delays)
             && !self.config.button_metrics
         {
             return Ok(());
@@ -385,9 +382,9 @@ impl Selected {
         }
     }
 
-    pub(super) fn select_plan_updates(&mut self, updates: bool) {
-        if let (true, Some(links)) = (updates, &mut self.links) {
-            exact_core_link::enable_plan_updates(links);
+    pub(super) fn select_plan_updates(&mut self, updates: bool, ibc: Option<&[u8]>) {
+        if let Some(links) = &mut self.links {
+            select_code(links, updates, ibc);
         }
     }
 
@@ -512,14 +509,8 @@ impl Selected {
         if !images || !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return;
         }
-        let symbol = if worker_engine {
-            "exact_worker_image_sizes".to_owned()
-        } else {
-            match selected_inputs {
-                Some(selected) => format!("{}image_sizes", selected.prefix()),
-                None => "exact_session_image_sizes".to_owned(),
-            }
-        };
+        let prefix = CapturedInputs::session_prefix(selected_inputs, worker_engine);
+        let symbol = format!("{prefix}image_sizes");
         *header += &format!(
             "bool {symbol}(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n"
         );
@@ -568,7 +559,7 @@ impl Selected {
                     (catalogue, target, piece),
                     host_requires_std,
                 );
-                let archive = archive(out, &plan, self.links.as_deref())?;
+                let archive = build_target_core_archive(out, &plan, self.links.as_deref())?;
                 #[cfg(unix)]
                 if self.bodies.is_some() {
                     let deps = fs::read_to_string(archive.with_extension("d"))
@@ -628,6 +619,15 @@ fn admit(_development: bool, catalogue: &str, piece: &str) -> Result<(&'static s
     })
 }
 
+/// A host that accepts replacement bytecode needs the full native prelude.
+pub fn select_code(links: &mut String, updates: bool, ibc: Option<&[u8]>) {
+    if updates {
+        exact_core_link::enable_plan_updates(links);
+    } else if let Some(ibc) = ibc {
+        links.push_str(exact_js_ibex::links::for_module(ibc));
+    }
+}
+
 /// Bind the wall clock refresh entry to the object that owns this session's engine.
 pub fn link_wall_clock(header: &mut String, swift: &mut String, worker: bool, origin: bool) {
     let owner = match (origin, worker) {
@@ -677,19 +677,15 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     } else {
         "tier2-text"
     };
+    let actor = plan.data_actor.is_some();
+    let modules = plan.app_modules;
     let mut features = selected([
         (plan.tier2, text),
         (plan.gestures, "gestures"),
-        (plan.app_modules, "app-modules"),
-        (
-            !plan.app_modules && plan.app_module_views,
-            "app-module-views",
-        ),
-        (plan.data_actor.is_some(), "data-actor"),
-        (
-            plan.ibex_carrier && plan.data_actor.is_none(),
-            "ibex-carrier",
-        ),
+        (modules, "app-modules"),
+        (!modules && plan.app_module_views, "app-module-views"),
+        (actor, "data-actor"),
+        (plan.ibex_carrier && !actor, "ibex-carrier"),
         (plan.clipboard_writer, "clipboard-writer"),
     ])
     .map(|name| {
@@ -726,11 +722,12 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     // AppKit module packs need these callbacks even without a per-plan links file.
     flags.extend(cfgs([
         (plan.worlds, "exact_apple_world"),
-        (plan.data_actor.is_some(), "exact_data_actor"),
+        (actor, "exact_data_actor"),
         (plan.tier2, TIER2_TEXT),
         (plan.switch_control, "exact_switch_control"),
         (plan.select_control, "exact_select_control"),
         (plan.grouped_rows, "exact_grouped_rows"),
+        (plan.button_hints, "exact_advisory"),
         (plan.root_settings, "exact_root_settings"),
         (plan.wall_clock, "exact_wall_clock"),
         (plan.bundle_version, "exact_bundle_version"),
@@ -744,9 +741,13 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.sheet_return, "exact_sheet_return"),
             (plan.key_routes, "exact_key_routes"),
             (plan.bar_menus, "exact_bar_menus"),
+            (plan.shortcut_rows, "exact_shortcuts"),
+            (plan.invokers, "exact_invokers"),
             (plan.arrangement, "exact_arrangement"),
             (plan.hatches, "exact_hatches"),
             (plan.file_picker, "exact_file_input"),
+            (plan.file_cancel, "exact_file_cancel"),
+            (plan.slider_text, "exact_slider_text"),
             (plan.bound_path, "exact_bound_path"),
             (plan.date_picker, "exact_date_input"),
             (plan.orientationlock, "exact_orientationlock"),
@@ -789,7 +790,9 @@ fn dynamic_recipe(
         (catalogue.starts_with("rust-vectors"), "exact_bound_path"),
         (ios, IOS_DEVELOPMENT),
         (ios, "exact_key_routes"),
+        (ios, "exact_advisory"),
         (ios, "exact_file_input"),
+        (ios, "exact_file_cancel"),
         (ios, "exact_switch_control"),
         (ios, "exact_grouped_rows"),
         (true, "exact_select_control"),
@@ -870,6 +873,8 @@ pub struct CoreArchivePlan {
     pub mac_reader: bool,
     pub selection_events: bool,
     pub mac_replacements: bool,
+    pub mac_text_export: bool,
+    pub mac_export_check: bool,
     pub markdown_runs: bool,
     pub geometry_observers: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
@@ -889,10 +894,15 @@ pub struct CoreArchivePlan {
     pub orientationlock: bool,
     pub audio: bool,
     pub bar_menus: bool,
+    pub shortcut_rows: bool,
+    pub button_hints: bool,
+    pub invokers: bool,
     pub arrangement: bool,
     pub hatches: bool,
     pub key_routes: bool,
     pub file_picker: bool,
+    pub file_cancel: bool,
+    pub slider_text: bool,
     pub bound_path: bool,
     pub date_picker: bool,
     pub select_control: bool,
@@ -933,6 +943,7 @@ impl CoreArchivePlan {
             development,
             gaps,
         )?;
+        self.invokers = exact_core_plan::native_tables::uses_invokers(plan);
         self.paint_order = mask & exact_core_plan::PAINT_ORDER != 0;
         Ok(links)
     }
@@ -967,8 +978,9 @@ pub fn core_archive_recipe(
     links_path: Option<&str>,
 ) -> Result<Vec<String>> {
     admit(plan.development, &plan.catalogue, &plan.piece)?;
-    reject_if!(links_path.is_none() && (plan.audio || plan.hatches || plan.wakelock || plan.orientationlock) =>
-        "Generate per-app links for audio, hatches, wakelock or orientationlock.".into());
+    let screen = plan.wakelock || plan.orientationlock;
+    reject_if!(links_path.is_none() && (plan.audio || plan.hatches || screen || plan.shortcut_rows) =>
+        "Generate per-app links for audio, hatches, shortcuts, wakelock or orientationlock.".into());
     let mut args = recipe_for_plan(directory, plan, links_path);
     if plan.debug_info {
         args.extend(strings(&[
@@ -1001,6 +1013,8 @@ fn host_cfgs(
         (plan.selection_events, "exact_selection_events"),
         (mac && plan.selection_events, "exact_mac_selection"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
+        (mac && plan.mac_text_export, "exact_mac_text_export"),
+        (mac && plan.mac_export_check, "exact_mac_export_check"),
         (mac && plan.mac_reader, "exact_mac_reader"),
         (mac && inputs && plan.app_modules, "exact_mac_modules"),
         (mac && calls && plan.data_actor.is_none(), "exact_mac_calls"),
@@ -1042,14 +1056,17 @@ pub fn build_target_core_archive(
     plan: &CoreArchivePlan,
     links_source: Option<&str>,
 ) -> Result<PathBuf> {
-    archive(out, plan, links_source)
+    let (_, library) = admit(plan.development, &plan.catalogue, &plan.piece)?;
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let (cargo, args) = archive_command(out, plan, links_source)?;
+    run_archive(cargo, &args, library)
 }
 
 fn archive_command(
     out: &Path,
     plan: &CoreArchivePlan,
     links_source: Option<&str>,
-) -> Result<(std::process::Command, Vec<String>)> {
+) -> Result<(Command, Vec<String>)> {
     let generated = links_source
         .map(|source| core_links(out, source))
         .transpose()?;
@@ -1070,14 +1087,7 @@ fn archive_command(
     Ok((cargo, args))
 }
 
-fn archive(out: &Path, plan: &CoreArchivePlan, links_source: Option<&str>) -> Result<PathBuf> {
-    let (_, library) = admit(plan.development, &plan.catalogue, &plan.piece)?;
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let (cargo, args) = archive_command(out, plan, links_source)?;
-    run_archive(cargo, &args, library)
-}
-
-fn run_archive(cargo: std::process::Command, args: &[String], library: &str) -> Result<PathBuf> {
+pub(super) fn run_archive(cargo: Command, args: &[String], library: &str) -> Result<PathBuf> {
     let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", args)?;
     artifact_archive(&messages, library)
         .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))

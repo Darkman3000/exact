@@ -42,7 +42,7 @@ pub(super) fn native_kind(kind: exact_scene::NativeEvent) -> Option<exact_plan::
         NativeEvent::Activate => EventKind::Press,
         NativeEvent::Close => EventKind::Close,
         NativeEvent::Toggle => EventKind::Toggle,
-        NativeEvent::RequestClose => EventKind::Cancel,
+        NativeEvent::RequestClose | NativeEvent::FileCancel => EventKind::Cancel,
         NativeEvent::Navigate => EventKind::Navigate,
         NativeEvent::Key => EventKind::Key,
         NativeEvent::HoverEnter | NativeEvent::HoverLeave => EventKind::Hover,
@@ -127,6 +127,9 @@ where
 {
     pub(super) fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {
         match event {
+            Event::MousePress {
+                x, y, modifiers, ..
+            } if !x.is_finite() || !y.is_finite() || *modifiers > 15 => Some(Verdict::AppRefused),
             Event::Field { .. } => Some(Verdict::AppRefused),
             Event::Shown { input, .. } => self.refused_at_posting(input),
             #[cfg(exact_native)]
@@ -480,6 +483,7 @@ where
                 Verdict::Accepted
             }
             Event::Press { node }
+            | Event::MousePress { node, .. }
             | Event::Text { node, .. }
             | Event::Enter { node }
             | Event::Paste { node, .. }
@@ -532,7 +536,7 @@ where
                         Some(verdict) => return verdict,
                         None => self.session.as_ref().expect("mounted target"),
                     };
-                    if !matches!(event, Event::Press { .. }) {
+                    if !matches!(event, Event::Press { .. } | Event::MousePress { .. }) {
                         return Verdict::AppRefused;
                     }
                     if session.handler(id, EventKind::Press).is_none() {
@@ -560,6 +564,10 @@ where
                                 return self.navigate_link(id, &href, None, writes);
                             }
                         }
+                        #[cfg(all(exact_native, exact_invokers, not(exact_core_no_std)))]
+                        if !self.authored_test() && self.idle_invoker(id).is_some() {
+                            return Verdict::Accepted;
+                        }
                         #[cfg(not(exact_core_no_std))]
                         if let Some((cmd, target_id)) = dialog_cmd {
                             let session = self.session.as_mut().expect("mounted target");
@@ -571,6 +579,17 @@ where
                         if let Some(verdict) = self.dispatch_toggle_press(id, writes) {
                             return verdict;
                         }
+                    }
+                    if let Event::MousePress {
+                        x, y, modifiers, ..
+                    } = *event
+                    {
+                        let sample = self.prepare_input();
+                        let session = self.session.as_mut().expect("mounted target");
+                        let result = session.dispatch_press_at(id, sample, &|| {
+                            exact_core_plan::mouse_record(modifiers, x.into(), y.into(), 1.)
+                        });
+                        return self.finish_input(id, EventKind::Press, result, writes);
                     }
                     (EventKind::Press, None)
                 };
@@ -767,6 +786,22 @@ where
             NativeEvent::Refresh | NativeEvent::ScrollDragStart => {
                 self.dispatch_scroll_action(target, event_kind, request, value, writes)
             }
+            #[cfg(any(not(exact_core_product), exact_file_cancel))]
+            NativeEvent::FileCancel => {
+                if request != 0 || !value.is_empty() {
+                    return Verdict::AppRefused;
+                }
+                let Some(id) = self.live_native_slot(target, true) else {
+                    return Verdict::Dropped;
+                };
+                if !matches!(
+                    self.view.sites.site(session.core(), id),
+                    Some((Kind::File, _))
+                ) {
+                    return Verdict::Dropped;
+                }
+                self.cancel_file_pick(id, writes)
+            }
             NativeEvent::Contextmenu | NativeEvent::ControlInput | NativeEvent::ControlChange => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
@@ -917,6 +952,23 @@ where
             }
             _ => return Verdict::Dropped,
         };
+        #[cfg(exact_mac_text_export)]
+        if event == EventKind::Press && request != 0 {
+            // An ordinary button without a handler may invoke a dialog or follow a link.
+            if !has {
+                return if payload.is_none() {
+                    self.dispatch(&mut Event::Press { node: target.node }, writes)
+                } else {
+                    Verdict::Accepted
+                };
+            }
+            // Only this commit can spend the foreground press. Discard older, unactivated saves.
+            self.collect_host_commands(None);
+            self.window.export_activation = request as u32;
+            let verdict = self.deliver_action(id, event, payload, writes);
+            self.window.export_activation = 0;
+            return verdict;
+        }
         let verdict = if has {
             self.deliver_action(id, event, payload, writes)
         } else {
@@ -999,6 +1051,13 @@ where
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
         self.apply_changes(windows);
+        #[cfg(all(exact_native, exact_invokers, not(exact_core_no_std)))]
+        if kind == exact_plan::EventKind::Press && self.view.dialogs.selected && !changed.is_empty()
+        {
+            if let Some(button) = self.idle_invoker(id) {
+                self.view.dialogs.openers.push(button);
+            }
+        }
         Verdict::Accepted
     }
 

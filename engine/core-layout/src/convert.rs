@@ -105,7 +105,7 @@ impl CoreLayoutDriver {
     fn grouped_length(
         &mut self,
         value: StyleValue,
-        mounted: impl FnOnce([i32; 2]) -> i32,
+        mounted: impl FnOnce([i32; 3]) -> i32,
     ) -> Result<LengthValue, CoreFault> {
         let (fallback, inset) = match value {
             StyleValue::ControllerMargin(x) => (x, 0),
@@ -283,8 +283,7 @@ impl CoreLayoutDriver {
         };
         if style.margin != [StyleValue::Length(0); 4] {
             out.margin = [
-                // A headerless first section starts at the controller’s list origin.
-                self.grouped_length(style.margin[0], |_| 0)?,
+                self.grouped_length(style.margin[0], |m| m[2])?,
                 self.grouped_length(style.margin[1], |m| m[1])?,
                 self.box_length(style.margin[2], true, LengthValue::Px(0.))?,
                 self.grouped_length(style.margin[3], |m| m[0])?,

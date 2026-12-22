@@ -221,6 +221,16 @@ fn check_refusals(
     probe
 }
 
+pub(super) fn check_focus(probe: &serde_json::Value, focused: &str, steps: u64, missed: &[&str]) {
+    assert_eq!(
+        probe["script"]["missed"],
+        serde_json::json!(missed),
+        "{probe}"
+    );
+    assert_eq!(probe["script"]["steps"], steps, "{probe}");
+    assert_eq!(probe["focused_test_id"], focused, "{probe}");
+}
+
 pub(super) fn control_replies<const N: usize>(
     executable: &Path,
     requests: [&str; N],
@@ -295,6 +305,8 @@ fn seeded_probe_waits_only_for_the_named_mount() {
   state clock = "10:00"
   state sent = 0
   state draft = ""
+  state commits = 0
+  state blurs = 0
   state cue = ""
   state typed = false
   action play:
@@ -309,12 +321,15 @@ fn seeded_probe_waits_only_for_the_named_mount() {
     sent = sent
   action commit(value: string):
     draft = value
+    commits = commits + 1
+  action leave:
+    blurs = blurs + 1
   action prompt(value: string):
     cue = value
   action inserted(value: string):
     typed = true
   view:
-    column:
+    column testId="form" background-color="white":
       button "Once" testId="once" disabled=playing press=play
       button "Play" testId="playtest" press=play
       button "Locked" testId="locked" disabled=true press=step
@@ -327,10 +342,17 @@ fn seeded_probe_waits_only_for_the_named_mount() {
       input type="time" bind=clock aria-label="Time" testId="clock"
       if draft == "":
         input value=draft change=commit submit=send aria-label="Draft" testId="draft" width=120 height=24
-      input value=draft change=commit aria-label="Plain" testId="plain" width=120 height=24
+      // The scroll view also selects the engine inputs that deliver a submit.
+      scroll height=24 testId="scroll":
+        input value=draft change=commit blur=leave aria-label="Plain" testId="plain" width=120 height=24
       input value=cue input=prompt aria-label="Cue" testId="cue" width=120 height=24
       sample-panel phase=playing message=receive width=50 height=50
-      sample-typist phase=cue message=inserted width=10 height=10
+      sample-typist phase=cue message=inserted testId="typist" width=10 height=10
+      row role="tablist" testId="period" width=200 height=32:
+        button role="tab" aria-selected=true width=100 height=32 press=keep testId="today":
+          text "Today"
+        button role="tab" aria-selected=false width=100 height=32 press=keep testId="week":
+          text "Week"
       if typed:
         text "Typed" testId="typed"
       if ready:
@@ -339,9 +361,7 @@ fn seeded_probe_waits_only_for_the_named_mount() {
       text query testId="echo"
       text `Sent ${sent}` testId="sent"
       text `Draft ${draft}` testId="drafted"
-      // A scroll view selects the engine inputs that deliver a submit.
-      scroll height=24:
-        text "Scrolled"
+      text `Commits ${commits}, blurs ${blurs}` testId="left"
 "#,
     )
     .unwrap();
@@ -368,13 +388,19 @@ final class Panel: ExactNativeInstance {
     DispatchQueue.main.async { [events] in events.message("mounted") }
   }
 }
-// Types into the focused editor without moving focus, leaving an uncommitted draft.
+final class ValidatingField: NSTextField {
+  override func textShouldEndEditing(_ textObject: NSText) -> Bool {
+    textObject.string != "stay"
+  }
+}
+// Type into the focused editor or start an edit inside the module.
 final class Typist: ExactNativeInstance {
-  let box = NSView()
+  let box = ValidatingField()
   override var view: ExactNativeView { box }
   override func setProps(_ props: [String: String]) throws {
     guard let text = props["phase"], !text.isEmpty else { return }
-    DispatchQueue.main.async { [events] in
+    DispatchQueue.main.async { [events, box] in
+      if text == "own" || text == "stay" { box.window?.makeFirstResponder(box) }
       guard let editor = NSApp.windows.lazy.compactMap({ $0.firstResponder as? NSTextView }).first
       else { return }
       editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -395,13 +421,41 @@ final class Typist: ExactNativeInstance {
 
     // A field that already owns its editor still counts. Refusals keep it focused.
     let focus = run("focus:query;focus:query;focus:frozen;focus:label");
-    assert_eq!(
-        focus["script"]["missed"],
-        serde_json::json!(["focus:frozen", "focus:label"]),
-        "{focus}"
+    check_focus(&focus, "query", 2, &["focus:frozen", "focus:label"]);
+
+    // Only the focused target can blur. The draft stays uncommitted until then.
+    let others = [
+        "blur:label",
+        "blur:frozen",
+        "blur:query",
+        "blur:playtest",
+        "blur:scroll",
+    ];
+    let draft = format!(
+        "focus:plain;type:cue:x;wait-for:typed:2000;{}",
+        others.join(";")
     );
-    assert_eq!(focus["script"]["steps"], 2);
-    assert_eq!(focus["focused_test_id"], "query", "{focus}");
+    let kept = run(&draft);
+    check_focus(&kept, "plain", 3, &others);
+    assert!(probe_texts(&kept).contains(&"Commits 0, blurs 0"), "{kept}");
+
+    let left = run(&format!("{draft};blur:plain;blur:plain"));
+    let mut missed = others.to_vec();
+    missed.push("blur:plain");
+    check_focus(&left, "", 4, &missed);
+    assert!(probe_texts(&left).contains(&"Draft x"), "{left}");
+    assert!(probe_texts(&left).contains(&"Commits 1, blurs 1"), "{left}");
+
+    // A module can focus its own editor and veto the end of an edit.
+    let module =
+        run("type:cue:own;wait-for:typed:2000;blur:label;blur:form;blur:typist;blur:typist");
+    check_focus(&module, "", 3, &["blur:label", "blur:form", "blur:typist"]);
+    let refused = run("type:cue:stay;wait-for:typed:2000;blur:typist");
+    check_focus(&refused, "typist", 2, &["blur:typist"]);
+
+    // The native strip keeps focus on the selected tab.
+    let tabs = run("focus:week;blur:week;blur:period;blur:today");
+    check_focus(&tabs, "", 2, &["blur:week", "blur:period"]);
 
     let [fixed, edited, cleared, refused @ .., quiet, query] = control_replies(
         &host.executable,
@@ -440,6 +494,8 @@ final class Typist: ExactNativeInstance {
             "type:fixed:blocked",
             "type:label:blocked",
             "type:absent:blocked",
+            "type:day:garbage",
+            "type:clock:24:00",
         ],
     );
     assert!(!probe_texts(&typed).contains(&"blocked"), "{typed}");
@@ -570,6 +626,30 @@ final class Typist: ExactNativeInstance {
         "{burst}"
     );
     assert_eq!(burst["script"]["steps"], 5002, "{burst}");
+    // Without a worker, a timing covers the engine's turn too.
+    assert!(burst["script"].get("timing").is_none(), "{burst}");
+}
+
+pub(super) fn check_worker_bursts(executable: &Path, out_root: &Path) {
+    // Steps match the presses the engine ran, past the size of the worker's queue.
+    // A button can disable itself on the last repeat or before it.
+    let bursts = run_with_probe_and_script(
+        executable,
+        &out_root.join("list-bursts.json"),
+        Some(concat!(
+            "press:next;bench-press:tens:9;bench-press:next:64;",
+            "bench-press:tens:40;bench-press:absent:40;",
+            "bench-press:next:5000;bench-press:detail:3"
+        )),
+    );
+    let missed = serde_json::json!([
+        "bench-press:tens:40",
+        "bench-press:absent:40",
+        "bench-press:detail:3"
+    ]);
+    assert_eq!(bursts["script"]["missed"], missed, "{bursts}");
+    assert_eq!(bursts["script"]["steps"], 5081, "{bursts}");
+    assert!(probe_texts(&bursts).contains(&"Cursor 5081"), "{bursts}");
 }
 
 #[test]
@@ -968,22 +1048,30 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
     let source = r#"component App:
   state query = ""
   state sent = 0
+  state blurs = 0
+  state day = "2026-01-01"
+  state clock = "10:00"
   state rows = range(40)
+  action leave:
+    blurs = blurs + 1
   action edit(value: string):
     query = value
   action send:
     sent = sent + 1
   view:
     column width="100%" height="100%":
-      input value=query input=edit submit=send aria-label="Query" testId="query" width=120 height=24
+      input value=query input=edit submit=send blur=leave aria-label="Query" testId="query" width=120 height=24
       input value=query input=edit submit=send aria-label="Locked" testId="locked" disabled=true width=120 height=24
       input value=query input=edit aria-label="Fixed" testId="fixed" readonly=true width=120 height=24
       column inert=true:
         input value=query input=edit submit=send aria-label="Inert" testId="inert" width=120 height=24
       input value=query aria-label="Shown" testId="shown" width=120 height=24
       input value=query submit=send pointer-events="none" aria-label="Ghost" testId="ghost" width=120 height=24
+      input type="date" bind=day min="2026-01-01" max="2026-12-31" aria-label="Day" testId="day"
+      input type="time" bind=clock min="09:00" max="17:00" aria-label="Clock" testId="clock"
       text `echo:${query}` testId="echo"
       text `Sent ${sent}` testId="sent"
+      text `Blurs ${blurs}` testId="blurs"
       list virtualized=true width="100%" height=200:
         for i in rows key=i:
           row width="100%" height=40:
@@ -1023,6 +1111,34 @@ fn seeded_worker_probe_misses_text_a_person_cannot_type() {
     );
     assert_eq!(typed["script"]["steps"], 2, "{typed}");
     assert!(probe_texts(&typed).contains(&"echo:ok"), "{typed}");
+
+    let left = run("focus:query;blur:locked;blur:echo;type:query:ok;blur:query;blur:query");
+    check_focus(&left, "", 3, &["blur:locked", "blur:echo", "blur:query"]);
+    assert!(probe_texts(&left).contains(&"Blurs 1"), "{left}");
+
+    let invalid = [
+        "type:day:garbage",
+        "type:day:2026-02-30",
+        "type:day:2025-12-31",
+        "type:day:2027-01-01",
+        "type:clock:24:00",
+        "type:clock:08:59",
+        "type:clock:17:01",
+    ];
+    let refused = check_refusals(run, &invalid);
+    for value in ["2026-01-01", "10:00"] {
+        assert!(probe_texts(&refused).contains(&value), "{refused}");
+    }
+    let dated = run("type:day:2026-03-04;type:day:garbage;type:clock:17:00;type:query:ok");
+    assert_eq!(
+        dated["script"]["missed"],
+        serde_json::json!(["type:day:garbage"]),
+        "{dated}"
+    );
+    assert_eq!(dated["script"]["steps"], 3, "{dated}");
+    for value in ["2026-03-04", "17:00", "echo:ok"] {
+        assert!(probe_texts(&dated).contains(&value), "{dated}");
+    }
 
     // The host checks for an enabled handler before the worker accepts the post.
     let refusals = [

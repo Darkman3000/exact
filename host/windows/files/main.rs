@@ -298,7 +298,7 @@ impl Folder {
 
     fn worker(mut self) -> Result<DirectoryCalls, String> {
         let (send, recv) = mpsc::sync_channel::<(Request, Answer)>(2);
-        let calls = DirectoryCalls(send, PicturePreview::default());
+        let calls = DirectoryCalls(send, PicturePreview::local_files());
         let preview = calls.1.clone();
         std::thread::Builder::new()
             .name("Directory".into())
@@ -383,6 +383,7 @@ struct DirectoryCalls(mpsc::SyncSender<(Request, Answer)>, PicturePreview);
 
 impl Sources for DirectoryCalls {
     const ROOT_ARROWS: bool = true;
+    const BUTTON_KEYS: bool = true;
     #[cfg(windows)]
     const OPEN_FOLDER: Option<fn(&Path) -> Result<(), String>> = Some(open_window);
     const SINGLE_INPUT: bool = true;

@@ -93,13 +93,19 @@ fn seeded_one_local_drop_per_window_until_the_handoff_finishes() {
 }
 
 fn sample(width: u32, height: u32) -> Vec<u8> {
+    sample_pixels(
+        width,
+        height,
+        &[0, 67, 134, 201].repeat((width * height) as usize),
+    )
+}
+
+fn sample_pixels(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(png::ColorType::Rgba);
     let mut writer = encoder.write_header().unwrap();
-    writer
-        .write_image_data(&[0, 67, 134, 201].repeat((width * height) as usize))
-        .unwrap();
+    writer.write_image_data(pixels).unwrap();
     writer.finish().unwrap();
     png
 }
@@ -334,9 +340,7 @@ fn seeded_open_a_local_folder_without_following_a_junction() {
     assert!(Folder::open(&link).is_err());
 }
 
-fn press(display: &mut exact_windows::Display<DirectoryCalls>, name: &str) {
-    use exact_windows::Input;
-    let show = |frame, _| Ok(frame);
+fn point(display: &exact_windows::Display<DirectoryCalls>, name: &str) -> (i32, i32) {
     let node = display
         .host
         .find(name)
@@ -350,7 +354,13 @@ fn press(display: &mut exact_windows::Display<DirectoryCalls>, name: &str) {
         .find(|c| c.node == node)
         .unwrap()
         .rect;
-    let (x, y) = (button.x + 8, button.y + 8);
+    (button.x + 8, button.y + 8)
+}
+
+fn press(display: &mut exact_windows::Display<DirectoryCalls>, name: &str) {
+    use exact_windows::Input;
+    let show = |frame, _| Ok(frame);
+    let (x, y) = point(display, name);
     display.dispatch(Input::Down(x, y), show).unwrap();
     display.dispatch(Input::Up(x, y), show).unwrap();
 }

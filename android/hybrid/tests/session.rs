@@ -59,6 +59,56 @@ fn single_line_labels_select_android_typography_without_a_font_or_line_height() 
     }
 }
 
+#[test]
+fn alphabetic_end_uses_the_last_visible_baseline() {
+    let source = r#"component App:
+  view:
+    column text-box-edge="text alphabetic":
+      view position="relative" width=320 height=180:
+        view position="absolute" left=0 right=0 top=160 height=1 background-color="blue" testId="rule"
+        text "Daily goal" position="absolute" left=112 right=112 bottom=20 font-size="28px" text-align="center" text-box="trim-end text alphabetic" testId="caption"
+        text "74" position="absolute" left=8 width=96 bottom=20 font-size="28px" text-align="center" text-box="trim-end text alphabetic" testId="number"
+      text "Daily goal" width=160 font-size=40 testId="plain"
+      text "Daily goal" width=160 font-size=40 text-box-trim="trim-end" testId="wrapped"
+      text "Daily goal" width=240 font-size=40 text-box-trim="trim-end" testId="wide"
+      text "Daily goal" width=96 font-size=40 text-box-trim="trim-end" line-clamp=2 testId="limited"
+"#;
+    let mut session = Session::boot(
+        &compile_plan(source),
+        1,
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 16.,
+        },
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let frame = |id| mirror.nodes[&mirror.by_test_id(id).unwrap()].frame;
+    let trim = cfg!(any(exact_text_box, not(exact_native)));
+    // FixedMeasure puts the first baseline at the font size and advances 1.25 em.
+    let rule = frame("rule")[1];
+    assert_eq!(rule, 160.);
+    for (id, baseline) in [("caption", 28. + 35.), ("number", 28.)] {
+        let [_, top, width, height] = frame(id);
+        assert_eq!(width, 96.);
+        assert_eq!(top + height, rule);
+        assert_eq!(top + baseline, if trim { rule } else { rule - 7. }, "{id}");
+    }
+    let descent = if trim { 10. } else { 0. };
+    for (id, height) in [
+        ("plain", 100.),
+        ("wrapped", 100. - descent),
+        ("wide", 50. - descent),
+        ("limited", 100. - descent),
+    ] {
+        assert_eq!(frame(id)[3], height, "{id}");
+    }
+}
+
 #[cfg(exact_typography)]
 #[test]
 fn spacing_reaches_the_canvas_and_clears_on_a_style_only_update() {
@@ -556,6 +606,7 @@ fn declarative_modal_and_reset_routes_publish_and_toggle_inert_entries() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn android_pack_must_match_the_link_recipe_and_native_library() {
     let script = include_str!("../build.sh");
@@ -571,6 +622,7 @@ printf api > "$stage/jni.map"
 printf original > "$stage/core-links.rs"
 printf library > "$stage/libexact_android.so"
 profile=host-dev
+api_level=29
 rustflags="--cfg exact_native"
 cargo_feature_flags=app-modules
 links="$stage/core-links.rs"
@@ -579,6 +631,7 @@ expected=$(rec)
 test -n "$expected"
 test "$expected" = "$(rec)"
 test "$expected" != "$(profile=release rec)"
+test "$expected" != "$(api_level=30 rec)"
 test "$expected" != "$(rustflags=other rec)"
 test "$expected" != "$(cargo_feature_flags=other rec)"
 portable=$(links="" rec)
@@ -623,6 +676,7 @@ fn apk_contract_build_selects_android_package_admission() {
     assert!(args.windows(2).any(|pair| pair == ["--target", "android"]));
 }
 
+#[cfg(unix)]
 #[test]
 fn hybrid_link_keeps_the_version_script_path_in_one_argument() {
     let script = include_str!("../build.sh");
@@ -713,6 +767,7 @@ world_game=plant-life
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn hybrid_build_script_handles_relative_out_paths_and_isolates_rustflags() {
     use std::process::Command;
@@ -837,6 +892,7 @@ printf '%s' "$out_apk"
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn development_compilers_keep_release_and_unsupported_jvms_unchanged() {
     let script = include_str!("../build.sh");
@@ -877,6 +933,7 @@ for profile in release web; do test "$(args)" = "$plain"; done
         .success());
 }
 
+#[cfg(unix)]
 #[test]
 fn missing_android_tools_are_refused_with_their_install_command() {
     let script = include_str!("../build.sh");
@@ -904,6 +961,7 @@ refused() {{
 }}
 refused require_build_tools "sdkmanager 'build-tools;37.0.0'"
 refused require_ndk "sdkmanager 'ndk;27.1.12297006'"
+api_level=36 refused require_ndk "host.android.minSdkVersion"
 refused require_kotlin "put kotlinc on PATH"
 mkdir tools
 for tool in aapt2 clang kotlinc; do printf '#!/bin/sh\n' > "tools/$tool"; chmod +x "tools/$tool"; done
@@ -943,6 +1001,7 @@ require_kotlin
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn seeded_hybrid_host_classes_reject_stale_or_damaged_products() {
     let script = include_str!("../build.sh");
@@ -969,7 +1028,8 @@ kotlin_compiler_cp="$root/compiler.jar"
 kotlinc=""
 android_jar="$root/android.jar"
 kotlin_stdlib="$root/kotlin.jar"
-r8_jar=""
+r8_jar="$root/r8.jar"
+api_level=29
 touch Host.kt compiler.jar android.jar kotlin.jar
 printf '%s\0' "$root/Host.kt" > "$stage/kt-sources.list"
 printf host > "$stage/app-classes.jar"
@@ -980,6 +1040,14 @@ miss() {{
 }}
 miss cold
 host_product classes save
+mkdir -p "$stage/dex" android/hybrid/app
+touch r8.jar android/hybrid/app/proguard-rules.pro android/hybrid/app/proguard-ibex.pro android/hybrid/app/proguard-hrefs.pro
+printf dex > "$stage/dex/classes.dex"
+if host_product dex load; then exit 1; fi
+host_product dex save
+host_product dex load
+if api_level=30 host_product dex load; then echo "reused API 29 DEX" >&2; exit 1; fi
+api_level=30 host_product classes load
 printf modified > "$nv_stage/provider.kt"
 printf shifted > "$nv_stage/R.jar"
 printf old > "$stage/app-classes.jar"

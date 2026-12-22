@@ -20,6 +20,60 @@ final class ReenteringSidebar: UINavigationController {
 }
 
 extension SessionView {
+  func checkDetailEditor(
+    _ home: ExactSceneEntry, _ library: UIViewController, _ check: (Bool, String) -> Void
+  ) {
+    final class Delegate: NSObject, UITextViewDelegate {
+      var ended = 0
+      func textViewDidEndEditing(_ textView: UITextView) { ended += 1 }
+    }
+    let columns = SplitHost()
+    let folder = ExactSceneEntry(visit: 6, node: 60, outlet: 100, column: 1)
+    var edit = ExactSceneEntry(visit: 7, node: 70, outlet: 100, column: 2)
+    let page = modalEntryController(edit)
+    func resize(_ width: CGFloat) {
+      let wide = width >= 960
+      edit.column = wide ? 2 : 1
+      edit.order = wide ? 0 : 1
+      reportedColumns = [CGRect(x: 0, y: 0, width: 220, height: 700)]
+      if wide { reportedColumns.append(CGRect(x: 220, y: 0, width: 280, height: 700)) }
+      let x: CGFloat = wide ? 500 : 220
+      reportedColumns.append(CGRect(x: x, y: 0, width: width - x, height: 700))
+      _ = columns.syncColumns(
+        self, outlet: 100, entries: [home, folder, edit],
+        buildController: { $0.visit == home.visit ? library : self.modalEntryController($0) },
+        makeNavController: { _ in UINavigationController() })
+      window?.layoutIfNeeded()
+      check(
+        columns.nav(outlet: 100, column: edit.column)?.topViewController === page,
+        "wrong editor column at \(width)")
+    }
+    resize(1100)
+    let editor = UITextView(frame: CGRect(x: 0, y: 0, width: 300, height: 140))
+    let delegate = Delegate()
+    editor.delegate = delegate
+    page.view.addSubview(editor)
+    check(editor.becomeFirstResponder(), "detail editor did not focus")
+    let selection = NSRange(location: 1, length: 1)
+    editor.setMarkedText("かな", selectedRange: selection)
+    func checkEditor(_ width: CGFloat) {
+      check(
+        editor.isFirstResponder && editor.superview === page.view && editor.window === window
+          && delegate.ended == 0, "lost detail editing at \(width)")
+      check(editor.markedTextRange.map { editor.text(in: $0) } == "かな", "lost mark at \(width)")
+      check(editor.selectedRange == selection, "lost selection at \(width)")
+    }
+    checkEditor(1100)
+    for width: CGFloat in [800, 1100] {
+      resize(width)
+      checkEditor(width)
+    }
+    editor.insertText("仮名")
+    check(editor.text == "仮名" && editor.markedTextRange == nil, "failed to convert marked text")
+    columns.teardownSecondaryColumns(outlet: 100)
+    check(delegate.ended == 1, "detail editor did not end on teardown")
+  }
+
   func checkColumnPush(_ home: ExactSceneEntry, _ check: (Bool, String) -> Void) {
     split = SplitHost()
     columns = 2

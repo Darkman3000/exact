@@ -17,6 +17,8 @@ mod android_url;
 #[cfg(test)]
 mod android_url_tests;
 pub use android_url::android_open_url;
+mod appkit;
+pub use appkit::appkit_presenter_refusals;
 mod development;
 mod fonts;
 mod grid;
@@ -26,12 +28,12 @@ use layout::driver;
 pub use layout::layout_link;
 mod native;
 pub use native::{
-    admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
-    app_clipboard_writer, check_android_commands, clipboard_writer, emit_appkit,
-    emit_appkit_development, emit_apple_with_sites, emit_module_development, emit_native,
-    emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
-    uikit_filter_repair, uikit_paint_repair, AndroidPresenterRefusal, UIKIT_FILTER_REPAIR,
-    UIKIT_PAINT_REPAIR,
+    admit_appkit, admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
+    app_clipboard_writer, check_android_commands, check_android_source_plan, clipboard_writer,
+    emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
+    emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
+    uikit_filter_repair, uikit_paint_repair, PresenterRefusal,
+    PresenterRefusal as AndroidPresenterRefusal, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod post_stream;
@@ -44,19 +46,19 @@ pub mod tier2;
 
 pub use development::development;
 pub use fonts::{
-    plan_uses_android_typography, plan_uses_custom_fonts, plan_uses_font_typography,
+    material_sp, plan_uses_android_typography, plan_uses_custom_fonts, plan_uses_font_typography,
     plan_uses_select, serialize_custom_font_stacks,
 };
 pub use predicates::{
-    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_transforms,
-    plan_uses_border_patterns, plan_uses_button_face, plan_uses_color_scheme,
-    plan_uses_colour_roles, plan_uses_dialogs, plan_uses_element_scroll, plan_uses_field_commands,
-    plan_uses_glass_button, plan_uses_growing_textarea, plan_uses_host_commands, plan_uses_hrefs,
-    plan_uses_image_events, plan_uses_images, plan_uses_material, plan_uses_native_tab_bar,
-    plan_uses_native_views, plan_uses_open_window, plan_uses_paragraphs, plan_uses_refresh,
-    plan_uses_scroll_edge, plan_uses_set_scheme, plan_uses_standalone_translate, plan_uses_vectors,
-    plan_uses_video, plan_uses_video_controls, plan_uses_window_commands, refresh_sites,
-    video_control_sites,
+    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_overflow,
+    plan_uses_android_transforms, plan_uses_border_patterns, plan_uses_button_face,
+    plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs, plan_uses_element_scroll,
+    plan_uses_field_commands, plan_uses_glass_button, plan_uses_growing_textarea,
+    plan_uses_host_commands, plan_uses_hrefs, plan_uses_image_events, plan_uses_images,
+    plan_uses_material, plan_uses_native_tab_bar, plan_uses_native_views, plan_uses_open_window,
+    plan_uses_paragraphs, plan_uses_refresh, plan_uses_scroll_edge, plan_uses_set_scheme,
+    plan_uses_standalone_translate, plan_uses_vectors, plan_uses_video, plan_uses_video_controls,
+    plan_uses_window_commands, refresh_sites, video_control_sites,
 };
 pub use style::paint_values::{
     animation_bindings, plan_uses_animations, plan_uses_box_shadow, plan_uses_foreground_blur,
@@ -490,7 +492,7 @@ fn selected(enabled: bool, link: &str) -> &str {
     }
 }
 
-fn emit_for_with_sites(
+fn link_product<const EMIT: bool>(
     p: &Plan,
     terminal_surface: bool,
     with_images: bool,
@@ -500,6 +502,7 @@ fn emit_for_with_sites(
     module_development: bool,
     sites: &mut Vec<AdmissionSite>,
 ) -> Result<(String, bool, u32), String> {
+    let _batch = style::theme_batch::enter(p);
     let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     let host = target.presenter();
     // Admission and product emission must ask the same metric reader.
@@ -532,6 +535,9 @@ fn emit_for_with_sites(
     native::require_presenters(p, native_target)?;
     let session = exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, module_development)?;
+    if !EMIT {
+        return Ok((out, false, 0));
+    }
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
     let sheet_headers =
         host == AdmissionHost::UIKit && exact_core_plan::native_tables::needs_sheet_headers(p);
@@ -799,7 +805,8 @@ fn emit_for_with_sites(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
             || (android || apple) && (plan_uses_element_scroll(p) || has("command.openURL"))
-            || apple && has("command.share"),
+            || apple && has("command.share")
+            || host == AdmissionHost::AppKit && has("command.saveFile.text"),
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let failures = !p.mutation_failures.is_empty();
@@ -858,7 +865,17 @@ fn style_entries(
 ) -> Option<(String, bool)> {
     use exact_kernel_style::StyleId;
     use paint::PaintField as F;
+    let _batch = style::theme_batch::enter(p);
     let styles = base_links.styles?;
+    let rect_dims = std::cell::LazyCell::new(|| {
+        p.nodes
+            .iter()
+            .filter(|n| n.node_type == exact_kernel_style::NodeType::SvgRect as u8)
+            .flat_map(|n| n.bindings.iter().map(|id| p.binding(id)))
+            .filter(|r| r.kind == exact_plan::BindingKind::Style)
+            .map(|r| (r.id, r.expr.offset, r.expr.len))
+            .collect::<BTreeSet<_>>()
+    });
     let parse_fn = styles.parse;
     let metric = styles.metric?;
     let metric_cols: &[StyleColumn] = if terminal_surface {
@@ -1159,7 +1176,9 @@ fn style_entries(
                 continue;
             }
         }
-        if exact_core_plan::native_tables::rectangle_dimension(p, &b) {
+        if matches!(id, StyleId::Width | StyleId::Height)
+            && rect_dims.contains(&(b.id, b.expr.offset, b.expr.len))
+        {
             painted_edges.insert(b.id);
             open_edge = true;
         }
@@ -1167,22 +1186,26 @@ fn style_entries(
         let forms = exact_core_plan::guarded_forms::<STYLE_CHOICES>;
         let Some(forms) = forms(p, &b, parse_fn) else {
             if literal.is_none() {
+                if id == StyleId::TextColor
+                    || matches!(
+                        field,
+                        Some(F::Background | F::PressBackgroundColor | F::Border(_))
+                    )
+                {
+                    open_srgb = true;
+                    style::open_roles(p, &b, parse_fn, &mut arm)?;
+                }
                 if native::supports_open_paint(host, id, field) {
                     paints = true;
                     bound_paint = true;
                     open_paint = true;
                     root_paint |= matches!(field, Some(F::Corner(_)));
-                    open_srgb |= matches!(
-                        field,
-                        Some(F::Background | F::PressBackgroundColor | F::Border(_))
-                    );
                     open_scalar = true;
                 } else if paint {
                     paint_gaps.push(AdmissionSite::Binding(exact_plan::BindingsId(index as u32)));
                 } else if operand.is_some_and(exact_core_plan::open_style_supported) {
                     computed = true;
                     open_scalar = true;
-                    open_srgb |= id == StyleId::TextColor;
                     // Regional rows need the mounted table even without baked constants.
                     let binding = exact_plan::BindingsId(index as u32);
                     if id.codec() == exact_kernel_style::StyleCodec::Dimension

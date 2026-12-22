@@ -108,12 +108,12 @@ private func sceneHitChild(
   _ scrollSurface: inout UIView?
 ) -> UIView? {
   let p = child.convert(point, from: view)
+  if !mayHit(child, p, event) { return nil }
   guard
     let hit =
-      child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView))
-      ? sceneHit(child, p, event) : child.hitTest(p, with: event)
+      takesSceneHit(child) ? sceneHit(child, p, event) : child.hitTest(p, with: event),
+    cssCanReceive(hit)
   else { return nil }
-  guard cssCanReceive(hit) else { return nil }
   let panSurface = (event?.type ?? .touches) == .touches && isSceneScrollSurface(hit)
   if panSurface && resolvingLocalDrop(hit) { return hit }
   if !panSurface && scrollSurface == nil { return hit }
@@ -122,6 +122,48 @@ private func sceneHitChild(
   // Keep the front scroll surface for a pan when no control takes the hit.
   if panSurface && scrollSurface == nil { scrollSurface = hit }
   return nil
+}
+@MainActor private func takesSceneHit(_ child: UIView) -> Bool {
+  child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView))
+}
+private let hitTestSelector = #selector(UIView.hitTest(_:with:))
+private let pointInsideSelector = #selector(UIView.point(inside:with:))
+private let plainHitTest = class_getMethodImplementation(UIView.self, hitTestSelector)
+private let plainPointInside = class_getMethodImplementation(UIView.self, pointInsideSelector)
+private let sceneBoxHitTest = class_getMethodImplementation(SceneBox.self, hitTestSelector)
+private let sceneScrollHitTest = class_getMethodImplementation(SceneScroll.self, hitTestSelector)
+
+// UIKit can move a row between two hits at the same point. Check its live geometry only
+// when the walk reaches it. Limit lookahead so deep overflow cannot cost a quadratic walk.
+@MainActor private func mayHit(
+  _ view: UIView, _ point: CGPoint, _ event: UIEvent?, remaining: Int = 4
+) -> Bool {
+  guard point.x.isFinite && point.y.isFinite else { return true }
+  if !(view is SceneControl) && type(of: view) != SceneBox.self {
+    // A custom point test or a native subtree can reach beyond the view's bounds.
+    guard class_getMethodImplementation(type(of: view), pointInsideSelector) == plainPointInside,
+      !isNativeViewContainer(view)
+    else { return true }
+    if !takesSceneHit(view) {
+      let hit = class_getMethodImplementation(type(of: view), hitTestSelector)
+      if hit == plainHitTest { return view.point(inside: point, with: event) }
+      if hit != sceneBoxHitTest && hit != sceneScrollHitTest { return true }
+    }
+  }
+  if view.isHidden { return false }
+  if view.point(inside: point, with: event) { return true }
+  if view.clipsToBounds { return false }
+  if remaining == 0 { return true }
+  // Convert the point in the same direction as the full walk, even for a singular transform.
+  if let mask = view.layer.mask as? CAShapeLayer, let path = mask.path {
+    return path.contains(view.layer.convert(point, to: mask))
+  }
+  for child in view.subviews {
+    if mayHit(child, child.convert(point, from: view), event, remaining: remaining - 1) {
+      return true
+    }
+  }
+  return false
 }
 @MainActor
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
@@ -185,10 +227,18 @@ extension SessionView {
   #endif
   func packedColour(_ light: UInt32, _ dark: UInt32, in traits: UITraitCollection? = nil) -> UIColor
   {
-    let n = (traits ?? traitCollection).userInterfaceStyle == .dark ? dark : light
-    return UIColor(
-      red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255,
-      blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
+    rgbaColor((traits ?? traitCollection).userInterfaceStyle == .dark ? dark : light)
+  }
+  func dynamicColor(_ light: UInt32, _ dark: UInt32) -> UIColor {
+    let k = (UInt64(light) << 32) | UInt64(dark)
+    if let held = inkCache[k] { return held }
+    let c =
+      light == dark
+      ? rgbaColor(light)
+      : UIColor { traits in rgbaColor(traits.userInterfaceStyle == .dark ? dark : light) }
+    if inkCache.count == 64 { inkCache.removeAll(keepingCapacity: true) }
+    inkCache[k] = c
+    return c
   }
   private func applyNativeCornerClip(_ scroll: SceneScroll, _ layer: CALayer) -> Bool {
     guard layer.mask == nil, layer.cornerRadius > 0 else { return false }
@@ -345,16 +395,7 @@ extension SessionView {
   }
   func labelInk(_ ink: ExactSceneTextColour?) -> UIColor {
     guard let ink else { return .label }
-    let k = (UInt64(ink.light) << 32) | UInt64(ink.dark)
-    if let held = inkCache[k] { return held }
-    #if COLOUR_SCOPES
-      let c = packedControlColour(ink.light, ink.dark)
-    #else
-      let c = packedColour(ink.light, ink.dark)
-    #endif
-    if inkCache.count == 64 { inkCache.removeAll(keepingCapacity: true) }
-    inkCache[k] = c
-    return c
+    return dynamicColor(ink.light, ink.dark)
   }
   // UIKit samples the front content at zero for its scroll edges. Positive
   // depths cover the edge, and moving the entire stack below zero changes
@@ -396,6 +437,8 @@ extension SessionView {
     var node = id
     var rank: CGFloat?
     while true {
+      // UIKit inserts its preview beside the results. Only ranks inside that controller apply.
+      if resultParent(self, node) != nil { return rank ?? 0 }
       if rank == nil, paintOrderNodes.contains(node) { rank = paintRank(node, snapshot) }
       guard let parent = UInt32(exactly: snapshot.parent(node)) else { return rank ?? 0 }
       if let owner = views[parent] {
@@ -448,11 +491,19 @@ extension SessionView {
         if label.textColor != color { label.textColor = color }
       }
     }
-    func directBackground(_ color: CGColor?, _ radius: CGFloat = 0) {
+    func directBackground(_ color: UIColor?, _ radius: CGFloat = 0) {
       guard let view = views[id], view is SceneBox || view is UILabel else { return }
       let layer = view.layer
-      if layer.backgroundColor != color { layer.backgroundColor = color }
-      if view is SceneBox && color == nil { return }
+      if view is SceneBox {
+        if view.backgroundColor != color { view.backgroundColor = color }
+        if color == nil {
+          if layer.backgroundColor != nil { layer.backgroundColor = nil }
+          return
+        }
+      } else {
+        let cg = color?.resolvedColor(with: traitCollection).cgColor
+        if layer.backgroundColor != cg { layer.backgroundColor = cg }
+      }
       if layer.cornerRadius != radius { layer.cornerRadius = radius }
       if radius > 0 && layer.cornerCurve != .circular { layer.cornerCurve = .circular }
       if view is UILabel, layer.masksToBounds != (radius > 0) { layer.masksToBounds = radius > 0 }
@@ -461,14 +512,13 @@ extension SessionView {
       clearAccent(self, id)
       directBackground(nil)
       if views[id] != nil { removePaintLayer(id) }
-      clipPaintCorners(id, nil)
-      return
+      return clipPaintCorners(id, nil)
     }
     adjustInspectorPaint(self, id, &p)
     adjustSidebarPaint(self, id, &p)
     dimAccent(self, id, &p)
     #if COLOUR_SCOPES
-      let solidDirect = p.background_light == p.background_dark
+      let solidDirect = p.background_light == p.background_dark || views[id] is SceneBox
     #else
       let solidDirect = true
     #endif
@@ -482,10 +532,9 @@ extension SessionView {
     {
       removePaintLayer(id)
       let r = min(CGFloat(max(0, p.top_left_x)), min(n.frame.width, n.frame.height) / 2)
-      directBackground(packedColour(p.background_light, p.background_dark).cgColor, r)
+      directBackground(dynamicColor(p.background_light, p.background_dark), r)
       clipMaterialCornersHook(self, id, r > 0 ? view.layer : nil)
-      clipBoxCorners(id, fallbackRadius: r)
-      return
+      return clipBoxCorners(id, fallbackRadius: r)
     }
     directBackground(nil)
     let current = layers[id]
@@ -542,6 +591,11 @@ extension SessionView {
       stack.append(contentsOf: paintChildren(id, in: snapshot).reversed())
     }
     return result
+  }
+  func refreshDirectPaint(_ id: UInt32) {
+    paintGroupedLines(self, id)
+    paintFitSheet(self, id)
+    paintInspectorSheet(self, id)
   }
   func refreshStyles() {
     for id in Set(views.keys).union(layers.keys) { style(id) }
@@ -609,10 +663,7 @@ extension SessionView {
         uniform ? t : 0, uniform ? ink : nil,
         corners.indices.reduce(into: []) { if radii[$1].0 > 0 { $0.formUnion(corners[$1]) } }
       )
-      if uniform {
-        place([])
-        return
-      }
+      if uniform { return place([]) }
       if native && radius == 0 {
         let (top, bottom) = (min(t, max(0, h - b)), min(b, max(0, h - t)))
         let (left, right, middle) = (min(l, max(0, w - r)), min(r, max(0, w - l)), h - top - bottom)
@@ -622,7 +673,7 @@ extension SessionView {
           CGRect(x: 0, y: h - bottom, width: w, height: bottom),
           CGRect(x: 0, y: top, width: left, height: middle),
         ]
-        place(
+        return place(
           sides.enumerated().map { index, side in
             let edge =
               index < old.count && type(of: old[index]) == CALayer.self ? old[index] : CALayer()
@@ -630,7 +681,6 @@ extension SessionView {
             (edge.frame, edge.backgroundColor) = (rects[side], ink)
             return edge
           })
-        return
       }
       let useMask = !native
     #else
@@ -667,8 +717,7 @@ extension SessionView {
         (edge.frame, edge.contentsScale, edge.path, edge.fillRule, edge.fillColor) = (
           layer.bounds, layer.contentsScale, ring, .evenOdd, ink
         )
-        place([edge])
-        return
+        return place([edge])
       }
     #endif
     let (across, down, rectangle) = (
@@ -702,6 +751,33 @@ extension SessionView {
       layer.addSublayer(e)
     }
   }
+}
+@MainActor func opaqueGroundColor(of layer: CALayer, in traits: UITraitCollection) -> UIColor? {
+  if let view = layer.delegate as? UIView, let bg = view.backgroundColor {
+    let style = view.overrideUserInterfaceStyle
+    let effective: UITraitCollection
+    if style == .unspecified {
+      let light = bg.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)).cgColor
+      let dark = bg.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).cgColor
+      if light.alpha == 1 && dark.alpha == 1 { return bg }
+      effective = traits
+    } else if #available(iOS 17, *) {
+      effective = traits.modifyingTraits { $0.userInterfaceStyle = style }
+    } else {
+      effective = UITraitCollection(traitsFrom: [
+        traits, UITraitCollection(userInterfaceStyle: style),
+      ])
+    }
+    let resolved = bg.resolvedColor(with: effective).cgColor
+    return resolved.alpha == 1 ? UIColor(cgColor: resolved) : nil
+  }
+  guard let fill = layer.backgroundColor, fill.alpha == 1 else { return nil }
+  return UIColor(cgColor: fill)
+}
+private func rgbaColor(_ n: UInt32) -> UIColor {
+  UIColor(
+    red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255,
+    blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
 }
 typealias Radii = [(CGFloat, CGFloat)]
 
@@ -798,6 +874,7 @@ private func adjustSidebarPaint(_: some UIView, _: UInt32, _: inout ExactScenePa
 
 private func clearAccent(_: some UIView, _: UInt32) {}
 private func dimAccent(_: some UIView, _: UInt32, _: inout ExactScenePaint) {}
+private func resultParent(_: some UIView, _: UInt32) -> UIView? { nil }
 private func paintGroupedLines(_: some UIView, _: UInt32) {}
 
 @inline(__always) private func stripClipWidth<T: UIView>(_: T, _ width: CGFloat) -> CGFloat {

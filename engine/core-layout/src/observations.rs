@@ -5,7 +5,7 @@ use exact_core::layout_seam::OwnerBlock;
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct PaneQuery {
     pub size: [Option<i32>; 2],
-    pub minimum_margins: Option<[i32; 2]>,
+    pub minimum_margins: Option<[i32; 3]>,
     pub bar: [i32; 2],
 }
 
@@ -142,7 +142,9 @@ impl CoreLayoutDriver {
                         query.size = [Some(w), h.or(query.size[1])];
                         // Only a fitted height can inherit through a nearer pane.
                         let owner = state.owners.get(&id);
-                        query.minimum_margins = owner.and_then(|o| o.minimum_margins);
+                        query.minimum_margins = owner.and_then(|o| {
+                            o.minimum_margins.map(|[l, r]| [l, r, o.first_section_top])
+                        });
                         local = owner.is_some_and(|o| o.grouped_card_floor.is_some());
                         port = None;
                         query.bar = owner.map_or([0; 2], |o| o.bar);
@@ -160,7 +162,7 @@ impl CoreLayoutDriver {
                     }
                 }
             }
-            if let (Some(list), Some([left, right])) = (port, query.minimum_margins) {
+            if let (Some(list), Some([left, right, top])) = (port, query.minimum_margins) {
                 if self
                     .nodes
                     .find(&slot_key(slot))
@@ -168,7 +170,7 @@ impl CoreLayoutDriver {
                 {
                     let [l, r] = state.card_ports.get(&list).copied().unwrap_or_default();
                     ports.insert(list, [l, r]);
-                    query.minimum_margins = Some([(left - l).max(0), (right - r).max(0)]);
+                    query.minimum_margins = Some([(left - l).max(0), (right - r).max(0), top]);
                 }
             }
             if query != old {
@@ -442,6 +444,7 @@ impl CoreLayoutDriver {
             bar: [0; 2],
             reserved: 0,
             minimum_margins: None,
+            first_section_top: 0,
             grouped_card_floor: None,
             regions: observations
                 .readers

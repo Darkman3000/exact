@@ -359,11 +359,13 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_native",
         "exact_scene_admission",
         "exact_apple_markdown",
+        "exact_advisory",
         "exact_vectors",
         "exact_vector_images",
         "exact_canvas_images",
         "exact_bound_path",
         "exact_file_input",
+        "exact_file_cancel",
         "exact_arrangement",
         "exact_date_input",
         "exact_wall_clock",
@@ -378,6 +380,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "inputs",
         &["exact_host_appkit"],
     );
+    assert!(!mac.iter().any(|arg| arg.contains("exact_advisory")));
     assert!(mac.iter().any(|arg| arg.contains("exact_wall_clock")));
     assert!(mac.iter().any(|arg| arg.contains("exact_select_control")));
     assert!(
@@ -386,7 +389,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
     );
     assert!(
         !mac.iter()
-            .any(|arg| arg.contains("exact_file_input") || arg.contains("exact_key_routes")),
+            .any(|arg| arg.contains("exact_file_") || arg.contains("exact_key_routes")),
         "{mac:?}"
     );
     let mac_plain = dynamic_recipe(
@@ -508,7 +511,7 @@ fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
         let recipe = prebuilt::Recipe::new(kind);
         for development in [false, true] {
             let flags = [
-                recipe.rust_flags(development, true),
+                recipe.rust_flags(development, None),
                 recipe.archive().to_owned(),
             ];
             assert!(!names(&flags), "{flags:?}");

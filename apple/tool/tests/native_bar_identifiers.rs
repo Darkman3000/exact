@@ -597,6 +597,15 @@ fn link_menu() -> Probe {
         r#"
 import UIKit
 
+@MainActor
+func linkLiftParameters(_ scene: Snapshot, _ id: UInt32, _ view: UIView) -> UIDragPreviewParameters? {
+  guard scene.hasOffer && id == 8 else { return nil }
+  let parameters = UIDragPreviewParameters()
+  parameters.backgroundColor = .secondarySystemGroupedBackground
+  parameters.visiblePath = UIBezierPath(roundedRect: view.bounds.insetBy(dx: -4, dy: -4), cornerRadius: 16)
+  return parameters
+}
+
 enum SceneTable { case invocation, authored, dialogpart, contextmenu }
 enum SceneRole { case menu, none }
 final class SceneButton: UIButton {}
@@ -615,6 +624,7 @@ struct ExactSceneEntry { var visit: UInt64 }
 
 final class Snapshot {
   var header = (session: 1, generation: 1, revision: 1)
+  var hasOffer = false
   var submenu: UInt32? = 4
   var binding: UInt32 = 2
   var covered = false
@@ -912,6 +922,14 @@ final class SessionView: UIView {
           && lift?.target.transform == strip.transform, "the menu lift lost the live card position")
     check(lift?.parameters.backgroundColor == .clear && card.superview === strip && strip.clipsToBounds,
           "the menu lift changed the card background or row")
+    scene.hasOffer = true
+    let row = highlight()
+    check(row?.parameters.backgroundColor == .secondarySystemGroupedBackground
+          && row?.parameters.visiblePath?.bounds == card.bounds.insetBy(dx: -4, dy: -4)
+          && row?.target.center == lift?.target.center, "the menu lost the row's drag appearance")
+    scene.hasOffer = false
+    check(highlight()?.parameters.backgroundColor == .clear && highlight()?.parameters.visiblePath == nil,
+          "a withdrawn offer still styled the menu")
     // Move the live row into a child page after configuration. The card fits the
     // row exactly. Its measured 3x lift adds 15 pixels above and below the row.
     let page = UIViewController()
@@ -936,6 +954,22 @@ final class SessionView: UIView {
     check(page.view.bounds.contains(lifted) && strip.clipsToBounds
           && lifted.minY < strip.frame.minY && lifted.maxY > strip.frame.maxY,
           "the lifted card must clear both edges inside its page")
+    // A partially visible card keeps its full center in the page as the sidebar changes.
+    card.frame = CGRect(x: 148, y: 0, width: 196, height: 140)
+    let hidden: CGFloat = 77
+    for sidebar: CGFloat in [320, 0, 320] {
+      let width: CGFloat = sidebar == 0 ? 466 : 631
+      let top: CGFloat = sidebar == 0 ? 382 : 378
+      page.view.frame = CGRect(x: sidebar, y: 0, width: width, height: sidebar == 0 ? 678 : 669)
+      strip.frame = CGRect(x: 0, y: top, width: width, height: card.bounds.height)
+      strip.contentOffset = CGPoint(x: card.frame.minX + hidden, y: 0)
+      let center = CGPoint(x: card.bounds.midX - hidden, y: strip.frame.midY)
+      let partial = highlight()
+      check(partial?.view === card && partial?.target.container === page.view
+            && partial?.target.center == center
+            && partial?.target.transform.isIdentity == true && strip.clipsToBounds,
+            "the partial card lost its full preview anchor")
+    }
     scene.destination = "/city"
     check(highlight() == nil, "a recycled link supplied the new destination for an old highlight")
     scene.destination = "/lake"
@@ -1048,8 +1082,14 @@ final class SessionView: UIView {
             },
             Mutation {
                 file: "LinkMenu.swift",
-                anchor: "let parameters = UIPreviewParameters()",
-                replacement: "if $active { return UITargetedPreview(view: view) }\n    let parameters = UIPreviewParameters()",
+                anchor: "if let lift = linkLiftParameters(scene, link.id, view)",
+                replacement: "if !$active, let lift = linkLiftParameters(scene, link.id, view)",
+                failure: "the menu lost the row's drag appearance",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "let parameters: UIPreviewParameters",
+                replacement: "if $active { return UITargetedPreview(view: view) }\n    let parameters: UIPreviewParameters",
                 failure: "the menu lift was clipped to the scrolling row",
             },
             Mutation {
@@ -1057,6 +1097,12 @@ final class SessionView: UIView {
                 anchor: "while !(container.next is UIViewController)",
                 replacement: "while !(container.next is UIViewController) || ($active && (container.next as? UIViewController)?.parent != nil)",
                 failure: "the menu lift escaped the child controller",
+            },
+            Mutation {
+                file: "LinkPreview.swift",
+                anchor: "let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)",
+                replacement: "let visible = $active ? view.bounds.intersection(view.convert(container.bounds, from: container)) : view.bounds\n  let middle = CGPoint(x: visible.midX, y: visible.midY)",
+                failure: "the partial card lost its full preview anchor",
             },
             Mutation {
                 file: "LinkMenu.swift",

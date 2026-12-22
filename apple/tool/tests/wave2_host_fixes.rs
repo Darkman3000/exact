@@ -901,8 +901,11 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
 
 #[path = "navigation/bar_item_seeds.rs"]
 mod bar_item_seeds;
+#[path = "navigation/shortcuts.rs"]
+mod shortcuts;
 
 const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
+    include_str!("../../glass/ButtonConfiguration.swift"),
     include_str!("navigation/BarItemScene.swift"),
     include_str!("navigation/BarTitles.swift"),
 );
@@ -914,8 +917,9 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let start = navigation.find("  func layoutEntries(").unwrap();
     let end = start + navigation[start..].find("\n  }").unwrap() + 4;
     let chrome_src = format!(
-        "{}\nextension SessionView {{\n{}\n}}\n",
+        "{}\n{}\nextension SessionView {{\n{}\n}}\n",
         fs::read_to_string(swift.join("Chrome.swift")).unwrap(),
+        include_str!("../../swift/ChromeProminence.swift"),
         &navigation[start..end]
     );
     let tmp = tempfile::tempdir().unwrap();
@@ -924,26 +928,24 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("chrome_bar_items");
 
-    fs::write(&harness_path, CHROME_BAR_ITEMS_HARNESS).unwrap();
-    let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
-    let arr_bar_path = repo_root().join("apple/swift/ArrangementBar.swift");
-    let readout_path = repo_root().join("apple/swift/ChromeReadout.swift");
-    let control_path = repo_root().join("apple/swift/Control.swift");
-    let identifiers = repo_root().join("apple/swift/NoTestIdentifiers.swift");
+    let style = exact_core_plan::measured_button_style("bordered-prominent").unwrap();
+    let harness =
+        format!("let borderedProminentStyle: UInt32 = {style}\n{CHROME_BAR_ITEMS_HARNESS}");
+    fs::write(&harness_path, &harness).unwrap();
+    let badge_path = swift.join("ChromeBadge.swift");
+    let support = [
+        "Shortcuts.swift",
+        "ArrangementBar.swift",
+        "ChromeReadout.swift",
+        "Control.swift",
+        "NoTestIdentifiers.swift",
+    ]
+    .map(|file| swift.join(file));
     let compile_chrome = |a: &Path, b: &Path, out: &Path| {
-        compile_swift(
-            &[
-                a,
-                b,
-                &arr_bar_path,
-                &readout_path,
-                &control_path,
-                &identifiers,
-                &harness_path,
-            ],
-            &["TEXT_STYLES", "BUTTON"],
-            out,
-        );
+        let mut files = vec![a, b];
+        files.extend(support.iter().map(PathBuf::as_path));
+        files.push(&harness_path);
+        compile_swift(&files, &["TEXT_STYLES", "BUTTON"], out);
     };
     compile_chrome(&chrome_path, &badge_path, &bin);
 
@@ -990,19 +992,13 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         compile_chrome,
         |bin| run_on_sim(&sim, bin),
     );
-    let sources = [
-        chrome_path.as_path(),
-        badge_path.as_path(),
-        arr_bar_path.as_path(),
-        readout_path.as_path(),
-        control_path.as_path(),
-        identifiers.as_path(),
-    ];
+    let mut sources = vec![chrome_path.as_path(), badge_path.as_path()];
+    sources.extend(support.iter().map(PathBuf::as_path));
     bar_title_arrangement::verify(
         &repo_root(),
         tmp.path(),
         &stdout,
-        CHROME_BAR_ITEMS_HARNESS,
+        &harness,
         &sources,
         &mutant,
         compile_swift,
@@ -1018,6 +1014,9 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("detail_search");
     let header = root.join("apple/swift/HeaderSearch.swift");
+    let field = include_str!("../../swift/Field.swift");
+    let offsets = &field[field.find("extension TextInputView {").unwrap()
+        ..field.find("extension Snapshot {").unwrap()];
     let navigation = fs::read_to_string(root.join("apple/swift/Navigation.swift")).unwrap();
     let start = navigation
         .find("  private func isInteractiveTransition(")
@@ -1029,6 +1028,9 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let after = search + applier[search..].find("\n    var ancestors").unwrap();
     let text = format!(
         r#"{}
+typealias TextInputView = UITextField
+{offsets}
+{}
 extension SessionView {{
 {}
   func applySearchRemoval(_ snapshot: Snapshot) {{
@@ -1043,6 +1045,7 @@ extension SessionView {{
 @inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool {{ false }}
 "#,
         fs::read_to_string(&source).unwrap(),
+        exact_apple_tool::build::HEADER_SELECTION,
         &navigation[start..end],
         &applier[search..after]
     );
@@ -1127,7 +1130,7 @@ extension SessionView {{
             "{error}"
         );
     }
-    let attached = "nav.navigationBar.window != nil";
+    let attached = "bar.window != nil";
     for (from, to, failure) in [
         (
             "self.mounted(host, self.root) === self.view",
@@ -1214,10 +1217,25 @@ extension SessionView {{
             "nav.setNavigationBarHidden(false, animated: false)",
             "dismissal changed the covered page",
         ),
+        (
+            " && !modals.resizingSheet",
+            "",
+            "bar geometry blocked a resizing sheet",
+        ),
+        (
+            "!keys.isEmpty && !modals.resizingSheet",
+            "false",
+            "ordinary layout ignored moving bar geometry",
+        ),
+        (
+            "if p.opacity != l.opacity ||",
+            "if (!modals.resizingSheet && p.opacity != l.opacity) ||",
+            "sheet resize released an outgoing item",
+        ),
         (attached, "true", "detached bar held publication"),
         (
             attached,
-            "nav.navigationBar.window == nil",
+            "bar.window == nil",
             "visible bar released publication",
         ),
         (
@@ -1389,7 +1407,7 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
 }
 
 #[test]
-fn one_time_code_removes_pad_accessory_on_reused_fields() {
+fn pad_accessory_follows_return_hint_and_one_time_code_on_reused_fields() {
     let root = repo_root();
     let source = fs::read_to_string(root.join("apple/swift/FieldSubmit.swift")).unwrap();
     let start = source.find("  func updateFieldAccessory(").unwrap();
@@ -1404,28 +1422,46 @@ fn one_time_code_removes_pad_accessory_on_reused_fields() {
         ),
     )
     .unwrap();
+    let title = root.join("apple/swift/FieldNext.swift");
     let probe = root.join("apple/tool/tests/fields/PadAccessory.swift");
     let bin = tmp.path().join("pad-accessory");
-    compile_swift(&[&method, &probe], &[], &bin);
+    compile_swift(&[&method, &title, &probe], &[], &bin);
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator available");
         return;
     };
-    let out = run_on_sim(&sim, &bin);
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("accessory-ok"),
-        "{out:?}"
-    );
-
+    let check = |language: &str, next: &str, expected: &str| {
+        let out = Command::new("xcrun")
+            .args(["simctl", "spawn", &sim.udid])
+            .arg(&bin)
+            .args(["-AppleLanguages", language, next])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains(expected),
+            "{language}: {out:?}"
+        );
+    };
+    check("(en)", "Next", "accessory-ok");
+    check("(fr-CA)", "Suivant", "accessory-ok");
     let original = fs::read_to_string(&method).unwrap();
-    let seeded = original.replace("field.textContentType != .oneTimeCode, ", "");
-    assert_ne!(original, seeded);
-    fs::write(&method, seeded).unwrap();
-    compile_swift(&[&method, &probe], &[], &bin);
-    let out = run_on_sim(&sim, &bin);
-    assert!(
-        out.status.success()
-            && String::from_utf8_lossy(&out.stdout).contains("unexpected OTP toolbar"),
-        "{out:?}"
-    );
+    for (from, to, failure) in [
+        (
+            "field.textContentType != .oneTimeCode, ",
+            "",
+            "unexpected OTP toolbar",
+        ),
+        (
+            "field.returnKeyType == .next",
+            "false",
+            "missing localized Next",
+        ),
+        ("item.title != title", "false", "missing focused Done"),
+    ] {
+        let seeded = original.replace(from, to);
+        assert_ne!(original, seeded);
+        fs::write(&method, seeded).unwrap();
+        compile_swift(&[&method, &title, &probe], &[], &bin);
+        check("(fr)", "Suivant", failure);
+    }
 }

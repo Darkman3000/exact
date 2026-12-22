@@ -449,6 +449,19 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
             parts.push((59, 0));
             (57, 0)
         }
+        #[cfg(exact_mac_text_export)]
+        HostCommand::TextExport(token, request) => {
+            let (name, text) = *request;
+            parts.reserve(name.len() + text.len().div_ceil(4) + 1);
+            parts.extend(name.chars().map(|c| (77, u32::from(c))));
+            for chunk in text.as_bytes().chunks(4) {
+                let mut word = [0; 4];
+                word[..chunk.len()].copy_from_slice(chunk);
+                parts.push((78, u32::from_le_bytes(word)));
+            }
+            parts.push((79, text.len() as u32));
+            (76, token)
+        }
         HostCommand::SetScheme(v) => (1, u32::from(v)),
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
@@ -510,7 +523,7 @@ mod controller;
 mod share;
 pub use controller::{
     exact_session_update_controller, exact_session_update_controller_chain,
-    exact_session_update_controller_regions,
+    exact_session_update_controller_native, exact_session_update_controller_regions,
 };
 pub use exact_core_plan::NativeBand;
 
@@ -524,7 +537,8 @@ macro_rules! window_entries {
             $crate::captured_session::Session<$engine>,
             export_name = concat!($prefix, "update_controller"),
             export_name = concat!($prefix, "update_controller_regions"),
-            export_name = concat!($prefix, "update_controller_chain")
+            export_name = concat!($prefix, "update_controller_chain"),
+            export_name = concat!($prefix, "update_controller_native")
         );
     };
     // Both constructor families transfer the same initial URL and wake callbacks.

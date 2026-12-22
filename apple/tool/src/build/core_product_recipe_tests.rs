@@ -57,6 +57,32 @@ pub(super) fn recipe_with_options(
 }
 
 #[test]
+fn only_described_buttons_select_the_hint_publisher() {
+    for (element, enabled) in [
+        (r#"button "Share" title="Send""#, false),
+        (r#"button "Share" aria-description="Send""#, true),
+        (
+            r#"input aria-label="Name" aria-description="Full name""#,
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {element}\n")).unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.select_app_providers(&plan, &serde_json::json!({}), true)
+            .unwrap();
+        for catalogue in ["rust", "rust-native", "rust-admission"] {
+            let archive = own.ios_plan(false, (catalogue, "aarch64-apple-ios", "inputs"), true);
+            let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_advisory")),
+                enabled,
+                "{element} in {catalogue}"
+            );
+        }
+    }
+}
+
+#[test]
 fn uikit_release_links_stacking_only_when_the_plan_needs_paint_order() {
     for (sibling, stacking) in [("", false), ("      box height=80\n", true)] {
         let plan = contract::compile(&format!(
@@ -76,6 +102,90 @@ fn uikit_release_links_stacking_only_when_the_plan_needs_paint_order() {
                 args.iter().any(|arg| arg.contains(NO_STD)),
                 !stacking,
                 "{target}"
+            );
+        }
+    }
+}
+
+#[test]
+fn slider_text_links_only_for_described_sliders_or_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    for description in ["", r#"aria-valuetext="Half""#] {
+        let app = contract::compile(&format!(
+            r#"component App:
+  view:
+    column:
+      input type="range" value=50 aria-label="Volume" {description}
+      box aria-valuetext="Other"
+"#
+        ))
+        .unwrap();
+        for reload in [false, true] {
+            let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+            let hooks = swift_link::select_opt_in_hosts(
+                &app,
+                dir.path(),
+                false,
+                reload,
+                false,
+                &mut Vec::new(),
+                &own,
+            )
+            .unwrap();
+            let expected = reload || !description.is_empty();
+            let mut swift = String::new();
+            hooks.emit(&mut swift);
+            assert!(swift.contains(&format!("linksSliderText() -> Bool {{ {expected} }}")));
+            own.config.slider_text = hooks.slider_text;
+            let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+            let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|a| a.contains("exact_slider_text")),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn file_picker_links_cancellation_only_for_file_listeners_or_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    for listener in ["", "cancel=reset"] {
+        let app = contract::compile(&format!(
+            r#"component App:
+  state count = 0
+  action reset:
+    count = 0
+  view:
+    column:
+      input type="file" aria-label="Upload" {listener}
+      dialog id="draft" aria-label="Draft" cancel=reset:
+        text "Draft"
+"#
+        ))
+        .unwrap();
+        for reload in [false, true] {
+            let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+            let hooks = swift_link::select_opt_in_hosts(
+                &app,
+                dir.path(),
+                false,
+                reload,
+                false,
+                &mut Vec::new(),
+                &own,
+            )
+            .unwrap();
+            let expected = reload || !listener.is_empty();
+            assert!(hooks.file_picker);
+            assert_eq!(hooks.file_cancel, expected);
+            own.config.file_picker = hooks.file_picker;
+            own.config.file_cancel = hooks.file_cancel;
+            let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+            let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|a| a.contains("exact_file_cancel")),
+                expected
             );
         }
     }

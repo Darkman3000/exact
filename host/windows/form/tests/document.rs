@@ -35,6 +35,59 @@ fn open(path: &Path) -> Result<(Form, Document), String> {
     Ok((form, input))
 }
 
+#[cfg(feature = "note-search")]
+#[test]
+fn seeded_selected_note_rejects_changed_replaced_or_missing_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Budget.md");
+    let source = "\u{feff}# 春\r\nTrain fare";
+    fs::write(&path, source).unwrap();
+    let snapshot = exact_windows_form::SelectedNote::read(&path).unwrap();
+    assert_eq!(snapshot.text(), "# 春\r\nTrain fare");
+    let bind = || {
+        let mut app = form(NOTE);
+        app.bind_selected(&snapshot)?;
+        Ok::<_, String>(app)
+    };
+    let active = bind().unwrap();
+    assert!(bind().is_err(), "a second editor cannot take the lease");
+    drop(active);
+    fs::write(&path, "# A newer note").unwrap();
+    assert!(bind().is_err(), "do not substitute a different version");
+    fs::rename(&path, folder.path().join("Old.md")).unwrap();
+    fs::write(&path, source).unwrap();
+    assert!(
+        bind().is_err(),
+        "the same text in a new file is a different note"
+    );
+    fs::write(&path, [0xff]).unwrap();
+    let error = bind().err().unwrap();
+    assert!(
+        error.contains("note changed"),
+        "decoded a replacement: {error}"
+    );
+    fs::remove_file(&path).unwrap();
+    assert!(bind().is_err(), "a search result cannot create a note");
+    assert!(!path.exists());
+}
+
+#[test]
+fn seeded_saved_note_shares_initial_text_until_the_first_write() {
+    use std::sync::Arc;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Menu.md");
+    fs::write(&path, "\u{feff}# Tea\r\n🍵").unwrap();
+    let (mut app, mut input) = open(&path).unwrap();
+    let initial = app.stage().unwrap().fields[0].initial.clone();
+    app.edit(input.replace(2..5, "茶").unwrap().unwrap())
+        .unwrap();
+    let before = Arc::strong_count(&initial);
+    app.save_document().unwrap();
+    assert_eq!(Arc::strong_count(&initial) + 1, before);
+    assert_eq!(&*initial, "# Tea\r\n🍵");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "\u{feff}# 茶\r\n🍵");
+}
+
 #[test]
 fn seeded_new_note_publishes_an_empty_file_and_never_adopts_an_existing_one() {
     let folder = tempfile::tempdir().unwrap();
@@ -244,4 +297,23 @@ fn seeded_rejects_invalid_text_and_ambiguous_forms_before_writing() {
         .bind_document(&folder.path().join("letter.md"))
         .is_err());
     assert!(!folder.path().join("letter.md").exists());
+}
+
+#[cfg(feature = "note-search")]
+#[test]
+fn seeded_stale_search_result_does_not_create_a_lock_in_a_replacement_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("Notes");
+    fs::create_dir(&notes).unwrap();
+    let path = notes.join("Budget.md");
+    fs::write(&path, "Train fare").unwrap();
+    let selected = exact_windows_form::SelectedNote::read(&path).unwrap();
+    // Windows keeps the directory in place while it contains an open file.
+    fs::rename(&path, folder.path().join("Original.md")).unwrap();
+    fs::rename(&notes, folder.path().join("Archive")).unwrap();
+    fs::create_dir(&notes).unwrap();
+    fs::write(&path, "Train fare").unwrap();
+    assert!(form(NOTE).bind_selected(&selected).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Train fare");
+    assert!(!notes.join("Budget.md.exact-lock").exists());
 }

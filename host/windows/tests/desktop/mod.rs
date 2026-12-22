@@ -15,6 +15,13 @@ use windows_sys::{
     },
 };
 
+#[cfg(feature = "player")]
+mod isolated;
+#[cfg(feature = "player")]
+mod player;
+#[cfg(feature = "player")]
+mod process;
+
 #[cfg(feature = "shortcut-menu")]
 #[path = "../../src/win32/menu.rs"]
 mod menu;

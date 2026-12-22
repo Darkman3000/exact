@@ -8,7 +8,7 @@ use super::*;
 /// Allocated lazily on non-default regions/fold/keyboard so `apps/hello` pays `+0 B`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoxedEnv {
-    pub(super) chain: Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+    pub(super) chain: Option<exact_core_plan::NativeSnapshot>,
     pub(super) keyboard_reported: bool,
     pub(super) announced_keyboard: f32,
     pub(super) preferences: u32,
@@ -84,6 +84,8 @@ pub enum HostCommand<Id = u32, Target = u32> {
     ScrollBy(Id, [u32; 2]),
     /// The authored URL. The host checks it, since only the host knows its schemes.
     OpenUrl(String),
+    #[cfg(exact_mac_text_export)]
+    TextExport(u32, Box<(String, String)>),
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -138,6 +140,9 @@ pub(super) struct WindowState {
     /// attached to a shared `ExactApp` (`LLP 1258.001` D3).
     #[cfg(not(exact_core_no_std))]
     pub(super) local_app_scheme: u8,
+    /// The foreground interval of the press being dispatched, consumed by its first save.
+    #[cfg(exact_mac_text_export)]
+    pub(super) export_activation: u32,
     /// Host commands in action order, before field names resolve.
     #[cfg(not(exact_core_no_std))]
     pub(super) pending_host_commands: Vec<PendingHostCommand>,

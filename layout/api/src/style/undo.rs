@@ -416,8 +416,7 @@ impl SimpleTree {
         }
         let (deps, hints, refusal) = self.style_meta(&style);
         let unsupported_boxes = u32::from(refusal.is_some());
-        let has_authored_kw = style.flex_item_keywords != FlexItemKeywords::default()
-            || style.flex_basis.is_stretch();
+        let has_authored_kw = style.has_flex_item_keywords();
         let n = TreeNode {
             unsupported_boxes,
             refusal: refusal.map(Box::new),
@@ -976,7 +975,8 @@ impl SimpleTree {
                     s.flex_direction,
                     FlexDirection::Row | FlexDirection::RowReverse
                 ))
-            && matches!(s.position, Position::Static | Position::Relative)
+            // Sticky displacement is projected from the accepted flow geometry.
+            && matches!(s.position, Position::Static | Position::Relative | Position::Sticky)
             && s.float == FloatSide::None
             && s.writing.mode == WritingMode::HorizontalTb
             && matches!(

@@ -204,6 +204,29 @@ pub fn node_has(plan: &Plan, kind: NodeType, prop: PropId) -> bool {
     })
 }
 
+/// The ordered list keys of a mounted node. The frame address also contains
+/// position, branch and component indices, which are local to each declaration.
+#[cfg(all(exact_native, exact_invokers))]
+pub fn invocation_scope(
+    core: &exact_core::CoreSession,
+    slot: exact_core::SlotId,
+) -> alloc::vec::Vec<&str> {
+    use exact_core::keyed::Scalar::Utf8;
+    let Some(Utf8(address)) = core.repeated_row(slot).and_then(|row| row.key(0)) else {
+        return alloc::vec::Vec::new();
+    };
+    exact_core_regions::template::occurrences(address)
+        .filter(|key| key.contains(':'))
+        .collect()
+}
+
+#[cfg(exact_invokers)]
+pub fn uses_invokers(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_prop(PropId::Commandfor) || b.is_prop(PropId::Popovertarget))
+}
+
 /// Single source of truth for UIKit popover presentation semantics (`P11`), shared
 /// between `engine/core-engine` (`Dialogs::entry`/`publish`) and `apple/tool` (`admit_ios_plan`).
 #[inline]
@@ -235,11 +258,16 @@ pub struct PanelCommand<'a> {
     pub opens: bool,
 }
 
-/// UIKit checks literal arguments against the same panels as button invocations.
+/// Collect literal modal targets for source checks or panel calls for UIKit admission.
 /// A jump into an argument list means the last arm alone cannot prove its value.
-pub fn panel_commands(plan: &Plan) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
+pub fn panel_commands(
+    plan: &Plan,
+    #[cfg(not(exact_core_product))] modals: bool,
+) -> Option<alloc::vec::Vec<PanelCommand<'_>>> {
     let mut commands = alloc::vec::Vec::new();
     let candidate = |name: &str| matches!(name, "showPopover" | "hidePopover");
+    #[cfg(not(exact_core_product))]
+    let candidate = |s: &str| (modals && s == "showModal") || (!modals && candidate(s));
     if !plan.strings.iter().any(candidate) {
         return Some(commands);
     }
@@ -261,6 +289,10 @@ pub fn panel_commands(plan: &Plan) -> Option<alloc::vec::Vec<PanelCommand<'_>>> 
                     joins.insert(ins.args[0] as usize);
                 }
                 Opcode::Command if candidate(word()) => {
+                    #[cfg(not(exact_core_product))]
+                    if modals && args[1].is_none() {
+                        continue;
+                    }
                     let opens = word() == "showPopover";
                     let (target, source) = match (opens, ins.args[1]) {
                         (true, 2) => (args[0]?, args[1]),
@@ -412,6 +444,8 @@ macro_rules! native_readers {
             pub(crate) media_seek: bool,
             #[cfg(feature = "desktop-audio")]
             pub(crate) media_volume: bool,
+            #[cfg(feature = "desktop-audio")]
+            pub(crate) media_rate: bool,
             #[cfg(feature = "text-export")]
             pub(crate) text_export: bool,
             #[cfg(feature = "range-text")]
@@ -451,6 +485,8 @@ macro_rules! native_readers {
                     media_seek: false,
                     #[cfg(feature = "desktop-audio")]
                     media_volume: false,
+                    #[cfg(feature = "desktop-audio")]
+                    media_rate: false,
                     #[cfg(feature = "text-export")]
                     text_export: false,
                     #[cfg(feature = "range-text")]
@@ -469,7 +505,7 @@ macro_rules! native_readers {
                     host: None,
                     #[cfg(exact_native)]
                     check: if MASK & (FIELD | VIEWPORT | DIALOG | DIALOG_PART) != 0 {
-                        Some(rows::check::<MASK, false>)
+                        Some(rows::check::<MASK, { cfg!(exact_invokers) }>)
                     } else {
                         None
                     },
@@ -577,6 +613,24 @@ impl NativeTables {
         self
     }
 
+    /// The presenter applies playbackRate without replacing the current load.
+    #[cfg(feature = "desktop-audio")]
+    pub const fn with_media_rate(mut self, enabled: bool) -> Self {
+        self.media_rate = enabled && self.desktop_audio;
+        self
+    }
+
+    #[cfg(feature = "desktop-audio")]
+    pub(crate) fn media_target_error(&self, event: exact_plan::EventKind) -> Option<&'static str> {
+        use exact_plan::EventKind::*;
+        match event {
+            Ended => Some("handlers.ended-target"),
+            Timeupdate | Durationchange if self.media_time => Some("handlers.media-time-target"),
+            Ratechange if self.media_rate => Some("handlers.media-rate-target"),
+            _ => None,
+        }
+    }
+
     /// A picker for one text snapshot. This never admits a file source.
     #[cfg(feature = "text-export")]
     pub const fn with_text_export(mut self) -> Self {
@@ -614,8 +668,6 @@ impl NativeTables {
     #[cfg(any(not(exact_native), not(exact_core_product)))]
     pub const UIKIT_TEST: Self = Self {
         host: Some(crate::AdmissionHost::UIKit),
-        #[cfg(exact_native)]
-        check: Some(rows::check::<{ u8::MAX }, true>),
         ..Self::DYNAMIC
     };
 
@@ -658,22 +710,44 @@ pub(crate) fn sheet_dialog(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
         })
 }
 
-/// A build without native tables still checks the sheet bindings for the target host.
-#[cfg(not(any(exact_native, exact_core_no_std)))]
-pub(crate) fn check_sheet_bindings(
+/// Native tables check their own sheet bindings. Source checks also validate literal targets.
+#[cfg(not(any(exact_core_no_std, all(exact_native, exact_core_product))))]
+pub(crate) fn check_dialog_bindings(
     plan: &Plan,
     sheet_host: bool,
     admission: &mut crate::Admission,
+    _site: &mut impl FnMut(crate::AdmissionSite, &str),
 ) {
-    if !admission.used.contains_key("prop.navigationDetent")
-        && !admission.used.contains_key("prop.navigationGrabber")
+    #[cfg(not(exact_native))]
+    if admission.used.contains_key("prop.navigationDetent")
+        || admission.used.contains_key("prop.navigationGrabber")
     {
-        return;
-    }
-    for node in plan.nodes.iter() {
-        for binding in node_bindings(plan, &node) {
-            if binding.kind == BindingKind::Prop {
+        for node in plan.nodes.iter() {
+            for binding in node_bindings(plan, &node).filter(|b| b.kind == BindingKind::Prop) {
                 check_sheet(plan, &node, &binding, sheet_host, admission);
+            }
+        }
+    }
+    #[cfg(not(exact_core_product))]
+    if sheet_host && admission.used.contains_key("prop.popover") {
+        use crate::sites::{dialog_block, literal_text};
+        let Some(calls) = panel_commands(plan, true).filter(|c| !c.is_empty()) else {
+            return;
+        };
+        let names: alloc::collections::BTreeSet<_> = calls.iter().map(|c| c.target).collect();
+        for (index, node) in plan.nodes.iter().enumerate() {
+            let ordinary = |b: BindingsRow| {
+                !b.is_prop(PropId::AccessibilityRole)
+                    || crate::code::word_domain::<true>(plan, &b, |s| !is_alertdialog_role(s))
+            };
+            if literal_text(plan, &node, PropId::Id).is_some_and(|id| names.contains(id))
+                && !dialog_block(plan, &node)
+                && node_bindings(plan, &node).all(ordinary)
+                && node_bindings(plan, &node).any(|b| b.is_prop(PropId::Popover))
+            {
+                let key = "command.showModal.target";
+                admission.count_str(key, 1, false);
+                _site(crate::AdmissionSite::Node(NodesId(index as u32)), key);
             }
         }
     }
@@ -750,7 +824,7 @@ mod rows {
     };
     use exact_schema::{NodeType, PropId};
 
-    pub(super) fn check<const MASK: u8, const AUTHORED: bool>(
+    pub(super) fn check<const MASK: u8, const POPOVERS: bool>(
         plan: &super::Plan,
         sheet_host: bool,
         admission: &mut crate::Admission,
@@ -762,7 +836,7 @@ mod rows {
                 let validate: fn(&str) -> bool = match PropId::from_wire(binding.id) {
                     Some(PropId::Command) if MASK & super::DIALOG_PART != 0 => {
                         let ok = crate::code::word_domain::<true>(plan, &binding, |s| {
-                            (AUTHORED || cfg!(exact_host_appkit) || !super::is_popover_command(s))
+                            (POPOVERS || cfg!(exact_host_appkit) || !super::is_popover_command(s))
                                 && exact_scene::native_command(s).is_ok()
                         });
                         if !ok {
@@ -1270,18 +1344,17 @@ pub fn scroll_edges(
     edges
 }
 
-/// A fixed multiline editor is the only owner of the UIKit selection callback.
-/// Dynamic tags can become a different control while retaining the handler.
-pub(super) fn is_textarea(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
-    node.node_type == crate::vocab::NodeType::TextInput as u8
-        && crate::sites::literal_text(plan, node, crate::vocab::PropId::SemanticTag)
-            == Some("textarea")
+/// Sizing always requires a textarea. Selection also accepts single-line editors
+/// when the product links field events.
+pub(super) fn editor(plan: &Plan, node: &NodesRow, single_line: bool) -> bool {
+    node.node_type == NodeType::TextInput as u8
+        && (single_line
+            || crate::sites::literal_text(plan, node, PropId::SemanticTag) == Some("textarea"))
 }
 
 /// Whether `node_type` is a `<scroll>` or `<list>` node eligible for pull-to-refresh.
 pub fn is_refresh_owner(node_type: u8) -> bool {
-    node_type == crate::vocab::NodeType::ScrollView as u8
-        || node_type == crate::vocab::NodeType::List as u8
+    node_type == NodeType::ScrollView as u8 || node_type == NodeType::List as u8
 }
 
 /// Whether `node` binds a non-`None` `refreshing=` prop.
@@ -1320,13 +1393,13 @@ pub(crate) fn desktop_media(plan: &Plan, n: &exact_plan::NodesRow, tables: &Nati
                 || match crate::vocab::PropId::from_wire(b.id) {
                     Some(SemanticTag | Src | Paused | Id | TestId) => true,
                     Some(Volume | Muted) => tables.media_volume,
+                    Some(PlaybackRate) => tables.media_rate,
                     _ => false,
                 }
         })
         && n.handlers.iter().all(|id| match plan.handler(id).event {
-            Ended | Error => true,
-            Timeupdate | Durationchange => tables.media_time,
-            _ => false,
+            Error => true,
+            event => tables.media_target_error(event).is_some(),
         })
 }
 

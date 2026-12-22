@@ -245,7 +245,7 @@ internal class GrowingEditText(context: Context) : ExactFieldHost.ExactEditText(
 
     internal fun refreshScrollState() {
         val textLayout = layout ?: return
-        val explicitLineHeightPx = if (appliedLineHeight > 0f && appliedDensity > 0f) {
+        val explicitLineHeightPx = if (tightLineHeightPx > 0) {
             appliedLineHeight * appliedDensity
         } else {
             0f
@@ -345,7 +345,9 @@ internal fun syncGrowingField(
         growing.appliedLineHeight = node.lineHeight
         growing.appliedFontSize = fSize
         growing.appliedTypeface = face
-        val natural = growing.paint.getFontMetricsInt(null)
+        val natural = if (node.lineHeight > 0f) {
+            growing.paint.layoutAdvancePx((node.lineHeight * density).roundToInt())
+        } else 0
         val tightPx = resolveTightLineHeightPx(node.lineHeight, density, natural)
         if (tightPx > 0) {
             growing.setLineSpacing(0f, 1f)
