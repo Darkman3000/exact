@@ -639,7 +639,7 @@ final class SessionView: UIView {
     if colourChanged { scheduleHatchAppearanceRefresh(self) }
     #if COLOUR_SCOPES
       // UIKit updates descendants after this callback. Resolve their layer colours at layout.
-      if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+      if colourChanged {
         needsAppearanceRefresh = true
       }
     #else

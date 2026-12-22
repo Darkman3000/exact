@@ -1376,9 +1376,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                     if record.selectable != 0 && transform == 0 {
                         carried::publish_markdown_links(sides, node, &row.properties, &pieces);
                     }
-                    #[cfg(exact_apple_markdown)]
+                    #[cfg(exact_markdown_labels)]
                     let displayed = carried::markdown::publish(pieces, core, row.id, node, sides)?;
-                    #[cfg(not(exact_apple_markdown))]
+                    #[cfg(not(exact_markdown_labels))]
                     let displayed = pieces.into_iter().map(|piece| piece.text).collect();
                     text = displayed;
                 }

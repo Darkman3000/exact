@@ -7,6 +7,7 @@ mod manifest;
 
 fn main() {
     manifest::main();
+    println!("cargo:rustc-check-cfg=cfg(exact_markdown_labels)");
     #[cfg(feature = "sheet")]
     script("sheet", ["tableText"], ["calculate", "sortRows"]);
     #[cfg(feature = "local-chat")]

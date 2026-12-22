@@ -457,6 +457,14 @@ internal fun testFieldPlacement() {
     }
 }
 
+internal fun testKeyboardInsets() {
+    fun keyboard(bottom: Int, height: Float = 844f) = keyboardHeight(bottom, 144, height, 28f, 3f)
+    requireHybridEquals(0f, keyboard(2448), "only the status bar remains")
+    requireHybridEquals(816f, keyboard(2448, height = 845f), "a taller window leaves room for content")
+    requireHybridEquals(0f, keyboard(144), "hardware keyboard leaves the navigation bar")
+    requireHybridEquals(800 / 3f, keyboard(800), "keep the full software keyboard inset")
+}
+
 internal fun testFieldReveal() {
     val scene = SceneState()
     fun port(id: Int, height: Float) = SceneNode(id).also {

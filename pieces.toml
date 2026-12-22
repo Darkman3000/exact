@@ -2268,6 +2268,8 @@ grow = [
   [1, "Admit image properties in the account archive when the plan uses images (LLP 1172.026.006 §8)."],
   [465, "Emit Table::ButtonFace surgical overrides, decouple control size from mandatory metrics refusal, and size unmeasured column/row button captions in CoreLeaf (LLP 1069.011.001, LLP 1258.004)."],
   [23, "Select public account reads and sends for the Android host without enabling private account partitions (LLP 1172.009 E5)."],
+  [1, "Select the shared Markdown label producer independently of the Apple host (LLP 1186.005 D1)."],
+  [5, "Include standalone rows when comparing restored scenes and select Markdown labels within the integrated engine budget (LLP 1186.005 D1)."],
 ]
 
 [[piece]]
@@ -3976,6 +3978,7 @@ grow = [
   [33, "Bind a verified script worker alongside a local form so Contract can preview a complete document before a save press (LLP 1197 D1)."],
   [2, "Test the Win32 virtual key mapping at the boundary and forward Control with every letter while preserving AltGr (LLP 1197 D1)."],
   [115, "Route system track changes to a minimized queue and reject queued skips after restore, stop, failure or close (LLP 1197 D1)."],
+  [141, "Measure and paint the shared Markdown runs with DirectWrite and validate their displayed UTF-16 ranges before presenting (LLP 1197 D3)."],
 ]
 
 [[piece]]

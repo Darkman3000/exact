@@ -954,6 +954,7 @@ fn native_style_group(plan: &Plan, group: &str) -> bool {
 }
 pub fn colour_scopes(plan: &Plan) -> bool {
     native_style_group(plan, "colour_scope")
+        || (route_sheets(plan) && exact_core_plan::presentation::has_grouped_rows(plan))
 }
 pub fn scroll_indicators(plan: &Plan) -> bool {
     native_style_group(plan, "indicators")

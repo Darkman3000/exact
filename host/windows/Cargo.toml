@@ -199,6 +199,9 @@ exact-js-ts-build = { path = "../../js/ts-build", optional = true }
 [target.'cfg(windows)'.build-dependencies]
 windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }
 
+[target.'cfg(all(windows, exact_markdown_labels))'.dependencies]
+base64 = "0.23"
+
 [target.'cfg(windows)'.dependencies]
 tempfile = { version = "3", optional = true }
 exact-windows-password = { path = "password", optional = true }

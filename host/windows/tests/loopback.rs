@@ -730,6 +730,8 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     let answer =
         serde_json::json!({"done":true,"message":{"role":"assistant","content":"a".repeat(16385)}});
     reply(&mut app, peer, &answer.to_string());
+    assert!(app.host.find("format-reply").is_none());
+    assert!(app.host.find("copy-reply").is_some());
     press(&mut app, "older");
     preview(&mut app, "export-limit");
     assert!(app.host.find("save-chat").is_none());
@@ -1054,14 +1056,20 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         assert!(app.deliver(message, show).unwrap());
     }
     assert!(app.host.find("discard").is_none());
-    fragment(&mut live, "茶", false);
+    fragment(&mut live, "**茶**", false);
     fragment(&mut live, "!", true);
     wait(&mut app, "last fragment", &|app| {
-        app.host.text("partial").as_deref() == Some("お茶!")
+        app.host.text("partial").as_deref() == Some("お**茶**!")
     });
     assert!(!app.host.take_post_attention());
     assert_eq!(app.host.title(), Some("Replying — Local Chat"));
-    for name in ["reply", "save-reply", "copy-reply", "export-chat"] {
+    for name in [
+        "reply",
+        "save-reply",
+        "copy-reply",
+        "export-chat",
+        "format-reply",
+    ] {
         assert!(app.host.find(name).is_none());
     }
     drop(live);
@@ -1070,7 +1078,22 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     });
     assert_eq!(app.host.title(), Some("Reply ready — Local Chat"));
     assert!(app.host.take_post_attention());
-    keep(&mut app, "お茶!");
+    let raw = "お**茶**!";
+    assert_eq!(app.host.text("reply").as_deref(), Some(raw));
+    let (x, y) = point(&app, "copy-reply");
+    app.dispatch(Input::Down(x, y), show).unwrap();
+    press(&mut app, "format-reply");
+    app.dispatch(Input::Up(x, y), show).unwrap();
+    assert!(copied.try_recv().is_err());
+    assert_eq!(app.host.text("reply").as_deref(), Some("お茶!"));
+    keep(&mut app, raw);
+    press(&mut app, "format-reply");
+    assert_eq!(app.host.text("reply").as_deref(), Some(raw));
+    press(&mut app, "format-reply");
+    press(&mut app, "switch-part");
+    assert!(app.host.find("format-reply").is_none());
+    press(&mut app, "switch-part");
+    assert_eq!(app.host.text("reply").as_deref(), Some(raw));
     assert_eq!(app.host.field_text(face.field.node), "Next draft");
     let mut live = start(&mut app, false);
     fragment(&mut live, "Incomplete", false);
@@ -1096,10 +1119,11 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
             app.host.find("uncertain").is_some()
         });
         assert!(app.host.find("copy-reply").is_none());
+        assert!(app.host.find("format-reply").is_none());
         assert_eq!(app.host.text("partial").as_deref(), Some("Incomplete"));
         assert_eq!(app.host.title(), Some("Reply incomplete — Local Chat"));
         preview(&mut app, "save-chat");
-        assert_eq!(app.host.text("answer-0").as_deref(), Some("お茶!"));
+        assert_eq!(app.host.text("answer-0").as_deref(), Some(raw));
         assert!(app.host.find("answer-1").is_none());
         press(&mut app, "cancel-export");
     }

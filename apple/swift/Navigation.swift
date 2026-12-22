@@ -271,7 +271,9 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     let content = SceneContent()
     content.host = self
     content.tag = Int(entry.node)
-    content.backgroundColor = .systemBackground
+    let sheet = entry.modal_group != 0 && entry.presentation == ScenePresentation.sheet.rawValue
+    content.backgroundColor =
+      sheet ? groupedSheetGround(self, entry.node) ?? .systemBackground : .systemBackground
     modalController.view = content
     controllers[entry.visit] = modalController
     return modalController
@@ -1410,6 +1412,7 @@ private func routeSheetOptions(_: some UIView, _: ExactSceneEntry, _: UISheetPre
 private func reportSheetInteraction(
   _: some UIView, _: ExactSceneEntry, _: UISheetPresentationController
 ) -> Int32 { 0 }
+private func groupedSheetGround(_: some UIView, _: UInt32) -> UIColor? { nil }
 private func routeSheetStyle(_: some UIView, _: UInt32) -> UIModalPresentationStyle { .automatic }
 private func requestedSheetStop(_: some UIView, _: ExactSceneEntry) -> UISheetPresentationController
   .Detent.Identifier?
