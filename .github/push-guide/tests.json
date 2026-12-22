@@ -1,0 +1,62 @@
+{
+  "before": {
+    "pin": "85f1b3addb9a34a9b80dc3357a4b96843fc08ee7",
+    "tree": "fd0c1483b035d7f8467bb2cd96ea9db2441d891a",
+    "parent": "6aa340cd9f96574854c04dcc0ff0cb70face29a0"
+  },
+  "after": {
+    "pin": "af77324f67d78c0589c6bf097eb721bf4d0a7c77",
+    "tree": "1633719bd43c1c31dc2af306eea8ca6b649b3ad1",
+    "parent": "85f1b3addb9a34a9b80dc3357a4b96843fc08ee7"
+  },
+  "tests": {
+    "fit": [
+      [
+        "navigation_phase",
+        "painted_repairs::a_new_scroll_link_opens_on_the_first_press_after_go"
+      ]
+    ],
+    "other": [
+      [
+        "navigation",
+        "modal_sheet_bounds::modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resize"
+      ],
+      [
+        "navigation",
+        "tabs_insets_headers::pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds"
+      ],
+      [
+        "navigation",
+        "pushed_list_opens_at_the_top_below_the_bar"
+      ],
+      [
+        "navigation",
+        "late_scroll::a_retained_tab_follows_its_current_scroller_on_reselection"
+      ],
+      [
+        "navigation_phase",
+        "viewport_work::moving_edge_applies_bar_settings_and_moves_the_first_row_once"
+      ],
+      [
+        "navigation_phase",
+        "viewport_work::duo_scroll_policies_follow_the_controller_guide"
+      ],
+      [
+        "navigation_phase",
+        "painted_repairs::painted_sheet::a_painted_stack_stays_inside_its_sheet"
+      ],
+      [
+        "navigation_phase",
+        "viewport_work::viewport_cover_reads_follow_placed_outlets"
+      ],
+      [
+        "navigation_phase",
+        "viewport_work::system_bars_follow_the_visible_route_and_presentation"
+      ],
+      [
+        "navigation_phase",
+        "painted_repairs::painted_back_transition::one_push_and_back_visit_exactly_two_screens"
+      ]
+    ]
+  }
+}
