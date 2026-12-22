@@ -672,6 +672,24 @@ On return, measure the revealed page in the current pane. Restore
 the previous focus only if the page and target are still mounted,
 eligible and in the foreground window, and focus is free.
 
+Apply the same rule when a split collapses and two retained pages
+share a column. Before hiding the page, end the focus visit and let
+the field save its selection (LLP 1258.001 D3). AppKit owns marked
+text. A fixed field can receive its last edit while inert and have no
+layout change on return. Include the returning control in the page
+update so its input and accessibility state match the new scene.
+
+In both `mail::retained` windows, narrow the split from 1,000 to 640
+points and widen it again. Restore the selection of `blue` in `red blue`
+and, on a second resize, the caret at offset 1. Keep the detail editor's
+caret and any active composition if it took focus while narrow. A
+change-only sidebar field keeps the draft `red 海` when AppKit ends
+composition and can commit it on return. Check focus, selection and
+accessibility on a field measuring 160 by 28 points after widening,
+going back while narrow and dismissing a full-screen route. Repeat
+the resize with an appearance update while the field is hidden.
+A field disabled on dismissal stays disabled.
+
 Fit the initial page to the presenting content. Let a resizable presenter
 on a screen open resizable sheets. Without a screen AppKit can constrain
 a resizable sheet to one pixel. After opening, measure the native content
