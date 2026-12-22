@@ -894,6 +894,14 @@ In a 900 by 700 window, add 23 points above the sheet content, 31 on the left, 1
 
 In the nested sheets of R102, hit test row 5 in the front sheet at every stop. Deliver the mouse events to the hit view and check the sequence of selected row numbers. Scroll down 1600 points and select row 45. Using the document as the root of the hit test passed the inset checks but missed row 5 at (463, 389) on the first click.
 
+### R117. Why can a search result disappear during a hold?
+
+On the open Duo simulator with iOS 27.2, type `e` in Search. Hold Alps for 1.25 seconds, then drag it to the search field. Record the active display and follow the blue thumbnail and the dark label through the hold. Before the drag moves, the row occupies (340, 122⅓, 527, 78). On the SE it occupies (16, 60½, 343, 78).
+
+With the results root one level above the controller’s normal content, both the thumbnail and the label disappeared for 705 ms on the Duo. A menu without a drag offer still lost them for 698 ms on the SE. Removing press dimming or using the default drag preview left the gap. A UIKit control with the same two interactions kept its contents visible. The settled menu alone missed the problem.
+
+Keep the controller-relative target of R107. Stop inheriting paint order at the result controller (LLP 1263.002 D1). The thumbnail remained visible throughout the hold on both displays. Use the same rounded background for the menu and drag. With the card’s transfer on the result, dropping Alps into the field changed `e` to `e Alps` on both. Without the offer, the field kept `e`. Share, Favorite and Collections appeared on the Duo. The simulator did not offer Ask Siri.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

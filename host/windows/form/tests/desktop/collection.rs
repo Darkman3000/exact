@@ -274,6 +274,20 @@ fn seeded_mixed_folder_keeps_journals_by_name_and_searches_short_notes() {
     assert_eq!(note.text(), "New text");
 }
 
+#[cfg(windows)]
+#[test]
+fn seeded_numbered_journals_keep_their_display_index_when_opened() {
+    let folder = tempfile::tempdir().unwrap();
+    for i in 1..=33 {
+        fs::write(folder.path().join(format!("Day {i}.md")), i.to_string()).unwrap();
+    }
+    let (_, picked) = scope(vec![folder.path().to_owned()], true);
+    let names = picked.names.unwrap();
+    let note = names.choose("name:1").unwrap();
+    assert_eq!(note.path(), folder.path().join("Day 2.md"));
+    assert_eq!(note.text(), "2");
+}
+
 #[test]
 fn seeded_names_only_open_the_current_child_after_a_fresh_choice() {
     let folder = tempfile::tempdir().unwrap();

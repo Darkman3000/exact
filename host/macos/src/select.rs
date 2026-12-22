@@ -218,6 +218,7 @@ selection_flags! {
         return_presses: true from selection::native_property(plan, &[PropId::ReturnPresses]),
         retain_focus: true from selection::native_property(plan, &[PropId::RetainFocus]),
         dialogs: true => "macosHasDialogs",
+        prompt_fields: true,
         dialog_commands: true from exact_core_link::dialog_commands_required(plan),
         dialog_sheets: true,
         toggle_events: true => "macosHasToggleEvents",
@@ -391,6 +392,7 @@ pub(crate) fn select_with_modules(
         s.shortcuts || has_props(&[PropId::MenuPlacement, PropId::MenuRemove, PropId::MenuKeys]);
     s.dialogs = selection::alerts(plan) || s.dialog_commands || s.toggle_events || context_popover;
     s.dialog_sheets = s.dialogs && selection::dialog_sheet(plan);
+    s.prompt_fields = s.dialogs && s.field && selection::prompt_fields(plan);
     s.material =
         exact_core_link::plan_uses_material(plan) || exact_core_link::plan_uses_glass_button(plan);
     (s.layout_transitions, s.transitions, s.transform) = selection::appkit::motion(plan);
