@@ -189,18 +189,28 @@ def film(udid, flags, app, gauge, common, out):
                    "--path", result, "--output-path", out / "pictures", timeout=120)
 
 
+def signed_hinge(out):
+    source = Path("scripts/duo/hinge_helper.m").resolve()
+    helper = HERE / "hinge"
+    assert not helper.exists() and not helper.is_symlink()
+    # Compile the pinned helper with the flags from scripts/duo/hinge.mjs.
+    logged(out / "hinge.log", "xcrun", "-sdk", "iphonesimulator", "clang", "-arch", "arm64",
+           "-mios-simulator-version-min=17.0", "-O2", "-fobjc-arc", "-DEXACT_AGENT",
+           "-framework", "CoreMotion", "-framework", "Foundation", "-framework", "IOKit",
+           "-framework", "CoreFoundation", "-o", helper, source, timeout=180)
+    logged(out / "hinge-sign.log", "codesign", "-f", "-s", "-", helper, timeout=60)
+    logged(out / "hinge-check.log", "codesign", "--verify", "--strict", helper, timeout=60)
+    return helper
+
+
 def main():
     out = HERE.parent / "cold-results"
     out.mkdir()
     pins = json.loads((HERE / "pins.json").read_text())
     visits = pins["order"]
-    helper = Path(read("bun", "-e", """
-import { compiledHingeHelper } from './scripts/duo/hinge.mjs'
-console.log(compiledHingeHelper())
-"""))
     hinge = read("git", "log", "-1", "--format=%H %T")
     assert hinge.split() == pins["hinge"]
-    read("codesign", "--verify", "--strict", helper)
+    helper = signed_hinge(out)
     swift = sorted(HERE.glob("*.swift"))
     sources = {p.name: sha(p) for p in HERE.iterdir() if p.suffix in {".py", ".swift"}}
     logged(out / "format.log", "xcrun", "swift-format", "format", "-i", *swift, timeout=60)
