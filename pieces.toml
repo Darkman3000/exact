@@ -3706,6 +3706,7 @@ seeded = "cargo test -p exact-windows-form seeded_"
 interface = "host/windows/form/src/lib.rs"
 ceiling = 2854
 grow = [
+  [16, "Suggest the selected notes folder in the native New dialog on explicit request (LLP 1197 D2)."],
   [6, "Let an empty folder selection start a fresh file picker on explicit request (LLP 1197 D2)."],
   [78, "Choose a local notes folder and load direct Markdown children from the pinned directory on the selection worker (LLP 1197 D2)."],
   [4, "Reject stale search results before creating an editing lock and verify again under the lease (LLP 1197 D2)."],
@@ -3850,6 +3851,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [51, "Bind one explicit picker shortcut to its result and route it from the native field after text services (LLP 1197 D1)."],
   [27, "Opt local file previews and thumbnail groups into reduced JPEG decoding while keeping the ordinary limit on embedded pictures (LLP 1197 D1)."],
   [5, "Give Player a window-local seed to shuffle the complete selection in Contract (LLP 1197 D1)."],
   [9, "Share the app colour preference, title bar and native field colours across Windows hosts (LLP 1197 D5)."],

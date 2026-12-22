@@ -309,6 +309,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     let size = client_size(hwnd)?;
     let handle = hwnd as usize;
     let targets = Targets {
+        #[cfg(feature = "picker-result")]
+        picker: app.choice.as_ref().and(C::PICKER_SHORTCUT),
         #[cfg(feature = "player")]
         playback: app
             .calls
@@ -885,10 +887,7 @@ fn engine<C: crate::Sources>(
             #[cfg(feature = "before-unload")]
             let requested = matches!(input.input, Input::Close);
             #[cfg(feature = "picker-result")]
-            let activation = matches!(
-                input.input,
-                Input::Up(..) | Input::Stroke("Enter" | " ", _, false)
-            );
+            let accepts = input.picker_acceptance();
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
                 display.composed_text(input, animation, &show)?
@@ -909,12 +908,9 @@ fn engine<C: crate::Sources>(
                     }
                 }
                 #[cfg(feature = "picker-result")]
-                if activation {
-                    if let Some((slot, tx)) = app.choice {
-                        if let Some(key) = display.host.root_string(slot).filter(|s| !s.is_empty())
-                        {
-                            let _ = tx.send(key.to_owned());
-                        }
+                if let Some((slot, tx)) = app.choice {
+                    if let Some(key) = display.host.root_string(slot).filter(|key| accepts(key)) {
+                        let _ = tx.send(key.to_owned());
                     }
                 }
                 break;

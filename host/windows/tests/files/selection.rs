@@ -262,8 +262,24 @@ fn seeded_sizes_round_once_after_summing_only_a_complete_file_range() {
         shift: true,
         ..Held::default()
     };
+    let label = |app: &Display<DirectoryCalls>, id: &str| {
+        app.host
+            .snapshot()
+            .name(app.host.find(id).unwrap())
+            .unwrap()
+    };
+    assert_eq!(label(&app, "open-0"), "a, folder");
+    assert_eq!(label(&app, "open-2"), "c, 1536 bytes");
     key(&mut app, "Home", Held::default());
+    assert_eq!(label(&app, "selection"), "Open folder a");
     key(&mut app, "ArrowDown", Held::default());
+    assert_eq!(app.host.focus(), app.host.find("preview"));
+    assert_eq!(label(&app, "preview"), "Preview b, 1023 bytes");
+    assert_eq!(label(&app, "copy"), "Copy name of b");
+    key(&mut app, "Enter", Held::default());
+    settle(&mut app, &wait);
+    assert_eq!(label(&app, "preview"), "Hide preview of b");
+    key(&mut app, "Escape", Held::default());
     assert_eq!(
         app.host.text("detail").as_deref(),
         Some("b    /    1023 bytes")
@@ -277,6 +293,7 @@ fn seeded_sizes_round_once_after_summing_only_a_complete_file_range() {
         Some("2 selected on this page")
     );
     key(&mut app, "End", Held::default());
+    assert_eq!(label(&app, "preview"), "Preview f, 1470 bytes");
     key(&mut app, "ArrowUp", shift);
     assert_eq!(app.host.text("range-size").as_deref(), Some("2.9 KiB"));
 }

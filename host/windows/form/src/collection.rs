@@ -18,7 +18,7 @@ struct Selection {
 }
 
 #[cfg(windows)]
-pub(super) fn choose(folder: bool) -> Result<Option<(SelectedNote, usize)>, String> {
+pub(super) fn choose(folder: bool) -> Result<Option<crate::files::Document>, String> {
     let paths = if folder {
         exact_windows::choose(
             "Choose a local folder to read up to 32 Markdown notes",
@@ -37,6 +37,7 @@ pub(super) fn choose(folder: bool) -> Result<Option<(SelectedNote, usize)>, Stri
     let plan = exact_plan::Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/search.plan")))
         .map_err(|e| format!("Cannot load Notes search: {e:?}"))?;
     let (tx, rx) = mpsc::channel();
+    let directory = folder.then(|| paths[0].clone());
     let files = Selection {
         paths,
         folder,
@@ -51,9 +52,11 @@ pub(super) fn choose(folder: bool) -> Result<Option<(SelectedNote, usize)>, Stri
     if folder && notes.is_empty() && choice == "files" {
         return choose(false);
     }
-    let picked = resolve(notes, &choice);
-    picked
-        .map(Some)
+    if let Some(dir) = directory.filter(|_| choice == "new") {
+        return crate::files::new_note(Default::default(), Some(&dir));
+    }
+    resolve(notes, &choice)
+        .map(|(note, caret)| Some(crate::files::Document::Selected(note, caret)))
         .ok_or_else(|| "Choose a note from this search.".into())
 }
 
@@ -75,6 +78,7 @@ fn resolve(notes: Vec<SelectedNote>, choice: &str) -> Option<(SelectedNote, usiz
 impl Sources for Selection {
     const NAMES: &'static [&'static str] = &["selectedNotes"];
     const SINGLE_INPUT: bool = true;
+    const PICKER_SHORTCUT: Option<&'static (char, &'static str)> = Some(&('n', "new"));
 }
 
 impl Calls for Selection {

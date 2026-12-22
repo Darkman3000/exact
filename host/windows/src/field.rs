@@ -191,8 +191,10 @@ impl Entry {
             Input::FieldFocus(focused) if self.focused(host) != focused => {
                 host.set_focus(focused.then_some(self.node()));
             }
-            #[cfg(feature = "paired-fields")]
-            Input::Stroke(key, held, false) if C::INPUTS == 2 && self.focused(host) => {
+            #[cfg(any(feature = "paired-fields", feature = "picker-result"))]
+            Input::Stroke(key, held, false)
+                if (C::INPUTS == 2 || C::PICKER_SHORTCUT.is_some()) && self.focused(host) =>
+            {
                 host.stroke(key, held, false)?;
             }
             Input::FieldTab(shift) if self.focused(host) => {
@@ -260,8 +262,8 @@ impl Targets {
         self.route(field, Input::FieldTab(shift))
     }
 
-    /// Forward search and dismissal only after the focused editor and text service decline.
-    #[cfg(feature = "paired-fields")]
+    /// Forward shortcuts only after the focused editor and text service decline.
+    #[cfg(any(feature = "paired-fields", feature = "picker-result"))]
     pub fn field_shortcut(
         &self,
         field: Field,
@@ -269,6 +271,11 @@ impl Targets {
         held: crate::Held,
         repeat: bool,
     ) -> Option<Message> {
+        #[cfg(feature = "picker-result")]
+        if self.picker.is_some() {
+            let input = Input::Stroke(key, held, repeat);
+            return self.command(input).map(|_| self.route(field, input));
+        }
         if repeat || held.alt || held.meta {
             return None;
         }

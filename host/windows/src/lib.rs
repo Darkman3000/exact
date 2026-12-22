@@ -240,6 +240,8 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Open a confirmed folder in a new window. Runs on a worker thread.
     #[cfg(feature = "folder-drop")]
     const OPEN_FOLDER: Option<fn(&std::path::Path) -> Result<(), String>> = None;
+    /// One unshifted Ctrl+letter and the only picker result it may return.
+    const PICKER_SHORTCUT: Option<&'static (char, &'static str)> = None;
     const NAMES: &'static [&'static str];
     /// Root state for consent and root derive for successful completion.
     #[cfg(feature = "post-attention")]
@@ -746,6 +748,8 @@ pub enum Input {
 /// A window gives messages the identity of the targets visible at receipt.
 #[derive(Clone, Default)]
 pub struct Targets {
+    #[cfg(feature = "picker-result")]
+    picker: Option<&'static (char, &'static str)>,
     #[cfg(all(windows, feature = "post-attention"))]
     attention: Option<Arc<std::sync::Mutex<win32::attention::Attention>>>,
     #[cfg(all(windows, feature = "player"))]
@@ -782,6 +786,9 @@ pub struct Message {
     window: Targets,
     version: u64,
 }
+
+#[cfg(feature = "picker-result")]
+mod picker;
 
 impl Targets {
     pub fn capture(&self, input: Input) -> Message {
@@ -925,7 +932,12 @@ impl<C: Sources> Display<C> {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let program = Program::checked(plan, "/", &calls)?;
-        Self::start(&program, calls, pixels, dpi, Targets::default(), wake)
+        let targets = Targets {
+            #[cfg(feature = "picker-result")]
+            picker: C::PICKER_SHORTCUT,
+            ..Default::default()
+        };
+        Self::start(&program, calls, pixels, dpi, targets, wake)
     }
 
     fn start(

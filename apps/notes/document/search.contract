@@ -36,6 +36,7 @@ component SearchNotes:
   state occurrence = 0
   state accepted = ""
   resource batch = selectedNotes() as shape Batch else empty()
+  derive canCreate = batch.folder && !batch.tooMany && batch.notes.length + batch.skipped < 32 && !reading
   derive term = query.trim().toLowerCase()
   derive matches = batch.notes.filter(note => term == "" || note.name.toLowerCase().includes(term) || note.body.toLowerCase().includes(term))
   derive current = selected(matches, cursor)
@@ -73,6 +74,10 @@ component SearchNotes:
     if id != "" && current.id == id:
       accepted = `${id}:${line}`
       close()
+  action newNote:
+    if canCreate:
+      accepted = "new"
+      close()
   action chooseFiles:
     if batch.folder && batch.notes.length == 0:
       accepted = "files"
@@ -92,6 +97,8 @@ component SearchNotes:
       row height=32 align-items="center" gap=10:
         column width=6 height=26 border-radius=3 background-color="light-dark(#b65939, #ec956e)"
         text (batch.folder ? "Notes folder" : "Find in notes") testId="scope" flex=1 font-size=23 font-weight=700 color="light-dark(#283b36, #f4f3ec)"
+        if canCreate:
+          button "New note…" press=newNote testId="new-note" aria-keyshortcuts="Control+N" appearance="none" width=122 height=32 border-radius=6 background-color="light-dark(#285e52, #8cdcc4)" color="light-dark(#ffffff, #12392f)" font-size=15 font-weight=600 display="flex" align-items="center" justify-content="center"
         if reading:
           button "Back" press=review testId="back" aria-keyshortcuts="Escape" appearance="none" width=86 height=32 border-radius=6 background-color="light-dark(#e5e8e1, #344542)" color="light-dark(#364d48, #edede4)" font-size=15 display="flex" align-items="center" justify-content="center"
         else:
@@ -125,7 +132,7 @@ component SearchNotes:
           if batch.skipped > 0:
             text `${batch.skipped} skipped` testId="skipped" font-size=14 font-weight=600 color="light-dark(#a24022, #ffc4a6)"
         if matches.length == 0:
-          text (batch.notes.length == 0 ? "No readable notes. Choose UTF-8 .md files up to 16 KiB each." : "No matching notes. Try another phrase.") flex=1 font-size=16 color="light-dark(#38544a, #cfdbd6)"
+          text (canCreate && batch.notes.length + batch.skipped == 0 ? "Press Ctrl+N to write your first note." : batch.notes.length == 0 ? "No readable notes. Choose UTF-8 .md files up to 16 KiB each." : "No matching notes. Try another phrase.") flex=1 font-size=16 color="light-dark(#38544a, #cfdbd6)"
         else:
           for filter in [term] key=filter:
             list id="results" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=64 background-color="light-dark(#ffffff, #263431)":

@@ -1234,6 +1234,12 @@ notes, use **Choose files** to pick individual notes. You can also
 start with individual files by pressing Ctrl+Shift+F in the editor
 or choosing **Search → Find in notes**.
 
+To start a note from the folder results, press Ctrl+N or choose
+**New note**. This also works in an empty folder. The command is
+available below 32 Markdown files, including skipped files. Search
+closes. Check the folder in the save dialog and choose an unused
+name. Cancelling leaves the folder unchanged.
+
 To start with a picker, run `.\Notes.exe --notes-folder` for a folder
 or `.\Notes.exe --find-notes` for individual files. Either way, search
 reads saved copies once. It skips unreadable files, invalid UTF-8
@@ -1264,6 +1270,13 @@ For a picker in another packaged app, enable `picker-result` and call
 the chosen key and call `close()`. Treat a missing result as cancellation.
 Validate the returned key against the original choices before using it.
 The [Notes worker](form/src/collection.rs) keeps paths out of Contract.
+
+Pointer release, Enter and Space can return any offered key. To add
+one Ctrl shortcut, set `Sources::PICKER_SHORTCUT` to a lowercase ASCII
+letter and the only key the shortcut may return. In Notes the binding
+is `Some(&('n', "new"))`. The [New note button](../../apps/notes/document/search.contract)
+declares `aria-keyshortcuts="Control+N"` and returns `"new"`.
+A focused input and its text service get the key first.
 
 ### Edit and save
 
