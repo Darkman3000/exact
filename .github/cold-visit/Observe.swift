@@ -136,7 +136,7 @@ final class Observe: XCTestCase {
     @MainActor func ready(_ step: String, _ w: Int, _ h: Int) {
       let size = CGSize(width: w, height: h)
       let settled = app.wait(for: \.frame.size, toEqual: size, timeout: 10)
-      mark("size", ["settled": settled, "frame": NSStringFromCGRect(app.frame)])
+      mark("size", ["settled": settled, "frame": NSCoder.string(for: app.frame)])
       sample(app, step)
       XCTAssertEqual(app.frame.size, size)
     }
