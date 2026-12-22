@@ -1,0 +1,121 @@
+import UIKit
+import XCTest
+
+final class Observe: XCTestCase {
+  private var events = [[String: Any]]()
+
+  // XCTest can end a failed visit without running a Swift defer.
+  override func tearDownWithError() throws {
+    let data = try JSONSerialization.data(
+      withJSONObject: events, options: [.prettyPrinted, .sortedKeys])
+    keep("events", XCTAttachment(data: data, uniformTypeIdentifier: "public.json"))
+    try super.tearDownWithError()
+  }
+
+  @MainActor func testAnotherOpen() throws {
+    continueAfterFailure = false
+    let env = ProcessInfo.processInfo.environment
+    let output = try XCTUnwrap(env["RECEIPT_FOLDER"])
+    let routes = try XCTUnwrap(env["PRESS_ROUTES"]).components(separatedBy: " ")
+    let mode = try XCTUnwrap(env["PRESS_MODE"])
+    let app = XCUIApplication(bundleIdentifier: "org.example.presscost")
+
+    func mark(_ step: String, _ facts: [String: Any] = [:]) {
+      events.append([
+        "step": step, "at": Date().timeIntervalSince1970,
+        "uptime": ProcessInfo.processInfo.systemUptime, "facts": facts,
+      ])
+    }
+    func find(_ label: String) -> XCUIElement {
+      app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label))
+        .firstMatch
+    }
+    func capture(_ name: String) {
+      mark(name + "-start")
+      keep(name, XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
+      mark(name + "-end")
+    }
+
+    XCUIDevice.shared.orientation = .portrait
+    for route in routes {
+      let sheet = route.hasPrefix("sheet-")
+      let n = try XCTUnwrap(Int(route.components(separatedBy: "-").last ?? ""))
+      app.terminate()
+      XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+      if mode != "plain" {
+        app.launchEnvironment = [
+          "DYLD_INSERT_LIBRARIES": try XCTUnwrap(env["PRESS_RECORDER"]),
+          "FEEL_OUT": output + "/" + route + ".jsonl",
+          "FEEL_STACKS": mode == "frames" ? "0" : "1",
+          "FEEL_HOLD": "2.3",
+        ]
+        if mode == "calls" {
+          app.launchEnvironment["PRESS_SAMPLES"] = output + "/" + route + ".samples"
+        }
+      }
+      mark("launch", ["route": route, "mode": mode])
+      app.launch()
+      XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+
+      let title = "\(n) rows"
+      let home = find((sheet ? "Open a sheet of " : "Push a page of ") + title)
+      let heading = find(title)
+      for press in 1...3 {
+        let visit = "\(route)-\(press)"
+        XCTAssertTrue(home.wait(for: \.isHittable, toEqual: true, timeout: 30), app.debugDescription)
+        XCTAssertFalse(heading.exists)
+        mark("ready", ["visit": visit, "link": rect(home), "window": rect(app)])
+        if press == 1 { capture(visit + "-home") }
+        let point = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let p = point.screenPoint
+        mark("aim", ["x": p.x, "y": p.y])
+        Thread.sleep(forTimeInterval: 2.5)
+        mark("tap")
+        point.tap()
+        mark("returned")
+        Thread.sleep(forTimeInterval: 1.8)
+
+        mark("read")
+        XCTAssertTrue(heading.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.frame.contains(heading.frame))
+        if n > 0 {
+          let first = find("Row 1")
+          XCTAssertTrue(first.exists && app.frame.contains(first.frame), app.debugDescription)
+        }
+        mark("opened", ["label": heading.label, "title": rect(heading)])
+        capture(visit + "-destination")
+
+        if sheet {
+          let close = find("Close")
+          XCTAssertTrue(close.isHittable)
+          mark("dismiss", ["button": rect(close)])
+          close.tap()
+        } else {
+          let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.55))
+          mark("swipe")
+          edge.press(forDuration: 0.05, thenDragTo: app.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.96, dy: 0.55)))
+        }
+        XCTAssertTrue(heading.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(home.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        mark("home", ["label": home.label])
+      }
+      Thread.sleep(forTimeInterval: 2.5)
+      capture(route + "-returned")
+      app.terminate()
+      XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+      mark("end", ["route": route])
+    }
+  }
+
+  private func keep(_ name: String, _ file: XCTAttachment) {
+    file.name = name
+    file.lifetime = .keepAlways
+    add(file)
+  }
+
+  @MainActor private func rect(_ element: XCUIElement) -> [Double] {
+    let f = element.frame
+    return [f.minX, f.minY, f.width, f.height]
+  }
+}

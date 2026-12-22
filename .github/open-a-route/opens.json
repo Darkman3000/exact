@@ -1,0 +1,39 @@
+{
+  "pins": {
+    "product": [
+      "7ac46ac7f831c4774a919a2e1684c2722a9be608",
+      "998ca4d21078aab75ef2e89550bb8b5aaa58fa1d"
+    ],
+    "signer": [
+      "7e41198cb5a0a7ff767f35d86c891cd1a6cc9abc",
+      "a1aca9c9db7561f259f81d980646c4be26226694"
+    ],
+    "contents": "0516b836d12f25f22d2b121cf7e4e402ab1b42369538c85ac2aabe1bb9803bc4",
+    "recipe": [
+      "a4ee0530fc7cbcff86d21bfde69549756450047c",
+      "391af41b6400baa141d4cff2110297d79e962bf9"
+    ]
+  },
+  "runs": {
+    "stock": [
+      "page-0",
+      "sheet-300",
+      "page-600",
+      "sheet-0"
+    ],
+    "calls": [
+      "sheet-0",
+      "page-600",
+      "sheet-300",
+      "page-0"
+    ],
+    "plain": [
+      "page-600",
+      "sheet-300"
+    ],
+    "frames": [
+      "sheet-300",
+      "page-600"
+    ]
+  }
+}

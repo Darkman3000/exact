@@ -1,0 +1,22 @@
+[
+  [
+    "static void readImages(void) {",
+    "#include \"samples.h\"\nstatic void readImages(void) {"
+  ],
+  [
+    "gImages[n++] = (FeelImage)",
+    "if (h->filetype == MH_EXECUTE && [NSBundle.mainBundle.bundleIdentifier isEqualToString:@\"org.example.presscost\"]) openSamples(lo, hi);\n    gImages[n++] = (FeelImage)"
+  ],
+  [
+    "int n = stackOf(t,",
+    "double when = CACurrentMediaTime();\n    int n = stackOf(t,"
+  ],
+  [
+    "pthread_getname_np(pt, name, sizeof name);",
+    "pthread_getname_np(pt, name, sizeof name);\n    keepStack(when, strcmp(name, \"exact.owner\") ? 2 : 1, pcs, n, x, v);"
+  ],
+  [
+    "if (waiting(pcs[0])) waitedOn",
+    "keepStack(t, 0, pcs, n, s.what, s.via);\n        if (waiting(pcs[0])) waitedOn"
+  ]
+]
