@@ -125,7 +125,7 @@ fn android_links_both_colours_of_a_grouped_button_with_bound_disabled() {
         })
         .unwrap();
     for target in android_targets() {
-        let (links, _) = emit_for(&plan, false, false, false, Some(target), false, false).unwrap();
+        let (links, ..) = emit_for(&plan, false, false, false, Some(target), false, false).unwrap();
         for (name, role) in [
             ("-exact-tertiary-label", "-exact-tertiary-label"),
             ("-exact-grouped-action-color", "AccentColor"),
@@ -256,7 +256,7 @@ fn android_links_press_feedback_and_omits_unplayed_keyframe_tracks() {
     ] {
         let plan = feedback_plan(fixture);
         for target in android_targets() {
-            let (links, _) =
+            let (links, ..) =
                 emit_for(&plan, false, false, false, Some(target), false, false).unwrap();
             assert!(!links.contains("AnimEntry"), "{fixture}");
         }
@@ -339,7 +339,7 @@ component Inbox:
             host,
             scene_admission: apple.then_some(true),
         };
-        let (links, _) = emit_for(&plan, false, true, false, Some(target), apple, false).unwrap();
+        let (links, ..) = emit_for(&plan, false, true, false, Some(target), apple, false).unwrap();
         // Orange occurs only in the test for a light fill.
         assert!(!links.contains("-exact-system-orange"));
         for name in ["-exact-tertiary-fill", "-exact-system-green"] {

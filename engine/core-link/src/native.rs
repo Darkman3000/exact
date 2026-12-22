@@ -30,7 +30,7 @@ pub fn emit_native_with_colours(
         scene_admission: Some(scene),
         host: AdmissionHost::Portable,
     });
-    emit_for(p, false, images, tier2, target, colours, false).map(|(src, _)| src)
+    emit_for(p, false, images, tier2, target, colours, false).map(|(src, ..)| src)
 }
 
 #[derive(Clone, Copy)]
@@ -54,7 +54,7 @@ macro_rules! apple_emitter {
                 scene_admission: native.then_some(scene_admission),
                 host: AdmissionHost::$host,
             });
-            emit_for(p, false, with_images, tier2, target, true, $development).map(|(src, _)| src)
+            emit_for(p, false, with_images, tier2, target, true, $development).map(|(src, ..)| src)
         }
     };
 }
@@ -105,17 +105,7 @@ pub fn emit_current(
             scene_admission: None,
         });
     let images = images || exact_core_plan::IMAGE_NODES;
-    link_product::<true>(
-        p,
-        false,
-        images,
-        tier2,
-        canvas,
-        false,
-        development,
-        &mut Vec::new(),
-    )
-    .map(|(src, _, mask)| (src, mask))
+    emit_for(p, false, images, tier2, canvas, false, development).map(|(src, _, mask)| (src, mask))
 }
 
 /// Android supplies its native selection via the tool's own build configuration.
@@ -369,10 +359,9 @@ pub(super) fn emit_for(
     target: Option<NativeTarget>,
     colours: bool,
     dev: bool,
-) -> Result<(String, bool), String> {
+) -> Result<(String, bool, u32), String> {
     let mut sites = Vec::new();
     link_product::<true>(p, term, images, tier2, target, colours, dev, &mut sites)
-        .map(|(src, data, _)| (src, data))
 }
 
 pub(super) fn supports_open_paint(
