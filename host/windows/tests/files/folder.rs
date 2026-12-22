@@ -229,6 +229,25 @@ fn seeded_preview_only_reads_small_text_on_the_current_page() {
     assert!(folder.text(&current).is_err());
 }
 
+#[cfg(windows)]
+#[test]
+fn seeded_numbered_files_follow_shell_order_before_paging() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 1..=PAGE + 2 {
+        fs::write(dir.path().join(format!("Day {i}.md")), "walk").unwrap();
+    }
+    let mut folder = Folder::open(dir.path()).unwrap();
+    let (_, names) = folder.names("", "DAY", false, false).unwrap();
+    assert_eq!(names[1], "Day 2.md");
+    assert_eq!(names[9], "Day 10.md");
+    let last = folder.read("", 0, "", false, false, "Day 129.md").unwrap();
+    assert_eq!(last.page, 1);
+    assert_eq!(last.entries[0].name, "Day 129.md");
+    let back = folder.read("", 1, "walk", true, true, "").unwrap();
+    assert_eq!(back.entries[0].name, "Day 2.md");
+    assert_eq!(back.entries[1].name, "Day 1.md");
+}
+
 #[test]
 fn seeded_text_search_matches_complete_lines_in_small_local_files_only() {
     let dir = tempfile::tempdir().unwrap();

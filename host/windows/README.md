@@ -244,8 +244,11 @@ Press Ctrl+Up or Ctrl+Down once per position. The focus follows
 the track. You can even move the playing track without restarting it.
 To put another track immediately after it, choose **Play next**.
 Previous, Next and automatic playback follow the new order.
-**Restore order** returns to the opening order and keeps the current
-track and time.
+**Restore** returns to the opening order and keeps the current
+track and time. Choose **Undo** or press Ctrl+Z to undo one queue
+change, including a shuffle or a restore. Choose **Redo** or press
+Ctrl+Y to put it back. Player remembers the last 32 changes in this
+window. A new change clears Redo. Undo leaves saved playlists alone.
 
 With at least three tracks, choose **Shuffle** or press Ctrl+H
 in the queue. The playing or paused track moves to the top.
@@ -388,6 +391,12 @@ by default. Any program listening on that port can keep what it receives.
 You can keep typing while waiting for a reply. Ctrl+A selects the draft
 for replacement. Editing cancels an open review.
 
+Review puts keyboard focus on the messages to send. Press Page Down
+or End to read a long question. Escape returns to the draft. Adding or
+removing the previous exchange returns to the top of the review.
+Changing the messages, streaming or taskbar flash cancels a held
+press on **Send once**.
+
 Check the window title while working in another app. **Replying**
 changes to **Reply ready** when a complete answer arrives. After
 Stop, a failed request or an invalid answer, look for **Reply incomplete**.
@@ -458,8 +467,11 @@ you choose a new file for the same text. Neither action includes
 your question or draft. Both require a complete answer of at most
 20,000 UTF-16 units without a null character.
 
-Choose **Export chat** to review the complete exchanges still in this
-window, oldest first. Check for a warning about missing exchanges.
+Choose **Export chat** and press Tab to reach the messages. Page Down
+scrolls the preview. Escape cancels and returns to **Export chat**.
+
+The preview lists complete exchanges in this window, oldest first.
+Check for a warning about missing exchanges.
 To keep one question and reply, open that exchange first, then choose
 **Export chat**. When the preview contains several exchanges, choose
 **Only #1** for the oldest one if that was the exchange you opened.
@@ -551,6 +563,34 @@ To offer `copyText`, add the `copy-text` feature and grant
 `clipboard.write`. For `saveFile` with text, use `text-export` and
 grant `fs.write doc:/`. LocalForm checks both operations against the
 same packaged app.json as the request. Each needs its own press.
+
+When a button acts on a selection, give it an `id` that identifies
+the action and its target. Keep a stable `testId` for focus.
+
+```contract
+button "Copy name" id=`copy-${picked}` press=copyName testId="copy"
+```
+
+In [Files](../../apps/files/app.contract), changing the selection
+during a click cancels the copy, even if the user comes back to the
+same file before releasing the mouse. The button stays mounted so a
+second arrow key can move the selection again. Use the entry key,
+without putting the name or contents in the ID.
+
+Choose the parts of the ID that determine what leaves the app.
+[Chat](../../apps/chat/app.contract) uses the original message
+number. [Sheet](../../apps/sheet/app.contract) copies a range, so
+it includes the range address, formula view and edit position.
+Saving the whole table needs just the edit position.
+
+Use a keyed region when the whole control should be replaced.
+[Local Chat](../../apps/local-chat/app.contract) gives each review a
+version so a press on an earlier review cannot send the new message.
+
+```contract
+for version in [reviewVersion] key=version:
+  button "Send once" press=submit testId="send"
+```
 
 For a document computed in TypeScript, see the [combined provider](chat/service.rs).
 Verify the script against the plan. The host routes the declared HTTP
@@ -771,6 +811,18 @@ To average the prices in the sample, select C8 and apply
 Each function takes one rectangular range. Labels and blanks are
 ignored. Zeroes count and formula errors carry through. An empty
 range gives zero except for `AVERAGE`, which gives `#DIV/0!`.
+
+Open [Tickets.tsv](../../apps/sheet/Tickets.tsv). A 4.5% fee applies
+to each sale and refund. In E2, `=ROUND(D2*4.5/100,2)` rounds 0.585 to
+0.59. The three rounded fees add up to 1.18. Applying 4.5% to the
+total sales instead gives 1.17. To rebuild the fees, clear E3 and E4,
+select E2 through E4 and press Ctrl+D.
+
+`ROUND(value, places)` changes the value used in later calculations.
+A negative number of places rounds to the left of the decimal point.
+Sheet drops the fractional part of the places argument and rounds
+decimal ties away from zero. The input to ROUND still uses the
+floating-point result of any earlier calculations.
 
 Open [Restock.tsv](../../apps/sheet/Restock.tsv). In E2,
 `=IF(B2<C2,C2-B2,0)` orders only the missing pencils. Change B2
@@ -1018,7 +1070,8 @@ process's standard input handle. Its command line contains no path
 to the selected folder.
 
 Choose **A–Z** beside the folder name to reverse the order. **Z–A**
-switches back. Files sorts all names before it shows the first page.
+switches back. Files uses Windows shell order, so Day 2.md comes
+before Day 10.md. It sorts all names before showing the first page.
 Changing order clears the selection and keeps your filter and search.
 For text searches, it reads the files on the new first page.
 Back restores the parent folder's page and order.
@@ -1261,6 +1314,13 @@ directory open. A worker filters and sorts the names for each listing,
 then requests metadata for at most 128 entries. The Contract renders
 the visible rows and handles the page filter, selection and paging.
 
+With `file-picker` on Windows, use
+[`exact_windows::sort_file_names(&mut names)`](src/win32/choose.rs)
+on a worker before assigning row keys or selecting a page. Pass a
+`Vec<String>` of leaf names. Windows compares numbers by value and
+ignores case. Exact breaks ties by the original name. Use this order
+for display only. It can change between Windows versions.
+
 To offer a shortcut menu, enable `shortcut-menu` and set
 `contextPopover` on the trigger to the id of a `popover="auto"`
 column with `role="menu"`. Put one to 32 text buttons directly
@@ -1411,6 +1471,7 @@ two notes side by side, run `.\Notes.exe Saturday.md "River walk.md"`.
 
 Press Ctrl+Shift+O in the editor or choose **File → Open notes folder**.
 Pick a local folder of Markdown notes. Notes reads only the top level.
+Numbered journals appear in Windows shell order, as in Files.
 With up to 32 Markdown names (including `.MD`), you can search
 names and saved text. For example, a 20 KiB journal appears as
 **Name only** beside a short note. You can search for the journal
