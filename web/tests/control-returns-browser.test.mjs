@@ -200,6 +200,7 @@ const contextMenu = `component App:
       button "More" contextPopover="menu" testId="more"
       column id="menu" popover="auto" role="menu" aria-label="Row":
         button "Choose" press=choose testId="item"
+        button "Drag here" pointerup=choose testId="drag"
       text actions testId="actions"
 `;
 const rebindMenu = `component App:
@@ -249,6 +250,51 @@ for (const mode of ['release','development']) {
       expect(await item.isVisible()).toBe(false);
     });
   });
+  for (const engine of browserEngines) test(`${mode} ${engine} delivers the opening release to the context menu item under the pointer`, async () => {
+    await drive(engineBrowser(engine), publish('context-menu', mode, contextMenu), async page => {
+      const row = page.getByTestId('row');
+      const drag = page.getByTestId('drag');
+      await row.evaluate(node => node.addEventListener('contextmenu', () => { window.received = true; }));
+      await row.hover();
+      await page.mouse.down({button:'right'});
+      if (await page.evaluate(() => window.received)) {
+        const box = await drag.boundingBox();
+        expect(box).not.toBeNull();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.up({button:'right'});
+        expect(await text(page, 'actions')).toBe('aim choose');
+        expect(await drag.isVisible()).toBe(false);
+      } else {
+        // On platforms that send contextmenu on release there is no item to drag to.
+        await page.mouse.up({button:'right'});
+        expect(await drag.isVisible()).toBe(true);
+      }
+    });
+  });
+  test(`${mode} the context menu focuses its first item with an inactive pointer`, async () => {
+    await drive(chromium, publish('context-menu', mode, contextMenu), async page => {
+      const row = page.getByTestId('row');
+      await row.evaluate(node => {
+        node.addEventListener('contextmenu', event => Object.defineProperty(event, 'pointerId', {value:88}), true);
+      });
+      await row.click({button:'right'});
+      expect(await page.getByTestId('item').evaluate(node => node === document.activeElement)).toBe(true);
+      await page.mouse.click(900, 600);
+      expect(await page.getByTestId('item').isVisible()).toBe(false);
+    });
+  });
+  test(`${mode} an outside release keeps the context menu open only for the opening press`, async () => {
+    await drive(chromium, publish('context-menu', mode, contextMenu), async page => {
+      const item = page.getByTestId('item');
+      await page.getByTestId('row').hover();
+      await page.mouse.down({button:'right'});
+      await page.mouse.move(900, 600);
+      await page.mouse.up({button:'right'});
+      expect(await item.isVisible()).toBe(true);
+      await page.mouse.click(900, 600);
+      expect(await item.isVisible()).toBe(false);
+    });
+  });
   test(`${mode} the context menu keeps its target when two mounted menus exchange IDs`, async () => {
     const manifest = JSON.stringify({...JSON.parse(config), web_mounted_references:true});
     await drive(chromium, publish('rebind-menu', mode, rebindMenu, manifest), async page => {
@@ -270,26 +316,32 @@ for (const mode of ['release','development']) {
       expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe('itemB');
     });
   });
-  test(`${mode} a dismissed context menu stays closed on release`, async () => {
+  test(`${mode} interrupting a context menu press restores outside clicks`, async () => {
     await drive(chromium, publish('context-menu', mode, contextMenu), async page => {
       const row = page.getByTestId('more');
       const item = page.getByTestId('item');
-      const start = pointerType => row.evaluate((node, pointerType) => node.dispatchEvent(new PointerEvent('contextmenu',
-        {bubbles:true, cancelable:true, button:2, buttons:2, pointerId:7, pointerType})), pointerType);
-      expect(await start('mouse')).toBe(false);
+      const hit = () => row.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      });
+      for (const interruption of ['pointercancel','blur','Escape']) {
+        await row.hover();
+        await page.mouse.down({button:'right'});
+        if (await item.isVisible()) {
+          await row.dispatchEvent('pointerup', {pointerType:'touch', pointerId:7});
+          expect(await hit()).toBe(false);
+          if (interruption === 'Escape') await page.keyboard.press('Escape');
+          if (interruption === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+          if (interruption === 'pointercancel') await row.dispatchEvent('pointercancel', {pointerType:'mouse'});
+          expect(await hit()).toBe(true);
+        }
+        await page.mouse.up({button:'right'});
+        await page.keyboard.press('Escape');
+        expect(await item.isVisible()).toBe(false);
+      }
+      await row.dispatchEvent('contextmenu', {buttons:1, pointerType:'touch'});
       expect(await item.isVisible()).toBe(true);
-      await row.dispatchEvent('pointerup', {pointerId:8});
-      expect(await item.isVisible()).toBe(true);
-      await page.keyboard.press('Escape');
-      await row.dispatchEvent('pointercancel', {pointerId:7});
-      await row.dispatchEvent('pointerup', {pointerId:7});
-      expect(await item.isVisible()).toBe(false);
-      expect(await start('touch')).toBe(false);
-      expect(await item.isVisible()).toBe(true);
-      await page.keyboard.press('Escape');
-      await row.evaluate(node => node.remove());
-      await page.locator('body').dispatchEvent('pointerup', {pointerId:7});
-      expect(await item.isVisible()).toBe(false);
+      expect(await hit()).toBe(true);
     });
   });
   test(`1 ${mode} key wiring crosses the control classes`, async () => {

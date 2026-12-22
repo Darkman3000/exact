@@ -19,8 +19,25 @@ function popoverCommand([method,id,source],key){
   if(!menu)return;
   e.preventDefault();
   if(e.isTrusted&&e.buttons&&e.pointerType==='mouse'&&
-     menu.popover!=='manual'&&menu.matches(':popover-open'))
-    menu.setPointerCapture(e.pointerId);
+     menu.popover!=='manual'&&menu.matches(':popover-open')){
+    // Light dismissal precedes pointerup. Catch outside releases behind the
+    // items so the browser can still deliver a drag to the item it hits.
+    menu.dataset.exactContextPress='';
+    const listeners=new AbortController(),{signal}=listeners;
+    function finish(){
+      delete menu.dataset.exactContextPress;
+      listeners.abort();
+    }
+    function release(event){
+      if(event.pointerType==='mouse')finish();
+    }
+    for(const type of ['pointerup','pointercancel','pointerdown'])
+      window.addEventListener(type,release,{capture:true,signal});
+    for(const type of ['blur','pagehide'])
+      window.addEventListener(type,finish,{signal});
+    menu.addEventListener('beforetoggle',finish,{signal});
+    r.addEventListener('exact-retire',finish,{signal});
+  }
   if(!menu.contains(menu.getRootNode().activeElement))
     menu.querySelector('button:enabled:not([aria-disabled=true]),a[href],[tabindex="0"]')?.focus();
 }

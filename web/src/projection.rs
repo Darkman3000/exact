@@ -514,6 +514,11 @@ pub(crate) fn project_plan<'p>(
         page.part_style
             .push_str("[popover]:not(:popover-open):not(dialog[open]){display:none!important}");
     }
+    if crate::commands::selected(plan).context {
+        page.part_style.push_str(
+            r#"[data-exact-context-press]:popover-open::before{content:"";position:fixed;inset:0;z-index:-1}"#,
+        );
+    }
     context.census.local_insets |= plan.facts.local_insets.get();
     if split {
         page.split_style = crate::routes::split::style_for(plan, context.census.embed.is_some());
