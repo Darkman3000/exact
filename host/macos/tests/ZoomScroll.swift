@@ -39,9 +39,9 @@ private enum EdgeGesture: CaseIterable {
 
 // Check before the first frame. A restored offset can flash for one frame
 // even when the animation finishes at the right destination.
-// Align the AppKit view too, or AppKit cancels its animation in this undisplayed window.
 @MainActor private func checkReveal(
-  _ scroll: SceneScrollView, alongside native: NSScrollView, to target: CGPoint, change: () -> Void
+  _ scroll: SceneScrollView, alongside native: NSScrollView, from start: CGPoint? = nil,
+  to target: CGPoint, change: () -> Void
 ) {
   let host = scroll.host!
   let snapshot = host.snapshot!
@@ -59,7 +59,7 @@ private enum EdgeGesture: CaseIterable {
   NSAnimationContext.runAnimationGroup { context in
     context.duration = 0.1
     commands.apply(host, 35, 32)
-    alignMacRevealStart(native)
+    if let start { plain.scroll(to: start) }
     plain.animator().setBoundsOrigin(target)
   } completionHandler: {
     finished = true
@@ -70,9 +70,14 @@ private enum EdgeGesture: CaseIterable {
     "reveal to \(target) started at \(clip.bounds), AppKit at \(plain.bounds)")
   let deadline = Date().addingTimeInterval(2)
   while !finished && Date() < deadline {
-    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    _ = RunLoop.main.run(mode: .default, before: deadline)
   }
-  precondition(finished && clip.bounds.origin == target && plain.bounds.origin == target)
+  let destination = native.backingAlignedRect(
+    CGRect(origin: target, size: plain.bounds.size), options: .alignAllEdgesNearest
+  ).origin
+  precondition(
+    finished && clip.bounds.origin == destination && plain.bounds.origin == destination,
+    "reveal to \(target) stopped at \(clip.bounds.origin), AppKit at \(plain.bounds.origin)")
 }
 
 MainActor.assumeIsolated {
@@ -133,9 +138,9 @@ MainActor.assumeIsolated {
         strip.reflectScrolledClipView(clip)
         precondition(abs(clip.scrollPosition.x - start) < pixel / 2)
       }
-      @MainActor func resize(_ width: CGFloat, from distance: CGFloat) {
+      @MainActor func resize(_ width: CGFloat, from distance: CGFloat, extra: CGFloat = 0) {
         let pane = CGSize(width: width, height: 140)
-        let document = CGSize(width: max(width, 378), height: 140)
+        let document = CGSize(width: max(width, 378 + extra), height: 140)
         updateAppScrollExtent(strip, document, paneSize: pane) { strip.frame.size = pane }
         strip.layoutSubtreeIfNeeded()
         let range = clip.scrollRange.width
@@ -170,9 +175,7 @@ MainActor.assumeIsolated {
         for extra in [0, 0.75 * pixel]
         where !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
           move()
-          resize(368, from: start)
-          strip.updateExtent(CGSize(width: 378 + extra, height: 140))
-          clip.scrollToPosition(CGPoint(x: clip.scrollRange.width, y: 0))
+          resize(368, from: start, extra: extra)
           precondition(abs(clip.scrollPosition.x - 10 - extra) < 1e-6)
           let native = NSScrollView(frame: strip.frame)
           native.automaticallyAdjustsContentInsets = false
@@ -180,15 +183,43 @@ MainActor.assumeIsolated {
           host.addSubview(native)
           native.layoutSubtreeIfNeeded()
           native.contentView.scroll(to: clip.bounds.origin)
-          checkReveal(strip, alongside: native, to: CGPoint(x: 4, y: 0)) {
+          // Round the reference origin down at the trailing limit.
+          let aligned = native.backingAlignedRect(clip.bounds, options: .alignAllEdgesOutward)
+          checkReveal(strip, alongside: native, from: aligned.origin, to: CGPoint(x: 4, y: 0)) {
             native.frame.size.width = 300
             native.layoutSubtreeIfNeeded()
-            resize(300, from: native.contentView.scrollPosition.x)
+            resize(300, from: native.contentView.scrollPosition.x, extra: extra)
           }
           native.removeFromSuperview()
         }
       }
     }
+  }
+
+  // There is no pixel inside the horizontal range of a full-width document
+  // when the list itself starts a quarter pixel from the window edge.
+  if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+    zoom(1)
+    let gap = 0.25 / window.backingScaleFactor
+    let frame = NSMakeRect(gap, 0, 200, 120)
+    let list = SceneScrollView(nodeId: 33, frame: frame)
+    let native = NSScrollView(frame: frame)
+    list.host = host
+    host.views[33] = list
+    list.updateExtent(CGSize(width: 200, height: 300))
+    native.automaticallyAdjustsContentInsets = false
+    native.documentView = FlippedDocumentView(frame: list.flippedDoc.frame)
+    for view in [list, native] {
+      host.addSubview(view)
+      view.layoutSubtreeIfNeeded()
+      view.contentView.scroll(to: CGPoint(x: 0, y: 40.06))
+    }
+    precondition(list.contentView.scrollRange.width == 0)
+    checkReveal(list, alongside: native, from: CGPoint(x: -gap, y: 40), to: .zero) {}
+    precondition(list.mainAxis().position == .zero)
+    host.views[33] = nil
+    list.removeFromSuperview()
+    native.removeFromSuperview()
   }
 
   // A safe edge can add just one backing pixel of travel to an otherwise fitting row.
@@ -455,7 +486,9 @@ MainActor.assumeIsolated {
     contentRect: NSMakeRect(40, 40, 400, 300), styleMask: [.borderless], backing: .buffered,
     defer: false)
   let native = NSScrollView(frame: NSMakeRect(0, 0, 200, 100))
-  let (clip, pixel) = (native.contentView, 1 / window.backingScaleFactor)
+  let clip = RangeClipView()
+  native.contentView = clip
+  let pixel = 1 / window.backingScaleFactor
   native.automaticallyAdjustsContentInsets = false
   window.contentView!.addSubview(native)
   for part in [0.25, 0.75] {
@@ -467,13 +500,21 @@ MainActor.assumeIsolated {
     for x in [range.minX, range.maxX] {
       for y in [range.minY, range.maxY] {
         clip.scroll(to: CGPoint(x: x, y: y))
-        alignMacRevealStart(native)
+        clip.alignRevealStart(in: native, range: range)
         let expected = CGPoint(x: x < 0 ? -20 : 100, y: y < 0 ? -10 : 150)
         precondition(
           clip.bounds.origin == expected,
           "aligned (\(x), \(y)) to \(clip.bounds.origin), expected \(expected)")
       }
     }
+    let bounce = CGPoint(x: range.maxX + 2 * pixel, y: range.minY - 2 * pixel)
+    clip.scroll(to: bounce)
+    precondition(clip.bounds.origin == bounce)
+    clip.alignRevealStart(in: native, range: range)
+    precondition(
+      abs(clip.bounds.minX - bounce.x) <= pixel / 2
+        && abs(clip.bounds.minY - bounce.y) <= pixel / 2,
+      "alignment ended an elastic scroll at \(clip.bounds.origin)")
   }
 }
 

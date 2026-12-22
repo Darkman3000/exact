@@ -102,9 +102,11 @@ struct MacReveal {
       scroll.discardDeferredPlacement(leavingEnd: scroll.leavesMeasuredEnd(at: next.y))
       if next != current {
         // A distant virtual window has no intermediate rows to animate through.
-        if smooth && abs(current.y - next.y) < port.height && abs(current.x - next.x) < port.width {
+        if smooth, abs(current.y - next.y) < port.height, abs(current.x - next.x) < port.width,
+          let clip = clip as? RangeClipView
+        {
           let origin = CGPoint(x: range.minX + next.x, y: range.minY + next.y)
-          alignMacRevealStart(scroll)
+          clip.alignRevealStart(in: scroll, range: range)
           clip.animator().setBoundsOrigin(origin)
         } else {
           scroll.revealPosition(next)
@@ -119,22 +121,23 @@ struct MacReveal {
   }
 }
 
-// Until AppKit first displays a scroll view, its clip can rest between backing pixels.
-// AppKit cancels an animation from there. Only the scroll view's alignment gives the exact
-// origin AppKit accepts. When the nearest pixel lies outside the range, a step of three
-// quarters of a pixel makes the one inside nearest.
-@MainActor func alignMacRevealStart(_ scroll: NSScrollView) {
-  let clip = scroll.contentView
-  let (range, step) = (clip.scrollRange, clip.scrollPixel * 0.75)
-  func align(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint {
-    let rect = clip.bounds.offsetBy(dx: dx, dy: dy)
-    return scroll.backingAlignedRect(rect, options: .alignAllEdgesNearest).origin
+extension RangeClipView {
+  // AppKit cancels a bounds animation if the first display moves the clip onto a pixel.
+  func alignRevealStart(in scroll: NSScrollView, range: CGRect) {
+    let current = bounds
+    var start = scroll.backingAlignedRect(current, options: .alignAllEdgesNearest).origin
+    guard start != current.origin else { return }
+    let inside = scroll.backingAlignedRect(range, options: .alignAllEdgesInward)
+    // Keep a resting clip in range when a pixel fits. Leave elastic travel to AppKit.
+    if (range.minX...range.maxX).contains(current.minX), inside.minX <= range.maxX {
+      start.x = min(inside.maxX, max(inside.minX, start.x))
+    }
+    if (range.minY...range.maxY).contains(current.minY), inside.minY <= range.maxY {
+      start.y = min(inside.maxY, max(inside.minY, start.y))
+    }
+    // If one axis contains no pixel, clamping it would cancel motion on both axes.
+    super.scroll(to: start)
   }
-  let near = align(0, 0)
-  clip.setBoundsOrigin(
-    align(
-      near.x < range.minX ? step : near.x > range.maxX ? -step : 0,
-      near.y < range.minY ? step : near.y > range.maxY ? -step : 0))
 }
 
 private func macRevealOrigin(
