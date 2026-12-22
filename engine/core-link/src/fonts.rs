@@ -25,6 +25,7 @@ pub fn plan_uses_android_typography(p: &Plan) -> bool {
         StyleId::LetterSpacing,
         StyleId::LineHeight,
         StyleId::LineClamp,
+        StyleId::TextDecorationLine,
         StyleId::WhiteSpace,
     ];
     plan_uses_font_typography(p) || crate::plan_uses_paragraphs(p) || binds_style(p, &styles)

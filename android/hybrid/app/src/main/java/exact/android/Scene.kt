@@ -153,6 +153,7 @@ class SceneNode(var id: Int) {
     var fontFamily: Int = 0
     var textFlags: Int = 0
     var maxLines: Int = 0
+    val paintFlags: Int get() = textFlags and 0x0f
     val isPointerNone: Boolean get() = (textFlags and 32) != 0
     val italic: Boolean get() = (textFlags and 2) != 0
     val singleLine: Boolean get() = (textFlags and 64) != 0
@@ -164,7 +165,6 @@ class SceneNode(var id: Int) {
     var lineHeight: Float = 0f
     var letterSpacing: Float = 0f
     var textAlign: Int = 0
-    val tabularNums: Boolean get() = (textFlags and 1) != 0
     var opacity: Float = 1f
     var objectFit: Int = FIT_FILL
 

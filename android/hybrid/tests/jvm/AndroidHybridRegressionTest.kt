@@ -80,6 +80,7 @@ object AndroidHybridRegressionTest {
         testTranslationHitTargets()
         testParagraphRuns()
         testSingleLineStyleChanges()
+        testDrawPaintDecorations()
         testLabelInsets()
         testPlainLineWidth()
         // A 40px trailing span puts the baseline below the requested 20px line box.
@@ -617,7 +618,7 @@ object AndroidHybridRegressionTest {
             requireHybridEquals(0, label.singleLineState, "discard the previous wrap decision")
         }
         style(0xcf)
-        check(label.singleLine && label.ellipsize && label.italic && label.tabularNums)
+        check(label.singleLine && label.ellipsize && label.italic && label.paintFlags == 0x0f)
         requireHybridEquals("A line with several words", label.layoutText(label.text), "single line")
         style(0x4f)
         check(label.singleLine && !label.ellipsize)
