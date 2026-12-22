@@ -73,14 +73,22 @@ def displays(message):
 @contextmanager
 def opened(udid, helper, out):
     hinge = [*SIM, "spawn", udid, helper]
-    def confirm(name):
-        degrees = float(read(*hinge, "angle"))
-        write(out / name, dict(udid=udid, degrees=degrees))
-        assert abs(degrees - 180) < 1, degrees
+    def run(name, *args):
+        path = out / f"hinge-{name}.log"
+        logged(path, *hinge, *args, timeout=60)
+        return path.read_text().splitlines()
 
-    read(*hinge, "fold", "180")
-    read(*hinge, "orient", "portrait")
-    confirm("opened.json")
+    def angle(name):
+        lines = run(name, "angle")
+        degrees, = [float(s) for s in lines if re.fullmatch(r"-?[0-9]+(?:[.][0-9]+)?", s)]
+        write(out / f"{name}.json", dict(udid=udid, degrees=degrees))
+        assert 0 <= degrees <= 180, degrees
+        return abs(degrees - 180) < 1
+
+    if not angle("before"):
+        run("fold", "fold", "180")
+    run("portrait", "orient", "portrait")
+    assert angle("opened")
     shot = out / "home.png"
     cmd = [*SIM, "io", udid, "screenshot"]
     probe = sp.run([*cmd, shot], capture_output=True, text=True, timeout=120)
@@ -95,7 +103,7 @@ def opened(udid, helper, out):
     try:
         yield flags
     finally:
-        confirm("at-end.json")
+        assert angle("at-end")
 
 
 def turn_app():
@@ -169,7 +177,7 @@ def fresh_phone(out, runtime, used, template=None):
         logged(out / "delete.log", *SIM, "delete", udid, timeout=300)
 
 
-def film(udid, flags, app, gauge, common, out):
+def install(udid, app, gauge, out):
     checked = {}
     for source, ident in ((gauge, GAUGE_ID), (app, ID)):
         logged(out / f"install-{source.stem}.log", *SIM, "install", udid, source, timeout=180)
@@ -177,11 +185,13 @@ def film(udid, flags, app, gauge, common, out):
         checked[ident] = dict(path=str(path), expected=tree(source), got=tree(path))
     write(out / "installed.json", dict(simulator=udid, bundles=checked))
     assert all(b["expected"] == b["got"] for b in checked.values()), checked
-    result = HERE / (out.name + ".xcresult")
+
+
+def test(udid, common, out):
+    result = HERE / f"{out.parent.name}-{out.name}.xcresult"
     try:
-        with record(udid, flags, out):
-            logged(out / "tests.log", *common, "-destination", f"id={udid}", "-resultBundlePath",
-                   result, "test-without-building", timeout=900)
+        logged(out / "tests.log", *common, "-destination", f"id={udid}", "-resultBundlePath",
+               result, "test-without-building", timeout=900)
     finally:
         if result.exists():
             read("ditto", "-c", "-k", "--keepParent", result, out / "result.zip")
@@ -246,8 +256,13 @@ def main():
             try:
                 folder = out / name
                 with fresh_phone(folder, rid, used, template) as udid:
-                    with opened(udid, helper, folder) as flags:
-                        film(udid, flags, apps[arm], gauge, common, folder)
+                    install(udid, apps[arm], gauge, folder)
+                    first = "-testing:Observe/Observe/testFirstWindow"
+                    warm = folder / "warm"
+                    warm.mkdir()
+                    test(udid, [*common, "-only" + first], warm)
+                    with opened(udid, helper, folder) as flags, record(udid, flags, folder):
+                        test(udid, [*common, "-skip" + first], folder)
             except Exception:
                 detail = traceback.format_exc()
                 print(detail, flush=True)

@@ -44,6 +44,18 @@ final class Observe: XCTestCase {
     mark("lift")
   }
 
+  @MainActor func testFirstWindow() {
+    let app = XCUIApplication(bundleIdentifier: "org.example.measureturn")
+    app.launch()
+    let posed = NSPredicate(format: "identifier CONTAINS %@ AND NOT (identifier BEGINSWITH %@)",
+      "-held-", "0-")
+    let panel = app.staticTexts.matching(posed).firstMatch
+    let found = panel.waitForExistence(timeout: 20)
+    sample(app, "first-window")
+    XCTAssertTrue(found)
+    if found { mark("panel", ["reading": panel.label, "pose": panel.identifier]) }
+  }
+
   private var wide = UIDeviceOrientation.portrait
   private var tall = UIDeviceOrientation.landscapeLeft
 
