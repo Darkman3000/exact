@@ -165,7 +165,7 @@ pub struct Session {
     pub(crate) sent_inert: BTreeSet<u32>,
     pub(crate) sent_entry_nodes: BTreeSet<u32>,
     #[cfg(all(exact_native, exact_scene_admission))]
-    pub(crate) sent_scopes: HashMap<u32, exact_scene::ColourScope>,
+    pub(crate) sent_scopes: HashMap<u32, material::ScopeKey>,
     #[cfg(exact_dynamic_colours)]
     pub(crate) dynamic_colours: dynamic_colours::DynamicColourState,
     pub(crate) gesture_nodes: BTreeSet<u32>,

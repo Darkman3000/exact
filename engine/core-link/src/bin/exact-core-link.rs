@@ -48,7 +48,7 @@ fn main() {
                     continue;
                 }
                 "--has-color-scheme" => exact_core_link::plan_uses_color_scheme(&plan),
-                "--has-caret-color" => exact_core_link::plan_uses_caret_color(&plan),
+                "--has-caret-color" => bindings.iter().any(|b| b.is_style(StyleId::CaretColor)),
                 "--has-accent-color" => exact_core_link::plan_uses_accent_color(&plan),
                 "--has-colour-roles" => exact_core_link::plan_uses_colour_roles(&plan),
                 "--has-date-picker" => exact_core_plan::needs_date_picker(&plan),

@@ -793,6 +793,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$base" = FieldCommandsStub.kt ] && [ "$has_field_commands" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/fields/FieldCommands.kt"
     fi
+    if [ "$base" = CaretStub.kt ] && [ "$has_caret_color" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/fields/Caret.kt"
+    fi
     if [ "$base" = SceneOverflowStub.kt ] && [ "$has_native_views$has_scene_overflow" != "00" ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/scroll/SceneOverflow.kt"
     fi
@@ -1167,6 +1170,7 @@ compile_host() {
     rm -f "$stage/classes/exact/android/PopoverStubKt.class"
     rm -f "$stage/classes/exact/android/OpenUrlStubKt.class"
     rm -f "$stage/classes/exact/android/ExactGradientsStubKt.class"
+    rm -f "$stage/classes/exact/android/CaretStubKt.class"
     if [ "$has_date_picker" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
     fi

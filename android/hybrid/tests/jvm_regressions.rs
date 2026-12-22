@@ -356,6 +356,7 @@ object PlainStubParityTest {
     }
     fs::remove_file(stub_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
     let android = stub_classes.join("exact/android");
+    fs::remove_file(android.join("CaretStubKt.class")).unwrap();
     fs::remove_file(android.join("SceneCommandsKt.class")).unwrap();
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     fs::remove_file(android.join("OpenUrlStubKt.class")).unwrap();
@@ -376,6 +377,9 @@ object PlainStubParityTest {
                 "readSceneCommands",
                 "applyFieldCommand",
                 "focusCommand",
+                "getTextCursorDrawable",
+                "nativeCursorFilter",
+                "caretColor",
                 "ExactGradientsStubKt",
                 "FieldCommandsStubKt",
                 "ListRevealsStubKt",
@@ -396,6 +400,8 @@ object PlainStubParityTest {
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
         let host = classes.join("exact/android");
         for name in [
+            "CaretBinding.class",
+            "CaretHint.class",
             "GrowingEditText.class",
             "OpenUrlNative.class",
             "PageNative.class",
