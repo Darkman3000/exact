@@ -563,6 +563,7 @@ extension SessionView {
     func controlFace(_ id: UInt32) {}
     func style(_ id: UInt32) {}
     func refreshAppearance() {}
+    func dropHitReaches() {}
     func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] }
     func headingFont(_ id: UInt32) -> UIFont? { nil }
     func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }

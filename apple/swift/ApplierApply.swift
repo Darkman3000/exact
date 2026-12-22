@@ -5,6 +5,8 @@ extension SessionView {
 
   @discardableResult
   func apply(_ revision: Revision) throws -> [UInt32] {
+    dropHitReaches()
+    defer { dropHitReaches() }
     #if REPORTS
       let wasApplying = reports.applying
       reports.applying = true

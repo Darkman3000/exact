@@ -129,246 +129,7 @@ fn run_on_sim(sim: &SimulatorLease, bin: &Path) -> std::process::Output {
         .expect("simctl spawn")
 }
 
-const STYLE_HARNESS_SWIFT: &str = r#"
-import Foundation
-import UIKit
-
-typealias SceneScrollBase = UIScrollView
-typealias SceneControlBase = UIControl
-extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
-func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
-func hasGestureBridge(_ view: UIView) -> Bool { false }
-@MainActor func hasMenuInteraction(_ view: UIView) -> Bool {
-  view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction }
-}
-
-struct ExactScenePaintOrder { var node: UInt32 = 0; var rank: Int32 = 0 }
-struct ExactSceneClipRect { var x: Float = 0; var y: Float = 0; var width: Float = 0; var height: Float = 0 }
-struct ExactSceneSlop { var top: Float = 0; var left: Float = 0; var bottom: Float = 0; var right: Float = 0 }
-struct ExactSceneTextColour { var light: UInt32 = 0; var dark: UInt32 = 0 }
-struct ExactScenePaint {
-  var background_light: UInt32 = 0; var background_dark: UInt32 = 0
-  var top: Float = 0; var right: Float = 0; var bottom: Float = 0; var left: Float = 0
-  var top_light: UInt32 = 0; var top_dark: UInt32 = 0
-  var right_light: UInt32 = 0; var right_dark: UInt32 = 0
-  var bottom_light: UInt32 = 0; var bottom_dark: UInt32 = 0
-  var left_light: UInt32 = 0; var left_dark: UInt32 = 0
-  var top_left_x: Float = 0; var top_left_y: Float = 0
-  var top_right_x: Float = 0; var top_right_y: Float = 0
-  var bottom_right_x: Float = 0; var bottom_right_y: Float = 0
-  var bottom_left_x: Float = 0; var bottom_left_y: Float = 0
-}
-enum SceneTable { case paintorder, cliprect, slop, textcolour, paint }
-enum SceneFlag {
-  static let pressable: UInt32 = 1 << 0
-  static let editable: UInt32 = 1 << 1
-  static let stickyTopHeader: UInt32 = 1 << 30
-}
-struct ExactSceneNode {
-  var node: UInt32
-  var flags: UInt32
-  var frame: CGRect
-}
-final class Snapshot {
-  var nodes: [UInt32: ExactSceneNode] = [:]
-  func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
-  var ranks: [UInt32: ExactScenePaintOrder] = [:]
-  var parents: [UInt32: Int64] = [:]
-  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
-    table == .paintorder ? ranks[id] as? T : nil
-  }
-  func parent(_ id: UInt32) -> Int64 { parents[id] ?? -1 }
-  func children(_ id: UInt32) -> [UInt32] { parents.keys.filter { parents[$0] == Int64(id) } }
-}
-@MainActor func outerShadowLayers(_ host: SessionView, _ id: UInt32) -> [CALayer] {
-  host.shadows[id] ?? []
-}
-final class SessionView: UIView {
-  var snapshot: Snapshot? = Snapshot()
-  var views: [UInt32: UIView] = [:]
-  var shadows: [UInt32: [CALayer]] = [:]
-  var layers: [UInt32: CALayer] = [:]
-  var paintCache: [ObjectIdentifier: LayerPaint] = [:]
-  var inkCache: [UInt64: UIColor] = [:]
-  var paintOrderNodes = Set<UInt32>()
-  func placement(_ id: UInt32) -> (UIView, CGRect)? { nil }
-  func takePooledLayer() -> CALayer? { nil }
-  func poolRemovedLayer(_ layer: CALayer) {}
-  func frameLayer(_ layer: CALayer, _ rect: CGRect) { layer.frame = rect }
-  func placeLayer(_ layer: CALayer, below: CALayer, in parent: CALayer) {}
-  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    sceneHit(self, point, event)
-  }
-}
-
-@main
-@MainActor
-struct StyleHitTestMain {
-  static func check(_ cond: Bool, _ msg: String) {
-    if !cond {
-      fputs("FAIL: \(msg)\n", stderr)
-      exit(2)
-    }
-  }
-
-  static func main() {
-    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
-
-    // 1. Sibling with higher layer.zPosition added EARLIER in subviews must win hitTest.
-    let elevated = SceneControl(frame: CGRect(x: 20, y: 20, width: 100, height: 100))
-    elevated.tag = 1
-    elevated.layer.zPosition = 10
-
-    let lower = SceneControl(frame: CGRect(x: 20, y: 20, width: 100, height: 100))
-    lower.tag = 2
-    lower.layer.zPosition = 0
-
-    host.addSubview(elevated)
-    host.addSubview(lower)
-
-    let hit1 = host.hitTest(CGPoint(x: 60, y: 60), with: nil)
-    check(hit1 === elevated, "higher zPosition child must win hitTest; got tag=\(hit1?.tag ?? -1)")
-
-    // 2. Negative zPosition behind default (0) loses even when added LATER.
-    let negative = SceneControl(frame: CGRect(x: 20, y: 20, width: 100, height: 100))
-    negative.tag = 3
-    negative.layer.zPosition = -5
-    host.addSubview(negative)
-    elevated.layer.zPosition = 0
-    let hit2 = host.hitTest(CGPoint(x: 60, y: 60), with: nil)
-    check(hit2 === lower, "zPosition 0 must beat later sibling with zPosition -5; got tag=\(hit2?.tag ?? -1)")
-
-    // 3. Equal zPosition preserves reverse subview order (later sibling wins).
-    negative.layer.zPosition = 5
-    elevated.layer.zPosition = 5
-    let hit3 = host.hitTest(CGPoint(x: 60, y: 60), with: nil)
-    check(hit3 === negative, "equal zPosition must prefer later subview; got tag=\(hit3?.tag ?? -1)")
-
-    // 4. All zPosition == 0 fast path preserves reverse subview order.
-    elevated.layer.zPosition = 0
-    lower.layer.zPosition = 0
-    negative.layer.zPosition = 0
-    let hit4 = host.hitTest(CGPoint(x: 60, y: 60), with: nil)
-    check(hit4 === negative, "all zero zPosition must prefer later subview; got tag=\(hit4?.tag ?? -1)")
-
-    // Two transparent wrappers have no UIView. The nested input must paint
-    // with the positioned wrapper above the earlier sibling and take its tap.
-    let scene = host.snapshot!
-    scene.nodes[1] = ExactSceneNode(node: 1, flags: 0, frame: elevated.frame)
-    scene.nodes[2] = ExactSceneNode(node: 2, flags: 0, frame: lower.frame)
-    host.views = [1: elevated, 2: lower]
-    scene.parents = [2: 3, 3: 4]
-    scene.ranks = [1: .init(node: 1, rank: 1), 4: .init(node: 4, rank: 1)]
-    host.paintOrderNodes = [1, 4]
-    host.style(1)
-    host.style(2)
-    check(lower.layer.zPosition == 1, "positioned wrapper lost its paint rank")
-    check(host.hitTest(CGPoint(x: 60, y: 60), with: nil) === lower, "nested input lost its tap")
-    let backing = CALayer()
-    host.layers[2] = backing
-    host.applyPaintOrder(2, scene)
-    check(backing.zPosition == 1, "backing layer lost its paint rank")
-    host.views[3] = UIView()
-    host.applyPaintOrder(2, scene)
-    check(lower.layer.zPosition == 0 && backing.zPosition == 0, "rank crossed a mounted parent")
-    host.views[3] = nil
-    scene.ranks[2] = .init(node: 2, rank: -2)
-    host.paintOrderNodes.insert(2)
-    host.style(2)
-    check(lower.layer.zPosition == -2, "explicit child rank changed")
-    scene.ranks = [:]
-    host.paintOrderNodes.removeAll()
-    host.style(2)
-    check(lower.layer.zPosition == 0, "removed rank survived")
-
-    if #available(iOS 26.0, *) {
-      // A positive sublayer zPosition paints through UIKit's own scroll edge.
-      let scroll = SceneScroll(frame: host.bounds)
-      host.addSubview(scroll)
-      scroll.addSubview(lower)
-      scroll.addSubview(elevated)
-      host.views[5] = scroll
-      host.layers[2] = backing
-      scene.parents = [1: 5, 2: 3, 3: 4, 4: 5]
-      check(host.applyPaintOrder(1, scene) == 0, "ordinary content changed native edge sampling")
-      scene.ranks[4] = .init(node: 4, rank: 1)
-      host.paintOrderNodes.insert(4)
-      _ = host.preparePaintOrder(scene, changed: nil)
-      let plain = host.applyPaintOrder(1, scene)
-      let positioned = host.applyPaintOrder(2, scene)
-      check(positioned == 0, "positioned content obscures the native scroll edge")
-      check(plain < positioned && backing.zPosition == positioned, "scroll order lost a layer")
-      scroll.host = host
-      scroll.tag = 5
-      scroll.layer.insertSublayer(backing, below: lower.layer)
-      let shadows = [CALayer(), CALayer()]
-      host.shadows[2] = shadows
-      for shadow in shadows { scroll.layer.insertSublayer(shadow, below: backing) }
-      let edge = CALayer()
-      scroll.layer.insertSublayer(edge, at: 0)
-      let views = scroll.subviews
-      let offset = scroll.contentOffset
-      scroll.lowerBarContent()
-      let expected = shadows + [backing, lower.layer, elevated.layer, edge]
-      check(scroll.layer.sublayers!.filter(expected.contains) == expected, "shadow or edge order changed")
-      check(scroll.subviews == views && scroll.contentOffset == offset, "bar layout moved content")
-      check(scroll.hitTest(CGPoint(x: 60, y: 60), with: nil) === lower, "scroll content lost its tap")
-      scene.ranks[1] = .init(node: 1, rank: -2)
-      host.paintOrderNodes.insert(1)
-      check(host.applyPaintOrder(1, scene) < plain, "negative scroll rank moved forward")
-      scene.ranks[1]?.rank = 200
-      _ = host.preparePaintOrder(scene, changed: [5])
-      let front = host.applyPaintOrder(1, scene)
-      check(front == 0 && host.applyPaintOrder(2, scene) < front, "scroll order did not follow a new maximum")
-      check(scroll.hitTest(CGPoint(x: 60, y: 60), with: nil) === elevated, "tap ignored the new maximum")
-      host.views[3] = UIView()
-      check(host.applyPaintOrder(2, scene) == 0, "scroll rank crossed a mounted parent")
-      host.paintOrderNodes.removeAll()
-      scene.ranks.removeAll()
-      check(host.preparePaintOrder(scene, changed: [5]).contains(5), "unchanged siblings skipped after removal")
-      check(host.applyPaintOrder(1, scene) == 0, "removed elevation shifted ordinary content")
-      print("STYLE_SCROLL_EDGE_CHECKED")
-    }
-
-    // A non-pressable view hosting a UIEditMenuInteraction or UIContextMenuInteraction receives hits.
-    final class MenuDelegate: NSObject, UIContextMenuInteractionDelegate {
-      func contextMenuInteraction(
-        _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-      ) -> UIContextMenuConfiguration? { nil }
-    }
-    let menuHost = SceneBox(frame: CGRect(x: 130, y: 130, width: 50, height: 50))
-    menuHost.host = host
-    menuHost.tag = 6
-    scene.nodes[6] = ExactSceneNode(node: 6, flags: 0, frame: menuHost.frame)
-    host.addSubview(menuHost)
-    check(
-      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) == nil,
-      "plain non-pressable SceneBox must not intercept hits"
-    )
-    let editMenu = UIEditMenuInteraction(delegate: nil)
-    menuHost.addInteraction(editMenu)
-    check(
-      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) === menuHost
-        && host.hitTest(CGPoint(x: 150, y: 150), with: nil) === menuHost,
-      "SceneBox with UIEditMenuInteraction must receive hits"
-    )
-    menuHost.removeInteraction(editMenu)
-    let menuDelegate = MenuDelegate()
-    let contextMenu = UIContextMenuInteraction(delegate: menuDelegate)
-    menuHost.addInteraction(contextMenu)
-    check(
-      menuHost.hitTest(CGPoint(x: 20, y: 20), with: nil) === menuHost
-        && host.hitTest(CGPoint(x: 150, y: 150), with: nil) === menuHost,
-      "SceneBox with UIContextMenuInteraction must receive hits"
-    )
-    menuHost.removeInteraction(contextMenu)
-    withExtendedLifetime(menuDelegate) {}
-
-    print("STYLE_ZPOSITION_HITTEST_PASSED")
-    exit(0)
-  }
-}
-"#;
+const STYLE_HARNESS_SWIFT: &str = include_str!("StyleHitTestHarness.swift");
 
 #[test]
 fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
@@ -432,6 +193,31 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     );
     assert_ne!(no_menu, style_src, "W1 menuInteractive anchor must exist");
     let no_menu_bin = compile(tmp.path(), &no_menu, "style_no_menu");
+    let seed = |name: &str, from: &str, to: &str| -> PathBuf {
+        let seeded = style_src.replacen(from, to, 1);
+        assert_ne!(seeded, style_src, "{name} anchor must exist in Style.swift");
+        compile(tmp.path(), &seeded, name)
+    };
+    let no_overflow = seed(
+        "style_no_overflow",
+        "return !view.clipsToBounds && descendantReach(view, reaches).contains(point)",
+        "return false",
+    );
+    let shallow = seed(
+        "style_shallow_reach",
+        "if view.clipsToBounds || own.isInfinite { return own }",
+        "return own",
+    );
+    let unscrolled = seed(
+        "style_unscrolled_reach",
+        "if !clipsToBounds && origin != oldValue.origin { host?.hitReaches.drop() }",
+        "",
+    );
+    let unmasked = seed(
+        "style_unmasked_reach",
+        "reach = view.layer.convert(path.boundingBoxOfPath, from: mask)",
+        "reach = path.boundingBoxOfPath",
+    );
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
@@ -441,7 +227,9 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     let stdout = String::from_utf8_lossy(&res.stdout);
     let stderr = String::from_utf8_lossy(&res.stderr);
     assert!(
-        res.status.success() && stdout.contains("STYLE_ZPOSITION_HITTEST_PASSED"),
+        res.status.success()
+            && stdout.contains("STYLE_PRUNED_HITS_MATCH")
+            && stdout.contains("STYLE_ZPOSITION_HITTEST_PASSED"),
         "style hitTest failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let expect_failure = |bin: &Path, message: &str| {
@@ -456,6 +244,10 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
             "positioned content obscures the native scroll edge",
         );
     }
+    expect_failure(&no_overflow, "scrolled content lost its tap");
+    expect_failure(&shallow, "scrolled content lost its tap");
+    expect_failure(&unscrolled, "scrolled content lost its tap");
+    expect_failure(&unmasked, "pruned hit differs");
     expect_failure(&flattened, "positioned wrapper lost its paint rank");
     expect_failure(&seeded_bin, "higher zPosition child must win hitTest");
     expect_failure(
@@ -935,6 +727,7 @@ extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
   func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
   func controlFace(_ id: UInt32) {}
   func refreshAppearance() {}
+  func dropHitReaches() {}
   func refreshImages() {}
   func layoutEntries(containersOnly: Bool = false) {}
   func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }

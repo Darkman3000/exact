@@ -50,6 +50,7 @@ private final class TextBoxLabel: TypographyLabel {
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
     layoutBox?.contains(point) ?? super.point(inside: point, with: event)
   }
+  @objc var sceneHitArea: CGRect { layoutBox ?? bounds }
 }
 
 @MainActor func textBoxType(_ host: SessionView, _ id: UInt32, _ type: UIView.Type) -> UIView.Type {

@@ -173,6 +173,7 @@ private final class SelectionInput: UIView, UITextInput, UITextInteractionDelega
     return false
   }
 
+  @objc var sceneHitArea: CGRect { bounds }
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
     guard super.point(inside: point, with: event) else { return false }
     return visit { label in

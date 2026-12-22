@@ -24,8 +24,9 @@ final class SceneButton: SceneButtonBase {
     if configuration != nil { setNeedsUpdateConfiguration() }
   }
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    bounds.inset(by: slop).contains(point)
+    sceneHitArea.contains(point)
   }
+  @objc var sceneHitArea: CGRect { bounds.inset(by: slop) }
 }
 
 extension SessionView {

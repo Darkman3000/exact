@@ -28,6 +28,8 @@ final class SceneScroll: SceneScrollBase {
         #endif
         notifyScrollRebalanceImages(host)
       }
+      // Content that reaches past an unclipped list moves with its offset.
+      if !clipsToBounds && origin != oldValue.origin { host?.hitReaches.drop() }
     }
   }
   override func layoutSubviews() {
@@ -82,8 +84,9 @@ final class SceneControl: SceneControlBase {
     sceneHit(self, point, event)
   }
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    bounds.inset(by: slop).contains(point)
+    sceneHitArea.contains(point)
   }
+  @objc var sceneHitArea: CGRect { bounds.inset(by: slop) }
 }
 class SceneBox: UIView {
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
@@ -105,13 +108,12 @@ class SceneBox: UIView {
 @MainActor
 private func sceneHitChild(
   _ view: UIView, _ child: UIView, _ point: CGPoint, _ event: UIEvent?,
-  _ scrollSurface: inout UIView?
+  _ reaches: SceneHitReaches?, _ scrollSurface: inout UIView?
 ) -> UIView? {
   let p = child.convert(point, from: view)
   guard
     let hit =
-      child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView))
-      ? sceneHit(child, p, event) : child.hitTest(p, with: event),
+      takesSceneHit(child) ? sceneHit(child, p, event, reaches) : child.hitTest(p, with: event),
     cssCanReceive(hit)
   else { return nil }
   let panSurface = (event?.type ?? .touches) == .touches && isSceneScrollSurface(hit)
@@ -123,8 +125,138 @@ private func sceneHitChild(
   if panSurface && scrollSurface == nil { scrollSurface = hit }
   return nil
 }
+@MainActor private func takesSceneHit(_ child: UIView) -> Bool {
+  child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView))
+}
+// The reach of each unclipped view one hit test needed, kept until the run loop turns,
+// a revision applies or an unclipped list scrolls.
+final class SceneHitReaches {
+  // Off walks every unclipped child, to compare hits against the pruned walk.
+  var prunes = true {
+    didSet { drop() }
+  }
+  fileprivate var reaches: [ObjectIdentifier: CGRect] = [:]
+  private var observer: CFRunLoopObserver?
+  func drop() {
+    if !reaches.isEmpty { reaches.removeAll(keepingCapacity: true) }
+  }
+  fileprivate func watchTurns() {
+    guard observer == nil else { return }
+    let activities: CFRunLoopActivity = [
+      .beforeTimers, .beforeSources, .beforeWaiting, .afterWaiting,
+    ]
+    let observer = CFRunLoopObserverCreateWithHandler(nil, activities.rawValue, true, 0) {
+      [weak self] _, _ in self?.drop()
+    }
+    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    self.observer = observer
+  }
+  deinit {
+    if let observer { CFRunLoopObserverInvalidate(observer) }
+  }
+}
+extension SessionView {
+  var hitReaches: SceneHitReaches {
+    let key = unsafeBitCast(#selector(getter: SessionView.prunesHits), to: UnsafeRawPointer.self)
+    if let reaches = objc_getAssociatedObject(self, key) as? SceneHitReaches { return reaches }
+    let reaches = SceneHitReaches()
+    objc_setAssociatedObject(self, key, reaches, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    return reaches
+  }
+  func dropHitReaches() { hitReaches.drop() }
+  @objc var prunesHits: Bool {
+    get { hitReaches.prunes }
+    set { hitReaches.prunes = newValue }
+  }
+}
+private let hitTestSelector = #selector(UIView.hitTest(_:with:))
+private let pointInsideSelector = #selector(UIView.point(inside:with:))
+private let plainHitTest = class_getMethodImplementation(UIView.self, hitTestSelector)
+private let plainPointInside = class_getMethodImplementation(UIView.self, pointInsideSelector)
+@MainActor private func hitArea(_ view: UIView) -> CGRect {
+  if class_getMethodImplementation(type(of: view), pointInsideSelector) == plainPointInside {
+    return view.bounds
+  }
+  // A view with its own `point(inside:)` names the area it accepts as `sceneHitArea`.
+  return (view as AnyObject).sceneHitArea ?? .infinite
+}
+private enum HitRule { case plain, scene, unknown }
+@MainActor private func hitRule(_ view: UIView) -> HitRule {
+  // Another session's reaches change with its own revisions.
+  if view is SessionView { return .unknown }
+  let hitTest = class_getMethodImplementation(type(of: view), hitTestSelector)
+  if takesSceneHit(view) || (hitTest != plainHitTest && (view is SceneBox || view is SceneScroll)) {
+    // `sceneHit` hands a native view container to UIKit's own walk of it.
+    if isNativeViewContainer(view) { return hitTest == plainHitTest ? .plain : .unknown }
+    return .scene
+  }
+  return hitTest == plainHitTest ? .plain : .unknown
+}
+// Whether `sceneHitChild` can find a hit at `point`, in `view`'s bounds, in it or a descendant.
+@MainActor private func mayHit(_ view: UIView, _ point: CGPoint, _ reaches: SceneHitReaches) -> Bool
+{
+  switch hitRule(view) {
+  case .unknown: return true
+  case .plain: return hitArea(view).contains(point)
+  case .scene:
+    if hitArea(view).contains(point) { return true }
+    return !view.clipsToBounds && descendantReach(view, reaches).contains(point)
+  }
+}
+// The part of `view`'s bounds where it or a descendant can take a hit; infinite when unknown.
+@MainActor private func hitReach(_ view: UIView, _ reaches: SceneHitReaches) -> CGRect {
+  switch hitRule(view) {
+  case .unknown: return .infinite
+  case .plain: return hitArea(view)
+  case .scene:
+    let own = hitArea(view)
+    if view.clipsToBounds || own.isInfinite { return own }
+    let below = descendantReach(view, reaches)
+    return below.isInfinite ? .infinite : own.union(below)
+  }
+}
+@MainActor private func descendantReach(_ view: UIView, _ reaches: SceneHitReaches) -> CGRect {
+  let key = ObjectIdentifier(view)
+  if let cached = reaches.reaches[key] { return cached }
+  reaches.watchTurns()
+  var reach = CGRect.null
+  if let mask = view.layer.mask as? CAShapeLayer, let path = mask.path {
+    // `sceneHit` looks at no child outside a shape mask's path.
+    reach = view.layer.convert(path.boundingBoxOfPath, from: mask).insetBy(dx: -0.5, dy: -0.5)
+  } else {
+    let lifted = !CATransform3DIsIdentity(view.layer.sublayerTransform)
+    for child in view.subviews {
+      let r = hitReach(child, reaches)
+      if r.isNull { continue }
+      let finite = r.minX.isFinite && r.maxX.isFinite && r.minY.isFinite && r.maxY.isFinite
+      if r.isInfinite || !finite {
+        reach = .infinite
+        break
+      }
+      let placed =
+        lifted || !CATransform3DIsIdentity(child.layer.transform)
+        ? child.convert(r, to: view)
+        : r.offsetBy(
+          dx: child.frame.minX - child.bounds.minX, dy: child.frame.minY - child.bounds.minY)
+      // Point and rectangle conversions can round differently.
+      reach = reach.union(placed.insetBy(dx: -0.5, dy: -0.5))
+    }
+  }
+  reaches.reaches[key] = reach
+  return reach
+}
 @MainActor
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
+  let session =
+    (view as? SceneBox)?.host ?? (view as? SceneScroll)?.host
+    ?? sequence(first: view, next: \.superview).lazy.compactMap { $0 as? SessionView }.first
+  return sceneHit(view, point, event, session?.hitReaches)
+}
+@MainActor
+private func sceneHit(
+  _ view: UIView, _ point: CGPoint, _ event: UIEvent?, _ reaches: SceneHitReaches?
+) -> UIView? {
+  let reaches = (view as? SessionView)?.hitReaches ?? reaches
   guard cssCanTraverse(view) else { return nil }
   let inside = view.point(inside: point, with: event)
   if !inside && view.clipsToBounds { return nil }
@@ -136,12 +268,15 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   var scrollSurface: UIView?
   if !clipped {
     var subviews = view.subviews
+    if let reaches, reaches.prunes {
+      subviews.removeAll { !mayHit($0, $0.convert(point, from: view), reaches) }
+    }
     if subviews.count > 1 && subviews.contains(where: { $0.layer.zPosition != 0 }) {
       // Stable order puts the last sibling first when walking equal depths backwards.
       subviews.sort { $0.layer.zPosition < $1.layer.zPosition }
     }
     for child in subviews.reversed() {
-      if let hit = sceneHitChild(view, child, point, event, &scrollSurface) { return hit }
+      if let hit = sceneHitChild(view, child, point, event, reaches, &scrollSurface) { return hit }
     }
   }
   if let scrollSurface { return scrollSurface }
