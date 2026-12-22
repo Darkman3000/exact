@@ -32,8 +32,26 @@ mod playlist;
 pub use playlist::PlaylistNames;
 #[cfg(windows)]
 mod win32;
+#[cfg(all(windows, feature = "new-document"))]
+pub use choose::choose_file_or_new;
 #[cfg(all(windows, feature = "file-picker"))]
 pub use choose::{choose, choose_file, sort_file_names};
+
+/// A new document has no path or permission to open the selected file.
+#[cfg(feature = "new-document")]
+pub enum DocumentChoice {
+    Open(std::path::PathBuf),
+    New,
+    Cancel,
+}
+
+#[cfg(feature = "new-document")]
+impl From<std::path::PathBuf> for DocumentChoice {
+    fn from(path: std::path::PathBuf) -> Self {
+        Self::Open(path)
+    }
+}
+
 #[cfg(all(windows, feature = "system-theme"))]
 pub use win32::app_dark_mode;
 #[cfg(all(windows, feature = "quads"))]
