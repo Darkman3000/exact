@@ -1,21 +1,8 @@
 """PressCost from #3648. Each open follows a real link from the app's first page."""
 import gzip, json, math, os, shutil, stat, struct, traceback, uuid
 from pathlib import Path
-from native import build, open_build
-from visit import HERE, PHONE, SIM, devices, fresh_phone, logged, read, record, sha, tree, unpack_sealed, write
-
-ID = "org.example.presscost"
-
-
-def signed(pins):
-    source = HERE / "release"
-    assert tree(source) == pins["contents"]
-    for file in ("recipe", "signer", "product"):
-        assert (source / file).read_text().split() == pins[file]
-    app = unpack_sealed(source / "seven-routes", HERE / "signed", ID)
-    assert app.name == "PressCost.app"
-    read("codesign", "--verify", "--strict", app)
-    return app
+from native import ID, open_build
+from visit import HERE, PHONE, SIM, devices, fresh_phone, logged, read, record, sha, tree, write
 
 
 def runtime(out):
@@ -36,13 +23,13 @@ def visits(routes):
     return ["-only-testing:Observe/Observe/test" + link.title().replace("-", "") for link in routes]
 
 
-def recorder(out):
-    source = HERE / "clock.m"
+def recorder(out, name):
+    source = HERE / (name + ".m")
     lib = source.with_suffix(".dylib")
-    logged(out / "clock.log", "xcrun", "-sdk", "iphonesimulator", "clang",
+    logged(out / "recorder.log", "xcrun", "-sdk", "iphonesimulator", "clang",
            "-dynamiclib", "-fobjc-arc", "-O2", "-Wall", "-Werror", "-target", "arm64-apple-ios17.0-simulator",
            "-framework", "UIKit", "-framework", "QuartzCore", "-framework", "Foundation", source,
-           "-o", lib, "-install_name", "@rpath/clock.dylib", timeout=120)
+           "-o", lib, "-install_name", "@rpath/" + lib.name, timeout=120)
     write(out / "recorder.json", dict(binary=sha(lib), uuid=read("dwarfdump", "--uuid", lib)))
 
 
@@ -75,28 +62,40 @@ def clock(raw, mode, route):
 
 def collect(out, folder, mode, routes):
     failures = {}
-    expected = {} if mode == "plain" else {str(LINKS.index(route)): route for route in routes}
+    expected = {str(LINKS.index(route)): route for route in routes}
     found = {p.name for p in folder.iterdir()}
     for name in expected.keys() ^ found:
         failures[name] = "missing" if name in expected else "unexpected"
     for name in sorted(expected.keys() & found):
         file = folder / name
         info = file.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 16 + EVENT.size * 8192:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 2_000_000:
             failures[name] = "wrong file type or size"
             continue
         raw = file.read_bytes()
+        suffix = ".geometry.json.gz" if mode == "geometry" else ".clock.gz"
         try:
-            raw = clock(raw, mode, expected[name])
-        except AssertionError as error:
-            failures[name] = str(error)
-        with gzip.open(out / (expected[name] + ".clock.gz"), "xb") as dest:
+            if mode == "geometry":
+                log = json.loads(raw)
+                steps = {r["step"]: r["did"] for r in log["readings"]}
+                wanted = ["jump", "land", "swiped", "layout", "next-jump", "end"]
+                assert len(log["readings"]) == len(wanted) and list(steps) == wanted, "steps"
+                for row in log["readings"]:
+                    if row["step"] in ("swiped", "end"):
+                        scroll, = row["long"]
+                        assert not any(scroll[k] for k in ("dragging", "tracking", "decelerating")), row["step"]
+                assert steps["jump"] == steps["next-jump"] == "jump", "could not find one long list"
+            else:
+                raw = clock(raw, mode, expected[name])
+        except (ValueError, TypeError, KeyError, AssertionError) as error:
+            failures[name] = repr(error)
+        with gzip.open(out / (expected[name] + suffix), "xb") as dest:
             dest.write(raw)
     write(out / "invalid.json", failures)
     return failures
 
 
-def press(udid, app, routes, mode, common, out, scroll=False):
+def press(udid, app, routes, mode, common, out):
     logged(out / "install.log", *SIM, "install", udid, app, timeout=180)
     installed = Path(read(*SIM, "get_app_container", udid, ID, "app")).resolve(strict=True)
     docs = Path(read(*SIM, "get_app_container", udid, ID, "data")).resolve(strict=True) / "Documents"
@@ -108,17 +107,17 @@ def press(udid, app, routes, mode, common, out, scroll=False):
     assert actual == expected
 
     result = HERE / (out.name + ".xcresult")
-    env = dict(PRESS_LINKS=" ".join(LINKS), PRESS_MODE=mode)
-    if mode != "plain":
-        env["PRESS_RECORDER"] = str(HERE / "clock.dylib")
-    tests = visits(routes)
-    if scroll:
-        tests += visits(["z-page-end", "z-sheet-end"])
+    geometry = mode == "geometry"
+    lib = HERE / ("geometry.dylib" if geometry else "clock.dylib")
+    env = dict(PRESS_LINKS=" ".join(LINKS), PRESS_MODE=mode, PRESS_RECORDER=str(lib))
+    tests = visits(["z-" + r.split("-")[0] + "-end" for r in routes] if geometry else routes)
+    run = [*common, "-destination", "id=" + udid, "test-without-building"]
     try:
+        # Exercise XCTest once on this boot before asking it to launch the first app.
+        logged(out / "runner.log", *run, *visits(["runner"]), timeout=240)
         with record(udid, out):
             logged(out / "tests.log", "env", *[f"TEST_RUNNER_{k}={v}" for k, v in env.items()],
-                   *common, "-destination", "id=" + udid, "-resultBundlePath", result,
-                   *tests, "test-without-building", timeout=1500)
+                   *run, "-resultBundlePath", result, *tests, timeout=1800)
     finally:
         try:
             if result.exists():
@@ -141,17 +140,10 @@ def main():
           sources={p.name:sha(p) for p in HERE.iterdir() if p.is_file()}, free=shutil.disk_usage(HERE).free,
           xcode=read("xcodebuild", "-version"), os=read("sw_vers"), arch=read("uname", "-m")))
     shutil.copyfile(HERE / "Observe.swift", out / "Formatted.swift")
-    app = signed(plan["pins"])
     stage = os.environ["PRESS_STAGE"]
-    if stage == "build":
-        build(out, app)
-        return
-    assert stage == "phone"
-    receipt = os.environ["BUILDS_SHA256"]
-    write(out / "receipt.json", dict(builds=receipt))
-    apps = open_build(app, receipt)
+    apps = open_build(plan["packages"])
     rid = runtime(out)
-    recorder(out)
+    recorder(out, stage)
 
     common = ["xcodebuild", "-project", HERE / "Observe.xcodeproj", "-scheme", "Observe",
               "-derivedDataPath", HERE / "tests", "-jobs", "1", "-parallel-testing-enabled", "NO",
@@ -162,20 +154,17 @@ def main():
     failures = {}
     with fresh_phone(out / "template", rid, used) as template:
         logged(out / "shutdown.log", *SIM, "shutdown", template, timeout=300)
-        for which, (app, scroll) in plan["visits"].items():
-            calibration = which == "calibration"
-            routes = ["page-0"] if calibration else plan["routes"]
-            mode = "calibration" if calibration else "clock"
+        for which, (app, selection) in plan[stage].items():
+            routes = plan["routes"][selection]
+            mode = "calibration" if which == "calibration" else stage
             folder = out / which
             print(which, app, *routes, flush=True)
             try:
                 with fresh_phone(folder, rid, used, template) as udid:
-                    press(udid, apps[app], routes, mode, common, folder, scroll)
+                    press(udid, apps[app], routes, mode, common, folder)
             except Exception:
                 failures[which] = traceback.format_exc()
                 print(failures[which], flush=True)
-                if calibration:
-                    break
     write(out / "failures.json", failures)
     assert not failures, list(failures)
 

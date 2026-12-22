@@ -1,32 +1,59 @@
 {
-  "pins": {
-    "product": [
-      "7ac46ac7f831c4774a919a2e1684c2722a9be608",
-      "998ca4d21078aab75ef2e89550bb8b5aaa58fa1d"
-    ],
-    "signer": [
-      "7e41198cb5a0a7ff767f35d86c891cd1a6cc9abc",
-      "a1aca9c9db7561f259f81d980646c4be26226694"
-    ],
-    "contents": "0516b836d12f25f22d2b121cf7e4e402ab1b42369538c85ac2aabe1bb9803bc4",
-    "recipe": [
-      "a4ee0530fc7cbcff86d21bfde69549756450047c",
-      "391af41b6400baa141d4cff2110297d79e962bf9"
-    ]
+  "packages": {
+    "original": {
+      "run": 50940242729,
+      "id": 17505849852,
+      "sha": "0516b836d12f25f22d2b121cf7e4e402ab1b42369538c85ac2aabe1bb9803bc4",
+      "pin": "a4ee0530fc7cbcff86d21bfde69549756450047c",
+      "product": [
+        "7ac46ac7f831c4774a919a2e1684c2722a9be608",
+        "998ca4d21078aab75ef2e89550bb8b5aaa58fa1d"
+      ],
+      "bundles": {
+        "exact": "seven-routes"
+      }
+    },
+    "recent": {
+      "run": 50982716280,
+      "id": 17524717197,
+      "sha": "85b9d3558477d7c5664b8d4441d1f433136fb2328a7725e84ad8653b5dbdd751",
+      "pin": "c63b4c2ca155008c7b2faaa135e3b2456dd04a2e",
+      "product": [
+        "502bd6e42445c7ce67b889e6094f54e0a9ee2c7d",
+        "6ac560f677a570febb165448234b8546b8fbd13c"
+      ],
+      "bundles": {
+        "plain": "plain",
+        "windowed": "windowed"
+      }
+    },
+    "controls": {
+      "run": 50989857427,
+      "id": 17518600662,
+      "sha": "e6b86b59e50dc724c79bbfb5599e4b7ed1a344697dbd38d762df3d516b63c19a",
+      "pin": "e15d8ebef5d53abad3cbc584d976f1d6b1d86b63"
+    }
   },
-  "routes": [
-    "page-0",
-    "page-600",
-    "sheet-0",
-    "sheet-300"
-  ],
-  "visits": {
-    "calibration": ["exact", false],
-    "eager": ["eager", false],
-    "exact": ["exact", false],
-    "table": ["table", false],
-    "table-again": ["table", true],
-    "exact-again": ["exact", true],
-    "eager-again": ["eager", true]
+  "routes": {
+    "first": ["page-0"],
+    "ends": ["page-600", "sheet-300"],
+    "middle": ["page-0", "page-100", "page-300", "sheet-100"],
+    "all": ["page-0", "page-100", "page-300", "page-600", "sheet-0", "sheet-100", "sheet-300"]
+  },
+  "clock": {
+    "calibration": ["plain", "first"],
+    "table": ["table", "middle"],
+    "eager": ["eager", "middle"],
+    "plain": ["plain", "all"],
+    "windowed": ["windowed", "all"],
+    "windowed-again": ["windowed", "all"],
+    "plain-again": ["plain", "all"]
+  },
+  "geometry": {
+    "exact": ["exact", "ends"],
+    "plain": ["plain", "ends"],
+    "windowed": ["windowed", "ends"],
+    "eager": ["eager", "ends"],
+    "table": ["table", "ends"]
   }
 }
