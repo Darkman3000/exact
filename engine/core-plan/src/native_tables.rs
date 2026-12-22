@@ -536,6 +536,11 @@ macro_rules! native_readers {
     };
 }
 
+#[cfg(exact_native)]
+mod snap;
+#[cfg(exact_native)]
+pub use snap::Snap;
+
 native_readers! {
     field: rows::Field = FIELD => rows::field;
     viewport: rows::Viewport = VIEWPORT => rows::viewport;
@@ -544,7 +549,7 @@ native_readers! {
     effect: rows::Effect = EFFECT => rows::effect;
     dialog: rows::Dialog = DIALOG => rows::dialog;
     dialog_part: rows::Part = DIALOG_PART => rows::part;
-    snap: rows::Snap = SNAP => rows::snap;
+    snap: &'static Snap = SNAP => snap::LINK;
     presentation: fn(&Plan, Option<crate::StyleLink>) -> crate::presentation::Policies
         = PRESENTATION => crate::presentation::resolve_with;
 }
@@ -954,15 +959,6 @@ mod rows {
 
     pub type Dialog = fn(&Properties) -> Result<(u32, String, u32), String>;
     pub type Part = fn(&Properties) -> Result<(Option<u32>, bool), String>;
-    pub type Snap = fn(
-        &exact_core::CoreSession,
-        exact_core::SlotId,
-        u32,
-        u8,
-        [f32; 4],
-        Option<(u32, u8, [f32; 2])>,
-        &mut Sides,
-    );
 
     pub(super) fn dialog(props: &Properties) -> Result<(u32, String, u32), String> {
         let closes = closedby_value(
@@ -1248,66 +1244,6 @@ mod rows {
                 styled.into(),
             );
             exact_scene::Effect::of_mut(sides).insert(row.key(), (row, String::new()));
-        }
-    }
-
-    pub(super) fn snap(
-        core: &exact_core::CoreSession,
-        slot: exact_core::SlotId,
-        node: u32,
-        snap: u8,
-        frame: [f32; 4],
-        port: Option<(u32, u8, [f32; 2])>,
-        sides: &mut Sides,
-    ) {
-        let (x, y, mandatory) = exact_core::style_ir::literal::scroll_snap_type_axes(snap);
-        if x || y {
-            let [top, right, bottom, left] =
-                super::scroll_edges(core, slot, false).map(|v| v as f32 / 64.);
-            let row = exact_scene::SnapPort::new(
-                node,
-                u32::from(x) | u32::from(y) << 1,
-                u32::from(mandatory),
-                top,
-                right,
-                bottom,
-                left,
-            );
-            exact_scene::SnapPort::of_mut(sides).insert(row.key(), (row, String::new()));
-        }
-        let align = snap >> 4;
-        if align == 0 {
-            return;
-        }
-        let Some((owner, owner_type, [dx, dy])) = port else {
-            return;
-        };
-        let (px, py, _) = exact_core::style_ir::literal::scroll_snap_type_axes(owner_type);
-        let axis = |enabled: bool, vertical: bool| {
-            if enabled {
-                u32::from(exact_core::style_ir::literal::scroll_snap_align_along(
-                    align, vertical,
-                ))
-            } else {
-                0
-            }
-        };
-        let (x_align, y_align) = (axis(px, false), axis(py, true));
-        if x_align != 0 || y_align != 0 {
-            let [top, right, bottom, left] =
-                super::scroll_edges(core, slot, true).map(|v| v as f32 / 64.);
-            let row = exact_scene::SnapArea::new(
-                node,
-                owner,
-                u32::from(snap & exact_core::style_ir::literal::SNAP_STOP_ALWAYS != 0),
-                x_align,
-                y_align,
-                dx - left,
-                dy - top,
-                (frame[2] + left + right).max(0.),
-                (frame[3] + top + bottom).max(0.),
-            );
-            exact_scene::SnapArea::of_mut(sides).insert(row.key(), (row, String::new()));
         }
     }
 }

@@ -917,6 +917,7 @@ impl Pending {
         new: Option<Handle<TextNode>>,
         extended: Option<Extended>,
         directed: bool,
+        snap_spacing_changed: bool,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
         let record = self.edits.at(id.slot, Clone::clone);
@@ -960,7 +961,10 @@ impl Pending {
             (true, None) => Some(StoredEdit::Removed(id)),
             (false, Some(new)) => Some(StoredEdit::Created(new)),
             (true, Some(new))
-                if changed || original_extended != extended || had && previous.is_some() =>
+                if changed
+                    || snap_spacing_changed
+                    || original_extended != extended
+                    || had && previous.is_some() =>
             {
                 Some(StoredEdit::Updated(new))
             }

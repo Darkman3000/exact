@@ -229,7 +229,7 @@ mod refill_equivalence {
         font: 16.,
     };
 
-    fn host() -> HostInputs {
+    fn host(column: exact_core_plan::StyleColumn) -> HostInputs {
         struct Grid;
         impl StyledPlatform for Grid {
             fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
@@ -253,14 +253,17 @@ mod refill_equivalence {
         HostInputs {
             viewport: VIEWPORT,
             platform: Box::new(Grid),
-            column: exact_core_plan::StyleColumn::Web,
+            column,
         }
     }
 
-    fn boot_pair(src: &str) -> (CoreEngine, Snapshot, CoreEngine, Snapshot) {
+    fn boot_pair(
+        src: &str,
+        column: exact_core_plan::StyleColumn,
+    ) -> (CoreEngine, Snapshot, CoreEngine, Snapshot) {
         let plan = contract::compile(src).expect("compile contract");
-        let mut fast = CoreEngine::new(&plan, 1, host()).expect("boot fast");
-        let mut oracle = CoreEngine::new(&plan, 1, host()).expect("boot oracle");
+        let mut fast = CoreEngine::new(&plan, 1, host(column)).expect("boot fast");
+        let mut oracle = CoreEngine::new(&plan, 1, host(column)).expect("boot oracle");
         fast.set_row_pairs(Some(RowPairConfig::DEFAULT));
         oracle.set_row_pairs(Some(RowPairConfig::DEFAULT));
         oracle.tests.seed = Seed::FullProjection;
@@ -302,6 +305,7 @@ mod refill_equivalence {
         oracle: &mut CoreEngine,
         s_oracle: &mut Snapshot,
         offset: f64,
+        phase: Phase,
         label: &str,
     ) {
         for (eng, snap) in [(&mut *fast, &mut *s_fast), (&mut *oracle, &mut *s_oracle)] {
@@ -317,7 +321,7 @@ mod refill_equivalence {
                 node_generation: gen,
                 interaction: 0,
                 kind: Observed::Scroll as u32,
-                phase: Phase::Changed as u32,
+                phase: phase as u32,
                 value_offset: 0,
                 value_count: value.len() as u32,
             };
@@ -386,6 +390,110 @@ mod refill_equivalence {
     }
 
     #[test]
+    fn snap_pager_projects_only_the_tick_and_the_settled_card() {
+        let src = r#"component App:
+  state ticks = 0
+  state filled = false
+  state spaced = false
+  state shifted = false
+  state enabled = true
+  action tick:
+    ticks = ticks + 1
+  action settle:
+    filled = !filled
+  action space:
+    spaced = !spaced
+  action move:
+    shifted = !shifted
+  action toggle:
+    enabled = !enabled
+  view:
+    column:
+      text `Updated ${ticks}s ago`
+      scroll(
+        width=240, height=100, overflow-x="auto", overflow-y="hidden", scrollend=settle,
+        scroll-padding-left=(spaced ? 5 : 0), scroll-snap-type=(enabled ? "x mandatory" : "none")
+      ):
+        row width=480 height=100 margin-left=(shifted ? 10 : 0):
+          column width=240 height=100 scroll-snap-align="start" scroll-margin-left=(spaced ? 5 : 0):
+            text "First"
+          column width=240 height=100 scroll-snap-align="start":
+            if filled:
+              text "Second"
+      for r in range(24) key=r:
+        text `Item ${r}`
+      button "Space" press=space testId="space"
+      button "Tick" press=tick testId="tick"
+      button "Move" press=move testId="move"
+      button "Toggle" press=toggle testId="toggle"
+"#;
+        let (mut fast, mut scene, mut oracle, mut whole) =
+            boot_pair(src, exact_core_plan::StyleColumn::Ios);
+        assert_eq!(scene.rows::<exact_scene::SnapArea>().len(), 2);
+        let before = fast.table_work().unwrap();
+        step_press(
+            &mut fast,
+            &mut scene,
+            &mut oracle,
+            &mut whole,
+            "tick",
+            "clock",
+        );
+        let tick = fast.table_work().unwrap();
+        if cfg!(debug_assertions) {
+            assert_eq!(tick.sites_projected - before.sites_projected, 1);
+            assert_eq!(tick.bytes_copied, before.bytes_copied);
+        }
+        for offset in [240., 0., 240.] {
+            let before = fast.table_work().unwrap();
+            let revision = scene.header.revision;
+            step_scroll(
+                &mut fast,
+                &mut scene,
+                &mut oracle,
+                &mut whole,
+                offset,
+                Phase::Completed,
+                "settle",
+            );
+            assert!(scene.header.revision > revision);
+            if cfg!(debug_assertions) {
+                let sites = fast.table_work().unwrap().sites_projected - before.sites_projected;
+                assert!((1..=2).contains(&sites), "settle projected {sites} sites");
+            }
+        }
+        for (action, padding, x) in [
+            ("space", 5., Some(-5.)),
+            ("move", 5., Some(5.)),
+            ("toggle", 0., None),
+            ("move", 0., None),
+            ("toggle", 5., Some(-5.)),
+            ("space", 0., Some(0.)),
+        ] {
+            step_press(
+                &mut fast,
+                &mut scene,
+                &mut oracle,
+                &mut whole,
+                action,
+                "snap input",
+            );
+            let port = scene.rows::<exact_scene::SnapPort>().values().next();
+            assert_eq!(
+                port.map(|(row, _)| row.padding_left),
+                x.map(|_| padding),
+                "{action}"
+            );
+            let first = scene
+                .rows::<exact_scene::SnapArea>()
+                .values()
+                .map(|(area, _)| area.x)
+                .reduce(f32::min);
+            assert_eq!(first, x, "{action}");
+        }
+    }
+
+    #[test]
     fn nav_list_sweeps_jumps_heights_header_and_routes_match_full_projection() {
         let src = r##"
 routes nav
@@ -450,7 +558,8 @@ component App
               button press=goBack testId="pop-route"
                 text "Pop"
 "##;
-        let (mut fast, mut s_fast, mut oracle, mut s_oracle) = boot_pair(src);
+        let (mut fast, mut s_fast, mut oracle, mut s_oracle) =
+            boot_pair(src, exact_core_plan::StyleColumn::Web);
 
         // Verify direct delta path avoids cloning the whole projection on nav list refill.
         let before_copied = fast.table_work().unwrap().bytes_copied;
@@ -462,6 +571,7 @@ component App
                 &mut oracle,
                 &mut s_oracle,
                 f64::from(step * 120),
+                Phase::Changed,
                 "forward",
             );
         }
@@ -482,6 +592,7 @@ component App
                 &mut oracle,
                 &mut s_oracle,
                 f64::from(step * 120),
+                Phase::Changed,
                 "backward",
             );
         }
@@ -509,6 +620,7 @@ component App
                 &mut oracle,
                 &mut s_oracle,
                 offset,
+                Phase::Changed,
                 "jump",
             );
         }
@@ -569,6 +681,7 @@ component App
             &mut oracle,
             &mut s_oracle,
             720.,
+            Phase::Changed,
             "post-restore",
         );
     }
@@ -613,7 +726,8 @@ component App
       button press=bumpUnread testId="bump-unread"
         text "+1"
 "##;
-        let (mut fast, mut s_fast, mut oracle, mut s_oracle) = boot_pair(src);
+        let (mut fast, mut s_fast, mut oracle, mut s_oracle) =
+            boot_pair(src, exact_core_plan::StyleColumn::Web);
         for offset in [140., 280., 420., 560., 140., 0.] {
             step_scroll(
                 &mut fast,
@@ -621,6 +735,7 @@ component App
                 &mut oracle,
                 &mut s_oracle,
                 offset,
+                Phase::Changed,
                 "tab-sweep",
             );
         }
@@ -639,6 +754,7 @@ component App
             &mut oracle,
             &mut s_oracle,
             350.,
+            Phase::Changed,
             "post-badge-sweep",
         );
     }

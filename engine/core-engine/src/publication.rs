@@ -67,7 +67,7 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(all(exact_native, exact_host_appkit))]
     pointer: bool,
     #[cfg(exact_native)]
-    pub snap: bool,
+    pub snap: Option<&'static exact_core_plan::native_tables::Snap>,
     #[cfg(exact_native)]
     pub reorder: bool,
     #[cfg(exact_native)]
@@ -214,8 +214,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(all(exact_native, exact_host_appkit))]
             pointer: crate::carried::uses_pointer(_uses),
             #[cfg(exact_native)]
-            snap: links.native.is_some_and(|n| n.snap.is_some())
-                && (has("style.scroll_snap_type") || has("style.scroll_snap_align")),
+            snap: links
+                .native
+                .and_then(|n| n.snap)
+                .filter(|_| has("style.scroll_snap_type") || has("style.scroll_snap_align")),
             #[cfg(exact_native)]
             reorder: crate::carried::uses_reorder(_uses),
             #[cfg(exact_native)]
@@ -349,8 +351,6 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut dialogs = crate::native::Dialogs::default();
         #[cfg(exact_native)]
         let native_links = self.native.copied();
-        #[cfg(exact_native)]
-        let mut snap_nodes = Vec::new();
         for record in numbers.walk(&reader, &self.roots, !entries.rows.is_empty()) {
             let host = record.map_err(fault)?;
             let row_key = host.key.or_else(|| {
@@ -392,20 +392,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                     stacking.visit(inputs);
                 }
             }
-            #[cfg(exact_native)]
-            if self.snap && native_links.and_then(|t| t.snap).is_some() {
-                let snap = core.reader_extended(host.row.id).map_or(0, |e| e.snap);
-                if snap != 0 {
-                    let parent = host.row.layout.and_then(|l| l.parent);
-                    snap_nodes.push((
-                        host.row.id,
-                        host.node,
-                        snap,
-                        core.host_frame(&host.row),
-                        parent,
-                    ));
-                }
-            }
             tables
                 .items
                 .push(self.row_with_site(core, host, site_pair, &mut tables.sides)?);
@@ -418,37 +404,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                 |slot, allow_pop| self.guards_back(core, slot, allow_pop),
                 &mut tables.sides.entries,
             );
-        }
-        #[cfg(exact_native)]
-        if let Some(emit) = native_links.and_then(|t| t.snap) {
-            for (slot, node, snap, frame, parent) in snap_nodes {
-                let port = (snap >> 4 != 0)
-                    .then(|| {
-                        let (mut dx, mut dy) = (frame[0], frame[1]);
-                        let mut at = parent;
-                        while let Some(parent_id) = at {
-                            let Some(parent_row) = reader.get(parent_id) else {
-                                break;
-                            };
-                            let scrolls = self
-                                .site(core, parent_id)
-                                .is_some_and(|(k, _)| k.flags() & exact_scene::flag::SCROLLS != 0);
-                            if scrolls {
-                                let owner = numbers.held(parent_id)?;
-                                let owner_type =
-                                    core.reader_extended(parent_id).map_or(0, |e| e.snap & 0x0f);
-                                return Some((owner, owner_type, [dx, dy]));
-                            }
-                            let parent_frame = core.host_frame(&parent_row);
-                            dx += parent_frame[0];
-                            dy += parent_frame[1];
-                            at = parent_row.layout.and_then(|l| l.parent);
-                        }
-                        None
-                    })
-                    .flatten();
-                emit(core, slot, node, snap, frame, port, &mut tables.sides);
-            }
         }
         #[cfg(exact_native)]
         if let Some(tree) = &mut navigation {
@@ -755,6 +710,19 @@ impl<const SELECT: u32> Sites<SELECT> {
         };
         let finish = |node, children| Ok(Item { node, children });
         let (row, node) = (&host.row, host.node);
+        #[cfg(exact_native)]
+        if let Some(snap) = self.snap {
+            (snap.publish)(
+                core,
+                row,
+                node,
+                &|id| {
+                    self.site(core, id)
+                        .is_some_and(|(k, _)| k.flags() & exact_scene::flag::SCROLLS != 0)
+                },
+                sides,
+            );
+        }
         #[cfg(all(exact_native, exact_scene_admission))]
         if kind == Kind::Head {
             if !host.children.is_empty() {

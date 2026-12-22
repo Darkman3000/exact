@@ -580,7 +580,7 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         #[cfg(test)]
         let allowed = allowed && seed != Seed::FullProjection;
         #[cfg(exact_native)]
-        let allowed = allowed && !self.sites.snap && !self.sites.reorder;
+        let allowed = allowed && !self.sites.reorder;
         // A one-node projection already visits only the affected leaf.
         !cfg!(exact_text_root) && allowed && !self.status.recovering()
     }
@@ -700,6 +700,13 @@ impl<const SELECT: u32> PublicationState<SELECT> {
                 }
             })
             .flatten();
+        #[cfg(exact_native)]
+        let change = change.map(|mut c| {
+            if let (Some(snap), Some(last)) = (self.sites.snap, &self.last) {
+                (snap.expand)(core, &last.tables, &last.rows, &mut c.updated);
+            }
+            c
+        });
         let keyed = |row: &exact_core::scene_delta::TextNode| {
             let held = numbers.held(row.id);
             let last = self.last.as_ref();

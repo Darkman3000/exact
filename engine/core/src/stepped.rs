@@ -201,24 +201,17 @@ impl CoreSession {
                 yield_checkpoint().await;
             }
             let id = self.scratch.touched[i];
-            if self.settle_prepared_node(id, reader, pending)? {
-                changed = true;
+            if !self.scratch.journal.layout_touched(id.slot) {
+                changed |= self.settle_prepared_node(id, None, reader, pending)?;
             }
         }
-        let layout_end = self.scratch.journal.layout_rows_len();
-        let mut settled_layout = 0usize;
-        for i in mark.layout_rows..layout_end {
-            let id = self.scratch.journal.layout_row_id(i);
-            if self.scratch.journal.node_touched(id.slot) {
-                continue;
-            }
-            if settled_layout != 0 && settled_layout % NODE_CHUNK == 0 {
+        let mut saved = mark.layout_preimages;
+        for i in mark.layout_rows..self.scratch.journal.layout_rows_len() {
+            if i != mark.layout_rows && (i - mark.layout_rows) % NODE_CHUNK == 0 {
                 yield_checkpoint().await;
             }
-            settled_layout += 1;
-            if self.settle_prepared_node(id, reader, pending)? {
-                changed = true;
-            }
+            let (id, prior) = self.scratch.journal.layout_change(i, &mut saved);
+            changed |= self.settle_prepared_node(id, prior, reader, pending)?;
         }
         self.timers.try_reserve(self.scratch.timers.len())?;
         let additional = self.scratch.effects.len() - mark.effects;
@@ -237,6 +230,7 @@ impl CoreSession {
     pub(crate) fn settle_prepared_node(
         &mut self,
         id: SlotId,
+        _prior: Option<usize>,
         reader: &mut ReaderProjection,
         pending: &mut Pending,
     ) -> Result<bool, CoreFault> {
@@ -282,7 +276,20 @@ impl CoreSession {
             }
             None => (self.scene.reader.row_absent(id), None),
         };
-        if same_row && extended == self.scene.reader.extended(id) {
+        // Snap spacing changes the native target even if the layout record stays fixed.
+        #[cfg(exact_native)]
+        let snap_spacing_changed = extended.is_some_and(|e| e.snap != 0)
+            && _prior.is_some_and(|index| {
+                self.layout.style(id).is_some_and(|style| {
+                    self.scratch
+                        .journal
+                        .prior_layout(index)
+                        .snap_spacing_changed(&style)
+                })
+            });
+        #[cfg(not(exact_native))]
+        let snap_spacing_changed = false;
+        if same_row && !snap_spacing_changed && extended == self.scene.reader.extended(id) {
             return Ok(false);
         }
         let new = node_entry
@@ -315,6 +322,7 @@ impl CoreSession {
             new,
             extended,
             directed,
+            snap_spacing_changed,
             #[cfg(debug_assertions)]
             &mut self.counters,
         )?;

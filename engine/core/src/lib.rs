@@ -540,13 +540,14 @@ impl CoreSession {
         drop(recent_props);
         for i in mark.touched..self.scratch.touched.len() {
             let id = self.scratch.touched[i];
-            changed |= self.settle_prepared_node(id, reader, pending)?;
-        }
-        for i in mark.layout_rows..self.scratch.journal.layout_rows_len() {
-            let id = self.scratch.journal.layout_row_id(i);
-            if !self.scratch.journal.node_touched(id.slot) {
-                changed |= self.settle_prepared_node(id, reader, pending)?;
+            if !self.scratch.journal.layout_touched(id.slot) {
+                changed |= self.settle_prepared_node(id, None, reader, pending)?;
             }
+        }
+        let mut saved = mark.layout_preimages;
+        for i in mark.layout_rows..self.scratch.journal.layout_rows_len() {
+            let (id, prior) = self.scratch.journal.layout_change(i, &mut saved);
+            changed |= self.settle_prepared_node(id, prior, reader, pending)?;
         }
         // Every splice has already been validated and staged. Comparing
         // orders again matters only if no node advanced the head.

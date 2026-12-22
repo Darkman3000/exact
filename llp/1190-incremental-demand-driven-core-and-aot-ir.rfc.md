@@ -1573,6 +1573,17 @@ If the engine cannot establish that, rebuild the projection. The
 `refill_equivalence` tests compare both paths through scrolling, height
 changes, a route push and a tab badge update.
 
+A native snap port and its targets publish with their own nodes. The
+target reads its local frame and each offset up to the nearest scroller.
+When a wrapper moves or a scroller changes axes, revisit the aligned
+descendants up to the next scroller. A turn compares the snap margins
+and padding with the saved style because they can change at fixed
+geometry. A change to a label elsewhere needs no snap rows.
+`snap_pager_projects_only_the_tick_and_the_settled_card` checks one
+projected node for the clock and at most two for a completed scroll
+that inserts or removes a label. The resulting tables must match a
+whole projection through moves, spacing edits and changes of axis.
+
 The `hidden_bar_list` tests require the same counts of comparisons,
 bytes copied and sites projected when unrelated labels grow from two
 to 140. They compare against a full projection after refusal and retry,
