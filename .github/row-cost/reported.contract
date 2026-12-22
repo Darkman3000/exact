@@ -1,0 +1,19 @@
+component App:
+  state current = 0
+  state target = 0
+  action position(x: number, y: number):
+    let page = round(x / 360)
+    if target != page:
+      target = page
+  action commit:
+    current = target
+  view:
+    column:
+      text `Page ${current}`
+      scroll width=360 height=440 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory" scroll=position scrollend=commit:
+        row width=32760 flex-shrink=0:
+          for i in range(91) key=i:
+            column width=360 flex-shrink=0 scroll-snap-align="start" scroll-snap-stop="always":
+              if i >= current - 1 && i <= current + 1:
+                for j in range(16) key=j:
+                  text `Page ${i} row ${j}`

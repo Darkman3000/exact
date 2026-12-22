@@ -1,0 +1,12 @@
+component App:
+  state ticks = 0
+  state n = 0
+  action tick:
+    ticks = ticks + 1
+  action mark(r: number):
+    n = n + r
+  task clock when true key=ticks:
+    after(1000, tick)
+  view:
+    column position="absolute" inset=0 display="flex" flex-direction="column" background-color="-exact-grouped-background":
+      text `Updated ${ticks}s ago` font-size="-exact-footnote" padding-left=16
