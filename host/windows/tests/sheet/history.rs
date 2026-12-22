@@ -235,6 +235,58 @@ fn seeded_a_covering_fill_in_the_other_direction_needs_the_previous_edge() {
 }
 
 #[test]
+fn seeded_total_can_append_one_row_or_column_and_undo_the_growth() {
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    for (key, target, formula, total, after) in [
+        (
+            "ArrowDown",
+            "A3",
+            "=SUM(A1:A2)",
+            "7",
+            "2\t4\n5\t8\n=SUM(A1:A2)\t",
+        ),
+        (
+            "ArrowRight",
+            "C1",
+            "=SUM(A1:B1)",
+            "6",
+            "2\t4\t=SUM(A1:B1)\n5\t8\t",
+        ),
+    ] {
+        let source = "2\t4\n5\t8";
+        let (mut app, rx) = open_with_wake(source);
+        click(&mut app, "A1");
+        app.dispatch(Input::Stroke(key, shift, false), |f, _| Ok(f))
+            .unwrap();
+        assert!(app.host.find("sum").is_some(), "{target}");
+        click(&mut app, "sum");
+        settle(&mut app, &rx);
+        assert_eq!(app.host.text("address").as_deref(), Some(target));
+        assert_eq!(app.host.text("expression").as_deref(), Some(formula));
+        assert_eq!(app.host.text("result").as_deref(), Some(total));
+        assert_eq!(export(&mut app), after);
+        click(&mut app, "undo");
+        settle(&mut app, &rx);
+        assert_eq!(export(&mut app), source);
+        assert!(app.host.find(target).is_none());
+        assert_eq!(
+            app.host.text("address").as_deref(),
+            Some(if key == "ArrowDown" { "A2" } else { "B1" })
+        );
+        click(&mut app, "redo");
+        settle(&mut app, &rx);
+        assert_eq!(export(&mut app), after);
+        assert_eq!(
+            open(after).host.text(&format!("value-{target}")).as_deref(),
+            Some(total)
+        );
+    }
+}
+
+#[test]
 fn seeded_sum_writes_one_live_formula_only_after_an_explicit_range() {
     let source = "2\t=A1*3\t\n8\t1\t4\n\t5\t=C4\n0\t0\t";
     let (mut app, rx) = open_with_wake(source);

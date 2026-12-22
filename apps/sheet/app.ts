@@ -211,12 +211,16 @@ export function sortRows(values: readonly string[]): { ascending: string, descen
   return { ascending: order(1), descending: order(-1) }
 }
 
+function expands(fill: string): boolean {
+  return fill === "expand" || fill === "expandDown" || fill === "expandRight"
+}
+
 // Pastes supply their own text. Stop at the next fill or clear because a
 // fill can copy earlier results beyond the rectangle that gets replaced.
 function replacedFill(fill: Edit, edits: readonly Edit[], index: number): boolean {
   for (let i = index + 1; i < edits.length; i++) {
     const next = edits.at(i)!
-    if (!next.fill || next.fill === "expand") continue
+    if (!next.fill || expands(next.fill)) continue
     // A covering fill in the same direction reads a leading edge that
     // the earlier fill left untouched.
     return (next.fill === "clear" || next.fill === fill.fill) &&
@@ -356,7 +360,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
       data.splice(edit.row, height, ...order.map(i => rows.at(i)!))
       continue
     }
-    if (edit.fill && edit.fill !== "expand") {
+    if (edit.fill && !expands(edit.fill)) {
       const across = edit.fill === "right"
       if ((!across && edit.fill !== "down" && edit.fill !== "clear") ||
           edit.row < 0 || edit.height < 1 || edit.row + edit.height > data.length ||
@@ -390,7 +394,7 @@ export function calculate(input: string, edits: readonly Edit[], csv: boolean, b
     }
     const block = edit.text.split("\n").map(line => line.split("\t"))
     const columns = block[0].length
-    if (edit.fill === "expand") {
+    if (expands(edit.fill)) {
       const rows = Math.max(data.length, edit.row + block.length)
       width = Math.max(width, edit.column + columns)
       if (rows > maxRows || width > letters.length || rows * width > 6144) {

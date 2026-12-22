@@ -288,7 +288,7 @@ component LocalChat:
           else:
             list virtualized=true estimated-item-height=50 testId="models" width="100%" flex=1 min-height=0:
               for item, i in models key=i:
-                button press=pick(item.name) disabled=(item.name.trim() == "" || item.name.length > 128) testId=`model-${i}` aria-label=`Use ${item.name}` appearance="none" padding=0 width="100%" height=50:
+                button press=pick(item.name) disabled=(item.name.trim() == "" || item.name.length > 128) testId=`model-${i}` aria-label=`Use ${item.name}` appearance="none" text-align="start" padding=0 width="100%" height=50:
                   row height=48 width="100%" padding=12 box-sizing="border-box" gap=12 align-items="center" background-color="light-dark(#ffffff, #242633)":
                     text item.name testId=`name-${i}` flex=1 min-width=0 font-size=15 font-weight=600 color="light-dark(#272b52, #eeedff)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                     text sizeLabel(item.size) testId=`size-${i}` font-size=14 color="light-dark(#545870, #c4c6dc)"
@@ -367,7 +367,7 @@ component LocalChat:
             scroll id="exchanges" tabindex=0 aria-label="Earlier exchanges" flex=1 min-height=0 width="100%" padding=4 box-sizing="border-box":
               column width="100%" gap=6:
                 for pair, i in history key=i:
-                  button press=show(history.length - i) testId=`exchange-${i}` height=62 width="100%" padding=0 appearance="none" display="flex" aria-label=pair.question:
+                  button press=show(history.length - i) testId=`exchange-${i}` height=62 width="100%" padding=0 appearance="none" text-align="start" display="flex" aria-label=pair.question:
                     row width="100%" height="100%" align-items="center" gap=10 padding=10 box-sizing="border-box" border-radius=7 background-color=(age == history.length - i ? "light-dark(#e4e3fb, #37345f)" : "light-dark(#f5f6fb, #2e3041)"):
                       text `${i + 1}` width=20 font-size=15 font-weight=700 color="light-dark(#514ab7, #c4bffe)"
                       column flex=1 min-width=0 gap=3:

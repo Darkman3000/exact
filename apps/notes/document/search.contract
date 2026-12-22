@@ -146,7 +146,7 @@ component SearchNotes:
           for filter in [term] key=filter:
             list id="names" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=38 background-color="light-dark(#ffffff, #263431)":
               for hit, i in matches key=i:
-                button appearance="none" press=pick(i) width="100%" height=38 aria-label=`Select ${hit.name}` testId=`row-${i}` padding=0:
+                button appearance="none" text-align="start" press=pick(i) width="100%" height=38 aria-label=`Select ${hit.name}` testId=`row-${i}` padding=0:
                   row width="100%" height=38 align-items="center" gap=13 padding-right=14 box-sizing="border-box" background-color=(i == cursor ? "light-dark(#d8ebe3, #364f48)" : "light-dark(#ffffff, #263431)"):
                     column width=4 height=38 background-color=(i == cursor ? "light-dark(#317258, #abdbc7)" : "light-dark(#ffffff, #263431)")
                     text hit.name flex=1 min-width=0 testId=`name-${i}` font-size=16 font-weight=600 color="light-dark(#263e36, #f2f4eb)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -154,7 +154,7 @@ component SearchNotes:
           for filter in [term] key=filter:
             list id="results" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=64 background-color="light-dark(#ffffff, #263431)":
               for hit, i in matches key=i:
-                button appearance="none" press=pick(i) width="100%" height=64 aria-label=`Select ${hit.name}, ${i == cursor && count > 0 ? passage : preview(hit, term)}` testId=`row-${i}` padding=0:
+                button appearance="none" text-align="start" press=pick(i) width="100%" height=64 aria-label=`Select ${hit.name}, ${i == cursor && count > 0 ? passage : preview(hit, term)}` testId=`row-${i}` padding=0:
                   row width="100%" height=64 align-items="center" gap=13 padding-right=14 box-sizing="border-box" background-color=(i == cursor ? "light-dark(#d8ebe3, #364f48)" : "light-dark(#ffffff, #263431)"):
                     column width=4 height=64 background-color=(i == cursor ? "light-dark(#317258, #abdbc7)" : "light-dark(#ffffff, #263431)")
                     column flex=1 min-width=0 gap=3:

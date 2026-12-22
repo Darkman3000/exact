@@ -465,7 +465,7 @@ component Files:
           for term in [nameFilter] key=term:
             list id="names" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=40 background-color="light-dark(#ffffff, #202b34)" testId="names":
               for name, i in names key=i:
-                button appearance="none" press=locate(name) height=40 width="100%" aria-label=`Show ${name} on its page` testId=`pick-${i}` padding=0:
+                button appearance="none" text-align="start" press=locate(name) height=40 width="100%" aria-label=`Show ${name} on its page` testId=`pick-${i}` padding=0:
                   row width="100%" height=40 align-items="center" gap=12 box-sizing="border-box" padding-right=18 background-color=(i == nameCursor ? "light-dark(#d6f0ea, #18443f)" : "light-dark(#ffffff, #202b34)"):
                     column width=4 height=40 background-color=(i == nameCursor ? "light-dark(#147563, #79d7c0)" : "light-dark(#ffffff, #202b34)")
                     text `${i + 1}` width=44 text-align="right" font-size=13 color="light-dark(#49616b, #adc7d3)"
@@ -539,7 +539,7 @@ component Files:
             for term in [needle] key=term:
               list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
                 for item, i in entries key=item.id:
-                  button id=item.id appearance="none" keydown=navigate(i) press=choose(item, i) contextmenu=select(item) contextPopover="file-actions" padding=0 height=42 width="100%" aria-pressed=(marked.includes(item.id) ? "true" : "false") aria-label=(inText ? `${item.name}, line ${item.line}, ${item.excerpt}` : entryLabel(item)) testId=`open-${item.index}`:
+                  button id=item.id appearance="none" text-align="start" keydown=navigate(i) press=choose(item, i) contextmenu=select(item) contextPopover="file-actions" padding=0 height=42 width="100%" aria-pressed=(marked.includes(item.id) ? "true" : "false") aria-label=(inText ? `${item.name}, line ${item.line}, ${item.excerpt}` : entryLabel(item)) testId=`open-${item.index}`:
                     row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(picked == item.id ? "light-dark(#daeee9, #194b45)" : multiple && marked.includes(item.id) ? "light-dark(#e6f4f1, #223f40)" : "light-dark(#ffffff, #202b34)"):
                       column width=20 height=20 justify-content="center" flex-shrink=0:
                         if item.folder:

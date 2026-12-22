@@ -212,6 +212,23 @@ fn note_editor() -> exact_windows_form::Form {
         .unwrap()
 }
 
+fn assert_start_aligned(view: &Display<Selection>, ids: &[&str]) {
+    for id in ids {
+        let label = view.host.find(id).unwrap();
+        let style = view
+            .host
+            .snapshot()
+            .row::<exact_scene::TextStyle>(label)
+            .unwrap()
+            .0;
+        assert!(
+            matches!(style.alignment, 1 | 5),
+            "{id} should align at the start of the row, got {}",
+            style.alignment
+        );
+    }
+}
+
 #[test]
 fn seeded_mixed_folder_keeps_journals_by_name_and_searches_short_notes() {
     let folder = tempfile::tempdir().unwrap();
@@ -223,6 +240,7 @@ fn seeded_mixed_folder_keeps_journals_by_name_and_searches_short_notes() {
     fs::write(root.join("C.md"), "River").unwrap();
     let (mut view, picked) = scope(vec![root.to_owned()], true);
     assert_eq!(view.host.text("name-1").as_deref(), Some("B.md"));
+    assert_start_aligned(&view, &["name-0", "snippet-0", "name-1", "snippet-1"]);
     assert!(view.host.text("snippet-1").unwrap().contains("Name only"));
     assert!(view.host.find("skipped").is_none());
     assert_eq!(picked.notes.len(), 2);
@@ -272,6 +290,7 @@ fn seeded_names_only_open_the_current_child_after_a_fresh_choice() {
         .unwrap()
         .contains("current file"));
     assert!(view.host.find("snippet-0").is_none());
+    assert_start_aligned(&view, &["name-0"]);
     let (mut mouse, _) = scope(vec![root.to_owned()], true);
     click(&mut mouse, "row-5");
     let [down, up] = pointer(&mouse, "open");

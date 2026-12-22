@@ -276,7 +276,9 @@ final class SessionView: UIView {
   #if FIELD
     let textAreaSelections = TextAreaSelections()
     var applyingFieldRevision = false
-    var fieldValues: [UInt32: String] = [:], dirtyFields: [UInt32: String?] = [:]
+    var fieldValues: [UInt32: String] = [:]
+    enum FieldUpdate { case input, assignment, composition }
+    var dirtyFields: [UInt32: (text: String?, source: FieldUpdate)] = [:]
     #if DEVELOPMENT
       var privateFieldCaptures: Set<UInt32> = []
     #endif

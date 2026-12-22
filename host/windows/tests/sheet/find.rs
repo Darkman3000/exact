@@ -286,6 +286,50 @@ fn at(app: &Display<Table>, cell: &str, count: &str) {
 }
 
 #[test]
+fn seeded_sum_requires_a_new_press_to_grow_the_table() {
+    let (mut app, rx) = open_with_wake("1\n2\n\n");
+    click(&mut app, "A1");
+    key(&mut app, "ArrowDown", true);
+    let [down, up] = pointer(&app, "sum");
+    app.dispatch(down, |f, _| Ok(f)).unwrap();
+    key(&mut app, "ArrowDown", true);
+    assert_eq!(app.host.text("range").as_deref(), Some("A1:A3"));
+    app.dispatch(up, |f, _| Ok(f)).unwrap();
+    settle(&mut app, &rx);
+    assert_eq!(app.host.title(), Some("Sheet"));
+}
+
+#[test]
+fn seeded_total_reveals_an_added_edge_and_respects_all_three_limits() {
+    for (data, header, target, sum) in [
+        ("2\n".repeat(1023), "column-A", "A1024", "2046"),
+        ("2\t".repeat(24) + "2", "row-1", "Z1", "50"),
+    ] {
+        let (mut app, rx) = open_with_wake(&data);
+        click(&mut app, header);
+        click(&mut app, "sum");
+        settle(&mut app, &rx);
+        if let Some(deadline) = app.host.deadline() {
+            app.host.wake(deadline).unwrap();
+            app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+        }
+        assert!(app.host.deadline().is_none());
+        at(&app, target, "Values");
+        assert_eq!(app.host.text("result").as_deref(), Some(sum));
+    }
+
+    for (data, header) in [
+        ("2\n".repeat(1024), "column-A"),
+        ("2\t".repeat(25) + "2", "row-1"),
+        (("2\t".repeat(11) + "2\n").repeat(512), "column-A"),
+    ] {
+        let mut app = open(&data);
+        click(&mut app, header);
+        assert!(app.host.find("sum").is_none());
+    }
+}
+
+#[test]
 fn seeded_tall_table_finds_a_total_beyond_three_digit_rows() {
     let mut text = "1\t2\t3\t4\t5\t6\n".repeat(1023);
     text.push_str("1\t2\t3\t4\t5\t=SUM(A1:A1024)");

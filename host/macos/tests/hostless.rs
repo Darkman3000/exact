@@ -1016,7 +1016,8 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     let direct = order.split("for id in snapshot.all").next().unwrap();
     assert!(direct.contains("macScrollDocumentNode(parent)"));
     assert!(direct.contains("revision.children.prefix(Int(revision.header.roots))"));
-    assert!(applier.contains("v.subviews.isEmpty && claimed.insert(ObjectIdentifier(v)).inserted"));
+    assert!(applier.contains("free.insert(ObjectIdentifier(view))"));
+    assert!(applier.contains("v.subviews.isEmpty && free.remove(ObjectIdentifier(v)) != nil"));
     assert!(!read("swift/Dialogs.swift").contains("snapshot.all"));
     assert!(session.contains("\"last_apply_placements\": lastApplyPlacementCount"));
     assert!(session.contains("\"last_apply_reorder_parents\": lastApplyReorderParentCount"));
