@@ -1,7 +1,7 @@
 """PressCost from #3648. Each open follows a real link from the app's first page."""
-import gzip, json, math, shutil, stat, struct, traceback, uuid
+import gzip, json, math, os, shutil, stat, struct, traceback, uuid
 from pathlib import Path
-from native import comparators
+from native import build, open_build
 from visit import HERE, PHONE, SIM, devices, fresh_phone, logged, read, record, sha, tree, unpack_sealed, write
 
 ID = "org.example.presscost"
@@ -141,7 +141,15 @@ def main():
           sources={p.name:sha(p) for p in HERE.iterdir() if p.is_file()}, free=shutil.disk_usage(HERE).free,
           xcode=read("xcodebuild", "-version"), os=read("sw_vers"), arch=read("uname", "-m")))
     shutil.copyfile(HERE / "Observe.swift", out / "Formatted.swift")
-    apps = comparators(out, signed(plan["pins"]))
+    app = signed(plan["pins"])
+    stage = os.environ["PRESS_STAGE"]
+    if stage == "build":
+        build(out, app)
+        return
+    assert stage == "phone"
+    receipt = os.environ["BUILDS_SHA256"]
+    write(out / "receipt.json", dict(builds=receipt))
+    apps = open_build(app, receipt)
     rid = runtime(out)
     recorder(out)
 

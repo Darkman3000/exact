@@ -5,18 +5,24 @@ on:
     paths: ['.github/open-a-route/**', .github/workflows/tap-a-route.yml]
 permissions:
   actions: read
+env:
+  SIGNED: 2c37e797e69304a0d2c7bd81f804e4adb3a3e95a
+  RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+  VISIT: 6611029b232b051532fdb49b6049a1881df96e1d
 jobs:
-  phone:
-    if: github.repository == 'expo/exact'
-    runs-on: macos-26
-    timeout-minutes: 170
+  build:
+    if: ${{ github.repository == 'expo/exact' }}
+    runs-on: xcode-27
+    timeout-minutes: 25
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-      SIGNED: 2c37e797e69304a0d2c7bd81f804e4adb3a3e95a
-      RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
-      VISIT: 6611029b232b051532fdb49b6049a1881df96e1d
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      PRESS_STAGE: build
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      kit: ${{ steps.keep.outputs.artifact-id }}
     steps:
-      - name: Read the pinned tests
+      - &source
+        name: Read the pinned tests
         shell: bash
         run: |
           git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
@@ -37,13 +43,54 @@ jobs:
           cp "$d/Rows.swift" "$d/SubmittedRows.swift"
           xcrun swift-format format --in-place "$d/Observe.swift" "$d/Rows.swift"
           xcrun swift-format lint --strict "$d/Observe.swift" "$d/Rows.swift"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - &stock
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: 17505849852
           run-id: 50940242729
           path: ${{ runner.temp }}/press/release
           merge-multiple: true
           github-token: ${{ github.token }}
+      - name: Build both lists with the same SDK as PressCost
+        id: build
+        shell: bash
+        run: |
+          python3 -u -B "$RUNNER_TEMP/press/time-presses.py"
+          digest=$(shasum -a 256 <"$RUNNER_TEMP/first-opens/builds.json" | cut -d' ' -f1)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+      - name: Keep the apps and build logs
+        id: keep
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: two-lists
+          path: ${{ runner.temp }}/first-opens
+          retention-days: 5
+          if-no-files-found: error
+      - name: Check the download ID
+        shell: bash
+        env:
+          KIT: ${{ steps.keep.outputs.artifact-id }}
+        run: '[[ "$KIT" =~ ^[1-9][0-9]*$ ]]'
+  phone:
+    needs: build
+    if: ${{ github.repository == 'expo/exact' }}
+    runs-on: macos-26
+    timeout-minutes: 170
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      PRESS_STAGE: phone
+      BUILDS_SHA256: ${{ needs.build.outputs.digest }}
+    steps:
+      - *source
+      - *stock
+      - name: Read the two signed apps
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.build.outputs.kit }}
+          path: ${{ runner.temp }}/press/controls
+          merge-multiple: true
       - name: Open each link three times on iOS 26.5
         run: python3 -u -B "$RUNNER_TEMP/press/time-presses.py"
       - name: Keep each visit, including failed cases

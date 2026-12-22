@@ -1,13 +1,12 @@
 """Film #3648 beside an eager UIKit scroller and a table of reusable cells."""
+import json
 import plistlib
 import re
 import shutil
 
-from visit import HERE, logged, read, tree, write
+from visit import HERE, logged, read, sha, tree, write
 
-# PressCost carries SDK 27.2. The visit itself runs on iOS 26.5.
-BUILD = ("env", "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer")
-XCRUN = (*BUILD, "xcrun", "-sdk", "iphonesimulator")
+XCRUN = ("xcrun", "-sdk", "iphonesimulator")
 
 
 def version(word):
@@ -25,7 +24,7 @@ def build_version(executable):
     return fact
 
 
-def comparators(out, original):
+def build(out, original):
     name = "PressCost"
     source = HERE / "Rows.swift"
     shutil.copyfile(source, out / source.name)
@@ -44,7 +43,7 @@ def comparators(out, original):
     apps = {"exact": original}
     builds = {}
     for case, flags in {"eager": [], "table": ["-D", "TABLE"]}.items():
-        app = HERE / case / original.name
+        app = out / case / original.name
         app.mkdir(parents=True)
         shutil.copyfile(info, app / info.name)
         logged(out / (case + "-compile.log"), *XCRUN, "swiftc", "-parse-as-library",
@@ -63,6 +62,25 @@ def comparators(out, original):
                   uuid=read("dwarfdump", "--uuid", app / name))
         for key, app in apps.items()
     }
-    write(out / "builds.json", dict(apps=facts, xcode=read(*BUILD, "xcodebuild", "-version"),
+    write(out / "builds.json", dict(apps=facts, tip=read("git", "rev-parse", "HEAD"),
                                    swift=read(*XCRUN, "swiftc", "--version")))
+
+
+def open_build(original, expected):
+    source = HERE / "controls"
+    receipt = source / "builds.json"
+    assert sha(receipt) == expected, "wrong build receipt"
+    record = json.loads(receipt.read_bytes())
+    assert record["tip"] == read("git", "rev-parse", "HEAD")
+    assert set(record["apps"]) == {"exact", "eager", "table"}
+    apps = {"exact": original}
+    for k in ("eager", "table"):
+        apps[k] = source / k / original.name
+    for k, app in apps.items():
+        assert app.resolve(strict=True) == app
+        assert tree(app) == record["apps"][k]["contents"], k
+    for k in ("eager", "table"):
+        # The Actions download preserves bytes and names. Restore the execute bit.
+        (apps[k] / "PressCost").chmod(0o755)
+        read("codesign", "--verify", "--strict", apps[k])
     return apps
