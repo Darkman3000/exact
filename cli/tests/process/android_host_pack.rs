@@ -588,6 +588,10 @@ pub(super) fn check_source_build(
         std::fs::read_to_string(&source).unwrap(),
         hello.replace(
             "    text ",
+            "    text:\n      text \"Nested \" padding=18\n      text ",
+        ),
+        hello.replace(
+            "    text ",
             "    text:\n      text \"Nested \" background-color=\"#ffff00\"\n      text ",
         ),
         hello.replace(

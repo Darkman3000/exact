@@ -104,7 +104,7 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                     }
                 }
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 149, "{row}");
+                    assert_eq!(row["comparisons"], 165, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(
@@ -1031,7 +1031,10 @@ final class SessionView: UIView {
         checkTranslation(check)
         checkParagraph(s, check)
         checkGradient(s, check)
-        if fault == "baseline" { checkVoice(s, check) }
+        if fault == "baseline" {
+            GestureInput().checkLift(check)
+            checkVoice(s, check)
+        }
         checkScalePivot(s, check)
         checkScrollHits(window, s, check)
 

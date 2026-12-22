@@ -13,19 +13,18 @@ pub(crate) const KOTLIN: &str = "android/hybrid/app/src/main/java/exact/android"
 
 #[derive(Default)]
 pub(crate) struct Features {
-    pub images: bool,
-    pub paragraphs: bool,
-    pub colours: bool,
-    pub material: Option<String>,
+    images: bool,
+    paragraphs: bool,
+    colours: bool,
+    material: Option<String>,
     pub link_flags: Vec<&'static str>,
 }
 
 impl Features {
-    pub fn for_plan(plan: &Plan) -> Self {
+    pub(crate) fn for_plan(plan: &Plan) -> Self {
         let images = link::plan_uses_images(plan);
         let colours = link::plan_uses_colour_roles(plan);
-        let samples = link::material_sp(plan);
-        let material = (samples != "0").then_some(samples);
+        let material = link::material_sp(plan);
         let mut flags = vec!["--cfg=exact_android_canvas", "--cfg=exact_native"];
         if !colours {
             flags.push("--cfg=exact_no_scene_colours");
@@ -46,6 +45,42 @@ impl Features {
             material,
             link_flags: flags,
         }
+    }
+
+    pub(crate) fn select_kotlin(
+        &self,
+        src: &Path,
+        dir: &Path,
+        sources: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        if self.colours {
+            sources.retain(|p| !p.ends_with("ExactDynamicPaletteStub.kt"));
+            sources.push(src.join("colours/ExactDynamicPalette.kt"));
+        }
+        if self.paragraphs {
+            sources.retain(|p| !p.ends_with("ParagraphStub.kt"));
+            sources.push(src.join("paragraph/Paragraph.kt"));
+        }
+        if let Some(samples) = &self.material {
+            sources.retain(|p| !p.ends_with("WindowFont.kt"));
+            let font = dir.join("WindowFont.kt");
+            let template = include_str!("../app/src/material/WindowFont.kt");
+            let body = format!("{template}\nprivate val materialSp = intArrayOf({samples})\n");
+            io(fs::write(&font, body), "stage Android font samples")?;
+            sources.push(font);
+        }
+        if self.images {
+            sources.retain(|p| {
+                !p.ends_with("ExactSymbolStub.kt") && !p.ends_with("ImageStoreStub.kt")
+            });
+            sources.push(src.join("symbols/ExactSymbolRenderer.kt"));
+            for name in ["AppFiles.kt", "ImageDiskCache.kt", "ImageStore.kt"] {
+                sources.push(src.join("images").join(name));
+            }
+            let hybrid = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hybrid");
+            sources.push(sdk::tool_path(&hybrid.join("compile/ImageResultsStub.kt"))?);
+        }
+        Ok(())
     }
 }
 
@@ -234,6 +269,7 @@ pub(crate) fn compile_rust(
     let script = format!("-Clink-arg=--version-script={}", map.display());
     flags.extend([
         "--cfg=exact_core_product",
+        "--cfg=exact_android_diagnostics",
         "-Cforce-unwind-tables=no",
         "-Clink-arg=-Wl,--gc-sections,--icf=all,--no-eh-frame-hdr",
         "-Clink-arg=-Wl,--pack-dyn-relocs=android+relr,--use-android-relr-tags",
@@ -346,94 +382,6 @@ pub fn stage(app: &Path, dir: &Path, plan: &Plan) -> Result<PathBuf> {
     fs::write(assets.join("app.plan"), plan.encode()).map_err(|e| e.to_string())?;
     images(app, plan, Some(&assets.join("app_assets")))?;
     Ok(payload)
-}
-
-pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
-    use exact_core_plan::vocab::{NodeType, StyleId::*};
-    let paragraphs = link::plan_uses_paragraphs(plan);
-    if plan.nodes.iter().any(|node| {
-        node.node_type == NodeType::Text as u8
-            && node
-                .parent
-                .is_some_and(|id| plan.node(id).node_type == NodeType::Text as u8)
-            && exact_core_plan::node_bindings(plan, &node).any(|b| b.is_style(BackgroundColor))
-    }) {
-        return Err("Android cannot paint a background on an inline text run. Set background-color on the paragraph instead.".into());
-    }
-    let supported = |b: exact_plan::BindingsRow| {
-        if paragraphs
-            && matches!(
-                b.style_id(),
-                Some(LineHeight | LineClamp | WhiteSpace | TextAlign)
-            )
-        {
-            return false;
-        }
-        if b.is_prop(PropId::ImageSource) {
-            return b
-                .direct_text(plan)
-                .is_some_and(|src| src.starts_with("assets/"));
-        }
-        if b.is_prop(PropId::Text) {
-            return b.direct_text(plan).is_some();
-        }
-        (b.is_prop(PropId::FontShorthand)
-            || matches!(
-                b.style_id(),
-                Some(
-                    Width
-                        | Height
-                        | PaddingTop
-                        | PaddingRight
-                        | PaddingBottom
-                        | PaddingLeft
-                        | Display
-                        | FlexDirection
-                        | AlignItems
-                        | JustifyContent
-                        | RowGap
-                        | ColumnGap
-                        | AccentColor
-                        | ColorScheme
-                        | FontSize
-                        | FontWeight
-                        | FontStyle
-                        | FontFamily
-                        | FontVariantNumeric
-                        | LetterSpacing
-                        | LineHeight
-                        | LineClamp
-                        | WhiteSpace
-                        | TextAlign
-                        | TextColor
-                        | BackgroundColor
-                )
-            ))
-            && exact_core_plan::literal_value(plan, &b).is_some()
-    };
-    if !plan.nodes.iter().all(|n| {
-        matches!(
-            NodeType::from_wire(n.node_type),
-            Some(NodeType::View | NodeType::Text | NodeType::Image)
-        )
-    }) || !plan.bindings.iter().all(supported)
-        || !plan.regions.is_empty()
-        || !plan.handlers.is_empty()
-        || !plan.actions.is_empty()
-        || !plan.slots.is_empty()
-        || !plan.resources.is_empty()
-        || !plan.routes.is_empty()
-        || !plan.timers.is_empty()
-        || !plan.sources.is_empty()
-        || !plan.keyframes.is_empty()
-        || plan.root_settings_required()
-        || exact_core_plan::wakelock_required(plan)
-        || link::plan_needs_tier2_text(plan)
-        || link::plan_uses_gradient(plan)
-    {
-        return Err("Windows source builds support static views, text and bundled images. Supply --host-pack STAGE for another app.".into());
-    }
-    Ok(())
 }
 
 fn images(app: &Path, plan: &Plan, dest: Option<&Path>) -> Result<()> {

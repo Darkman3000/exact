@@ -6,7 +6,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-events --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-field-sizing --has-page --has-bundle-version"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-events --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-popovers --has-invokers --has-date-picker --has-routes --tier2-text --has-markdown --has-paragraphs --has-field-sizing --has-page --has-bundle-version"
         );
         process::exit(2);
     }
@@ -41,13 +41,14 @@ fn main() {
                 "--has-fonts" => exact_core_link::plan_uses_custom_fonts(&plan),
                 "--has-font-typography" => exact_core_link::plan_uses_android_typography(&plan),
                 "--material-sp" => {
-                    answers.push(exact_core_link::material_sp(&plan));
+                    answers.push(material_sp(&plan));
                     continue;
                 }
                 "--has-color-scheme" => exact_core_link::plan_uses_color_scheme(&plan),
                 "--has-accent-color" => exact_core_link::plan_uses_accent_color(&plan),
                 "--has-colour-roles" => exact_core_link::plan_uses_colour_roles(&plan),
                 "--has-date-picker" => exact_core_plan::needs_date_picker(&plan),
+                "--has-invokers" => exact_core_plan::native_tables::uses_invokers(&plan),
                 "--has-dialogs" => exact_core_link::plan_uses_dialogs(&plan),
                 "--has-popovers" => plan.bindings.iter().any(|b| b.is_prop(PropId::Popover)),
                 "--has-field-sizing" => exact_core_link::plan_uses_growing_textarea(&plan),
@@ -120,11 +121,15 @@ fn read_plan(input: &str) -> exact_plan::Plan {
     exact_plan::Plan::decode(&bytes).unwrap_or_else(|e| fail(format_args!("decode {input}: {e}")))
 }
 
+fn material_sp(plan: &exact_plan::Plan) -> String {
+    exact_core_link::material_sp(plan).unwrap_or_else(|| "0".into())
+}
+
 #[test]
 fn only_named_text_selects_material_samples() {
     let samples = |node| {
         let source = format!("component App:\n  state flag = true\n  view:\n    {node}\n");
-        exact_core_link::material_sp(&contract::compile(&source).unwrap())
+        material_sp(&contract::compile(&source).unwrap())
     };
     for node in [
         r#"text "a""#,
