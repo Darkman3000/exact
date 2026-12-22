@@ -1159,6 +1159,7 @@ fn build_at(
         sources.swift(hooks.scroll_touch, "swift/ScrollTouch");
         sources.swift(hooks.scroll_touch && hooks.button, "swift/ScrollButton");
         sources.swift(appearance, "swift/Style");
+        sources.swift(appearance && swift_hooks::SwiftHooks::cull_rows(app_dir), "swift/RowCull");
         sources.swift(hooks.heading, "swift/Heading");
         hooks.accessibility_acceptance =
             hooks.accessibility && development && (accessibility_fixture || is_resident && !canvas);

@@ -33,6 +33,7 @@ final class SceneScroll: SceneScrollBase {
   override func layoutSubviews() {
     super.layoutSubviews()
     if hasClipMask { host?.clip(UInt32(tag), self) }
+    cullRows(self)
   }
   // Include wrapper backgrounds and shadows, leaving UIKit's own layers in place.
   func sceneContentLayers() -> Set<CALayer> {
@@ -78,6 +79,15 @@ final class SceneControl: SceneControlBase {
     refreshGradientForTraits(self as UIView)
   }
   var slop = UIEdgeInsets.zero
+  // A culled row leaves only the render tree (RowCull.swift).
+  var culled = false
+  override var isHidden: Bool {
+    get { super.isHidden && !culled }
+    set {
+      culled = false
+      super.isHidden = newValue
+    }
+  }
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     sceneHit(self, point, event)
   }
@@ -107,7 +117,17 @@ class SceneBox: UIView {
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     sceneHit(self, point, event)
   }
+  // A culled row leaves only the render tree (RowCull.swift).
+  var culled = false
+  override var isHidden: Bool {
+    get { super.isHidden && !culled }
+    set {
+      culled = false
+      super.isHidden = newValue
+    }
+  }
 }
+private func cullRows(_: some UIScrollView) {}
 #if !VISUAL_STYLE
   @MainActor private func cssCanTraverse(_ view: UIView) -> Bool {
     view.isUserInteractionEnabled && !view.isHidden && view.alpha > 0.01
@@ -162,7 +182,7 @@ private let sceneScrollHitTest = class_getMethodImplementation(SceneScroll.self,
       if hit != sceneBoxHitTest && hit != sceneScrollHitTest { return true }
     }
   }
-  if view.isHidden { return false }
+  if view.layer.isHidden { return false }
   if view.point(inside: point, with: event) { return true }
   if view.clipsToBounds { return false }
   if remaining == 0 { return true }

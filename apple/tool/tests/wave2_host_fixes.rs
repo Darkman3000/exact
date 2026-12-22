@@ -23,6 +23,8 @@ use std::process::Command;
 mod bar_title_arrangement;
 #[path = "navigation/readout_bar_seeds.rs"]
 mod readout_bar_seeds;
+#[path = "navigation/row_cull.rs"]
+mod row_cull;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

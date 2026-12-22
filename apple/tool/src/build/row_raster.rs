@@ -207,6 +207,11 @@ pub(super) fn emit_row_raster_hooks(out: &mut String, hooks: &SwiftHooks) {
 }
 
 impl SwiftHooks {
+    /// Whether vertical lists cull their far rows from the render tree (expo/exact#8564).
+    pub(crate) fn cull_rows(app_dir: &Path) -> bool {
+        enabled(app_dir, "EXACT_APPLE_CULL_ROWS", "/apple/cullRows", false)
+    }
+
     /// Select the bridges and their Swift hosts together (LLP 1238.000 D4).
     pub(crate) fn attach_optional_bridges(
         &mut self,

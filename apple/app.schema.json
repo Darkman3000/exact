@@ -21,6 +21,11 @@
           "items": { "type": "string", "minLength": 1 },
           "description": "Declared world surfaces that receive two independent logical contacts from UIKit. Each contact keeps its slot through release or cancellation and in replay."
         },
+        "cullRows": {
+          "type": "boolean",
+          "default": false,
+          "description": "Hide the content of a vertical list that lies far outside its port from the render tree, so Core Animation walks only the rows near the screen. Culled rows stay in the accessibility tree and keep answering isHidden as before (expo/exact#8564)."
+        },
         "launchLink": {
           "type": "boolean",
           "default": true,

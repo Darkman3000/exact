@@ -56,6 +56,7 @@ extension SessionView {
       }
     #endif
     defer { refreshTextSelection(self) }
+    defer { cullAfterApply(self) }
     let header = revision.header
     let whole = header.whole != 0
     #if ACCESSIBILITY_HIDDEN
@@ -1471,3 +1472,4 @@ private func applyFoldLayout<T: UIView>(
 private func resizingWindowOwner(_: some UIView) -> Bool { false }
 private func animatingKeyboardResize(_: some UIView) -> Bool { false }
 private func fixedTextRoot(_: some UIView) -> Bool { false }
+private func cullAfterApply(_: some UIView) {}
