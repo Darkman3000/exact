@@ -90,7 +90,10 @@ export function compileNativeCandidate(inputs) {
 export function compileWasmCandidate(inputs) {
   const target = 'wasm32-unknown-unknown';
   const stem = inputs.game.name.replace(/-/g, '_');
-  return build(inputs, ['--target', target, '--lib'], target, `${stem}.wasm`);
+  const preview = inputs.profile === 'release'
+    ? inputs
+    : { ...inputs, env: { CARGO_PROFILE_DEV_DEBUG: '0', ...(inputs.env ?? process.env) } };
+  return build(preview, ['--target', target, '--lib'], target, `${stem}.wasm`);
 }
 
 // This host tool prints the schema once per edit. Build and run it with the same profile.

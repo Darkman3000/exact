@@ -468,14 +468,17 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     expect(readFileSync(join(gen1, 'fixture.wasm'))).toEqual(Buffer.from([0x00, 0x61, 0x73, 0x6d]));
   });
 
-  test('only the preview schema skips optimization, including the first run', async () => {
+  test('preview skips optimization only for the schema and omits debug information only for browser play', async () => {
     const snapshotDir = makeTemp('preview schema ');
     const calls = [];
+    const debug = [];
     const inputs = {
       game: { name: 'demo', dir: snapshotDir },
       snapshotDir,
       targetDir: join(snapshotDir, 'target'),
-      spawn(args) {
+      env: {},
+      spawn(args, { env }) {
+        debug.push(env.CARGO_PROFILE_DEV_DEBUG);
         calls.push(args);
         return { stdout: 'schema', stderr: '', exited: Promise.resolve(0) };
       },
@@ -489,6 +492,10 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     expect(calls[1]).toEqual(['cargo', 'build', ...schema]);
     expect(calls[2]).not.toContain('--config');
     expect(calls[3]).not.toContain('--config');
+    await compileWasmCandidate({ ...inputs, profile: 'release' });
+    await compileWasmCandidate({ ...inputs, env: { CARGO_PROFILE_DEV_DEBUG: '2' } });
+    expect(debug).toEqual([undefined, undefined, '0', undefined, undefined, '2']);
+    expect(inputs.env).toEqual({});
   });
 
   test('buildCacheKey and devCacheRoot stay strictly outside game/ and preserve cargoEnv isolation', () => {
