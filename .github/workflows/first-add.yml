@@ -1,0 +1,53 @@
+name: Open Add on the cover screen
+on:
+  push:
+    branches: [checks/tap-add-on-the-cover-056e3a]
+    paths: ['.github/first-add/**', .github/workflows/first-add.yml]
+permissions:
+  actions: read
+jobs:
+  phone:
+    if: github.repository == 'expo/exact'
+    name: Save a note on the closed Duo
+    runs-on: xcode-27
+    timeout-minutes: 260
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+      DUO: 83a3c4f89a4629112ce03d86db538dfdd53f6eab
+      DRIVER: 1a2026542a763878eb1f8b428623ede1ea4c4ec3
+    steps:
+      - name: Read the visit and Duo hinge helper at their pins
+        shell: bash
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$DRIVER" "$RECEIPTS" "$DUO" "$GITHUB_SHA"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          d="$RUNNER_TEMP/visit"
+          mkdir "$d"
+          git archive "$GITHUB_SHA:.github/first-add" | tar -x -C "$d"
+          git archive "$DRIVER:.github/cold-visit" Turn.swift visit.py | tar -x -C "$d"
+          git archive "$GITHUB_SHA:apple/tool/tests/dialog_access" Observe.xcodeproj | tar -x -C "$d"
+          git show "$RECEIPTS:.github/date-face/capture.py" >"$d/receipts.py"
+          git show -s --format='%H %T' "$GITHUB_SHA" >"$d/recipe"
+          git checkout -q --detach "$DUO"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: 17480588557
+          run-id: 50902802091
+          merge-multiple: true
+          path: ${{ runner.temp }}/visit/notes
+          github-token: ${{ github.token }}
+      - name: Open the first menu on iOS 27.2
+        run: python3 -B -u "$RUNNER_TEMP/visit/add.py"
+      - name: Keep the visits, including any failed cases
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: two-notes
+          path: ${{ runner.temp }}/add-results
+          retention-days: 7
+          compression-level: 1
+          if-no-files-found: error

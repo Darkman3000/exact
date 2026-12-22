@@ -1,0 +1,49 @@
+{
+  "hinge": [
+    "83a3c4f89a4629112ce03d86db538dfdd53f6eab",
+    "9df3d3fcbfe3fab3881e5d4fdfbcf4a8bbdc6d32"
+  ],
+  "runtime": {
+    "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4",
+    "version": "27.2",
+    "buildversion": "24B91016s"
+  },
+  "notes": {
+    "archives/review.zip": "ac30f68161b546f838205378c1f798c44e82705d6704fc9b397365b4c2fe9148",
+    "kit/Read.m": "55c245ded455d6d72a5b2529992265eef43b0efd8301320de3cd0303dc8a7703",
+    "archives/release.zip": "a8b8e0b706470019f70e5869cc82d4cbeb5d9e678be3a1f2bc74ae5141b48ab0",
+    "kit/Window.m": "aa025bc38a924ae164c9087acf79d4ce968becccdb24d305b30a1390c5f81480",
+    "kit/app.test.contract": "7d9759f854dd9b4c83b6118db2207916b202375d5da3e5cdd30d5a2ebd898a68",
+    "kit/app.ts": "2624e64f26a0803cce5196d8ffee85dd1b7e41bd79b33847475d4ab112a0bee7",
+    "kit/appkit.py": "dd15f3b380bce2f51275a2e791ff127ddb6f61214f78cffbd054e401e8b07f5b",
+    "kit/audit.py": "8ac1fe5b1cee55f73f581426f96f78068d3146bae6a44a5104ab9ff6e515e03b",
+    "kit/build.py": "bfe16ebed6d6287d3fcb5b65e94db41f0eff3fc74b3e2e9763f051018af22827",
+    "kit/builds.json": "b0d2585f1b33b43d996b405322d64f5038f40020b6fdffe5c3efb1a752b38e8b",
+    "kit/check.py": "798e26c8c40f4f7bc601cef25cdc0b94f2e5eadcd137619c862cf414a1bd52bf",
+    "kit/class_table.py": "76649dc070e0d1e0c0059ecdcf9c5fd7637d8ff5b2b64174ba8d3b1b8c670efc",
+    "kit/cover.py": "d4e81fd753cda0e5ae97197b8617a8c18cfa076d67e59a6d0d7db7a1b0b7058a",
+    "kit/kit.sha256": "61dceb2592d4c59d7118c029d2be7d8bbf716e89d270728352533f8301aa450c",
+    "kit/notes.py": "25c6ee35f7382a8a2015b7f0208f0161c3b8c7ef8c60bb24fb8e026522140702",
+    "kit/paired.py": "18cbbc459a17a4526676de5357bad020305bd58bf9ec3a0a2a75e2faca3660be",
+    "kit/plain.contract": "e95bb1df581ef5b20f5ec5bd2b05029af2c70a1f806fa21357d49ba2c6c39ca4",
+    "kit/product.py": "ff3172db17fb03518e8fcb5d41d0658ebb636a0c7ecf990fbd34c2130222bcab",
+    "kit/release.py": "06aab4f8a475f4f6879db4a0bff7f82abec2bb3115007e43d1d2df781d48a6e2",
+    "kit/tabs.contract": "682f8c5ae5d495e260e473f8e3e0d7bec95d25c553de4369cdef03d087111063",
+    "kit/visit.py": "0140797b454415c89fb4c7e16551473dc65f2993e38da989e03c41e350d49ca3",
+    "kit/watch.py": "4c9e469ce93a9b937791e63710e07b7421aa1c25bf0f73e68e5ec264c1fc02fa",
+    "recipe": "086e2c6b57225c3192733139b19d886c9d43cf4400a227fee3e3376948397559",
+    "selection.json": "ce3c7fa4e3d1d988f4ef6f982968936a45b1263cca486a1d9f66de85bb7a5d58"
+  },
+  "arms": [
+    "release",
+    "review"
+  ],
+  "cases": [
+    "plain-disabled",
+    "plain-automatic",
+    "tabs-disabled",
+    "tabs-automatic",
+    "plain-default",
+    "tabs-default"
+  ]
+}
