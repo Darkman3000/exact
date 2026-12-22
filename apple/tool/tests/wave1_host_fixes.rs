@@ -203,6 +203,11 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
         assert_ne!(seeded, style_src, "{name} anchor must exist in Style.swift");
         compile(tmp.path(), &seeded, name)
     };
+    let elevated_results = seed(
+        "style_elevated_results",
+        "if resultParent(self, node) != nil { return rank ?? 0 }",
+        "",
+    );
     let no_overflow = seed(
         "style_no_overflow",
         "if view.clipsToBounds { return false }",
@@ -274,6 +279,10 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
             "positioned content obscures the native scroll edge",
         );
     }
+    expect_failure(
+        &elevated_results,
+        "the result root covered the system preview",
+    );
     expect_failure(&no_overflow, "scrolled content lost its tap");
     expect_failure(&shallow, "deep overflow lost its tap");
     expect_failure(&unscrolled, "scrolled content lost its tap");
@@ -687,7 +696,6 @@ fn dialogs_update_disabled_in_place_and_retry_show_mid_transition() {
 }
 
 const DISPOSE_HARNESS_SWIFT: &str = r#"
-import Foundation
 import UIKit
 
 enum SceneTable: UInt32 { case dialog = 1, dialogpart = 2, invocation = 3 }
@@ -750,8 +758,10 @@ func installAppInputs(_ p: UnsafeMutableRawPointer?) -> Bool { true }
 func openAppSession(_ v: SessionView, _ s: UnsafeMutableRawPointer, _ location: String, launching: Bool) -> Bool { true }
 func pumpAppTransport(_ v: SessionView) {}
 func defersAppSession(_ t: SessionView.Type) -> Bool { true }
+func detachStack(_ controller: UIViewController) {}
 
 extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
+  func hostViewController(for view: UIView? = nil) -> UIViewController? { nil }
   var viewportOutlet: UInt32? { nil }
   func fieldCompletionAcknowledged(_ accepted: Bool) {}
   func take() {}
@@ -802,10 +812,9 @@ struct DisposeMain {
     nav.delegate = view
     let field = UITextField()
     field.delegate = view
-    let delegateObj = NSObject()
     view.views[1] = field
     view.fieldValues[2] = "orphan"
-    view.dirtyFields[2] = "orphan"
+    view.dirtyFields[2] = ("orphan", .input)
     view.composingFields[2] = FieldComposition()
     view.entryByNode[1] = ExactSceneEntry(node: 1, visit: 1, outlet: 1)
     view.orderIndex = [ObjectIdentifier(view): [ObjectIdentifier(field): 0]]
@@ -813,7 +822,7 @@ struct DisposeMain {
     view.recyclePool = NSObject()
     view.navigation[1] = nav
     view.routeDetents[1] = [.medium()]
-    view.windowHost = delegateObj
+    view.windowHost = NSObject()
     view.dialogues.controllers[9] = UIViewController()
     view.dialogues.handlers[9] = { _ in }
     view.dialogues.actionShapes[9] = ["a"]

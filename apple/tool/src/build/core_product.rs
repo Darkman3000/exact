@@ -506,9 +506,7 @@ impl Selected {
         header: &mut String,
         registry: &mut String,
     ) {
-        if !images || !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
-            return;
-        }
+        return_if!(!images || !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)));
         let prefix = CapturedInputs::session_prefix(selected_inputs, worker_engine);
         let symbol = format!("{prefix}image_sizes");
         *header += &format!(
@@ -871,6 +869,7 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
+    pub mac_table: bool,
     pub selection_events: bool,
     pub mac_replacements: bool,
     pub mac_text_export: bool,
@@ -1016,6 +1015,7 @@ fn host_cfgs(
         (mac && plan.mac_text_export, "exact_mac_text_export"),
         (mac && plan.mac_export_check, "exact_mac_export_check"),
         (mac && plan.mac_reader, "exact_mac_reader"),
+        (mac && plan.mac_table, "exact_mac_table"),
         (mac && inputs && plan.app_modules, "exact_mac_modules"),
         (mac && calls && plan.data_actor.is_none(), "exact_mac_calls"),
     ])

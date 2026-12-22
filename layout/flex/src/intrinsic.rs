@@ -50,14 +50,39 @@ impl Intrinsic {
         let c = &self.c;
         let orthogonal = vertical(s.writing) != vertical(c.writing);
         let child_inline_axis = usize::from(orthogonal);
-        let basis = item.base.map(|v| v + item.metrics.edges[item.axis]);
-        if c.main == 0 && !orthogonal && item.has_keywords(s, child_inline_axis) {
-            item.resolve_inline_keywords(s, sizes.max_content, sizes);
+        // A ratio transfer supplies a content basis for distribution. Only a
+        // resolved basis length can clamp the preferred contribution (§9.9.3).
+        let basis = item
+            .base
+            .filter(|_| item.basis_from_length)
+            .map(|v| v + item.metrics.edges[item.axis]);
+        let mut contribution = sizes;
+        if c.main == 0 && !orthogonal {
+            let fitted = item.resolve_inline_keywords(s, sizes.max_content, sizes);
+            if !s.ratio_can_grow_to_content(0) {
+                contribution = fitted;
+            }
+        } else if c.main == 1
+            && !orthogonal
+            && !replaced
+            && s.size[0] == LengthValue::Auto
+            && item.keywords.preferred(0).is_none()
+        {
+            // The column fits its width to the preferred contribution before
+            // the item can use that width to measure a content basis.
+            let m = &item.metrics;
+            if let Some(width) = m.size[1].and_then(|h| m.ratio(s, 0, m.clamp(1, h))) {
+                contribution = MinMaxSizes::fixed(if s.ratio_can_grow_to_content(0) {
+                    width.max(sizes.min_content)
+                } else {
+                    width
+                });
+            }
         }
         if c.main == 0 {
             item.supply_content(s, sizes.min_content, sizes.max_content, replaced);
         }
-        let sizes = item.wrapped_column_sizes(s, c, sizes);
+        let sizes = item.wrapped_column_sizes(s, c, contribution);
         let pref_kw = item.keywords.preferred(child_inline_axis);
         for (i, contribution) in [sizes.min_content, sizes.max_content]
             .into_iter()
@@ -155,7 +180,7 @@ impl Intrinsic {
                         return FrameStep::Continue;
                     }
                     let orthogonal = vertical(s.writing) != vertical(self.c.writing);
-                    let question = if orthogonal {
+                    let mut question = if orthogonal {
                         let space = item.base_space(s, &self.c, self.input.env);
                         Question {
                             node,
@@ -172,6 +197,16 @@ impl Intrinsic {
                             kind: QuestionKind::Intrinsic(intrinsic_input(ctx.tree, node, &space)),
                         }
                     };
+                    // A lower bound for each minimum keeps the minimum sums lower bounds
+                    // and leaves the maximum sums exact. Only keywords read the minimum.
+                    if self.input.max_content_only
+                        && !parent.uses_intrinsic_keyword(0)
+                        && item.max_content_suffices(s, &self.c)
+                    {
+                        if let QuestionKind::Intrinsic(input) = &mut question.kind {
+                            input.max_content_only = true;
+                        }
+                    }
                     self.pending = Some(item);
                     return FrameStep::Ask(question);
                 }
@@ -183,7 +218,8 @@ impl Intrinsic {
         // main limits or uses this width to resolve intrinsic height limits.
         let intrinsic_bound = !self.input.ignore_inline_bounds && parent.has_intrinsic_bounds(0);
         let content_only = self.input.ignore_preferred_inline_size
-            && (!in_flow(parent)
+            && (self.input.definite_block.is_none()
+                || !in_flow(parent)
                 || intrinsic_bound
                 || parent.size[1].is_intrinsic_keyword()
                 || parent.has_intrinsic_bounds(1) && !parent.has_intrinsic_bounds(0)
@@ -222,12 +258,12 @@ impl Intrinsic {
                 max_content: self.c.metrics.clamp(0, max.max(min)),
             }));
         }
-        // A preferred block size can determine both inline limits. With only
-        // a parent-assigned height, the ratio is a floor on the content range.
+        // A parent-assigned height sets a floor on the content range.
+        // With a definite inline preference it supplies both intrinsic limits.
         let limit = transferred.filter(|_| {
             self.input.ignore_preferred_inline_size
                 && parent.has_intrinsic_bounds(0)
-                && (self.input.definite_block.is_none() || self.c.metrics.size[0].is_some())
+                && self.c.metrics.size[0].is_some()
         });
         let metrics = self.c.metrics;
         // With automatic height the block limits still constrain the range
