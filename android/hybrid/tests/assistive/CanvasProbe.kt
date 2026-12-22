@@ -424,6 +424,13 @@ private fun checkBoxClips(context: Context) {
     view.draw(Canvas(pixels))
     expect(32, 24, Color.RED)
     expect(32, 56, Color.WHITE)
+
+    // A new page can reuse the same node ID without ever filling the canvas.
+    page.mountedAt++
+    pixels.eraseColor(Color.TRANSPARENT)
+    view.draw(Canvas(pixels))
+    expect(32, 24, Color.RED)
+    expect(32, 56, Color.TRANSPARENT)
 }
 
 internal fun checkDefaultSheetDrag(context: Context) {
