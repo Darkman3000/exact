@@ -146,6 +146,13 @@ def sample(name):
     return app
 
 
+def link_arguments(platform, app):
+    args = ["build", platform, "--app", app / "app.contract", "core"]
+    if platform == "simulator":
+        args.append("--manifest-id")
+    return args
+
+
 def build(platform, app, cli, apple, source):
     def inputs():
         return {p.name: sha(p) for p in app.glob("app.*")}
@@ -157,8 +164,7 @@ def build(platform, app, cli, apple, source):
     run("check", cli, "check", "ios", cwd=app)
     if "app.test.contract" in before:
         run("test", cli, "test", cwd=app)
-    result = json.loads(run("link", apple, "build", platform, "--app", app / "app.contract",
-                            "core", "--manifest-id"))
+    result = json.loads(run("link", apple, *link_arguments(platform, app)))
     assert result["verdict"] == "pass" and result["exit_code"] == 0
     product = result["result"]
     bundle = (SDK / product["bundle"]).resolve(strict=True)
@@ -167,37 +173,3 @@ def build(platform, app, cli, apple, source):
     assert before == inputs() and not run("after", "git", "status", "--porcelain", "-uall")
     record("receipt", dict(sdk=source, inputs=before, platform=platform, product=product, **checked))
     return product
-
-
-def main():
-    global OUT
-    results = OUT
-    platform, names = os.environ["PLATFORM"], os.environ["APPS"].split()
-    assert platform in {"device", "simulator"} and names and all(s.isalpha() and s.isascii() for s in names)
-    error = False
-    OUT = results / "tools"
-    OUT.mkdir()
-    source, cli, apple = prepare()
-    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as table:
-        print(f"### {platform.title()} bytes at `{source[0][:8]}`\n", file=table)
-        print("| App | Executable bytes | Bundle bytes |\n| --- | ---: | ---: |", file=table)
-        for name in names:
-            print(f"Building {name}", flush=True)
-            OUT = results / name
-            OUT.mkdir()
-            try:
-                product = build(platform, sample(name), cli, apple, source)
-                row = f"{product['executable_bytes']:,} | {product['bundle_bytes']:,}"
-                print(f"{name} {row}", flush=True)
-            except Exception:
-                (OUT / "failure.txt").write_text(traceback.format_exc())
-                row, error = "See failure.txt | —", True
-                print(f"Could not qualify {name}", flush=True)
-            print(f"| {name} | {row} |", file=table, flush=True)
-
-    if error:
-        raise SystemExit("Some apps failed. See each app’s build log.")
-
-
-if __name__ == "__main__":
-    main()

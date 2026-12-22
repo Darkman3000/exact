@@ -1,0 +1,27 @@
+{
+  "before": {
+    "pin": "6aa340cd9f96574854c04dcc0ff0cb70face29a0",
+    "tree": "f7c8d5ff90ce5b157f3178e03afc2a307c1c0d32"
+  },
+  "after": {
+    "pin": "af77324f67d78c0589c6bf097eb721bf4d0a7c77",
+    "tree": "1633719bd43c1c31dc2af306eea8ca6b649b3ad1"
+  },
+  "groups": {
+    "plain": [
+      "hello",
+      "counter",
+      "reported"
+    ],
+    "lists": [
+      "rooms",
+      "shop",
+      "presses"
+    ],
+    "budgets": []
+  },
+  "judges": [
+    "current_device_products_stay_within_their_ceilings",
+    "fixed_text_release_omits_unused_engine_links"
+  ]
+}
