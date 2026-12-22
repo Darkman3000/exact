@@ -216,6 +216,10 @@ pub fn plan_uses_accent_color(p: &Plan) -> bool {
     binds_style(p, &[StyleId::AccentColor])
 }
 
+pub fn plan_uses_caret_color(p: &Plan) -> bool {
+    binds_style(p, &[StyleId::CaretColor])
+}
+
 pub(super) fn binds_style(p: &Plan, styles: &[StyleId]) -> bool {
     p.bindings
         .iter()

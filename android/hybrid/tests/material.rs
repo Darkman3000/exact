@@ -3,6 +3,9 @@
 //! Android translucent + hairline fallback, and dynamic state transitions).
 
 #[cfg(exact_native)]
+mod wire;
+
+#[cfg(exact_native)]
 mod material_tests {
     use exact_android::{FixedMeasure, Session};
     use exact_engine_api::{SafeAreaInsets, Viewport};
@@ -134,14 +137,7 @@ component App
                 skip_str(delta, &mut at); // test_id
                 skip_str(delta, &mut at); // image
                 skip_str(delta, &mut at); // placeholder
-                at += match u8_at(delta, &mut at) {
-                    0 => 0,
-                    1 | 2 => 8,
-                    3 | 7 => 24,
-                    4 | 5 => 16,
-                    6 => 32,
-                    tag => panic!("unexpected field_hints tag {tag}"),
-                };
+                at += super::wire::field_hints_len(&delta[at..]);
             }
         }
         out

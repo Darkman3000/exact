@@ -50,10 +50,11 @@ pub fn check_colour_boot_admission(
     }
     if !has_colour_scopes
         && (exact_core_link::plan_uses_accent_color(plan)
-            || exact_core_link::plan_uses_color_scheme(plan))
+            || exact_core_link::plan_uses_color_scheme(plan)
+            || exact_core_link::plan_uses_caret_color(plan))
     {
         return Err(
-            "plan uses accent-color or color-scheme scopes, which requires --cfg exact_native --cfg exact_scene_admission on android/hybrid"
+            "plan uses accent-color, caret-color or color-scheme scopes, which requires --cfg exact_native --cfg exact_scene_admission on android/hybrid"
                 .into(),
         );
     }

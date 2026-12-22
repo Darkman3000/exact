@@ -489,6 +489,9 @@ impl Session {
                 );
                 #[cfg(exact_dynamic_colours)]
                 let track_scope = !self.dynamic_colours.accent_text_nodes.is_empty();
+                for id in inv.caret {
+                    add_mask(id, MASK_META_STR);
+                }
                 for id in inv.scheme {
                     add_mask(id, MASK_PAINT | MASK_TEXT_STYLE | MASK_META_STR);
                     #[cfg(exact_dynamic_colours)]

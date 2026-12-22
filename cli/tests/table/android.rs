@@ -449,3 +449,20 @@ fn android_paint_diagnostics_point_to_the_literal_and_leave_open_values_to_the_r
         assert_eq!(open.exit_code, 0, "{:?}", open.findings);
     }
 }
+
+#[test]
+fn android_check_and_build_admit_field_caret_colours() {
+    let source = r##"component App:
+  view:
+    column caret-color="light-dark(#123456, #abcdef)":
+      input aria-label="Name"
+      textarea aria-label="Body" caret-color="transparent"
+"##;
+    for command in [
+        "exact check android --strict",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let out = run_app(command, source);
+        assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
+    }
+}

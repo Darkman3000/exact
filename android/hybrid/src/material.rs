@@ -7,14 +7,21 @@ use exact_scene::{ColourScope, Revision, ScopeAccent, ScopeScheme, Table};
 #[cfg(all(exact_native, exact_scene_admission))]
 use std::collections::{BTreeSet, HashMap};
 
-/// Cached non-inherit `Table::ColourScope` state per node: `(scheme, accent, light, dark)`.
 #[cfg(exact_scene_admission)]
-pub(crate) type ScopeKey = (u32, u32, u32, u32);
+pub(crate) const CARETS: bool = cfg!(any(not(exact_core_product), exact_caret_color));
+
+#[cfg(exact_scene_admission)]
+fn inherits(scope: &ColourScope) -> bool {
+    scope.scheme == ScopeScheme::Inherit as u32
+        && scope.accent == ScopeAccent::Inherit as u32
+        && (!CARETS || scope.caret == ScopeAccent::Inherit as u32)
+}
 
 /// Nodes invalidated by `Table::ColourScope` updates across one revision.
 #[cfg(exact_scene_admission)]
 pub(crate) struct ScopeInvalidations {
     pub scheme: Vec<u32>,
+    pub caret: Vec<u32>,
     #[cfg(exact_dynamic_colours)]
     pub accent: Vec<u32>,
 }
@@ -24,13 +31,11 @@ pub(crate) struct ScopeInvalidations {
 pub(crate) fn record_whole_scope(
     snapshot: &Snapshot,
     id: u32,
-    sent_scopes: &mut HashMap<u32, ScopeKey>,
+    sent_scopes: &mut HashMap<u32, ColourScope>,
 ) {
     if let Some((scope, _)) = snapshot.row::<ColourScope>(id) {
-        let is_inherit = scope.scheme == ScopeScheme::Inherit as u32
-            && scope.accent == ScopeAccent::Inherit as u32;
-        if !is_inherit {
-            sent_scopes.insert(id, (scope.scheme, scope.accent, scope.light, scope.dark));
+        if !inherits(scope) {
+            sent_scopes.insert(id, *scope);
         }
     }
 }
@@ -63,7 +68,7 @@ pub(crate) fn effective_dark(
     host_dark
 }
 
-/// Collect descendants whose effective colour scheme or `accent-color` changed across `rev` or
+/// Collect descendants whose effective colour scheme, caret or accent changed across `rev` or
 /// due to reparenting existing same-generation subtrees (`reparented_roots`), updating
 /// `sent_scopes` once. Stops at unchanged nested overrides (`P1`).
 #[cfg(exact_scene_admission)]
@@ -71,19 +76,17 @@ pub(crate) fn collect_scope_invalidations(
     snapshot: &Snapshot,
     rev: &Revision,
     reparented_roots: &[u32],
-    sent_scopes: &mut HashMap<u32, ScopeKey>,
+    sent_scopes: &mut HashMap<u32, ColourScope>,
 ) -> ScopeInvalidations {
-    let inherit_key: ScopeKey = (
-        ScopeScheme::Inherit as u32,
-        ScopeAccent::Inherit as u32,
-        0,
-        0,
-    );
+    let mut caret_roots = Vec::new();
     let mut scheme_roots: Vec<u32> = Vec::new();
     #[cfg(exact_dynamic_colours)]
     let mut accent_roots: Vec<u32> = Vec::new();
     for &id in reparented_roots {
         let scope = snapshot.row::<ColourScope>(id).map(|(s, _)| s);
+        if CARETS && scope.is_none_or(|s| s.caret == ScopeAccent::Inherit as u32) {
+            caret_roots.push(id);
+        }
         if scope.is_none_or(|s| s.scheme == ScopeScheme::Inherit as u32) {
             scheme_roots.push(id);
         }
@@ -109,27 +112,35 @@ pub(crate) fn collect_scope_invalidations(
         if node_removed && snapshot.item(id).is_none() {
             continue;
         }
-        if prev.0 != ScopeScheme::Inherit as u32 {
+        if CARETS && prev.caret != ScopeAccent::Inherit as u32 {
+            caret_roots.push(id);
+        }
+        if prev.scheme != ScopeScheme::Inherit as u32 {
             scheme_roots.push(id);
         }
         #[cfg(exact_dynamic_colours)]
-        if prev.1 != ScopeAccent::Inherit as u32 {
+        if prev.accent != ScopeAccent::Inherit as u32 {
             accent_roots.push(id);
         }
     }
     for row in &rev.scopes {
-        let next: ScopeKey = (row.scheme, row.accent, row.light, row.dark);
-        let prev = sent_scopes.get(&row.node).copied().unwrap_or(inherit_key);
-        if next.0 == ScopeScheme::Inherit as u32 && next.1 == ScopeAccent::Inherit as u32 {
-            sent_scopes.remove(&row.node);
+        let prev = if inherits(row) {
+            sent_scopes.remove(&row.node)
         } else {
-            sent_scopes.insert(row.node, next);
+            sent_scopes.insert(row.node, *row)
         }
-        if next.0 != prev.0 {
+        .unwrap_or_default();
+        if CARETS
+            && (row.caret, row.caret_light, row.caret_dark)
+                != (prev.caret, prev.caret_light, prev.caret_dark)
+        {
+            caret_roots.push(row.node);
+        }
+        if row.scheme != prev.scheme {
             scheme_roots.push(row.node);
         }
         #[cfg(exact_dynamic_colours)]
-        if (next.1, next.2, next.3) != (prev.1, prev.2, prev.3) {
+        if (row.accent, row.light, row.dark) != (prev.accent, prev.light, prev.dark) {
             accent_roots.push(row.node);
         }
     }
@@ -175,8 +186,14 @@ pub(crate) fn collect_scope_invalidations(
         |s| s.accent != ScopeAccent::Inherit as u32,
         crate::dynamic_colours::node_follows_accent,
     );
+    let caret = walk(
+        caret_roots,
+        |s| s.caret != ScopeAccent::Inherit as u32,
+        |snap, id| snap.row::<exact_scene::FieldHints>(id).is_some(),
+    );
     ScopeInvalidations {
         scheme,
+        caret,
         #[cfg(exact_dynamic_colours)]
         accent,
     }

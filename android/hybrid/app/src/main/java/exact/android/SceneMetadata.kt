@@ -143,6 +143,7 @@ internal data class FieldHints(
     val left: Float = 0f,
     val scrollMarginTop: Float = 0f,
     val scrollMarginBottom: Float = 0f,
+    val caretColor: Int? = null,
 )
 
 internal fun ByteBuffer.readFieldHints(tag: Int): FieldHints {
@@ -151,14 +152,17 @@ internal fun ByteBuffer.readFieldHints(tag: Int): FieldHints {
         val imagePadding = float
         return FieldHints(traits, 0, float, float, float, float, scrollMarginTop = imagePadding)
     }
-    val traits = int
+    val packed = int
+    val hasCaret = 1 shl 20
+    val traits = packed and hasCaret.inv()
     val color = int
+    val caret = if (packed and hasCaret != 0) int else null
     val above = if (tag >= 5) float else 0f
     val below = if (tag >= 5) float else 0f
     return if (tag == 3 || tag == 6) {
-        FieldHints(traits, color, float, float, float, float, above, below)
+        FieldHints(traits, color, float, float, float, float, above, below, caret)
     } else {
-        FieldHints(traits, color, scrollMarginTop = above, scrollMarginBottom = below)
+        FieldHints(traits, color, scrollMarginTop = above, scrollMarginBottom = below, caretColor = caret)
     }
 }
 

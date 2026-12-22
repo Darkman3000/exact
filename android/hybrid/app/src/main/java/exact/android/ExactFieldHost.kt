@@ -1,7 +1,10 @@
 package exact.android
 
 import android.content.Context
+import android.graphics.BlendMode
+import android.graphics.BlendModeColorFilter
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -239,6 +242,8 @@ internal class ExactFieldHost(
         var typefaceKey: Long = typefaceKey(0, 400, false)
         var textColor: Int = 0
         var textColorSet: Boolean = false
+        var caretColor: Int? = null
+        var nativeCursorFilter: ColorFilter? = null
         var hintColor: Int = 0
         var hintColorSet: Boolean = false
         var hint: String = ""
@@ -957,6 +962,15 @@ internal class ExactFieldHost(
             edit.setTextColor(tColor)
         }
         val field = node.fieldHints
+        val caret = field?.caretColor
+        if (binding.caretColor != caret) {
+            edit.textCursorDrawable?.mutate()?.let { cursor ->
+                if (binding.caretColor == null) binding.nativeCursorFilter = cursor.colorFilter
+                cursor.colorFilter = if (caret == null) binding.nativeCursorFilter else BlendModeColorFilter(caret, BlendMode.SRC_IN)
+                edit.invalidate()
+            }
+            binding.caretColor = caret
+        }
         val hColor = if (field != null && ((field.traits and PLACEHOLDER_COLOURED_BIT) != 0 || field.placeholderColor != 0)) {
             field.placeholderColor
         } else if (darkMode) {

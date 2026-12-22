@@ -128,7 +128,15 @@ fn check_colour_boot_admission_covers_all_four_cfg_combinations_p13() {
     )
     .unwrap();
 
+    let caret = contract::compile(
+        "component App\n  view\n    input aria-label=\"Name\" caret-color=\"#123456\"\n",
+    )
+    .unwrap();
     for (dyn_col, scopes) in [(false, false), (true, false), (false, true), (true, true)] {
+        assert_eq!(
+            exact_android::check_colour_boot_admission(&caret, dyn_col, scopes).is_ok(),
+            scopes
+        );
         assert!(exact_android::check_colour_boot_admission(&plain, dyn_col, scopes).is_ok());
         assert_eq!(
             exact_android::check_colour_boot_admission(&roles, dyn_col, scopes).is_ok(),
