@@ -168,10 +168,11 @@ final class Observe: XCTestCase {
     let zero = app.staticTexts["Row 0"]
     XCTAssertTrue(zero.waitForExistence(timeout: 20))
     let size = CGSize(width: 951, height: 669)
-    let settled = app.wait(for: \.frame.size, toEqual: size, timeout: 10)
-    mark("size", ["settled": settled, "frame": NSCoder.string(for: app.frame)])
+    let window = app.windows.firstMatch
+    let settled = window.wait(for: \.frame.size, toEqual: size, timeout: 10)
+    mark("size", ["settled": settled, "window": NSCoder.string(for: window.frame)])
     sample(app, name + "-opened")
-    XCTAssertEqual(app.frame.size, size)
+    XCTAssertEqual(window.frame.size, size)
     let row = app.staticTexts["Row 6"]
     let first = row.frame.midY
     drag(app, path, speed)

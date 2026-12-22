@@ -21,7 +21,8 @@
     "buildversion": "24B91016s"
   },
   "order": {
-    "first": "reported"
+    "first": "reported",
+    "edge": "edge"
   },
   "contents": "3842937765fbed9bbb763b1aec3ea911b89283fd37977c2f0c36e17d6494e42b"
 }
