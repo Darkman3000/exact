@@ -52,12 +52,11 @@ internal open class InputEditText(context: Context) : EditText(context) {
             outline = null
             return
         }
-        // GradientDrawable centres the stroke on its rounded rectangle.
+        // Keep the background radius at the inner edge. A tighter arc can expose stroke pixels.
         val edge = border.toFloat()
-        val r = (radius - edge / 2).coerceAtLeast(0f)
         outline = (outline ?: Path()).apply {
             rewind()
-            addRoundRect(edge, edge, width - edge, height - edge, r, r, Path.Direction.CW)
+            addRoundRect(edge, edge, width - edge, height - edge, radius, radius, Path.Direction.CW)
         }
     }
 

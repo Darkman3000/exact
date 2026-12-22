@@ -119,7 +119,7 @@ class CanvasProbe : Instrumentation() {
                 checkBoxClips(targetContext)
                 checkDefaultSheetDrag(targetContext)
                 val inkErrors = mutableListOf<String>()
-                for (dpi in listOf(160, 420)) {
+                for (dpi in listOf(160, 240, 320, 420, 560)) {
                     val config = Configuration().apply { densityDpi = dpi }
                     checkInputInk(targetContext.createConfigurationContext(config), inkErrors)
                 }
@@ -504,6 +504,7 @@ private fun checkInputInk(context: Context, errors: MutableList<String>) {
     checkLine(FieldHints(0, 0, bottom = 40f))
     checkLine(FieldHints(0, 0, top = 40f))
     val short = FieldHints(0, 0, top = 8f, right = 8f, bottom = 8f, left = 8f)
+    checkLine(short)
     val editor = checkLine(short, 32f)
     if (editor.baseline != baseline) errors += "Short input changed the baseline at density=$density"
     check(editor.requestFocus())
