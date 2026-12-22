@@ -394,6 +394,36 @@ private fun checkBoxClips(context: Context) {
     view.draw(Canvas(pixels))
     expect(32, 32, Color.BLUE)
     check(CanvasAccessibility.hitVirtualAt(scene, 32f, 32f, 64f, 64f) == 9)
+
+    // The window can reuse its pixels after the page shrinks above the keyboard.
+    val page = SceneNode(16).apply {
+        width = 384f
+        height = 32f
+        bgColor = Color.WHITE
+        children = intArrayOf(17)
+    }
+    val composer = SceneNode(17).apply {
+        parentId = page.id
+        width = 64f
+        height = 16f
+        y = 16f
+        bgColor = Color.RED
+    }
+    scene.roots = intArrayOf(page.id)
+    scene.nodes[page.id] = page
+    scene.nodes[composer.id] = composer
+    pixels.eraseColor(Color.TRANSPARENT)
+    view.draw(Canvas(pixels))
+    expect(32, 40, Color.TRANSPARENT)
+    page.height = 64f
+    composer.y = 48f
+    view.draw(Canvas(pixels))
+    expect(32, 56, Color.RED)
+    page.height = 32f
+    composer.y = 16f
+    view.draw(Canvas(pixels))
+    expect(32, 24, Color.RED)
+    expect(32, 56, Color.WHITE)
 }
 
 internal fun checkDefaultSheetDrag(context: Context) {
