@@ -654,12 +654,13 @@ impl<'a> NodeContext<'a> {
                             route_frame = format!(",scrollFrame:items[{index}][0]");
                         }
                         let value = keep(census, value)?;
-                        if plan.facts.worlds.navigation() {
+                        let declared = split && !plan.route_splits.is_empty();
+                        if plan.facts.worlds.navigation() || declared {
                             route_frame.push_str(&format!(",allocation:{value}"));
                         }
                         inert = format!(",inert:{value}!=={outlet}");
                         // A declared split can reveal an older entry on resize without changing the outlet.
-                        always_shown = (split && !plan.route_splits.is_empty())
+                        always_shown = declared
                             || outlet_literal.is_some_and(|key| {
                                 crate::routes::split::literal_value(plan, b.expr) == Some(key)
                             });

@@ -471,6 +471,7 @@ struct MacTransitions {
 }
 
 struct ExactSceneEntry {
+  var visit: UInt64 = 0
   var node: UInt32
   var back_withheld: UInt32 = 0
   var outlet: UInt32 = 1

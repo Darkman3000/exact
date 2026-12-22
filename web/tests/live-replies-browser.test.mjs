@@ -932,9 +932,23 @@ test('a reader grants same-origin workers only with an inventoried app worker', 
     const result = build('work.mjs');
     expect(result.exitCode,result.stdout.toString().slice(0,850)).toBe(0);
     writeFileSync(out+'.json',result.stdout);
-    const {found} = await staticPublication(out)('/');
+    const serve = staticPublication(out);
+    const {found} = await serve('/');
     expect(found.policy).toContain("worker-src 'self';");
+    const routes = [];
+    for await (const asset of serve.workerAssets()) routes.push(asset.route);
+    expect(routes).toContain('/exact-app-modules/work.mjs');
+    expect(routes).not.toContain('/index.html');
     const record = JSON.parse(result.stdout);
+    const stale = structuredClone(record);
+    const image = 'assets/icons/stale.000000000000.svg';
+    await Bun.write(join(out, image), '<svg/>');
+    stale.result.files.push({file: image, raw: 6});
+    stale.artifacts.push({path: join(out, image), revision: new Bun.CryptoHasher('sha256').update('<svg/>').digest('hex')});
+    writeFileSync(out + '.json', JSON.stringify(stale));
+    await expect(Array.fromAsync(staticPublication(out).workerAssets())).rejects.toThrow('Unexpected reader asset');
+    writeFileSync(join(out, 'exact-app-modules/work.mjs'), 'postMessage("changed")');
+    await expect(Array.fromAsync(serve.workerAssets())).rejects.toThrow('Publication file has changed');
     let digest = record.receipt.input.inputs_sha256;
     for (const [file, source] of [['index.mjs', 'export function implementation(){return {load:()=>"yo"}}'],
                                   ['work.mjs', 'postMessage("go")']]) {

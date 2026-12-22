@@ -963,7 +963,7 @@ function makeRichEnv(extra = {}) {
     vm.runInContext(`
       nav = { stack: __stack, next: 99 };
       routeSplitNodes.clear();
-      for (const n of __nodes) routeSplitNodes.set(n, { attrs: { 'data-route-top': 'false' }, key: n.dataset.k });
+      for (const [i, n] of __nodes.entries()) routeSplitNodes.set(n, { allocation: __stack[i][0], attrs: { 'data-route-top': 'false' }, key: n.dataset.k });
       routeSplitDeclCommit();
     `, ctx);
     return {

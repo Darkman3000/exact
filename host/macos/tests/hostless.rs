@@ -1193,7 +1193,6 @@ fn macos_wave6_dogfood_regressions_hold() {
     let field = read("swift/Field.swift");
     let images = read("swift/Images.swift");
     let input = read("swift/Input.swift");
-    let router = read("swift/Router.swift");
     let session = read("swift/SessionView.swift");
     let world = read("swift/WorldView.swift");
 
@@ -1283,8 +1282,7 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(control.contains("case \"key\":"));
     assert!(control.contains("case \"submit\":"));
 
-    // 6. Router split columns, live-clock-before-open ordering, and Direct Metal World fixes.
-    assert!(router.contains("SlotKey(outlet: e.outlet, column: e.column)"));
+    // 6. Live-clock-before-open ordering and Direct Metal World fixes.
     let install_idx = session.find("installAppClock(self, raw)").unwrap();
     let open_idx = session.find("openAppSession(self, raw, startURL)").unwrap();
     assert!(

@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use exact_core::style_ir::{Display, StyleOperand, StylePropId, StyleValue};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_eval::routes::{
-    active_split_layout, project_stacks_with_presentation_requests, ColumnRect, SplitSpec,
+    bounded_layout, project_stacks_with_presentation_requests, ColumnRect, SplitSpec,
     StackPresentation, ViewportGeometry,
 };
 use exact_plan::{Plan, Value};
@@ -790,15 +790,13 @@ pub(super) fn route_columns(
             }
         }
         let rtl = turn.is_rtl(primary_outlet);
-        let active = active_split_layout(
+        let active = bounded_layout(
+            plan,
             &router,
             &projected,
             splits,
             geom,
-            outlet_x,
-            outlet_w,
-            rtl,
-            !outlet_placeholders.is_empty(),
+            (outlet_x, outlet_w, rtl, !outlet_placeholders.is_empty()),
         );
         if active.columns.len() == 1 {
             // A compact pane keeps its authored layout. Only its container

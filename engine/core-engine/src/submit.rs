@@ -326,6 +326,13 @@ where
         writes: &mut Vec<Write>,
         mut verdict: Verdict,
     ) -> Verdict {
+        #[cfg(exact_native)]
+        if ROUTES
+            && !self.plan.route_splits.is_empty()
+            && (entering || self.view.entries.split_focus == Some(id))
+        {
+            self.view.entries.split_focus = entering.then_some(id);
+        }
         let route = match self.focus_route(id, entering) {
             Ok(route) => route,
             Err(verdict) => return verdict,

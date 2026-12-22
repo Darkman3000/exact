@@ -499,19 +499,9 @@ where
             geom,
             |visit| session.presentation_request(visit),
         );
-        let (outlet_x, outlet_w, rtl, has_placeholder) =
-            crate::routing::outlet_geometry(session, geom.width_px);
-        exact_route::active_split_layout(
-            &router,
-            &projected,
-            splits,
-            geom,
-            outlet_x,
-            outlet_w,
-            rtl,
-            has_placeholder,
-        )
-        .columns
+        let outlet = crate::routing::outlet_geometry(session, geom.width_px);
+        exact_core_route::bounded_layout(&self.plan, &router, &projected, splits, geom, outlet)
+            .columns
     }
 
     /// Configure the optional origin prefix used when deriving `targetContentIdentifier`

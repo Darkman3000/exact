@@ -1212,3 +1212,62 @@ fn probe_submits_a_field_without_a_scroll_view() {
         assert!(probe_texts(&probe).contains(&"Count 2"), "{name} {probe}");
     }
 }
+
+#[test]
+#[ignore = "launches a routed AppKit probe"]
+fn script_targets_only_one_live_visit() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.example.scoped","name":"Scoped"}}"#,
+    )
+    .unwrap();
+    let source = r#"routes nav:
+  home "/" split width=240 minWidth=500:
+    detail "/detail"
+    next "/next"
+component App:
+  state left = ""
+  state right = ""
+  action open:
+    nav = push(nav, "/detail")
+  action cover:
+    nav = push(nav, "/next")
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0:
+          button "Open" testId="shared" press=open
+          if e.name=="home":
+            button "Home" testId="home" press=open
+            button "Save" testId="save" disabled=true press=open
+            input bind=left testId="field" aria-label="Left" width=120 height=24
+            text `Left ${left}`
+          elif e.name=="detail":
+            button "Detail" testId="detail" press=cover
+            input bind=right testId="field" aria-label="Right" width=120 height=24
+            text `Right ${right}`
+          else:
+            button "Next" testId="next" press=open
+            input bind=right testId="field" aria-label="Next" width=120 height=24
+            text `Kept ${right}`
+"#;
+    fs::write(app.join("app.contract"), source).unwrap();
+    let host = exact_macos::build::build_or_stamp_dev_host(app, &dir.path().join("cache")).unwrap();
+    let probe = run_with_probe_and_script(
+        &host.executable,
+        &app.join("report"),
+        Some(
+            "press:home;focus:field@home;type:field@save:A;type:field@detail:B;\
+             type:field@shared:X;focus:field@absent;press:detail;type:field@detail:X",
+        ),
+    );
+    assert_eq!(
+        probe["script"]["missed"],
+        serde_json::json!(["type:field@shared:X", "focus:field@absent", "type:field@detail:X"]),
+        "{probe}"
+    );
+    let texts = probe_texts(&probe);
+    assert!(texts.contains(&"Left A") && texts.contains(&"Kept B"), "{probe}");
+}

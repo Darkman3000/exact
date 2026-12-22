@@ -351,7 +351,7 @@ export function staticPublication(dist) {
     }
   }
 
-  return async target => {
+  const serve = async target => {
     if (!target?.startsWith('/') || target.startsWith('//')) return {status: 404};
     // A static redirect can retire a spelling that no route may capture.
     const raw = target.split(/[?#]/, 1)[0];
@@ -399,4 +399,26 @@ export function staticPublication(dist) {
     if (sha256(body) !== files.get(file)) throw Error('Publication file has changed: ' + file);
     return {status, found: {route: '/' + file, body, hash: Buffer.from(files.get(file), 'hex'), policy: policies.get(file)}};
   };
+
+  // A single-document host supplies its own entry page. Keep route tables,
+  // diagnostics and fallback pages out of its offline cache.
+  serve.workerAssets = async function* () {
+    if (!worker || !files.has('exact-modules.mjs')) throw Error('Expected a reader with an app worker');
+    const modules = new Set(['exact-modules.mjs', 'exact-app-modules/index.mjs', 'exact-app-modules/' + worker,
+      'exact-motion.mjs', 'motion.wasm']);
+    for (const [file, revision] of files) {
+      if (['index.html', '404.html', 'routes.json', 'provenance.json'].includes(file)) continue;
+      if (!modules.has(file)) {
+        const image = /^assets\/(?:[\w-]+\/)*[\w.-]+\.([0-9a-f]{12})\.(?:png|svg)$/.exec(file);
+        const prefix = revision.slice(0, 12);
+        if (image?.[1] !== prefix && file !== 'assets/session.' + prefix + '.js') {
+          throw Error('Unexpected reader asset ' + file);
+        }
+      }
+      const {found} = await serve('/' + file);
+      if (found?.route !== '/' + file) throw Error('Missing reader asset ' + file);
+      yield found;
+    }
+  };
+  return serve;
 }

@@ -33,6 +33,7 @@ final class AppRouteRoots {
   }
 
   private(set) var visible = Set<UInt32>()
+  var mountedSidebar: UInt32?
   private(set) var toolbarRoutes = Set<UInt32>()
   private(set) var showBack = false
   private(set) var backAllowed = true
@@ -63,7 +64,7 @@ final class AppRouteRoots {
               && nodes.contains(UInt32(truncatingIfNeeded: row.key)))
         })
     else { return [] }
-    let entries = snapshot.entries
+    let entries = snapshot.entries.sorted { $0.column < $1.column }
     let before = visible
     select(entries, sheets: host.routeSheets) { page in
       guard before.contains(page), let root = host.views[page],
@@ -97,6 +98,7 @@ final class AppRouteRoots {
     struct SlotKey: Hashable {
       let outlet: UInt32
       let column: UInt32
+      let sidebar: Bool
     }
     struct Stack {
       let top: UInt32
@@ -109,8 +111,10 @@ final class AppRouteRoots {
     var modals: [UInt32: [ExactSceneEntry]] = [:]
     for e in entries where !tabbed || entryPresentedStack(e) != 0 {
       if e.modal_group == 0 {
-        columns[SlotKey(outlet: e.outlet, column: e.column)] = e.node
-        if e.column != 3 {
+        // AppKit hides the mounted sidebar at the end of its slide.
+        columns[SlotKey(outlet: e.outlet, column: e.column, sidebar: e.node == mountedSidebar)] = e.node
+        // A split placeholder paints a column, but cannot own the toolbar or a Back action.
+        if e.column != 3 && e.visit < (1 << 63) {
           stacks[e.outlet] = Stack(top: e.node, pushed: stacks[e.outlet] != nil)
         }
       } else {

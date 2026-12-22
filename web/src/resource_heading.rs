@@ -59,6 +59,9 @@ pub(crate) fn navigation_shell(plan: &Plan, id: NodesId) -> bool {
         let mut found = false;
         let (child_nodes, child_regions) = plan.children(parent, arm);
         for &ni in child_nodes {
+            if crate::routes::split::is_placeholder(plan, ni) {
+                continue;
+            }
             let node = plan.node(NodesId(ni as u32));
             crate::plan::first_prop(plan, &node, PropId::NavigationKey)?;
             found = true;

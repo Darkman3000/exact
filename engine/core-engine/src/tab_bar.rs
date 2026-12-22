@@ -9,7 +9,7 @@
 
 use super::publication::{insert, side, Sites};
 use exact_core::{
-    scene_delta::{columns::Value, ReaderProjection, StringProperty},
+    scene_delta::{columns::Value, ReaderProjection, StringProperty, TextNode},
     scene_names::NodeNumbers,
     style_ir::Display,
 };
@@ -122,39 +122,25 @@ fn publish(
         return;
     }
 
-    // Collect every route entry node and find the currently presented non-modal outlet
-    // (`presented_stack != 0` when tabbed, falling back to the first non-modal outlet).
-    let mut route_nodes = BTreeSet::new();
-    let mut presented_outlet = 0u32;
-    let mut fallback_outlet = 0u32;
-    for (entry, _) in tables.sides.entries.values() {
-        if entry.node != 0 {
-            route_nodes.insert(entry.node);
-        }
-        if entry.modal_group == 0 && entry.outlet != 0 {
-            if entry.presented_stack != 0 && presented_outlet == 0 {
-                presented_outlet = entry.outlet;
-            }
-            if fallback_outlet == 0 {
-                fallback_outlet = entry.outlet;
-            }
-        }
-    }
-    let primary_outlet = if presented_outlet != 0 {
-        presented_outlet
-    } else {
-        fallback_outlet
-    };
-    if primary_outlet == 0 {
+    let entries = || tables.sides.entries.values().map(|(e, _)| e);
+    let Some(primary_outlet) = entries()
+        .filter(|e| e.modal_group == 0 && e.outlet != 0)
+        .min_by_key(|e| e.presented_stack == 0)
+        .map(|e| e.outlet)
+    else {
         return;
-    }
-
-    let item_index: BTreeMap<u32, usize> = tables
-        .items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| (item.node.node, i))
-        .collect();
+    };
+    let tree = TabTree {
+        reader,
+        numbers,
+        tables,
+        routes: entries().map(|e| e.node).collect(),
+        items: tables
+            .items
+            .iter()
+            .map(|item| (item.node.node, item))
+            .collect(),
+    };
 
     // Walk root subtrees outside route content tracking ancestor `display: none` so a
     // `display: none` wrapper marks the projected tab bar hidden.
@@ -168,83 +154,47 @@ fn publish(
         let Some((node_id, parent_id, ancestor_hidden)) = stack.pop() else {
             return;
         };
-        if route_nodes.contains(&node_id) {
+        if tree.routes.contains(&node_id) {
             continue;
         }
-        let Some(&idx) = item_index.get(&node_id) else {
+        let Some(item) = tree.items.get(&node_id) else {
             continue;
         };
-        let Some(slot) = numbers.resolve(reader, node_id) else {
+        let Some(row) = tree.row(node_id) else {
             continue;
         };
-        let Some(row) = reader.get(slot) else {
-            continue;
-        };
-        let self_hidden = row.layout.is_some_and(|l| l.display == Display::None);
-        let hidden = ancestor_hidden || self_hidden;
-        let role = row
-            .properties
-            .owned(StringProperty::RoleTokens)
-            .ok()
-            .flatten();
-        if role.as_deref().is_some_and(|r| {
-            r.split_ascii_whitespace()
-                .any(|t| t.eq_ignore_ascii_case("tablist"))
-        }) {
-            let authored_none = row.layout.is_some_and(|l| l.appearance & 0x0b == 10);
-            let carried = row.properties.carried();
-            let vertical = carried.as_ref().is_some_and(|c| {
-                matches!(
-                    c.get(PropId::AccessibilityOrientation as u16),
-                    Some(Value::Str(s)) if s.with_str(|w| w.eq_ignore_ascii_case("vertical"))
-                )
-            });
-            if !authored_none && !vertical {
-                if let Some(tabs) = collect_tabs(
-                    &tables.items[idx].children,
-                    reader,
-                    numbers,
-                    &item_index,
-                    tables,
-                ) {
-                    if tabs.len() >= 2
-                        && tabs
-                            .iter()
-                            .all(|t| !t.symbol.is_empty() && !t.title.is_empty())
-                    {
-                        let minimize = match carried
-                            .as_ref()
-                            .and_then(|c| c.get(PropId::TabBarMinimize as u16))
-                        {
-                            Some(Value::Str(s)) => s.with_str(|word| match word {
-                                "never" => 1,
-                                "on-scroll-down" => 2,
-                                "on-scroll-up" => 3,
-                                _ => 0,
-                            }),
-                            _ => 0,
-                        };
-                        break (node_id, parent_id, ancestor_hidden, hidden, tabs, minimize);
-                    }
-                }
-            }
+        let hidden = ancestor_hidden || is_hidden(&row);
+        if !role(&row, "tablist") {
+            stack.extend(
+                item.children
+                    .iter()
+                    .rev()
+                    .map(|&id| (id, Some(node_id), hidden)),
+            );
             continue;
         }
-        for &child in tables.items[idx].children.iter().rev() {
-            stack.push((child, Some(node_id), hidden));
+        let carried = row.properties.carried();
+        let prop = |id: PropId| carried.as_ref().and_then(|c| c.get(id as u16));
+        if row.layout.is_some_and(|l| l.appearance & 0x0b == 10)
+            || matches!(prop(PropId::AccessibilityOrientation), Some(Value::Str(s)) if s.with_str(|w|w.eq_ignore_ascii_case("vertical")))
+        {
+            continue;
         }
+        let Some(tabs) = tree.tabs(&item.children) else {
+            continue;
+        };
+        let minimize = match prop(PropId::TabBarMinimize) {
+            Some(Value::Str(s)) => s.with_str(|word| match word {
+                "never" => 1,
+                "on-scroll-down" => 2,
+                "on-scroll-up" => 3,
+                _ => 0,
+            }),
+            _ => 0,
+        };
+        break (node_id, parent_id, ancestor_hidden, hidden, tabs, minimize);
     };
-
-    let accessory = find_accessory(
-        tablist_parent,
-        tablist_ancestor_hidden,
-        &route_nodes,
-        reader,
-        numbers,
-        &item_index,
-        tables,
-    );
-
+    let accessory = tree.accessory(tablist_parent.filter(|_| !tablist_ancestor_hidden));
     let selected_index = tabs.iter().position(|t| t.selected).unwrap_or(0) as u32;
 
     if emit_covered {
@@ -273,7 +223,7 @@ fn publish(
             | (u32::from(tab.disabled) << 1)
             | (u32::from(tab.is_search) << 2)
             | (u32::from(tab.untitled) << 3);
-        let spec = encode_tab_spec(&tab.title, &tab.symbol, &tab.badge);
+        let spec = super::native::encode_chrome_spec(&tab.title, &tab.symbol, &tab.badge);
         insert(
             &mut tables.sides,
             TabBarItem::new(tab.node, tablist_node, ordinal as u32, flags),
@@ -282,15 +232,25 @@ fn publish(
     }
 }
 
-/// Length-prefixed UTF-8 encoding (`<tlen>:<title><slen>:<symbol><blen>:<badge>`) matching
-/// `encode_chrome_spec` so arbitrary authored text (including `U+0000`) round-trips intact.
-fn encode_tab_spec(title: &str, symbol: &str, badge: &str) -> String {
-    format!(
-        "{}:{title}{}:{symbol}{}:{badge}",
-        title.len(),
-        symbol.len(),
-        badge.len()
-    )
+fn role(row: &TextNode, name: &str) -> bool {
+    row.properties
+        .string(StringProperty::RoleTokens)
+        .is_some_and(|s| s.with_str(|value| token(value, name)))
+}
+fn token(value: &str, name: &str) -> bool {
+    value
+        .split_ascii_whitespace()
+        .any(|t| t.eq_ignore_ascii_case(name))
+}
+fn is_hidden(row: &TextNode) -> bool {
+    row.layout.is_some_and(|l| l.display == Display::None)
+}
+struct TabTree<'a> {
+    reader: &'a ReaderProjection,
+    numbers: &'a NodeNumbers,
+    tables: &'a Tables,
+    items: BTreeMap<u32, &'a exact_scene::Item>,
+    routes: BTreeSet<u32>,
 }
 
 struct TabSpec {
@@ -304,209 +264,122 @@ struct TabSpec {
     untitled: bool,
 }
 
-/// Collect visible `role="tab"` children. Returns `None` if any visible child is not a
-/// `role="tab"`, refusing partial projection that would drop authored non-tab controls (`LLP 1059`).
-fn collect_tabs(
-    children: &[u32],
-    reader: &ReaderProjection,
-    numbers: &NodeNumbers,
-    item_index: &BTreeMap<u32, usize>,
-    tables: &Tables,
-) -> Option<Vec<TabSpec>> {
-    let mut out = Vec::new();
-    for &cid in children {
-        let row = reader.get(numbers.resolve(reader, cid)?)?;
-        if row.layout.is_some_and(|l| l.display == Display::None) {
-            continue;
-        }
-        let role = row
-            .properties
-            .owned(StringProperty::RoleTokens)
-            .ok()
-            .flatten();
-        if !role.as_deref().is_some_and(|r| {
-            r.split_ascii_whitespace()
-                .any(|t| t.eq_ignore_ascii_case("tab"))
-        }) {
-            return None;
-        }
-        let carried = row.properties.carried();
-        let prop = |id: PropId| carried.as_ref().and_then(|c| c.get(id as u16));
-        let selected = matches!(prop(PropId::AccessibilitySelected), Some(Value::Bool(true)));
-        let disabled = matches!(prop(PropId::Disabled), Some(Value::Bool(true)));
-        let is_search = prop(PropId::Rel).is_some_and(|v| {
-            matches!(v, Value::Str(s) if s.with_str(|w| {
-                w.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("search"))
-            }))
-        });
-
-        let (title, symbol, badge, untitled) =
-            extract_tab_parts(cid, reader, numbers, item_index, tables);
-        out.push(TabSpec {
-            node: cid,
-            title,
-            symbol,
-            badge,
-            selected,
-            disabled,
-            is_search,
-            untitled,
-        });
+impl TabTree<'_> {
+    fn row(&self, id: u32) -> Option<TextNode> {
+        self.reader.get(self.numbers.resolve(self.reader, id)?)
     }
-    Some(out)
-}
-
-fn extract_tab_parts(
-    tab_node: u32,
-    reader: &ReaderProjection,
-    numbers: &NodeNumbers,
-    item_index: &BTreeMap<u32, usize>,
-    tables: &Tables,
-) -> (String, String, String, bool) {
-    let mut title = String::new();
-    let mut symbol = String::new();
-    let mut badge = String::new();
-
-    if let Some(&tab_idx) = item_index.get(&tab_node) {
-        for &cid in &tables.items[tab_idx].children {
-            let Some(&cidx) = item_index.get(&cid) else {
+    fn children(&self, id: u32) -> &[u32] {
+        self.items.get(&id).map_or(&[], |item| &item.children)
+    }
+    fn text(&self, id: u32) -> Option<&str> {
+        self.tables
+            .sides
+            .texts
+            .get(&u64::from(id))
+            .map(|(_, s)| s.trim())
+    }
+    // Refuse partial projection: every visible child needs a tab role, title and icon.
+    fn tabs(&self, children: &[u32]) -> Option<Vec<TabSpec>> {
+        let mut tabs = Vec::new();
+        for &node in children {
+            let row = self.row(node)?;
+            if is_hidden(&row) {
                 continue;
-            };
-            let child_item = &tables.items[cidx];
-            if let Some(slot) = numbers.resolve(reader, cid) {
-                if let Some(crow) = reader.get(slot) {
-                    if crow.layout.is_some_and(|l| l.display == Display::None) {
+            }
+            if !role(&row, "tab") {
+                return None;
+            }
+            let carried = row.properties.carried();
+            let prop = |id: PropId| carried.as_ref().and_then(|c| c.get(id as u16));
+            let mut title = "";
+            let mut symbol = String::new();
+            let mut badge = "";
+            for &child in self.children(node) {
+                if !self.items.contains_key(&child) {
+                    continue;
+                }
+                if let Some(row) = self.row(child) {
+                    if is_hidden(&row) {
                         continue;
                     }
-                    if let Some(src) = crow
-                        .properties
-                        .owned(StringProperty::ImageSource)
-                        .ok()
-                        .flatten()
-                    {
+                    if let Ok(Some(src)) = row.properties.owned(StringProperty::ImageSource) {
                         if symbol.is_empty() {
-                            if let Some(rest) = src.strip_prefix("symbol:") {
-                                symbol = exact_schema::apple_symbol_name(rest).to_owned();
+                            if let Some(name) = src.strip_prefix("symbol:") {
+                                symbol = exact_schema::apple_symbol_name(name).to_owned();
                             } else if exact_core_plan::native_tables::bundled_tab_icon(&src) {
-                                symbol = src.to_owned();
+                                symbol = src;
                             }
                         }
                         continue;
                     }
                 }
-            }
-            if let Some((_, text)) = tables.sides.texts.get(&u64::from(cid)) {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() && title.is_empty() {
-                    title = trimmed.to_owned();
+                if let Some(text) = self.text(child) {
+                    if title.is_empty() {
+                        title = text;
+                    }
+                } else if badge.is_empty() {
+                    badge = self.first_text(child).unwrap_or_default();
                 }
+            }
+            let untitled = title.is_empty();
+            if untitled {
+                title = self.tables.sides.labels.get(&u64::from(node))?.1.trim();
+            }
+            if symbol.is_empty() || title.is_empty() {
+                return None;
+            }
+            tabs.push(TabSpec{
+                node,title:title.into(),symbol,badge:badge.into(),untitled,
+                selected:matches!(prop(PropId::AccessibilitySelected),Some(Value::Bool(true))),
+                disabled:matches!(prop(PropId::Disabled),Some(Value::Bool(true))),
+                is_search:matches!(prop(PropId::Rel),Some(Value::Str(s)) if s.with_str(|w| token(w,"search"))),
+            });
+        }
+        (tabs.len() >= 2).then_some(tabs)
+    }
+    fn first_text(&self, root: u32) -> Option<&str> {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if self.row(id).as_ref().is_some_and(is_hidden) {
                 continue;
             }
-            if !child_item.children.is_empty() && badge.is_empty() {
-                if let Some(b) = first_descendant_text(cid, reader, numbers, item_index, tables) {
-                    badge = b;
+            if let Some(s) = self.text(id).filter(|s| !s.is_empty()) {
+                return Some(s);
+            }
+            stack.extend(self.children(id).iter().rev().copied());
+        }
+        None
+    }
+    fn accessory(&self, parent: Option<u32>) -> u32 {
+        let accessory = |row: &TextNode| {
+            row.properties.carried().is_some_and(|c|
+            matches!(c.get(PropId::ToolbarPlacement as u16),Some(Value::Str(s)) if *s=="tab-accessory"))
+        };
+        if let Some(parent) = parent {
+            for &id in self.children(parent) {
+                if self
+                    .row(id)
+                    .is_some_and(|row| !is_hidden(&row) && accessory(&row))
+                {
+                    return id;
                 }
             }
         }
-    }
-    // Record whether the tab has visible text before falling back to its accessible name.
-    let untitled = title.is_empty();
-    if untitled {
-        if let Some((_, label)) = tables.sides.labels.get(&u64::from(tab_node)) {
-            title = label.trim().to_owned();
-        }
-    }
-    (title, symbol, badge, untitled)
-}
-
-fn first_descendant_text(
-    root: u32,
-    reader: &ReaderProjection,
-    numbers: &NodeNumbers,
-    item_index: &BTreeMap<u32, usize>,
-    tables: &Tables,
-) -> Option<String> {
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
-        if numbers
-            .resolve(reader, id)
-            .and_then(|slot| reader.get(slot))
-            .is_some_and(|row| row.layout.is_some_and(|l| l.display == Display::None))
-        {
-            continue;
-        }
-        if let Some((_, text)) = tables.sides.texts.get(&u64::from(id)) {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
+        let mut stack: Vec<_> = self.tables.roots.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            if self.routes.contains(&id) {
+                continue;
             }
-        }
-        if let Some(&idx) = item_index.get(&id) {
-            stack.extend(tables.items[idx].children.iter().rev().copied());
-        }
-    }
-    None
-}
-
-fn find_accessory(
-    tablist_parent: Option<u32>,
-    tablist_ancestor_hidden: bool,
-    route_nodes: &BTreeSet<u32>,
-    reader: &ReaderProjection,
-    numbers: &NodeNumbers,
-    item_index: &BTreeMap<u32, usize>,
-    tables: &Tables,
-) -> u32 {
-    let is_accessory = |node_id: u32| -> bool {
-        let Some(slot) = numbers.resolve(reader, node_id) else {
-            return false;
-        };
-        let Some(row) = reader.get(slot) else {
-            return false;
-        };
-        if row.layout.is_some_and(|l| l.display == Display::None) {
-            return false;
-        }
-        row.properties.carried().is_some_and(|c| {
-            matches!(
-                c.get(PropId::ToolbarPlacement as u16),
-                Some(Value::Str(s)) if s.with_str(|w| w == "tab-accessory")
-            )
-        })
-    };
-
-    if !tablist_ancestor_hidden {
-        if let Some(pid) = tablist_parent {
-            if let Some(&pidx) = item_index.get(&pid) {
-                for &sib in &tables.items[pidx].children {
-                    if is_accessory(sib) {
-                        return sib;
-                    }
+            if let Some(row) = self.row(id) {
+                if is_hidden(&row) {
+                    continue;
+                }
+                if accessory(&row) {
+                    return id;
                 }
             }
+            stack.extend(self.children(id).iter().rev().copied());
         }
+        0
     }
-
-    let mut stack: Vec<(u32, bool)> = tables.roots.iter().rev().map(|&r| (r, false)).collect();
-    while let Some((node_id, ancestor_hidden)) = stack.pop() {
-        if route_nodes.contains(&node_id) {
-            continue;
-        }
-        let self_hidden = numbers
-            .resolve(reader, node_id)
-            .and_then(|slot| reader.get(slot))
-            .is_some_and(|row| row.layout.is_some_and(|l| l.display == Display::None));
-        if ancestor_hidden || self_hidden {
-            continue;
-        }
-        if is_accessory(node_id) {
-            return node_id;
-        }
-        if let Some(&idx) = item_index.get(&node_id) {
-            for &cid in tables.items[idx].children.iter().rev() {
-                stack.push((cid, false));
-            }
-        }
-    }
-    0
 }

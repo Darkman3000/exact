@@ -277,7 +277,7 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         );
         for min_w in by_min.keys() {
             let rule = format!(
-                "@container exact-split (width<{min_w}px){{[data-route-list][data-route-min=\"{min_w}\"][data-route-top=false]{sheet_not}{{{LIST_COVER}}}}}"
+                "@container exact-split (width<{min_w}px){{[data-route-list][data-route-min=\"{min_w}\"][data-route-top=false]:not(:focus-within){sheet_not}{{{LIST_COVER}}}}}"
             );
             if embed {
                 style.push_str(&rule);
@@ -289,7 +289,7 @@ pub(crate) fn style_for(plan: &Plan, embed: bool) -> String {
         }
         style.push_if(!embed, "@media (horizontal-viewport-segments:2){[data-route-col=\"0\"][data-route-split-fold-hide]{clip-path:polygon(0 0)!important;interactivity:inert!important}}");
         style.push_str(
-            "}[data-route-top=false]{visibility:hidden;pointer-events:none}\
+            "}[data-route-top=false]:where(:not([data-route-list]:focus-within)){visibility:hidden;pointer-events:none}\
 [data-route-split-empty]{display:none}\
 [data-route-split-host],:has(>[data-route-top]){container:exact-split/inline-size;min-inline-size:0}",
         );

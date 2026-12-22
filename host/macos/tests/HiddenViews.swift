@@ -96,6 +96,20 @@ private func checkRouteVisibility() {
   check(nil)
   update([], display: 0)
   check(1)
+  func split(_ detail: ExactSceneEntry) {
+    try! host.apply(
+      makeRevision(&number, whole: false, roots: [1, 2]) { rev, _ in
+        rev.entries = [detail, ExactSceneEntry(node: 1)]
+      })
+    precondition(host.routeRoots.visible == [1, 2])
+  }
+  split(ExactSceneEntry(visit: 1 << 63, node: 2, column: 1))
+  precondition(!host.routeRoots.showBack && host.routeRoots.toolbarRoutes == [1])
+  split(ExactSceneEntry(node: 2, column: 1))
+  precondition(host.routeRoots.backRoute == 2)
+  host.routeRoots.mountedSidebar = 1
+  update([1, 2])
+  precondition(host.routeRoots.visible == [1, 2])
 }
 
 @MainActor

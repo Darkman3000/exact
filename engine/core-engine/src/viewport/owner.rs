@@ -374,6 +374,7 @@ where
         #[cfg(exact_native)]
         let mounted = mounted
             || dialog
+            || crate::publication::is_split_placeholder(&row)
             || (next.is_none() && session.has_content_owner(slot))
             || crate::carried::controller_child(snapshot, owner.node);
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {

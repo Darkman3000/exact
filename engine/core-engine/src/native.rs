@@ -258,17 +258,10 @@ impl Navigation {
                 if let Some(candidates) = self.names.get(name) {
                     let target = numbers.resolve(reader, r.node);
                     let mut found = candidates.iter().copied().filter(|&cand| {
-                        let mut cur = numbers.resolve(reader, cand);
-                        while let Some(id) = cur {
-                            if Some(id) == target {
-                                return true;
-                            }
-                            cur = reader
-                                .get(id)
-                                .and_then(|row| row.layout)
-                                .and_then(|l| l.parent);
-                        }
-                        false
+                        numbers
+                            .resolve(reader, cand)
+                            .and_then(|id| reader.ancestor(id, |slot| Some(slot) == target))
+                            .is_some()
                     });
                     if let Some(id) = found.next() {
                         if found.next().is_some() {
@@ -288,34 +281,28 @@ impl Navigation {
             // Resolve the nearest enclosing `navigationBack` selector along this route's own
             // ancestor chain (e.g. its outlet `<main navigationBack="back">`) without leaking
             // selectors across unrelated outlets.
-            let ancestor_back = if r.back.as_deref().is_some_and(|s| !s.is_empty()) {
-                None
-            } else {
-                let mut found = None;
-                let mut cur = numbers
-                    .resolve(reader, r.node)
-                    .and_then(|slot| reader.get(slot))
-                    .and_then(|row| row.layout)
-                    .and_then(|l| l.parent);
-                while let Some(slot) = cur {
-                    let Some(row) = reader.get(slot) else {
-                        break;
-                    };
-                    if let Ok(Some(back)) = row.properties.owned(StringProperty::NavigationBack) {
-                        if !back.is_empty() {
-                            found = Some(back);
-                            break;
-                        }
-                    }
-                    cur = row.layout.and_then(|l| l.parent);
-                }
-                found
-            };
+            let mut ancestor_back = None;
             let route_back = r
                 .back
                 .as_deref()
-                .filter(|s| !s.is_empty())
-                .or(ancestor_back.as_deref());
+                .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    let slot = numbers.resolve(reader, r.node)?;
+                    let parent = reader.get(slot)?.layout?.parent?;
+                    reader.ancestor(parent, |slot| {
+                        ancestor_back = reader
+                            .get(slot)
+                            .and_then(|row| {
+                                row.properties
+                                    .owned(StringProperty::NavigationBack)
+                                    .ok()
+                                    .flatten()
+                            })
+                            .filter(|s| !s.is_empty());
+                        ancestor_back.is_some()
+                    });
+                    ancestor_back.as_deref()
+                });
             if let Some(back_name) = route_back {
                 extra_watched.push(back_name.to_owned());
             }
@@ -675,15 +662,12 @@ pub(super) fn publish_drag_offer(
 
 /// Length-prefixed UTF-8 encoding (`<tlen>:<title><slen>:<symbol><llen>:<label>`) so
 /// arbitrary authored text (including `U+0000`) round-trips unambiguously across the scene wire.
-fn encode_chrome_spec(title: &str, symbol: &str, label: &str) -> String {
+pub(super) fn encode_chrome_spec(title: &str, symbol: &str, label: &str) -> String {
     format!(
-        "{}:{}{}:{}{}:{}",
+        "{}:{title}{}:{symbol}{}:{label}",
         title.len(),
-        title,
         symbol.len(),
-        symbol,
-        label.len(),
-        label
+        label.len()
     )
 }
 /// Native dialog rows depend on the whole subtree, including text changed by an edit.

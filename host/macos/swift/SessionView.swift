@@ -865,6 +865,33 @@ final class SessionView: SessionViewBase {
     return true
   }
 
+  // In scripts, field@anchor selects a field in the anchor's nearest route entry.
+  // Literal identifiers (including ones containing @) retain their usual meaning.
+  private func scriptTarget(_ name: String) -> UInt32? {
+    guard let split = name.firstIndex(of: "@"), !testIds.values.contains(name) else {
+      return nodeByTestId(name)
+    }
+    let tag = name[..<split], anchor = name[name.index(after: split)...]
+    guard !tag.isEmpty, !anchor.isEmpty, let snapshot else { return nil }
+    let entries = snapshot.entries
+    func visit(_ id: UInt32) -> UInt64? {
+      guard let node = snapshot.node(id),
+        !snapshot.inert(id), hasCommandPresentation(node, in: snapshot),
+        let view = views[id], view.window === window, !view.isHiddenOrHasHiddenAncestor
+      else { return nil }
+      var current = id
+      while true {
+        if let entry = entries.first(where: { $0.node == current }) { return entry.visit }
+        guard let parent = UInt32(exactly: snapshot.parent(current)) else { return nil }
+        current = parent
+      }
+    }
+    let owners = testIds.compactMap { id, value in value == anchor ? visit(id) : nil }
+    guard owners.count == 1 else { return nil }
+    let matches = testIds.compactMap { id, value in value == tag && visit(id) == owners[0] ? id : nil }
+    return matches.count == 1 ? matches[0] : nil
+  }
+
   func nodeByTestId(_ tid: String, requireView: Bool = true) -> UInt32? {
     guard macosHasTestIdentifiers else { return nil }
     var fallback: UInt32?
@@ -927,7 +954,7 @@ final class SessionView: SessionViewBase {
           .map(String.init)
         guard let op = parts.first, !op.isEmpty else { continue }
         let value = parts.count == 3 ? parts[2] : nil
-        func targetId() -> UInt32? { parts.count >= 2 ? nodeByTestId(parts[1]) : nil }
+        func targetId() -> UInt32? { parts.count >= 2 ? scriptTarget(parts[1]) : nil }
         func timed(_ body: () -> Bool) -> Bool {
           let start = CFAbsoluteTimeGetCurrent()
           guard body() else { return false }

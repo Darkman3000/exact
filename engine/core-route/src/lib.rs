@@ -21,6 +21,41 @@ pub use exact_route::{
 };
 use exact_route::{loc, Tab};
 
+/// Reserve the last split's pane minimum on both sides of its divider, as AppKit does.
+pub fn bounded_layout(
+    plan: &Plan,
+    router: &Router,
+    projected: &[exact_route::ProjectedVisit],
+    splits: &[SplitSpec],
+    geom: ViewportGeometry,
+    (x, width, rtl, placeholder): (u32, u32, bool, bool),
+) -> ActiveSplitLayout {
+    let mut layout =
+        active_split_layout(router, projected, splits, geom, x, width, rtl, placeholder);
+    if let (None, [.., source, detail]) = (geom.hinge, layout.columns.as_mut_slice()) {
+        let parent = projected[layout.active_start..layout.active_end]
+            .iter()
+            .rev()
+            .find(|p| p.column == source.column && p.modal_group.is_none());
+        if let Some(spec) =
+            parent.and_then(|p| plan.route_splits.iter().find(|s| s.route.0 + 1 == p.route))
+        {
+            let min = spec.min_pane;
+            let give = min
+                .saturating_sub(detail.width_px)
+                .min(source.width_px.saturating_sub(min));
+            source.width_px -= give;
+            detail.width_px += give;
+            if rtl {
+                source.x_px += give;
+            } else {
+                detail.x_px -= give;
+            }
+        }
+    }
+    layout
+}
+
 /// Admit a document load or restore from outside the app on the web.
 /// A fragment belongs to the browser and is not passed here; supply the path and query.
 pub fn web_entry_url(plan: &Plan, raw: &str) -> Result<String, exact_location::Refusal> {

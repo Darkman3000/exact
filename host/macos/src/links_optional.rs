@@ -1014,9 +1014,9 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
     }.sorted {
       $0.item.leading != $1.item.leading ? $0.item.leading : $0.ordinal < $1.ordinal
     }.map(\.item)
-    if let route = backRoute, route != 0,
-      let chrome: ExactSceneChrome = snapshot.row(route, .chrome),
-      chrome.header != 0, chrome.bar != 2, chrome.back != 0 {
+    let chrome: ExactSceneChrome? = backRoute.flatMap { snapshot.row($0, .chrome) }
+    let showBack = showBack && chrome?.bar != 2
+    if let chrome, showBack, chrome.header != 0, chrome.back != 0 {
       th.bindBack(chrome, in: snapshot, dialogOpen: appOpenDialogsCount(host) > 0)
     } else {
       th.back = nil

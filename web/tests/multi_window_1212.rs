@@ -757,7 +757,7 @@ component NotFound
         }};
         globalThis.document = {{ createElement: makeEl, activeElement: null }};
         const host = makeEl('div');
-        const r = host;
+        const r = makeEl('div');
         const routeRows = [
           {{ name: 'folders', anc: [] }},
           {{ name: 'notes', anc: [0] }},
@@ -771,16 +771,18 @@ component NotFound
           ],
         }};
         globalThis.routeSettleInput = () => {{}};
-        const fNode = makeEl('div'); fNode.dataset.k = '[[0,"1:0"]]'; fNode.dataset.routeTop = 'false'; host.appendChild(fNode);
-        const nNode = makeEl('div'); nNode.dataset.k = '[[0,"2:0"]]'; nNode.dataset.routeTop = 'false'; host.appendChild(nNode);
-        const dNode = makeEl('div'); dNode.dataset.k = '[[0,"3:0"]]'; dNode.dataset.routeTop = 'true'; host.appendChild(dNode);
+        const fNode = makeEl('div'); fNode.dataset.routeTop = 'false'; host.appendChild(fNode);
+        const nNode = makeEl('div'); nNode.dataset.routeTop = 'false'; host.appendChild(nNode);
+        const dNode = makeEl('div'); dNode.dataset.routeTop = 'true'; host.appendChild(dNode);
 
         const api = new Function('r', 'nav', 'routeRows', {rt} + `
           return {{ routeSplitKeyPrefix, routeSplitNodes, routeSplitDeclCommit, routeSplitSaveW }};
         `)(r, nav, routeRows);
-        api.routeSplitNodes.set(fNode, {{ attrs: {{ 'data-route-top': 'false' }} }});
-        api.routeSplitNodes.set(nNode, {{ attrs: {{ 'data-route-top': 'false' }} }});
-        api.routeSplitNodes.set(dNode, {{ attrs: {{ 'data-route-top': 'true' }} }});
+        const tab = makeEl('div').appendChild(makeEl('div'));
+        api.routeSplitNodes.set(tab, {{ allocation: 'inbox', attrs: {{ 'data-route-top': 'true' }} }});
+        api.routeSplitNodes.set(fNode, {{ allocation: '1', attrs: {{ 'data-route-top': 'false' }} }});
+        api.routeSplitNodes.set(nNode, {{ allocation: '2', attrs: {{ 'data-route-top': 'false' }} }});
+        api.routeSplitNodes.set(dNode, {{ allocation: '3', attrs: {{ 'data-route-top': 'true' }} }});
 
         store.set(api.routeSplitKeyPrefix + 'folders', '500');
         store.set(api.routeSplitKeyPrefix + 'notes', '500');
@@ -810,6 +812,15 @@ component NotFound
         delete fNode.dataset.routeCollapsed;
         api.routeSplitDeclCommit();
         if (fNode.inert || px(dNode, '--exact-detail-offset') !== detailOffset) throw Error('expand lost column preferences');
+
+        // A fold keeps the focused parent visible without reordering the route stack.
+        nNode.contains = node => node === nNode;
+        document.activeElement = nNode;
+        roCallback([{{ contentBoxSize: [{{ inlineSize: 500 }}] }}]);
+        if (nNode.inert || !dNode.inert || nNode.dataset.routeTop !== 'true') throw Error('fold covered focus');
+        roCallback([{{ contentBoxSize: [{{ inlineSize: 1000 }}] }}]);
+        if (nNode.inert || dNode.inert || dNode.dataset.routeTop !== 'true') throw Error('lost detail on expand');
+        document.activeElement = null;
 
         // 2. Container shrinks to 920 px: detail retains 240 px without overwriting saved preferences.
         host.clientWidth = 920;

@@ -8,6 +8,8 @@ pub(super) struct Entries {
     #[cfg(all(exact_native, exact_host_appkit))]
     pub history: Option<Box<crate::input::wheel::History>>,
     pub navigation: PresentedNavigation,
+    #[cfg(exact_native)]
+    pub(super) split_focus: Option<exact_core::SlotId>,
     undimmed: Vec<(u64, exact_core::SlotId)>,
     #[cfg(exact_host_appkit)]
     inspector_column: Option<exact_route::ColumnRect>,
@@ -53,6 +55,9 @@ impl PresentedNavigation {
     }
 }
 
+fn group_id(visit: u64) -> u32 {
+    u32::try_from(visit.saturating_add(1)).unwrap_or(u32::MAX)
+}
 impl Entries {
     fn interaction(&mut self, visit: u64, slot: exact_core::SlotId, live: bool) {
         let group = self.rows[&visit].0.modal_group;
@@ -84,7 +89,7 @@ impl Entries {
 
     fn detach(&mut self, visit: u64) {
         self.navigation.inspector = None;
-        let group = u32::try_from(visit.saturating_add(1)).unwrap_or(u32::MAX);
+        let group = group_id(visit);
         let root = self.rows[&visit].0;
         for (row, _) in self.rows.values_mut() {
             if row.column == 3 && row.modal_group == 0 && row.outlet == root.outlet {
@@ -100,9 +105,8 @@ fn inspected_pair(
     entries: &Entries,
     plan: &Plan,
 ) -> Option<(u64, u64)> {
-    let tab = router.tabs.iter().find(|t| t.name == router.tab)?;
     // Ordinary pushes stay in Info. Never cross a second modal boundary.
-    let mut stack = tab.stack.as_slice();
+    let mut stack = exact_route::stack(router);
     while let [rest @ .., top] = stack {
         let row = entries.rows.get(&top.id)?.0;
         if !cfg!(exact_host_appkit)
@@ -135,16 +139,14 @@ fn inspected_pair(
 fn spelled(plan: &Plan, router: &exact_route::Router) -> Option<String> {
     #[cfg(exact_native)]
     {
-        let has_tabs = plan.routes.iter().any(|r| r.tab);
         let declared = |name: &str| {
-            if has_tabs {
-                plan.routes
-                    .iter()
-                    .any(|r| r.tab && plan.str(r.name) == name)
-            } else {
-                plan.routes
+            let mut tabs = plan.routes.iter().filter(|r| r.tab).peekable();
+            match tabs.peek() {
+                Some(_) => tabs.any(|r| plan.str(r.name) == name),
+                None => plan
+                    .routes
                     .first()
-                    .is_some_and(|r| plan.str(r.name) == name)
+                    .is_some_and(|r| plan.str(r.name) == name),
             }
         };
         if !router.tabs.iter().all(|tab| declared(&tab.name)) {
@@ -187,14 +189,10 @@ pub(super) fn viewport_geometry_from_fold(
 
 #[inline]
 fn round_u32(v: f32) -> u32 {
-    if !v.is_finite() || v <= 0.0 {
-        return 0;
-    }
-    let x = f64::from(v) + 0.5;
-    if x >= f64::from(u32::MAX) {
-        u32::MAX
+    if v.is_finite() {
+        (f64::from(v) + 0.5) as u32
     } else {
-        x as u32
+        0
     }
 }
 
@@ -210,37 +208,27 @@ pub(super) fn outlet_geometry<const DATA: bool, const SELECT: u32>(
     fallback_width: u32,
 ) -> (u32, u32, bool, bool) {
     let reader = session.reader();
-    let mut outlet_x = 0u32;
-    let mut outlet_w = fallback_width;
-    let mut rtl = false;
-    let mut found_outlet = false;
-    let mut has_placeholder = false;
-    for i in 0..reader.len() {
-        let Some(node) = reader.node_at(i) else {
-            continue;
-        };
-        if !found_outlet
-            && node
-                .properties
-                .string(exact_core::scene_delta::StringProperty::NavigationBack)
-                .is_some()
-        {
-            if let Some(layout) = node.layout {
-                let w = u32::try_from((layout.rect.width / 64).max(0)).unwrap_or(0);
-                let x = u32::try_from((layout.rect.x / 64).max(0)).unwrap_or(0);
-                if w > 0 {
-                    outlet_x = x;
-                    outlet_w = w;
-                }
-                rtl = layout.direction == exact_core::style_ir::Direction::Rtl;
-                found_outlet = true;
-            }
+    use exact_core::scene_delta::StringProperty::NavigationBack;
+    let mut outlet = None;
+    let mut placeholder = false;
+    for node in (0..reader.len()).filter_map(|i| reader.node_at(i)) {
+        if outlet.is_none() && node.properties.string(NavigationBack).is_some() {
+            outlet = node.layout;
         }
-        if !has_placeholder && publication::is_split_placeholder(&node) {
-            has_placeholder = true;
+        placeholder |= publication::is_split_placeholder(&node);
+        if placeholder && outlet.is_some() {
+            break;
         }
     }
-    (outlet_x, outlet_w, rtl, has_placeholder)
+    let rtl = outlet
+        .as_ref()
+        .is_some_and(|l| l.direction == exact_core::style_ir::Direction::Rtl);
+    let px = |n: i32| u32::try_from(n / 64).unwrap_or_default();
+    let (x, w) = outlet
+        .map(|l| (px(l.rect.x), px(l.rect.width)))
+        .filter(|&(_, w)| w > 0)
+        .unwrap_or((0, fallback_width));
+    (x, w, rtl, placeholder)
 }
 
 /// True iff resizing between `old` and `next` crosses any `plan.route_splits` `min_width`
@@ -309,45 +297,33 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
         |visit| session.presentation_request(visit),
     );
     #[cfg(exact_native)]
-    let mut modal_group_counts: alloc::collections::BTreeMap<u32, u32> =
-        alloc::collections::BTreeMap::new();
+    let mut modal_roots = alloc::collections::BTreeSet::new();
     let visits = router.tabs.iter().flat_map(|t| t.stack.iter());
     for (order, (item, visit)) in projected.iter().zip(visits).enumerate() {
-        let presentation = scene_presentation(item.presentation) as u32;
-        let modal_group = item.modal_group.map_or(0, |g| {
-            u32::try_from(g.saturating_add(1)).unwrap_or(u32::MAX)
-        });
+        let modal_group = item.modal_group.map_or(0, group_id);
         #[allow(unused_mut)]
-        let mut row = Entry::new(
-            item.visit_id,
-            0,
-            0,
-            order as u32,
-            presentation,
-            item.route,
+        let mut row = Entry {
+            visit: item.visit_id,
+            route: item.route,
+            order: order as u32,
+            presentation: scene_presentation(item.presentation) as u32,
+            column: item.column.into(),
             modal_group,
-            u32::from(item.column),
-        );
+            ..Default::default()
+        };
         #[cfg(exact_native)]
         {
             if selected.is_some() {
                 row.presented_stack = item.presented_stack;
-                row.order = if item.presented_stack != 0 {
-                    item.order
-                } else {
-                    0
-                };
+                row.order = item.order;
             }
-            if modal_group == 0 {
-                if selected.map_or(order > 0, |_| item.order > 0) {
-                    entries.navigation.pushed.insert(item.visit_id);
-                }
+            let pushed = if modal_group == 0 {
+                row.order > 0
             } else {
-                let count = modal_group_counts.entry(modal_group).or_insert(0);
-                if *count > 0 {
-                    entries.navigation.pushed.insert(item.visit_id);
-                }
-                *count += 1;
+                !modal_roots.insert(modal_group)
+            };
+            if pushed {
+                entries.navigation.pushed.insert(item.visit_id);
             }
         }
         entries.rows.insert(item.visit_id, (row, visit.url.clone()));
@@ -362,18 +338,10 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
     // `PLACEHOLDER_VISIT_BIT | route` when an open split is topmost without a modal
     // and its `navigationSplit="placeholder"` box is mounted (`LLP 1212.003` D1).
     if !plan.route_splits.is_empty() {
-        let (outlet_x, outlet_w, rtl, has_placeholder) = outlet_geometry(session, geom.width_px);
-        if has_placeholder || (cfg!(exact_host_appkit) && pair.is_some()) {
-            let active = exact_route::active_split_layout(
-                &router,
-                &projected,
-                splits,
-                geom,
-                outlet_x,
-                outlet_w,
-                rtl,
-                has_placeholder,
-            );
+        let outlet = outlet_geometry(session, geom.width_px);
+        if outlet.3 || (cfg!(exact_host_appkit) && pair.is_some()) {
+            let active =
+                exact_core_route::bounded_layout(plan, &router, &projected, splits, geom, outlet);
             #[cfg(exact_host_appkit)]
             if let Some((detail, _)) = pair {
                 let column = entries.rows[&detail].0.column;
@@ -384,22 +352,15 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
             }
             if let Some((ph_route, ph_col)) = active.placeholder {
                 let placeholder_visit = exact_route::PLACEHOLDER_VISIT_BIT | u64::from(ph_route);
-                #[allow(unused_mut)]
-                let mut row = Entry::new(
-                    placeholder_visit,
-                    0,
-                    0,
-                    0,
-                    Presentation::Push as u32,
-                    ph_route,
-                    0,
-                    u32::from(ph_col),
-                );
-                #[cfg(exact_native)]
-                if let Some(tab_idx) = selected {
-                    row.presented_stack = tab_idx as u32 + 1;
-                    row.order = 0;
-                }
+                let row = Entry {
+                    visit: placeholder_visit,
+                    route: ph_route,
+                    column: ph_col.into(),
+                    presentation: Presentation::Push as u32,
+                    #[cfg(exact_native)]
+                    presented_stack: selected.map_or(0, |idx| idx as u32 + 1),
+                    ..Default::default()
+                };
                 entries.rows.insert(placeholder_visit, (row, String::new()));
             }
         }
@@ -493,6 +454,46 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    // Keep a focused editor in front when its split folds. Only the presentation
+    // order changes, so Back still pops the same child on either side of the fold.
+    #[cfg(exact_native)]
+    fn fold_focus(
+        &self,
+        slot: exact_core::SlotId,
+        next: &mut Entries,
+    ) -> Option<exact_core::SlotId> {
+        let session = self.session.as_ref()?;
+        let (routes, value) = session.route()?;
+        let router = routes.router(value)?;
+        let [.., parent, child] = exact_route::stack(&router) else {
+            return None;
+        };
+        let rows = &self.view.entries.rows;
+        let a = rows.get(&parent.id)?.0;
+        let b = rows.get(&child.id)?.0;
+        if b.modal_group != 0 || (a.column == b.column && a.order <= b.order) {
+            return None;
+        }
+        let keyed = &self.view.last.as_ref()?.keyed.nodes;
+        session.reader().ancestor(slot, |id| {
+            self.view
+                .numbers
+                .held(id)
+                .and_then(|node| keyed.get(&node))
+                .is_some_and(|row| row.0 == a.visit)
+        })?;
+        let first = next.rows.get(&a.visit)?.0;
+        let last = next.rows.get(&b.visit)?.0;
+        if last.modal_group != 0 {
+            return None;
+        }
+        if first.column == last.column {
+            next.rows.get_mut(&a.visit)?.0.order = last.order;
+            next.rows.get_mut(&b.visit)?.0.order = first.order;
+        }
+        Some(slot)
+    }
+
     /// Route writes require a URL for the top entry. If the table cannot
     /// spell it here, keep the last URL and entries together so the host
     /// only sees URLs supplied by the table.
@@ -502,10 +503,14 @@ where
         }
         let session = self.session.as_ref().expect("committed session");
         let plan = &self.plan;
-        let entries = &mut self.view.entries;
         self.view.covered.clear();
         if let Some((next_url, mut next)) = projection::<DATA, ROUTES, SELECT>(plan, session, geom)
         {
+            #[cfg(exact_native)]
+            if let Some(slot) = self.view.entries.split_focus {
+                next.split_focus = self.fold_focus(slot, &mut next);
+            }
+            let entries = &mut self.view.entries;
             for &(visit, slot) in &entries.undimmed {
                 if session.reader().get(slot).is_some()
                     && next.rows.get(&visit).is_some_and(|(r, _)| {
@@ -618,27 +623,27 @@ where
     // A keyed lookup can replace a pane without a router write. Clear the
     // old placement before publishing the new mount, even on a delta turn.
     pub(super) fn expire_placements(&mut self) {
-        if let Some(session) = &self.session {
-            let entries = &mut self.view.entries;
-            while let Some(&(visit, slot)) = entries
-                .undimmed
-                .iter()
-                .find(|(_, s)| session.reader().get(*s).is_none())
-            {
-                entries.interaction(visit, slot, false);
-                self.view.covered.clear();
-                self.view.status.changed(true);
-            }
+        let Some(session) = &self.session else { return };
+        let entries = &mut self.view.entries;
+        let retired = |slot| session.reader().get(slot).is_none();
+        let mut changed = false;
+        while let Some(&(visit, slot)) = entries.undimmed.iter().find(|(_, s)| retired(*s)) {
+            entries.interaction(visit, slot, false);
+            changed = true;
         }
-        let (Some(held), Some(session)) = (self.view.entries.navigation.inspector, &self.session)
-        else {
-            return;
-        };
-        if session.reader().get(held.slot).is_none() {
-            self.view.entries.detach(held.visit);
-            self.view.covered.clear();
-            self.view.status.changed(true);
+        if let Some(i) = entries.navigation.inspector.filter(|i| retired(i.slot)) {
+            entries.detach(i.visit);
+            changed = true;
         }
+        if changed {
+            self.placement_changed();
+        }
+    }
+
+    fn placement_changed(&mut self) -> Verdict {
+        self.view.covered.clear();
+        self.view.status.changed(true);
+        Verdict::Accepted
     }
 
     /// Use the same projection as the inspector request, including the outlet origin.
@@ -681,9 +686,7 @@ where
             return Verdict::Idle;
         }
         entries.interaction(visit, slot, live);
-        self.view.covered.clear();
-        self.view.status.changed(true);
-        Verdict::Accepted
+        self.placement_changed()
     }
 
     /// Only the controller hosting the presented visit can settle its placement.
@@ -719,9 +722,8 @@ where
                 .view
                 .scene
                 .snapshot()
-                .rows::<Entry>()
-                .get(&visit)
-                .is_some_and(|(row, _)| row.node == owner.node)
+                .entry(visit)
+                .is_some_and(|r| r.node == owner.node)
         {
             return Verdict::Idle;
         }
@@ -745,9 +747,7 @@ where
         } else {
             entries.detach(visit);
         }
-        self.view.covered.clear();
-        self.view.status.changed(true);
-        Verdict::Accepted
+        self.placement_changed()
     }
 
     fn live_inspector(&self) -> Option<Inspector> {
@@ -1008,10 +1008,8 @@ where
         if !self.queue.is_empty() || self.deadline().is_some() {
             return Verdict::Dropped;
         }
-        if let Some(want) = expected_visit {
-            if self.back_top_visit() != Some(want) {
-                return Verdict::Dropped;
-            }
+        if expected_visit.is_some_and(|v| self.back_top_visit() != Some(v)) {
+            return Verdict::Dropped;
         }
         self.post(Event::Back)
     }
