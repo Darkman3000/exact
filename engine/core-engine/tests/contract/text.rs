@@ -1085,7 +1085,11 @@ fn painted_button_labels_inherit_the_button_alignment() {
         let label = scene.item(button).unwrap().children[0];
         assert_eq!(scene.row::<Text>(label).unwrap().1, "Edit");
         let style = scene.row::<exact_scene::TextStyle>(label);
-        let expected = (column != Mac).then_some(5);
+        let expected = match column {
+            // Typography always publishes the baseline, even without an alignment.
+            Mac => cfg!(exact_typography).then_some(0),
+            _ => Some(5),
+        };
         assert_eq!(style.map(|(s, _)| s.alignment), expected, "{column:?} Edit");
     }
 }
