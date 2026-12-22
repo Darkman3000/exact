@@ -45,6 +45,10 @@ fn seeded_installed_android_build() {
         true
     );
     assert_eq!(plan(), "prepared");
+    manifest["id"] = "com.example.myapp".into();
+    manifest["app"]["id"] = "com.example.myapp".into();
+    fs::write(&config, manifest.to_string()).unwrap();
+    assert_eq!(plan(), "prepared");
     manifest["host"]["android"]["minSdkVersion"] = 31.into();
     fs::write(&config, manifest.to_string()).unwrap();
     assert_eq!(plan(), "blocked");
@@ -64,6 +68,24 @@ fn seeded_installed_android_build() {
     assert_eq!(build(true)["result"]["signing"], "local-test");
     let bytes = fs::read(&apk).unwrap();
     assert!(bytes.windows(9).any(|b| b == b"Installed"));
+    assert!(bytes
+        .windows(b"com.example.myapp".len())
+        .any(|b| b == b"com.example.myapp"));
+    let explicit = run(
+        &[
+            "build",
+            "android",
+            "--host-pack",
+            part.to_str().unwrap(),
+            "--link-resources",
+            "--plan",
+        ],
+        true,
+    );
+    assert_eq!(explicit["result"]["state"], "blocked");
+    assert!(explicit["result"]["blockers"]
+        .to_string()
+        .contains("Restage"));
     fs::write(part.join("dex/classes.dex"), b"damaged").unwrap();
     build(false);
     assert_eq!(fs::read(apk).unwrap(), bytes);

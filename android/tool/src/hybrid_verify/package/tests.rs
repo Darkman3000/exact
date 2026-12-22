@@ -326,7 +326,7 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     let flex = compile_android_plan_bytes(&grid.replace("grid", "flex"));
     let stage = build_zip(&[(HYBRID_PLAN, &flex, 0)], false);
     let changed = Plan::decode(&compile_android_plan_bytes(grid)).unwrap();
-    assert!(check_plan(&stage, &changed)
+    assert!(check_plan(&stage, &changed, false)
         .unwrap_err()
         .contains("Restage"));
     let bytes = app("Before");
@@ -336,20 +336,35 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     let mut undercounted = build_zip(&[before, ("classes.dex", b"old", 0)], false);
     let counts = undercounted.len() - 14;
     undercounted[counts..counts + 4].copy_from_slice(&[1, 0, 1, 0]);
-    assert_eq!(check_plan(&undercounted, &after).unwrap_err(), INVALID_ZIP);
+    assert_eq!(
+        check_plan(&undercounted, &after, false).unwrap_err(),
+        INVALID_ZIP
+    );
     let clean = build_zip(&[before, (HYBRID_ADMISSION, b"{}", 0)], false);
-    check_plan(&clean, &after).unwrap();
+    check_plan(&clean, &after, false).unwrap();
+    let mut renamed = after.clone();
+    renamed.app_id = "com.example.myapp".into();
+    assert!(check_plan(&clean, &renamed, false)
+        .unwrap_err()
+        .contains("Restage"));
+    check_plan(&clean, &renamed, true).unwrap();
+    assert!(check_plan(&stage, &changed, true).is_err());
     for extra in [
         "classes.dex",
         "lib/arm64-v8a/other.so",
         "assets/app.ibc",
         HYBRID_PLAN,
     ] {
-        assert!(check_plan(&build_zip(&[before, (extra, b"old", 0)], false), &after).is_err());
+        assert!(check_plan(
+            &build_zip(&[before, (extra, b"old", 0)], false),
+            &after,
+            false
+        )
+        .is_err());
     }
     let other =
         compile_android_plan_bytes("component App:\n  view:\n    column:\n      text \"After\"\n");
-    assert!(check_plan(&clean, &Plan::decode(&other).unwrap()).is_err());
+    assert!(check_plan(&clean, &Plan::decode(&other).unwrap(), false).is_err());
 }
 
 #[test]

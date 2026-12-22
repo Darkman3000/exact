@@ -68,7 +68,7 @@ It builds the core's Hello example and exports the verified host to the
 `android-builder` part. Omit the variable for a toolchain without Android.
 With the Android SDK, NDK and JDK installed, run `exact setup --check`,
 `exact build android --plan` and `exact build android` in a pinned copy of
-Hello. You can change the label text. A different layout or minimum SDK needs
+Hello. You can change the app ID and label text. A different layout or minimum SDK needs
 a matching host.
 
 For Android on Unix, set `EXACT_ANDROID_EXPORT` to a fresh directory per build and run

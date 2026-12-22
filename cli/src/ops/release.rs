@@ -894,8 +894,8 @@ fn build_android(
     }
     #[cfg(windows)]
     let package = {
-        let relink = request.string("host-pack").is_none() || request.flag("link-resources");
-        android::prepare(app, root, relink)?
+        let explicit = request.string("host-pack").is_some();
+        android::prepare(app, root, explicit, request.flag("link-resources"))?
     };
     let out = app.join(request.string("out").unwrap_or(".exact/build/android"));
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;

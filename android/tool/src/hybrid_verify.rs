@@ -553,7 +553,7 @@ fn valid_asset_path(rel: &str, extensions: &[&str]) -> bool {
 }
 
 #[cfg(any(windows, test))]
-mod package;
+pub(crate) mod package;
 
 #[cfg(any(windows, test))]
 pub use package::check_resource_plan;
