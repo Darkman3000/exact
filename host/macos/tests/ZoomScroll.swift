@@ -39,6 +39,7 @@ private enum EdgeGesture: CaseIterable {
 
 // Check before the first frame. A restored offset can flash for one frame
 // even when the animation finishes at the right destination.
+// Align the AppKit view too, or AppKit cancels its animation in this undisplayed window.
 @MainActor private func checkReveal(
   _ scroll: SceneScrollView, alongside native: NSScrollView, to target: CGPoint, change: () -> Void
 ) {
@@ -58,6 +59,7 @@ private enum EdgeGesture: CaseIterable {
   NSAnimationContext.runAnimationGroup { context in
     context.duration = 0.1
     commands.apply(host, 35, 32)
+    alignMacRevealStart(native)
     plain.animator().setBoundsOrigin(target)
   } completionHandler: {
     finished = true
@@ -164,9 +166,14 @@ MainActor.assumeIsolated {
           precondition(clip.scrollPosition.x == (dx < 0 ? 8 : 10) && !strip.isLiveScrolling)
         }
         resize(300, from: 78)
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        // Fractional content ends between two backing pixels on any display.
+        for extra in [0, 0.75 * pixel]
+        where !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
           move()
           resize(368, from: start)
+          strip.updateExtent(CGSize(width: 378 + extra, height: 140))
+          clip.scrollToPosition(CGPoint(x: clip.scrollRange.width, y: 0))
+          precondition(abs(clip.scrollPosition.x - 10 - extra) < 1e-6)
           let native = NSScrollView(frame: strip.frame)
           native.automaticallyAdjustsContentInsets = false
           native.documentView = FlippedDocumentView(frame: strip.flippedDoc.frame)
@@ -440,6 +447,34 @@ MainActor.assumeIsolated {
   pane.addSubview(scroll)
   pane.layoutSubtreeIfNeeded()
   precondition(NSEdgeInsetsEqual(clip.contentInsets, credit))
+}
+
+// The nearest pixel to either end can lie outside the range. Reach every edge on both axes.
+MainActor.assumeIsolated {
+  let window = NSWindow(
+    contentRect: NSMakeRect(40, 40, 400, 300), styleMask: [.borderless], backing: .buffered,
+    defer: false)
+  let native = NSScrollView(frame: NSMakeRect(0, 0, 200, 100))
+  let (clip, pixel) = (native.contentView, 1 / window.backingScaleFactor)
+  native.automaticallyAdjustsContentInsets = false
+  window.contentView!.addSubview(native)
+  for part in [0.25, 0.75] {
+    let extra = part * pixel
+    native.contentInsets = NSEdgeInsets(top: 10 + extra, left: 20 + extra, bottom: 0, right: 0)
+    native.documentView = FlippedDocumentView(frame: NSMakeRect(0, 0, 300 + extra, 250 + extra))
+    native.layoutSubtreeIfNeeded()
+    let range = clip.scrollRange
+    for x in [range.minX, range.maxX] {
+      for y in [range.minY, range.maxY] {
+        clip.scroll(to: CGPoint(x: x, y: y))
+        alignMacRevealStart(native)
+        let expected = CGPoint(x: x < 0 ? -20 : 100, y: y < 0 ? -10 : 150)
+        precondition(
+          clip.bounds.origin == expected,
+          "aligned (\(x), \(y)) to \(clip.bounds.origin), expected \(expected)")
+      }
+    }
+  }
 }
 
 MainActor.assumeIsolated {

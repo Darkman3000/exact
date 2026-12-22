@@ -104,6 +104,7 @@ struct MacReveal {
         // A distant virtual window has no intermediate rows to animate through.
         if smooth && abs(current.y - next.y) < port.height && abs(current.x - next.x) < port.width {
           let origin = CGPoint(x: range.minX + next.x, y: range.minY + next.y)
+          alignMacRevealStart(scroll)
           clip.animator().setBoundsOrigin(origin)
         } else {
           scroll.revealPosition(next)
@@ -116,6 +117,24 @@ struct MacReveal {
     rect = rect.offsetBy(dx: CGFloat(ancestor.x), dy: CGFloat(ancestor.y))
     parent = snapshot.parent(key)
   }
+}
+
+// Until AppKit first displays a scroll view, its clip can rest between backing pixels.
+// AppKit cancels an animation from there. Only the scroll view's alignment gives the exact
+// origin AppKit accepts. When the nearest pixel lies outside the range, a step of three
+// quarters of a pixel makes the one inside nearest.
+@MainActor func alignMacRevealStart(_ scroll: NSScrollView) {
+  let clip = scroll.contentView
+  let (range, step) = (clip.scrollRange, clip.scrollPixel * 0.75)
+  func align(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint {
+    let rect = clip.bounds.offsetBy(dx: dx, dy: dy)
+    return scroll.backingAlignedRect(rect, options: .alignAllEdgesNearest).origin
+  }
+  let near = align(0, 0)
+  clip.setBoundsOrigin(
+    align(
+      near.x < range.minX ? step : near.x > range.maxX ? -step : 0,
+      near.y < range.minY ? step : near.y > range.maxY ? -step : 0))
 }
 
 private func macRevealOrigin(
