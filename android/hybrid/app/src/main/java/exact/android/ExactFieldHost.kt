@@ -133,6 +133,21 @@ internal class ExactFieldHost(
         private var connection: FieldConnection? = null
         internal val inImeBatchEdit: Boolean get() = (connection?.depth ?: 0) > 0
 
+        // Accents can rise above ascent. Use available bottom padding to keep the font's
+        // top inside the view without changing the measured line or the authored insets.
+        private var baselineShift = 0
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            baselineShift = 0
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            if (isSingleLine && paddingBottom > 0) {
+                baselineShift = (-paint.fontMetricsInt.top - baseline).coerceIn(0, paddingBottom)
+            }
+        }
+
+        override fun getExtendedPaddingTop() = super.getExtendedPaddingTop() + baselineShift
+        override fun getExtendedPaddingBottom() = super.getExtendedPaddingBottom() - baselineShift
+
         override fun bringPointIntoView(offset: Int): Boolean {
             val moved = super.bringPointIntoView(offset)
             if (isSingleLine || isLayoutRequested) return moved
@@ -998,6 +1013,8 @@ internal class ExactFieldHost(
         // Round each pair once so two half-pixel edges cannot take a pixel from the text.
         val right = if (field == null) 0 else ((field.left + field.right) * density).roundToInt() - left
         val bottom = if (field == null) 0 else ((field.top + field.bottom) * density).roundToInt() - top
+        // Inside vertical insets, layout reserves only the line from ascent to descent.
+        edit.includeFontPadding = !binding.isMultiline && top == 0 && bottom == 0
         if (edit.paddingLeft != left || edit.paddingTop != top ||
             edit.paddingRight != right || edit.paddingBottom != bottom
         ) {
@@ -1027,7 +1044,6 @@ internal class ExactFieldHost(
             edit.isSingleLine = !multiline
             edit.textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             edit.gravity = if (multiline) Gravity.TOP or Gravity.START else Gravity.CENTER_VERTICAL or Gravity.START
-            edit.includeFontPadding = !multiline
         }
 
         if (forceApply || binding.isDisabled != disabled) {

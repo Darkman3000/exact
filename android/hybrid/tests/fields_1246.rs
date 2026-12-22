@@ -251,6 +251,7 @@ component App:
       button "Next" press=advance testId="next"
       textarea rows=1 font-size=14 aria-label="Plain" testId="plain"
       textarea rows=1 font-size=14 padding=8 aria-label="Padded" testId="padded"
+      input value="14201" aria-label="Unstyled" testId="unstyled"
       input aria-label="Zip" testId="zip" width=200 height=36 box-sizing="border-box"
         padding-left=(stage < 2 ? 40 : 0) padding-right=(stage == 0 ? 40 : 0)
       text "Ready for pickup" width=200 height=48 box-sizing="border-box" testId="label"
@@ -276,6 +277,8 @@ component App:
     scene.apply(&session.take_and_acknowledge_delta().unwrap());
     let plain = &scene.nodes[&scene.by_test_id("plain").unwrap()];
     let padded = &scene.nodes[&scene.by_test_id("padded").unwrap()];
+    let unstyled = &scene.nodes[&scene.by_test_id("unstyled").unwrap()];
+    assert_eq!(unstyled.field_insets, [0.; 4]);
     assert_eq!(plain.field_insets, [0.; 4]);
     assert_eq!(padded.field_insets, [8.; 4]);
     assert_eq!(padded.frame[3] - 16., plain.frame[3]);

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -20,6 +21,7 @@ import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.widget.EditText
+import android.widget.FrameLayout
 import exact.android.images.ImageStore
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
@@ -116,6 +118,10 @@ class CanvasProbe : Instrumentation() {
             onMain {
                 checkBoxClips(targetContext)
                 checkDefaultSheetDrag(targetContext)
+                for (dpi in listOf(160, 420)) {
+                    val config = Configuration().apply { densityDpi = dpi }
+                    checkInputInk(targetContext.createConfigurationContext(config))
+                }
                 checkFieldScrolling(targetContext)
                 checkFieldScrolling(targetContext, sheet = true)
             }
@@ -441,6 +447,61 @@ internal fun checkDefaultSheetDrag(context: Context) {
     check(requests == 1)
 }
 
+private fun checkInputInk(context: Context) {
+    val density = context.resources.displayMetrics.density
+    val root = FrameLayout(context)
+    val node = SceneNode(1).apply {
+        kind = KIND_FIELD
+        text = "Ấn Độ"
+        fontSize = 16f
+        width = 160f
+    }
+    val scene = SceneState().apply {
+        roots = intArrayOf(node.id)
+        nodes[node.id] = node
+        editableIds.add(node.id)
+    }
+    val host = ExactFieldHost(
+        context, context.packageName, root, scene, null,
+        onDispatchText = { _, _, _, _, _, _ -> error("unexpected edit") },
+        onDispatchSubmit = { _, _, _, _, _, _ -> error("unexpected submit") },
+        onDispatchFocus = { _, _, _, _ -> },
+    )
+    val size = FloatArray(3)
+    TextMeasurer(density).measure(node.text, node.fontSize, 400, 0, false, 0f, 0f, false, 80f, 1, size)
+    fun exact(dp: Float) = View.MeasureSpec.makeMeasureSpec((dp * density).roundToInt(), View.MeasureSpec.EXACTLY)
+    val cases = listOf(
+        FieldHints(0, 0),
+        FieldHints(0, 0, top = 40f, right = 40f, bottom = 40f, left = 40f),
+        FieldHints(0, 0, bottom = 40f),
+        FieldHints(0, 0, top = 40f),
+    )
+    for (hints in cases) {
+        node.fieldHints = hints
+        val vertical = hints.top + hints.bottom
+        node.height = if (vertical == 0f) 48f else size[1] + vertical
+        host.sync(false)
+        root.measure(exact(node.width), exact(node.height))
+        root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+        val edit = root.getChildAt(0) as EditText
+        edit.onPreDraw()
+        // Leave space beyond the frame so the reference never clips an overhanging accent.
+        fun frame() = Bitmap.createBitmap(edit.width, edit.height + 2 * edit.lineHeight, Bitmap.Config.ARGB_8888)
+        fun canvas(bitmap: Bitmap) = Canvas(bitmap).apply { translate(0f, edit.lineHeight.toFloat()) }
+        val actual = frame()
+        root.draw(canvas(actual))
+        val expected = frame()
+        val reference = canvas(expected)
+        edit.background.draw(reference)
+        reference.drawText(node.text, hints.left * density, edit.baseline.toFloat(), edit.paint)
+        check(edit.scrollY == 0 && actual.sameAs(expected)) {
+            "Input ink at density=$density hints=$hints frame=${edit.height} line=${edit.layout.height} scroll=${edit.scrollY}"
+        }
+        actual.recycle()
+        expected.recycle()
+    }
+}
+
 internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     val density = context.resources.displayMetrics.density
     fun px(dp: Int) = (dp * density).roundToInt()
@@ -537,6 +598,7 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     layout()
     val edit = content.getChildAt(1) as EditText
     check(edit !== covered && edit.isFocused)
+    check(!edit.includeFontPadding)
     check(edit.paddingLeft == px(40) && edit.paddingRight == px(47) - px(40))
     check(edit.paddingTop == px(3) && edit.paddingBottom == px(8) - px(3))
     scene.nodes.getValue(2).fieldHints = hints
@@ -544,6 +606,7 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     fields.sync(false)
     layout()
     check(content.getChildAt(1) === edit && edit.isFocused && edit.maxLines == 1)
+    check(edit.includeFontPadding)
     check(edit.paddingLeft == 0 && edit.paddingRight == 0 && edit.paddingTop == 0 && edit.paddingBottom == 0)
     check(edit.selectionStart == 6 && edit.selectionEnd == 3) {
         "Remount or padding change collapsed the backward selection"
