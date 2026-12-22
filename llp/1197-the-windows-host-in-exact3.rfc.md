@@ -530,6 +530,11 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   guarantee. Keep operations that need a warning across restarts
   on their own path under LLP 1231.000 D16.
   Show the selected model and the draft before asking for confirmation.
+  Focus the messages on review. Reset their scroll position when
+  the reader adds or removes the prior pair. Escape returns to the
+  draft without sending. Key **Send once** by the review revision.
+  Changing the pair, streaming or taskbar flash cancels a held press.
+  [Check the outgoing messages and keyboard navigation](../host/windows/tests/loopback.rs).
   Editing cancels review. Start each review with just the new user
   message. Allow one explicit addition of the last complete exchange
   with the selected model. Show the prior question, assistant reply
@@ -581,7 +586,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   preview. Apply the same file limits to that pair. Require a new
   save press after changing the selection. [Check the saved messages
   and an oversized latest reply](../host/windows/tests/loopback.rs).
-  Reopening the preview starts with all retained pairs.
+  Put the messages in the tab order. Escape cancels the preview
+  and returns focus to **Export chat**. Reopening the preview starts
+  with all retained pairs.
   Cancel the preview on edit or model change. Prepare the
   [offline conversation](../apps/local-chat/app.ts) on the verified
   script worker while the preview is open. Keep the GET and POST on

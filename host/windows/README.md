@@ -388,6 +388,12 @@ by default. Any program listening on that port can keep what it receives.
 You can keep typing while waiting for a reply. Ctrl+A selects the draft
 for replacement. Editing cancels an open review.
 
+Review puts keyboard focus on the messages to send. Press Page Down
+or End to read a long question. Escape returns to the draft. Adding or
+removing the previous exchange returns to the top of the review.
+Changing the messages, streaming or taskbar flash cancels a held
+press on **Send once**.
+
 Check the window title while working in another app. **Replying**
 changes to **Reply ready** when a complete answer arrives. After
 Stop, a failed request or an invalid answer, look for **Reply incomplete**.
@@ -458,8 +464,11 @@ you choose a new file for the same text. Neither action includes
 your question or draft. Both require a complete answer of at most
 20,000 UTF-16 units without a null character.
 
-Choose **Export chat** to review the complete exchanges still in this
-window, oldest first. Check for a warning about missing exchanges.
+Choose **Export chat** and press Tab to reach the messages. Page Down
+scrolls the preview. Escape cancels and returns to **Export chat**.
+
+The preview lists complete exchanges in this window, oldest first.
+Check for a warning about missing exchanges.
 To keep one question and reply, open that exchange first, then choose
 **Export chat**. When the preview contains several exchanges, choose
 **Only #1** for the oldest one if that was the exchange you opened.
