@@ -1,4 +1,4 @@
-use super::{Background, Model, Rect, ONE};
+use super::{paint::Ground, Model, Rect, ONE};
 use wayland_client::{globals::GlobalList, EventQueue};
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
@@ -79,10 +79,9 @@ impl Model {
         if self.first.is_some() || self.scale != ONE || self.bar_height() != 0 {
             return None;
         }
-        let Background::Pixels(p) = self.ground.as_ref()? else {
+        let Ground::Solid(color) = self.ground else {
             return None;
         };
-        let color = p[..].try_into().ok()?;
         let area = self
             .placed
             .iter()

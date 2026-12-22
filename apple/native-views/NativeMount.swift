@@ -86,7 +86,14 @@ func queueNativeViewTurn(
 
 @MainActor
 final class NativeMount {
-  private(set) var instance: ExactNativeInstance?
+  private struct Attachment {
+    weak var parent: ExactNativeView?
+    let child: ExactNativeView
+    let instance: ExactNativeInstance?
+  }
+
+  private var attachment: Attachment?
+  var instance: ExactNativeInstance? { attachment?.instance }
   private weak var host: AppModuleHost?
   private var identifier: String?
   private var node: UInt32 = 0
@@ -191,17 +198,17 @@ final class NativeMount {
         return
       } catch {
         #if DEVELOPMENT
-          let error = nativeViewCause(error)
+          let detail = ": \(nativeViewCause(error))"
           reportedFailure = true
+        #else
+          let detail = ""
         #endif
         #if os(macOS)
           teardown()
-          throw NativeViewRefusal(description: "Cannot update \(name): \(error)")
+          throw NativeViewRefusal(description: "Cannot update \(name)\(detail)")
         #else
           // UIKit acknowledges this scene. Recreate the control with its new props.
-          NSLog(
-            "Exact is recreating %@ after setProps failed: %@", String(name),
-            String(describing: error))
+          NSLog("Exact is recreating %@ after setProps failed%@", String(name), detail)
         #endif
       }
     }
@@ -267,11 +274,10 @@ final class NativeMount {
     self.generation = generation
     tag = String(name)
     propsJSON = json
-    instance = created
+    attachment = Attachment(parent: parent, child: child, instance: created)
     if let identifier { unbind = host.bind(created, tag: tag, id: identifier) }
   }
 
-  private var failure: ExactNativeView?
   private func presentFailure(_ parent: ExactNativeView) {
     #if os(macOS)
       let label = NSTextField(labelWithString: "Native view unavailable")
@@ -283,7 +289,7 @@ final class NativeMount {
     #endif
     label.frame = parent.bounds
     parent.addSubview(label)
-    failure = label
+    attachment = Attachment(parent: parent, child: label, instance: nil)
   }
 
   func teardown() {
@@ -293,17 +299,16 @@ final class NativeMount {
     identifier = nil
     unbind?()
     unbind = nil
-    failure?.removeFromSuperview()
-    failure = nil
     #if !os(macOS)
       requestedMask = []
       if let parent = container { applyEffectiveMask(parent) }
     #endif
-    if let existing = instance {
-      instance = nil
-      existing.destroy()
-      existing.view.removeFromSuperview()
+    guard let attachment else { return }
+    self.attachment = nil
+    if let parent = attachment.parent, attachment.child.superview === parent {
+      attachment.child.removeFromSuperview()
     }
+    attachment.instance?.destroy()
   }
 
   private static func decodeProps(_ json: String) -> [String: String] {

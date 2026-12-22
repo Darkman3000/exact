@@ -158,63 +158,6 @@ fn prepare_host(
     compile_kotlin(sdk, &src, dir, &tool_path(&lib)?, &features).map(Some)
 }
 
-fn kotlin_files(src: &Path) -> Result<Vec<PathBuf>> {
-    let mut sources = Vec::new();
-    for entry in io(fs::read_dir(src), "list Kotlin sources")? {
-        let file = io(entry, "read Kotlin source")?.path();
-        if file.extension().is_some_and(|ext| ext == "kt") && file.is_file() {
-            sources.push(file);
-        }
-    }
-    Ok(sources)
-}
-
-fn kotlin_sources(src: &Path, dir: &Path, features: &Features) -> Result<Vec<PathBuf>> {
-    let mut sources = kotlin_files(src)?;
-    if features.tier2 {
-        sources.retain(|p| !p.ends_with("Tier2HostStub.kt"));
-        sources.extend(kotlin_files(&src.join("tier2"))?);
-    } else if src.join("Tier2HostStub.kt").is_file() {
-        sources.retain(|p| !p.ends_with("Tier2Shaper.kt"));
-    }
-    if features.gradients {
-        sources.retain(|p| !p.ends_with("ExactGradientsStub.kt"));
-        sources.push(src.join("gradients/ExactGradients.kt"));
-    }
-    if features.colours {
-        sources.retain(|p| !p.ends_with("ExactDynamicPaletteStub.kt"));
-        sources.push(src.join("colours/ExactDynamicPalette.kt"));
-    }
-    if let Some(samples) = &features.material {
-        sources.retain(|p| !p.ends_with("WindowFont.kt"));
-        let font = dir.join("WindowFont.kt");
-        let template = include_str!("../../../hybrid/app/src/material/WindowFont.kt");
-        io(
-            fs::write(
-                &font,
-                format!("{template}\nprivate val materialSp = intArrayOf({samples})\n"),
-            ),
-            "stage Android font samples",
-        )?;
-        sources.push(font);
-    }
-    if features.paragraphs {
-        sources.retain(|p| !p.ends_with("ParagraphStub.kt"));
-        sources.push(src.join("paragraph/Paragraph.kt"));
-    }
-    if features.images {
-        sources.retain(|p| !p.ends_with("ExactSymbolStub.kt") && !p.ends_with("ImageStoreStub.kt"));
-        sources.push(src.join("symbols/ExactSymbolRenderer.kt"));
-        for name in ["AppFiles.kt", "ImageDiskCache.kt", "ImageStore.kt"] {
-            sources.push(src.join("images").join(name));
-        }
-        let hybrid = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hybrid");
-        sources.push(tool_path(&hybrid.join("compile/ImageResultsStub.kt"))?);
-    }
-    sources.sort();
-    Ok(sources)
-}
-
 fn compile_kotlin(
     sdk: &Sdk,
     src: &Path,
@@ -222,7 +165,7 @@ fn compile_kotlin(
     lib: &Path,
     features: &Features,
 ) -> Result<[PathBuf; 2]> {
-    let sources = kotlin_sources(src, dir, features)?;
+    let sources = features.kotlin_sources(src, dir)?;
     let runtime = lib.join("kotlin-stdlib.jar");
     let cp = std::env::join_paths([&sdk.jar, &runtime]).map_err(|e| e.to_string())?;
     let compiler = std::env::join_paths([lib.join("*")]).map_err(|e| e.to_string())?;
@@ -315,7 +258,7 @@ fn link(sdk: &Sdk, app: &Path, dir: &Path, expected: &HybridExpectation) -> Resu
 
 pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
     let Some(stage) = stage else {
-        return crate::windows_host::check_source_plan(plan);
+        return exact_core_link::check_android_static_plan(plan);
     };
     let archive = stage.join("unsigned.apk");
     let bytes = io(fs::read(archive), "read Android host pack")?;
