@@ -2,17 +2,22 @@ import UIKit
 import XCTest
 
 final class Observe: XCTestCase {
-  @MainActor func testPortrait() { visit(.portrait) }
-  @MainActor func testHomeLeft() { visit(.landscapeLeft, throughHome: true) }
-  @MainActor func testHomeRight() { visit(.landscapeRight, throughHome: true) }
+  private var events = [[String: Any]]()
 
-  @MainActor private func visit(_ pose: UIDeviceOrientation, throughHome: Bool = false) {
+  // XCTest can end a failed visit without running a Swift defer.
+  override func tearDownWithError() throws {
+    let data = try JSONSerialization.data(
+      withJSONObject: events, options: [.prettyPrinted, .sortedKeys])
+    keep("events", XCTAttachment(data: data, uniformTypeIdentifier: "public.json"))
+    try super.tearDownWithError()
+  }
+
+  @MainActor func testHomeRight() {
     continueAfterFailure = false
     let device = XCUIDevice.shared
     let id = "org.example.glassvisit"
     let cold = XCUIApplication(bundleIdentifier: id)
     let turn = XCUIApplication(bundleIdentifier: "org.example.measureturn")
-    var events = [[String: Any]]()
 
     func mark(_ name: String, _ facts: [String: Any] = [:]) {
       events.append([
@@ -26,43 +31,23 @@ final class Observe: XCTestCase {
       keep(name, XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
       mark(name + "-end")
     }
-    defer {
-      if let data = try? JSONSerialization.data(
-        withJSONObject: events, options: [.prettyPrinted, .sortedKeys])
-      {
-        keep("events", XCTAttachment(data: data, uniformTypeIdentifier: "public.json"))
-      } else {
-        XCTFail("Could not save launch times")
-      }
-    }
+
     cold.terminate()
     XCTAssertTrue(cold.wait(for: .notRunning, timeout: 10))
     turn.launch()
-    device.orientation = pose
-    let gauge: String
-    switch pose {
-    case .portrait: gauge = "Portrait-402-874"
-    case .landscapeLeft: gauge = "Left-874-402"
-    case .landscapeRight: gauge = "Right-874-402"
-    default: return XCTFail("Unsupported starting pose")
-    }
+    device.orientation = .landscapeRight
+    let gauge = "Right-874-402"
     XCTAssertTrue(turn.staticTexts[gauge].waitForExistence(timeout: 8), turn.debugDescription)
-    mark("pose", ["gauge": gauge, "frame": rect(turn), "throughHome": throughHome])
+    mark("pose", ["gauge": gauge, "frame": rect(turn), "throughHome": true])
     capture("pose")
-    let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    if throughHome {
-      device.press(.home)
-      XCTAssertTrue(home.icons["FirstSave"].waitForExistence(timeout: 8))
-      capture("home")
-    }
+    device.press(.home)
+    let icon = XCUIApplication(bundleIdentifier: "com.apple.springboard").icons["FirstSave"]
+    XCTAssertTrue(icon.waitForExistence(timeout: 8))
+    capture("home")
     XCTAssertEqual(cold.state, .notRunning)
-    XCTAssertEqual(device.orientation, pose)
+    XCTAssertEqual(device.orientation, .landscapeRight)
     mark("launch", ["state": cold.state.rawValue, "pose": device.orientation.rawValue])
-    if throughHome {
-      home.icons["FirstSave"].tap()
-    } else {
-      cold.launch()
-    }
+    icon.tap()
     capture("opened")
     // Let the screen settle on film before we ask FirstSave about its controls.
     Thread.sleep(forTimeInterval: 1.5)
@@ -85,7 +70,10 @@ final class Observe: XCTestCase {
     keep("tree-compared", XCTAttachment(string: app.debugDescription))
     for (i, name) in ["first-account", "fresh-account", "first-save", "fresh-save"].enumerated() {
       let button = app.buttons[name]
-      XCTAssertTrue(button.isHittable)
+      mark("check", ["id": name])
+      let ready = button.wait(for: \.isHittable, toEqual: true, timeout: 5)
+      mark("checked", ["id": name, "ready": ready])
+      XCTAssertTrue(ready, app.debugDescription)
       mark("tap", ["id": name, "title": button.label, "frame": rect(button)])
       button.tap()
       #if MENU

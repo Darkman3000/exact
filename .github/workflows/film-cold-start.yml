@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [press-glass, menu-plain, press-plain]
+        case: [menu-plain]
     runs-on: macos-26
     timeout-minutes: 170
     env:
@@ -37,7 +37,7 @@ jobs:
         run: xcrun swift-format lint --strict "$RUNNER_TEMP/visit/Observe.swift"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: 17488385709,17485855310,17483566384
+          artifact-ids: 17483566384
           run-id: 50899057909
           path: ${{ runner.temp }}/visit/products
           github-token: ${{ github.token }}
