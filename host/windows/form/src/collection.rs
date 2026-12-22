@@ -135,6 +135,11 @@ impl Calls for Selection {
                     return answer.give(Err("Could not list the entire local folder.".into()));
                 };
                 let count = list.entries.len();
+                if count > 32 && !fits(&list.entries) {
+                    list.entries.clear();
+                }
+                #[cfg(windows)]
+                exact_windows::sort_file_names(&mut list.entries);
                 if count <= 32 {
                     for name in std::mem::take(&mut list.entries) {
                         let Ok(file) = (list.open)(&name) else {
@@ -151,12 +156,10 @@ impl Calls for Selection {
                             list.entries.push(name);
                         }
                     }
-                } else if fits(&list.entries) {
+                } else {
                     for (i, name) in list.entries.iter().enumerate() {
                         rows.push(row(format!("name:{i}"), name, ""));
                     }
-                } else {
-                    list.entries.clear();
                 }
                 if !list.entries.is_empty() {
                     names = Some(list);

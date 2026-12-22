@@ -638,6 +638,15 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         app.dispatch(Input::Stroke(key, Held::default(), false), show)
             .unwrap();
     };
+    let clear_of_focus = |app: &Display<Session>, label| {
+        let id = app.host.find(label).unwrap();
+        let text = app.host.snapshot().item(id).unwrap().node;
+        assert!(
+            text.width + 8. <= pane(app).port.w as f32,
+            "focus covers {label}"
+        );
+    };
+    clear_of_focus(&app, "outgoing");
     stroke(&mut app, "PageDown");
     assert!(pane(&app).offset > 0., "cannot read the rest of the draft");
     stroke(&mut app, "Escape");
@@ -698,6 +707,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         stroke(&mut app, "Tab");
     }
     assert_eq!(app.host.focus(), Some(transcript));
+    clear_of_focus(&app, "prompt-0");
     stroke(&mut app, "PageDown");
     assert!(pane(&app).offset > 0.);
     stroke(&mut app, "Escape");

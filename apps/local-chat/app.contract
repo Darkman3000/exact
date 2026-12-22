@@ -347,7 +347,7 @@ component LocalChat:
               text "This plain-text file stays on disk after you close Local Chat. Open it in Chat. Your draft is excluded." color="light-dark(#545870, #c4c6dc)" font-size=14 flex-shrink=0
               if !onlyOne && (omitted || !complete):
                 text "Some exchanges are missing. Only the complete pairs below will be saved." testId="omissions" color="light-dark(#913f26, #ffbdad)" font-size=14 flex-shrink=0
-              scroll flex=1 min-height=0 width="100%" tabindex=0 aria-label="Messages to save" testId="transcript":
+              scroll flex=1 min-height=0 width="100%" padding=4 box-sizing="border-box" tabindex=0 aria-label="Messages to save" testId="transcript":
                 column width="100%" gap=6:
                   for pair, i in pairs key=i:
                     text (onlyOne ? `You · Exchange ${position} only` : `You · ${i + 1} of ${pairs.length}`) font-size=14 font-weight=700 color="light-dark(#913f26, #ffbdad)"
@@ -367,7 +367,7 @@ component LocalChat:
               else:
                 text "The previous exchange is too long to include. Only your draft will be sent." testId="context-limit" font-size=14 color="light-dark(#545870, #c4c6dc)"
             for context in [includePrevious ? 1 : 0] key=context:
-              scroll flex=1 min-height=0 width="100%" tabindex=0 aria-label="Messages to send" testId="review-text":
+              scroll flex=1 min-height=0 width="100%" padding=4 box-sizing="border-box" tabindex=0 aria-label="Messages to send" testId="review-text":
                 column width="100%" gap=4:
                   if flash:
                     text "Flash the taskbar once if minimized when this reply is ready." testId="flash-note" font-size=14 color="light-dark(#454960, #c5c9df)"

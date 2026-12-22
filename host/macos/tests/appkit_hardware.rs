@@ -278,14 +278,20 @@ fn run_swift(parts: &[&str]) {
 #[ignore = "runs the native AppKit editor with the Swift toolchain"]
 fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let source = include_str!("../swift/Field.swift");
-    let section =
-        |start: &str, end: &str| &source[source.find(start).unwrap()..source.find(end).unwrap()];
+    let section = |start: &str, end: &str| {
+        let rest = &source[source.find(start).unwrap()..];
+        &rest[..rest.find(end).unwrap()]
+    };
     run_swift(&[
         field_input::text_comparison(),
         section("private let macAreaLight", "extension NSTextField {"),
         section(
             "class SceneTextAreaView:",
             "final class SceneTextAreaScroll:",
+        ),
+        section(
+            "@MainActor protocol MacDraftEditor:",
+            "extension SessionView {",
         ),
         include_str!("../../../apple/selection/TextReplacement.swift"),
         include_str!("../swift/ReplaceText.swift"),
