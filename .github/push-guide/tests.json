@@ -58,5 +58,13 @@
         "painted_repairs::painted_back_transition::one_push_and_back_visit_exactly_two_screens"
       ]
     ]
+  },
+  "runtime": {
+    "version": "26.5",
+    "build": "23F77",
+    "variants": [
+      "arm64",
+      "universal"
+    ]
   }
 }

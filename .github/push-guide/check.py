@@ -54,7 +54,7 @@ def supported(pin, runtimes):
     phone, = [d for d in rt["supportedDeviceTypes"] if d["identifier"] == pin["device_type"]]
     return dict(version=rt["version"], build=rt["buildversion"], runtime=rt["identifier"], phone=phone)
 
-def ready():
+def ready(release):
     if os.environ["RUNNER_ENVIRONMENT"] != "github-hosted":
         raise SystemExit("This test installs an Apple runtime on a fresh GitHub-hosted Mac.")
     commands = [("sw", "sw_vers"), ("disk", "df", "-h", "/"), ("arch", "uname", "-m"),
@@ -70,15 +70,29 @@ def ready():
 
     print(f"Looking for iOS {version}", flush=True)
     runtime = available("installed")
+    assert release["version"] == version
     if runtime is None:
-        print(f"Asking Xcode to install iOS {version}", flush=True)
-        run("download", "xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", version,
-            "-architectureVariant", mac["arch"])
-        for i in range(24):
-            runtime = available(f"runtime-{i}")
-            if runtime: break
-            time.sleep(5)
-    assert runtime and runtime["version"] == version
+        requests = [(version, mac["arch"]), *((release["build"], v) for v in release["variants"])]
+        for requested, variant in requests:
+            label = f"download-{requested}-{variant}"
+            print(f"Asking Xcode for iOS {requested} ({variant})", flush=True)
+            run(label, "xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", requested,
+                "-architectureVariant", variant, expect=(0,70))
+            status = json.loads((OUT/(label+".json")).read_bytes())
+            if status["code"] == 70:
+                error = gzip.decompress((OUT/(label+".stderr.gz")).read_bytes()).decode().strip()
+                if not error.endswith(" is not available for download."):
+                    raise SystemExit(f"Xcode could not install {variant}. See {label}.stderr.gz.")
+                print(error, flush=True)
+                continue
+            for i in range(24):
+                runtime = available(f"runtime-{i}")
+                if runtime: break
+                time.sleep(5)
+            break
+    if not runtime:
+        raise SystemExit(f"Xcode could not install iOS {version} ({release['build']}).")
+    assert all(runtime[k] == release[k] for k in ("version", "build"))
     record("selected", dict(mac=mac, runtime=runtime))
     print(f"Using {runtime['phone']['name']}, iOS {version} ({runtime['build']})", flush=True)
     return pin
@@ -163,7 +177,7 @@ def main(which):
         checkout(spec["after"])
         if "EXACT_TOOLCHAIN_ROOT" in os.environ or "EXACT_TEST_BOOTED_SIMULATOR" in os.environ:
             raise SystemExit("These judges must use the local checkout and create their own simulators.")
-        record("pin", ready())
+        record("pin", ready(spec["runtime"]))
         run("rust", "rustup", "toolchain", "install", "1.100.1", "--profile", "minimal", "--no-self-update",
             "--component", "rust-src", "--component", "llvm-tools", "--target", "wasm32-unknown-unknown",
             "--target", "aarch64-apple-ios-sim")
