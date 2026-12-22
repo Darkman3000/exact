@@ -216,10 +216,10 @@ object PlainStubParityTest {
         check(!SCROLL_SNAP)
         check(!LIST_REVEALS && !FIELD_COMMANDS)
         val measurer = TextMeasurer(1f)
-        val label = SceneNode(1).apply { kind = KIND_TEXT }
-        val plain = measurer.drawPaintFor(label, -1)
-        label.textFlags = 12
-        check(measurer.drawPaintFor(label, -1) === plain)
+        val price = SceneNode(1).apply { kind = KIND_TEXT }
+        val plain = measurer.drawPaintFor(price, -1)
+        price.textFlags = 12
+        check(measurer.drawPaintFor(price, -1) === plain)
         check(!plain.isStrikeThruText && !plain.isUnderlineText)
         val s = SceneState()
         val empty = java.nio.ByteBuffer.allocate(45).order(java.nio.ByteOrder.LITTLE_ENDIAN)
