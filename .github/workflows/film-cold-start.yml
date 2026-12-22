@@ -17,13 +17,14 @@ jobs:
     timeout-minutes: 170
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      SIGNED: 2c37e797e69304a0d2c7bd81f804e4adb3a3e95a
       RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
     steps:
       - name: Read the pinned tests
         shell: bash
         run: |
           git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
-          for pin in "$RECEIPTS" "$GITHUB_SHA"; do
+          for pin in "$SIGNED" "$RECEIPTS" "$GITHUB_SHA"; do
             git fetch -q origin "$pin"
             test "$(git rev-parse FETCH_HEAD)" = "$pin"
           done
@@ -31,15 +32,23 @@ jobs:
           git checkout -q --detach "$GITHUB_SHA"
           d="$RUNNER_TEMP/visit"
           cp -R .github/cold-visit "$d"
+          git show "$SIGNED:.github/cold-visit/visit.py" >"$d/signed.py"
           git show "$RECEIPTS:.github/date-face/capture.py" >"$d/receipts.py"
           cp -R apple/tool/tests/dialog_access/Observe.xcodeproj "$d/"
       - name: Check Swift style
         run: xcrun swift-format lint --strict "$RUNNER_TEMP/visit/Observe.swift"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: 17483566384
+          artifact-ids: 17485855310,17483566384
           run-id: 50899057909
           path: ${{ runner.temp }}/visit/products
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: 17505849852
+          run-id: 50940242729
+          path: ${{ runner.temp }}/visit/products/three
+          merge-multiple: true
           github-token: ${{ github.token }}
       - name: Film the first frame on iOS 26.3.1
         env:

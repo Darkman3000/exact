@@ -1,7 +1,8 @@
 """Film #4213 on the reported phone and OS. This test never edits an Exact app."""
 from contextlib import contextmanager
-import hashlib, json, os, plistlib, shutil, signal, subprocess as sp, sys, time, traceback, uuid
+import json, os, plistlib, shutil, signal, subprocess as sp, sys, time, traceback, uuid
 from pathlib import Path
+from signed import digest, tree, unpack as unpack_sealed
 from receipts import logged, read, sha, write
 
 SIM = ("xcrun", "simctl")
@@ -11,33 +12,24 @@ ID = "org.example.glassvisit"
 GAUGE_ID = "org.example.measureturn"
 
 
-def digest(files):
-    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
-
-
-def tree(bundle):
-    files = {}
-    for p in bundle.rglob("*"):
-        assert not p.is_symlink(), p
-        if p.is_file():
-            files[p.relative_to(bundle).as_posix()] = sha(p)
-    return digest(files)
-
-
 def unpack(pins, arm, case):
     source = HERE / "products" / arm
     version = pins["versions"][arm]
     assert tree(source) == version["contents"]
-    assert (source / "recipe").read_text().split() == pins["build"]
+    assert (source / "recipe").read_text().split() == version["build"]
     assert (source / "product").read_text().split() == version["product"]
     dest = HERE / arm
-    dest.mkdir()
-    read("unzip", "-q", source / case / "app.zip", "-d", dest)
-    app, = dest.iterdir()
-    manifest = json.loads((source / case / "app.json").read_text())
-    files = {Path(k).relative_to(app.name).as_posix(): v["sha256"]
-             for k, v in manifest["members"].items() if "sha256" in v}
-    assert app.name == "FirstSave.app" and digest(files) == tree(app)
+    if "signer" in version:
+        assert (source / "signer").read_text().split() == version["signer"]
+        app = unpack_sealed(source / case, dest, ID)
+    else:
+        dest.mkdir()
+        read("unzip", "-q", source / case / "app.zip", "-d", dest)
+        app, = dest.iterdir()
+        manifest = json.loads((source / case / "app.json").read_text())
+        files = {Path(k).relative_to(app.name).as_posix(): v["sha256"]
+                 for k, v in manifest["members"].items() if "sha256" in v}
+        assert app.name == "FirstSave.app" and digest(files) == tree(app)
     read("codesign", "--verify", "--strict", app)
     return app
 

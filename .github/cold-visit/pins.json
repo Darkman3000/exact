@@ -1,20 +1,48 @@
 {
-  "build": [
-    "f23c27a1eca4c2e0ffd2b3b8631eeb7661efab6c",
-    "7ffdc87fe03c1075d6959b029fd4b5653c01dd61"
-  ],
   "order": {
     "menu-plain": [
+      "three",
+      "release",
       "both"
     ]
   },
   "versions": {
+    "release": {
+      "product": [
+        "83a3c4f89a4629112ce03d86db538dfdd53f6eab",
+        "9df3d3fcbfe3fab3881e5d4fdfbcf4a8bbdc6d32"
+      ],
+      "contents": "b38d8323d2ac89cbc4e1f2a389ebd7e3475da263c9f0bcba5adf8043fc03577a",
+      "build": [
+        "f23c27a1eca4c2e0ffd2b3b8631eeb7661efab6c",
+        "7ffdc87fe03c1075d6959b029fd4b5653c01dd61"
+      ]
+    },
     "both": {
       "product": [
         "63e1fdb24166ceda72828e450fec99c099686d31",
         "a880f6cc1fc261429397ac21a004b1b2518423ff"
       ],
-      "contents": "b5e5dfeb83c6681762e3d0d05f99c3687094c820451d2b32baa3a904f8b99e21"
+      "contents": "b5e5dfeb83c6681762e3d0d05f99c3687094c820451d2b32baa3a904f8b99e21",
+      "build": [
+        "f23c27a1eca4c2e0ffd2b3b8631eeb7661efab6c",
+        "7ffdc87fe03c1075d6959b029fd4b5653c01dd61"
+      ]
+    },
+    "three": {
+      "product": [
+        "7ac46ac7f831c4774a919a2e1684c2722a9be608",
+        "998ca4d21078aab75ef2e89550bb8b5aaa58fa1d"
+      ],
+      "build": [
+        "a4ee0530fc7cbcff86d21bfde69549756450047c",
+        "391af41b6400baa141d4cff2110297d79e962bf9"
+      ],
+      "signer": [
+        "7e41198cb5a0a7ff767f35d86c891cd1a6cc9abc",
+        "a1aca9c9db7561f259f81d980646c4be26226694"
+      ],
+      "contents": "0516b836d12f25f22d2b121cf7e4e402ab1b42369538c85ac2aabe1bb9803bc4"
     }
   }
 }

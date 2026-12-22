@@ -54,7 +54,25 @@ final class Observe: XCTestCase {
     capture("untouched")
 
     let app = XCUIApplication(bundleIdentifier: id)
-    XCTAssertTrue(app.staticTexts["Saved 0"].waitForExistence(timeout: 10))
+    @MainActor func checkZero(_ step: String, _ seconds: TimeInterval) -> Bool {
+      mark(step, ["pose": device.orientation.rawValue])
+      let seen = app.staticTexts["Saved 0"].waitForExistence(timeout: seconds)
+      mark(step + "-end", ["found": seen])
+      return seen
+    }
+    if !checkZero("read", 10) {
+      capture("missed")
+      if !checkZero("held", 30) {
+        capture("before-turn")
+        keep("tree-at-close", XCTAttachment(string: app.debugDescription))
+        mark("turn", ["state": app.state.rawValue, "pose": device.orientation.rawValue])
+        device.orientation = .portrait
+        _ = checkZero("turned", 10)
+      }
+      capture("too-late")
+      XCTFail("FirstSave missed the first ten-second check.")
+      return
+    }
     let compare = app.buttons["Compare"]
     XCTAssertTrue(compare.isHittable)
     let inFront = app.wait(for: .runningForeground, timeout: 10)
