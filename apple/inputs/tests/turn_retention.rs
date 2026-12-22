@@ -109,9 +109,8 @@ mod activation {
     }
 
     fn module_plan() -> Vec<u8> {
-        use exact_plan::{builder::PlanBuilder, SourcesId};
-
-        let source = r#"component App:
+        probe_plan(
+            r#"component App:
   state taps = 0
   mutation automatic as shape bool
   mutation tapped as shape bool
@@ -127,7 +126,13 @@ mod activation {
     send tapped = confirm(`press ${next}`)
   view:
     button "Confirm" press=tap testId="press"
-"#;
+"#,
+        )
+    }
+
+    fn probe_plan(source: &str) -> Vec<u8> {
+        use exact_plan::{builder::PlanBuilder, SourcesId};
+
         let mut plan = PlanBuilder::from_plan(contract::compile(source).unwrap());
         plan.module(
             SourcesId(0),
@@ -140,6 +145,40 @@ mod activation {
             "",
         );
         plan.finish().unwrap().encode()
+    }
+
+    #[cfg(exact_native)]
+    #[test]
+    fn only_a_submit_from_the_shown_native_view_activates_its_call() {
+        let plan = probe_plan(
+            r#"component App:
+  mutation answer as shape bool
+  action confirmView:
+    send answer = confirm("submit")
+  view:
+    probe-view submit=confirmView testId="press" width=80 height=40
+"#,
+        );
+        let (mut session, target) = mounted_plan(&plan);
+        let engine = &mut session.engine().unwrap().engine;
+        let shown = engine.shown_identity();
+        let submit = Event::Native {
+            target,
+            kind: exact_scene::NativeEvent::Submit,
+            request: 0,
+            value: String::new(),
+        };
+        let other = Target::new(target.revision, target.node + 1, target.generation);
+        assert_eq!(
+            engine.dispatch_published_shown(shown, other, submit.clone(), |_, _| true),
+            Verdict::Dropped
+        );
+        assert_eq!(
+            engine.post_shown(shown, target.revision, target.generation, submit),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(module_calls(&mut session, false), [("submit".into(), true)]);
     }
 
     #[test]

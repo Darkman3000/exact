@@ -370,8 +370,11 @@ impl CoreImageScene {
         #[cfg(exact_native)]
         let mut event = event;
         #[cfg(exact_native)]
-        if let Event::Native { target, .. } | Event::Submit { target } = &mut event {
-            target.revision = inner_rev;
+        if let Event::Native { target: input, .. } | Event::Submit { target: input } = &mut event {
+            if *input != target {
+                return Verdict::Dropped;
+            }
+            input.revision = inner_rev;
         }
         #[cfg(exact_native)]
         let input: ShownInput = match event {

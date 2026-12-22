@@ -1,33 +1,6 @@
 //! Module calls keep the activation of their issuing input. Ordered samples use a live lease.
 use super::*;
 
-impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
-    CoreEngine<DATA, EDITS, ROUTES, SELECT>
-{
-    pub(crate) fn capture_module_activation(&mut self) {
-        let Some(turn) = self.log.turns.last() else {
-            return;
-        };
-        if turn.released.is_empty() || self.plan.modules.is_empty() || cfg!(exact_host_appkit) {
-            return;
-        }
-        // A companion publisher validates a plain press against its own scene.
-        let gesture = match &turn.cause {
-            Cause::Event(Event::Shown { input, .. }) => matches!(**input, Event::Press { .. }),
-            Cause::Event(Event::Press { .. }) => true,
-            #[cfg(exact_native)]
-            Cause::Event(Event::Native {
-                kind: exact_scene::NativeEvent::Submit,
-                ..
-            }) => true,
-            _ => false,
-        };
-        if gesture {
-            self.calls.activated.extend(&turn.released);
-        }
-    }
-}
-
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<true, EDITS, ROUTES, SELECT>
 {
