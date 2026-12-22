@@ -130,7 +130,7 @@ object AndroidHybridRegressionTest {
         fun spacing(height: Float) = measurer.layout("One two three four", paint, 317, height, 0).spacingAdd
         requireHybridEquals(9f, spacing(48f), "request 9 px extra for a 129 px advance")
         requireHybridEquals(-11f, spacing(44f), "tight lines keep the gap in the spacing calculation")
-        requireHybridEquals(0f, spacing(0f), "normal spacing stays with the platform")
+        requireHybridEquals(9f, spacing(0f), "normal lines include the font gap")
         requireHybridEquals(0f, spacing(45f), "a rounded 129 px pitch needs no extra spacing")
         val out = FloatArray(3)
         multilineMetrics(90f, 1055, 5f, 20, 36, -36f, 12f, 20f, false, 2.625f, out)
@@ -138,6 +138,7 @@ object AndroidHybridRegressionTest {
         multilineMetrics(90f, 446, 5f, 11, 27, -27f, 9f, 20.25f, false, 2f, out)
         requireHybridEquals(223f, out[1], "eleven lines fit the requested frame")
         paint.gap = 0
+        requireHybridEquals(0f, spacing(0f), "a face without a gap keeps its natural advance")
         requireHybridEquals(9f, spacing(48f), "removing the gap preserves the requested line height")
     }
 

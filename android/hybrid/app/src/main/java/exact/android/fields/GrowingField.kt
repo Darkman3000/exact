@@ -343,13 +343,10 @@ internal fun syncGrowingField(
         growing.appliedFontSize = fSize
         growing.appliedTypeface = face
         val pitch = node.lineHeight * density
-        val natural = if (pitch > 0f) {
-            growing.paint.layoutAdvancePx(pitch.roundToInt())
-        } else {
-            // EditText.lineHeight includes the font gap that Android omits between baselines.
-            growing.paint.fontMetricsInt.run { descent - ascent }
-        }
-        growing.linePitchPx = if (pitch > 0f) pitch else natural.toFloat()
+        val metrics = growing.paint.fontMetricsInt
+        val natural = metrics.descent - metrics.ascent
+        val gap = if (pitch > 0f) 0 else growing.paint.normalSpacingPx(metrics)
+        growing.linePitchPx = if (pitch > 0f) pitch else (natural + gap).toFloat()
         val tightPx = resolveTightLineHeightPx(node.lineHeight, density, natural)
         if (tightPx > 0) {
             growing.setLineSpacing(0f, 1f)
@@ -361,7 +358,7 @@ internal fun syncGrowingField(
         } else {
             growing.clearTightLineHeightSpan()
             val addPx = computeLineSpacingAddPx(node.lineHeight, density, natural)
-            growing.setLineSpacing(addPx, 1f)
+            growing.setLineSpacing(addPx + gap, 1f)
         }
     }
     growing.ensureTightLineHeightSpan()

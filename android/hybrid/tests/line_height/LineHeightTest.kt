@@ -23,10 +23,18 @@ class LineHeightTest : Instrumentation() {
         for (density in listOf(1f, 1.5f, 2f, 2.625f, 2.75f, 2.875f, 3f, 3.5f, 4f)) {
             for (registry in listOf(fonts, null)) {
                 val measurer = TextMeasurer(density, registry)
+                if (registry != null) {
+                    val out = FloatArray(3)
+                    for (height in listOf(0f, 48f, 40f)) {
+                        measurer.measure("One two three", 32f, 400, 8, false, height, 0f, false, 300f, 0, out)
+                        val expected = if (height == 0f) 48f else height
+                        if (out[1] != expected) failures.add("density=$density single line ${out[1]}, expected=$expected")
+                    }
+                }
                 val draw = CanvasPrimitives(density, measurer, ExactVectorRenderer(context.assets), ExactThemeState())
                 val scene = measure(plan, measurer)
                 val nodes = scene.nodes.values.filter { it.kind == KIND_TEXT || it.kind == KIND_FIELD }
-                check(nodes.size == 15)
+                check(nodes.size == 16)
                 for (node in nodes) {
                     val paint = measurer.drawPaintFor(node, if (node.hasTextColor) node.textColor else Color.BLACK)
                     val metrics = paint.fontMetricsInt
@@ -35,7 +43,11 @@ class LineHeightTest : Instrumentation() {
                     check((gap > 0) == (registry != null && node.fontFamily == 8))
                     val frame = (node.height * density).roundToInt()
                     val width = node.width * density
-                    val pitch = if (node.lineHeight > 0f) (node.lineHeight * density).roundToInt() else natural
+                    val pitch = when {
+                        node.lineHeight > 0f -> (node.lineHeight * density).roundToInt()
+                        gap > 0 -> (node.fontSize * 1.5f * density).roundToInt()
+                        else -> natural
+                    }
                     val tight = pitch < natural
                     val lines = node.text.count { it == ' ' } + 1
                     if (registry != null && lines == 11 && density == 2f) check(natural == 36 && gap == 0)
@@ -50,7 +62,7 @@ class LineHeightTest : Instrumentation() {
                     val correctPitch = (1 until layout.lineCount).all { i ->
                         layout.getLineBaseline(i) - layout.getLineBaseline(i - 1) == advance
                     }
-                    val heightDp = if (node.lineHeight > 0f) lines * node.lineHeight else layout.height / density
+                    val heightDp = if (node.lineHeight > 0f) lines * node.lineHeight else lines * pitch / density
                     val requested = (ceil(heightDp) * density).roundToInt()
                     val expected = if (tight) requested else maxOf(requested, layout.height)
                     if (!correctPitch || layout.lineCount != lines || frame != expected) {

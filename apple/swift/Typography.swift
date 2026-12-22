@@ -9,6 +9,12 @@ func typographyBaseline(_ font: UIFont, _ height: CGFloat?) -> CGFloat {
   return floor((height + font.ascender.rounded() + font.descender.rounded()) / 2)
 }
 
+// UIKit omits leading from lineHeight. Sum at layout precision before
+// rounding to the display grid so an integral advance stays integral.
+func lineHeightWithLeading(_ font: UIFont) -> CGFloat {
+  CGFloat(Float(font.lineHeight + max(0, font.leading)))
+}
+
 func lineAttributes(
   _ font: UIFont, _ height: CGFloat?, _ alignment: NSTextAlignment,
   _ mode: NSLineBreakMode = .byWordWrapping, _ spacing: CGFloat = 0,
@@ -25,6 +31,9 @@ func lineAttributes(
     (p.minimumLineHeight, p.maximumLineHeight) = (height, height)
     // UIKit places the baseline one unrounded descent above the line bottom.
     attributes[.baselineOffset] = height + font.descender - typographyBaseline(font, height)
+  } else if font.leading > 0 {
+    p.minimumLineHeight = lineHeightWithLeading(font)
+    attributes[.baselineOffset] = p.minimumLineHeight - font.lineHeight
   }
   p.lineBreakStrategy = []
   if hyphenate { p.hyphenationFactor = 1 }
@@ -340,7 +349,8 @@ extension SessionView {
     if spacing != 0 { typo?.hadTracking = true }
     typo?.skipKernScan = true
     defer { typo?.skipKernScan = false }
-    if !hyphenate && height == nil && spacing == 0 && dec == 0 && dir == .natural
+    if !hyphenate && height == nil && label.font.leading <= 0 && spacing == 0 && dec == 0
+      && dir == .natural
       && typo?.projectsText != true && !text.contains("\t")
       && isCleanParagraph(text, SceneKernelWhiteSpace(rawValue: white)!)
     {

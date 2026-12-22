@@ -529,6 +529,41 @@ struct MultilineLineHeightMain {
     }
   }
 
+  static func fontLeading() {
+    let font = UIFont(name: "ArialMT", size: 64)!
+    let scale = UIScreen.main.scale
+    let pitch = font.ascender - font.descender + font.leading
+    check(font.leading > 1, "fixture needs visible leading")
+    let view = SessionView()
+    let label = TypographyLabel()
+    label.font = font
+    let resources = TextMeasurementResources()
+    for (text, clamp, lines) in [("H", 0, 1), ("H H H", 0, 3), ("H H H", 2, 2)] {
+      var p = ExactSceneMeasureParagraph()
+      p.clamp = UInt32(clamp)
+      view.snapshot!.style.clamp = p.clamp
+      let bytes = Array(text.utf8)
+      let run = ExactSceneMeasureRun(text_count: UInt32(bytes.count))
+      let measured = [run].withUnsafeBufferPointer { runs in
+        bytes.withUnsafeBufferPointer { resources.measure(runs, p, $0, 80) { _ in font } }
+      }
+      let expected = ceil(pitch * CGFloat(lines) * scale) / scale
+      check(measured.height == Float(expected),
+        "font leading for \(lines) lines measured \(measured.height), expected \(expected)")
+      check(measured.baseline == Float(font.ascender), "leading moved the first baseline")
+      p.trim = SceneKernelTextBoxTrim.trimend.rawValue
+      p.edge = SceneKernelTextBoxEdge.textalphabetic.rawValue
+      let trimmed = trimMetrics(p, measured, font)
+      check(abs(CGFloat(trimmed.height) - (expected - pitch + font.ascender)) < 0.001,
+        "alphabetic trim retained the last line's gap")
+      view.applyTypography(label, 1, text: text)
+      label.bounds = CGRect(x: 0, y: 0, width: 80, height: expected)
+      let last = font.ascender + CGFloat(lines - 1) * pitch
+      check(abs(inkBottom(label, scale) - inkBottom(label, scale, baseline: last)) <= 1 / scale,
+        "font leading missing from the last drawn baseline")
+    }
+  }
+
   // Compare the last opaque row of the label with a Core Text line placed
   // directly at the expected baseline. Both have the same raster scale.
   static func inkBottom(_ label: UILabel, _ scale: CGFloat, baseline: CGFloat? = nil) -> CGFloat {
@@ -839,6 +874,7 @@ struct MultilineLineHeightMain {
     paintedBaselines()
     tallerBoxes()
     naturalHeights()
+    fontLeading()
     preformattedPath()
     textBoxes()
     groupedParagraphs()

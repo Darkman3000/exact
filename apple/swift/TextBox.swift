@@ -20,7 +20,9 @@ private struct TextBoxCuts {
     }
     let t = SceneKernelTextBoxTrim(rawValue: trim)
     top = t == .trimstart || t == .trimboth ? baseline - over : 0
-    bottom = t == .trimend || t == .trimboth ? (height ?? font.lineHeight) - baseline - under : 0
+    bottom =
+      t == .trimend || t == .trimboth
+      ? (height ?? lineHeightWithLeading(font)) - baseline - under : 0
   }
 }
 

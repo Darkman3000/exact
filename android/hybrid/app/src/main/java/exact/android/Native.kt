@@ -335,7 +335,7 @@ open class TextMeasurer(
             }
             if (natural <= width) {
                 val fm = entry.metrics
-                singleLineMetrics(natural, fm.ascent, fm.descent, lineHeight, density, out)
+                singleLineMetrics(natural, fm.ascent, fm.descent, lineHeight, density, out, fm.leading)
                 if (TEXT_BOX && maxLines < 0) {
                     out[1] = (-fm.ascent + lineLeadingShiftPx(fm.ascent, fm.descent, lineHeight * density)) / density
                     out[2] = out[1]
@@ -361,6 +361,9 @@ open class TextMeasurer(
             val pitch = (lineHeight * density).roundToInt()
             val natural = paint.layoutAdvancePx(pitch)
             if (natural > 0) builder.setLineSpacing((pitch - natural).toFloat(), 1f)
+        } else {
+            val gap = paint.normalSpacingPx(paint.fontMetricsInt)
+            if (gap > 0) builder.setLineSpacing(gap.toFloat(), 1f)
         }
         return builder.build()
     }
@@ -398,6 +401,11 @@ open class TextMeasurer(
     }
 }
 
+// StaticLayout and EditText advance by integer ascent and descent. Round the
+// full font spacing once so separate rounding errors do not accumulate.
+internal fun TextPaint.normalSpacingPx(metrics: Paint.FontMetricsInt): Int =
+    if (metrics.leading > 0) (fontSpacing.roundToInt() - (metrics.descent - metrics.ascent)).coerceAtLeast(0) else 0
+
 internal fun TextPaint.layoutAdvancePx(pitch: Int): Int {
     val metrics = Paint.FontMetricsInt()
     val withGap = getFontMetricsInt(metrics)
@@ -424,13 +432,14 @@ internal fun singleLineMetrics(
     lineHeight: Float,
     density: Float,
     out: FloatArray,
+    leadingPx: Float = 0f,
 ) {
     val scale = if (density.isFinite() && density > 0f) density else 1f
     val explicit = lineHeight.isFinite() && lineHeight > 0f
     val height = if (explicit) {
         ceil(lineHeight)
     } else {
-        ceil(((descentPx - ascentPx) / scale).coerceAtLeast(0f))
+        ceil(((descentPx - ascentPx + leadingPx.coerceAtLeast(0f)) / scale).coerceAtLeast(0f))
     }
     val baselinePx = if (explicit) {
         -ascentPx + lineLeadingShiftPx(ascentPx, descentPx, lineHeight * scale)
@@ -466,7 +475,9 @@ internal fun multilineMetrics(
             layoutHeightPx / scale
         } else requested
     } else {
-        ceil((heightPx / scale).coerceAtLeast(0f))
+        // StaticLayout omits extra spacing after the final line.
+        val lastGap = if (!explicit && lines > 0) spacingAddPx else 0f
+        ceil(((heightPx + lastGap) / scale).coerceAtLeast(0f))
     }
     val shiftPx = if (explicit && !styled) lineLeadingShiftPx(ascentPx, descentPx, targetLinePx) else 0f
     val rawBaselinePx = if (lines > 0) firstBaselinePx.toFloat() + shiftPx else 0f

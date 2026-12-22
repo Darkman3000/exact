@@ -89,7 +89,7 @@ final class TextMeasurementResources {
       if let s = size, height.map({ (s.height / $0).rounded() <= 1 }) ?? true,
         !width.isFinite || layoutAdvance(s.width) <= width
       {
-        let h = fittedHeight(height ?? s.height)
+        let h = fittedHeight(height ?? (font.leading > 0 ? lineHeightWithLeading(font) : s.height))
         return ExactSceneMetrics(
           width: layoutAdvance(s.width), height: h,
           baseline: clampBaseline(typographyBaseline(font, height), height: h))
