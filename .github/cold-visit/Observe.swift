@@ -64,6 +64,49 @@ final class Observe: XCTestCase {
   private var display = -1
   private let panel = CGSize(width: 669, height: 951)
 
+  private struct Pose: Decodable {
+    let points: [[CGFloat]]
+    let panel: [CGFloat]
+    let display: [CGFloat]
+    let safe: [CGFloat]
+    let scene: Int
+    let held: Int
+
+    var size: CGSize { CGSize(width: panel[0], height: panel[1]) }
+    var middle: Drag {
+      let x = (size.width + safe[1] - safe[3]) * 0.5
+      return .up(Double(x.rounded()))
+    }
+
+    var margin: Drag? {
+      if safe[3] > 30 { return .up(Double((size.width - safe[3] / 2).rounded())) }
+      if safe[1] > 30 { return .up(Double((safe[1] / 2).rounded())) }
+      return nil
+    }
+
+    func transform() -> CGAffineTransform {
+      let p = points.map { CGPoint(x: $0[0], y: $0[1]) }
+      let t = CGAffineTransform(
+        a: p[1].x - p[0].x, b: p[1].y - p[0].y,
+        c: p[2].x - p[0].x, d: p[2].y - p[0].y, tx: p[0].x, ty: p[0].y)
+      XCTAssertEqual(CGPoint(x: panel[0], y: panel[1]).applying(t), p[3])
+      return t
+    }
+  }
+
+  @MainActor private func pose(_ label: XCUIElement) throws -> Pose {
+    let json = try XCTUnwrap(label.value as? String)
+    let data = Data(json.utf8)
+    mark("pose", try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]))
+    let value = try JSONDecoder().decode(Pose.self, from: data)
+    XCTAssertEqual(value.panel.sorted(), [669, 951])
+    XCTAssertEqual(value.display.sorted(), [669, 951])
+    XCTAssertEqual(value.safe.count, 4)
+    XCTAssertEqual(value.points.count, 4)
+    XCTAssertTrue(value.points.allSatisfy { $0.count == 2 })
+    return value
+  }
+
   @MainActor private func gauge() throws -> (XCUIApplication, XCUIElement) {
     let app = XCUIApplication(bundleIdentifier: "org.example.measureturn")
     if app.state != .runningForeground { app.activate() }
@@ -71,20 +114,10 @@ final class Observe: XCTestCase {
     let match = NSPredicate(format: "identifier BEGINSWITH %@", posed)
     let readout = app.staticTexts.matching(match).firstMatch
     XCTAssertTrue(readout.waitForExistence(timeout: 20), app.debugDescription)
-    let value = try XCTUnwrap(readout.value as? String)
-    let scene = try JSONSerialization.jsonObject(with: Data(value.utf8))
-    let pose = try XCTUnwrap(scene as? [String: Any])
-    mark("gauge", pose)
-    XCTAssertEqual((pose["safe"] as? [Int])?.last, 84)
-    XCTAssertEqual(pose["panel"] as? [Double], [951, 669])
-    XCTAssertEqual((pose["display"] as? [Double])?.sorted(), [669, 951])
-    let pairs = try XCTUnwrap(pose["points"] as? [[Double]])
-    XCTAssertTrue(pairs.count == 4 && pairs.allSatisfy { $0.count == 2 })
-    let p = pairs.map { CGPoint(x: $0[0], y: $0[1]) }
-    transform = CGAffineTransform(
-      a: p[1].x - p[0].x, b: p[1].y - p[0].y,
-      c: p[2].x - p[0].x, d: p[2].y - p[0].y, tx: p[0].x, ty: p[0].y)
-    XCTAssertEqual(CGPoint(x: 951, y: 669).applying(transform), p[3])
+    let window = try pose(readout)
+    XCTAssertEqual(window.safe.last, 84)
+    XCTAssertEqual(window.panel, [951, 669])
+    transform = window.transform()
     mark("screens", [
       "sizes": XCUIScreen.screens.map { NSCoder.string(for: $0.screenshot().image.size) }
     ])
@@ -184,6 +217,86 @@ final class Observe: XCTestCase {
     sample(app, name + "-lifted")
     drag(app, .up(690), speed)
     sample(app, name + "-control")
+  }
+
+  @MainActor private func rotate(_ name: String) {
+    mark("rotate", ["device": name])
+    XCTAssertEqual(name.withCString { setDuoTestPose($0) }, 0)
+  }
+
+  @MainActor private func calibrate(
+    _ name: String, _ speed: Double, _ pad: (XCUIApplication, XCUIElement)
+  ) throws -> Pose {
+    let all = pad.0.staticTexts.matching(NSPredicate(format: "identifier CONTAINS '-held-'"))
+    let old = try pose(all.firstMatch).held
+    let other = NSPredicate(format: "NOT (identifier ENDSWITH %@)", "-held-\(old)")
+    rotate(name)
+    let label = all.matching(other).firstMatch
+    XCTAssertTrue(label.waitForExistence(timeout: 20), pad.0.debugDescription)
+    // A device event can arrive before the window finishes turning.
+    let deadline = Date().addingTimeInterval(8)
+    var value = try pose(label)
+    while Date() < deadline {
+      Thread.sleep(forTimeInterval: 0.65)
+      let next = try pose(label)
+      if next.points == value.points, next.safe == value.safe,
+        pad.0.windows.firstMatch.frame.size == value.size
+      {
+        transform = next.transform()
+        sample(pad.0, "map-" + name)
+        _ = try XCTUnwrap(measured(next.middle, speed, on: pad))
+        if let margin = next.margin { _ = try measured(margin, speed, on: pad) }
+        return next
+      }
+      value = next
+    }
+    XCTFail("Window did not settle after turning to " + name)
+    return value
+  }
+
+  @MainActor private func readAfterTurning(
+    _ app: XCUIApplication, to name: String, as pose: Pose, _ speed: Double, _ step: String
+  ) {
+    rotate(name)
+    let window = app.windows.firstMatch
+    XCTAssertTrue(window.wait(for: \.frame.size, toEqual: pose.size, timeout: 20), app.debugDescription)
+    transform = pose.transform()
+    sample(app, step + "-turned")
+    if let margin = pose.margin {
+      drag(app, margin, speed)
+      sample(app, step + "-margin")
+    }
+    // Pull down before each inside drag so the bottom of the list can't
+    // make a working scroller look stuck.
+    let path = pose.middle
+    drag(app, Drag(start: path.end, end: path.start), speed)
+    sample(app, step + "-down")
+    drag(app, path, speed)
+    sample(app, step + "-up")
+  }
+
+  @MainActor func testRotateAfterScrolling() throws {
+    continueAfterFailure = false
+    let pad = try gauge()
+    let speed = try matchSpeed(on: pad)
+    defer { rotate("portrait") }
+    let other = [
+      ("landscape-left", try calibrate("landscape-left", speed, pad)),
+      ("landscape-right", try calibrate("landscape-right", speed, pad)),
+    ]
+    let upright = other.first { $0.1.scene == UIInterfaceOrientation.portrait.rawValue }
+    let tall = try XCTUnwrap(
+      upright ?? other.first { $0.1.size.width == 669 }, pad.0.debugDescription)
+    XCTAssertEqual(tall.1.panel, [669, 951])
+    let wide = try calibrate("portrait", speed, pad)
+    XCTAssertEqual(wide.panel, [951, 669])
+    let app = XCUIApplication(bundleIdentifier: "com.example.rail")
+    app.launch()
+    defer { app.terminate() }
+    XCTAssertTrue(app.staticTexts["Row 0"].waitForExistence(timeout: 20))
+    readAfterTurning(app, to: "portrait", as: wide, speed, "start")
+    readAfterTurning(app, to: tall.0, as: tall.1, speed, "tall")
+    readAfterTurning(app, to: "portrait", as: wide, speed, "returned")
   }
 
   @MainActor func testReadAlongTheEdge() throws {

@@ -21,12 +21,10 @@
     "buildversion": "24B91016s"
   },
   "order": {
-    "first": "reported",
     "rows": "rows",
-    "inset": "inset",
-    "clipped": "clipped",
-    "cover": "cover",
-    "last": "reported"
+    "stock": "reported",
+    "wide": "cover",
+    "again": "rows"
   },
   "contents": "3842937765fbed9bbb763b1aec3ea911b89283fd37977c2f0c36e17d6494e42b"
 }

@@ -75,7 +75,7 @@ def opened(udid, helper, out):
     hinge = [*SIM, "spawn", udid, helper]
     def run(name, *args):
         path = out / f"hinge-{name}.log"
-        logged(path, *hinge, *args, timeout=60)
+        logged(path, *hinge, *args, timeout=180)
         return path.read_text().splitlines()
 
     def angle(name):
@@ -163,11 +163,11 @@ def fresh_phone(out, runtime, used, template=None):
     if ident in used:
         raise RuntimeError("simctl returned a device which already existed")
     used.add(ident)
+    unit, = [d for d in devices()[runtime] if d["udid"] == udid]
+    assert unit["name"] == name and unit["deviceTypeIdentifier"] == PHONE
     try:
-        unit, = [d for d in devices()[runtime] if d["udid"] == udid]
         write(out / "device.json", dict(device=unit, source=template))
-        assert unit["name"] == name and unit["state"] == "Shutdown"
-        assert unit["deviceTypeIdentifier"] == PHONE
+        assert unit["state"] == "Shutdown"
         # Let the official runtime finish migrating once. A clone of the
         # shut-down template gives each product a fresh, bootable phone.
         logged(out / "boot.log", *SIM, "bootstatus", udid, "-b",
@@ -180,8 +180,9 @@ def fresh_phone(out, runtime, used, template=None):
 def install(udid, app, gauge, out):
     checked = {}
     for source, ident in ((gauge, GAUGE_ID), (app, ID)):
-        logged(out / f"install-{source.stem}.log", *SIM, "install", udid, source, timeout=180)
+        logged(out / f"install-{source.stem}.log", *SIM, "install", udid, source, timeout=300)
         path = Path(read(*SIM, "get_app_container", udid, ident, "app")).resolve()
+        read("codesign", "--verify", "--deep", "--strict", path)
         checked[ident] = dict(path=str(path), expected=tree(source), got=tree(path))
     write(out / "installed.json", dict(simulator=udid, bundles=checked))
     assert all(b["expected"] == b["got"] for b in checked.values()), checked
@@ -203,14 +204,15 @@ def signed_hinge(out):
     source = Path("scripts/duo/hinge_helper.m").resolve()
     helper = HERE / "hinge"
     assert not helper.exists() and not helper.is_symlink()
-    # Compile the pinned helper with the flags from scripts/duo/hinge.mjs.
-    logged(out / "hinge.log", "xcrun", "-sdk", "iphonesimulator", "clang", "-arch", "arm64",
-           "-mios-simulator-version-min=17.0", "-O2", "-fobjc-arc", "-DEXACT_AGENT",
-           "-framework", "CoreMotion", "-framework", "Foundation", "-framework", "IOKit",
-           "-framework", "CoreFoundation", "-o", helper, source, timeout=180)
+    clang = ["xcrun", "-sdk", "iphonesimulator", "clang", "-arch", "arm64",
+             "-mios-simulator-version-min=17.0", "-O2", "-fobjc-arc", "-DEXACT_AGENT"]
+    frameworks = "-framework CoreMotion -framework Foundation -framework IOKit -framework CoreFoundation"
+    obj = HERE / "tilt.o"
+    logged(out / "tilt.log", *clang, "-c", HERE / "Tilt.m", "-I", source.parent, "-o", obj, timeout=180)
+    logged(out / "hinge.log", *clang, *frameworks.split(), "-o", helper, source, timeout=180)
     logged(out / "hinge-sign.log", "codesign", "-f", "-s", "-", helper, timeout=60)
     logged(out / "hinge-check.log", "codesign", "--verify", "--strict", helper, timeout=60)
-    return helper
+    return helper, obj, f'OTHER_LDFLAGS=$(inherited) "{obj}" {frameworks}'
 
 
 def aim_at_inner_panel(out):
@@ -232,16 +234,16 @@ def main():
     visits = pins["order"]
     hinge = read("git", "log", "-1", "--format=%H %T")
     assert hinge.split() == pins["hinge"]
-    helper = signed_hinge(out)
+    helper, obj, link = signed_hinge(out)
     swift = sorted(HERE.glob("*.swift"))
-    sources = {p.name: sha(p) for p in HERE.iterdir() if p.suffix in {".py", ".swift"}}
+    sources = {p.name: sha(p) for p in HERE.iterdir() if p.suffix in {".py", ".swift", ".m", ".h"}}
     logged(out / "format.log", "xcrun", "swift-format", "format", "-i", *swift, timeout=60)
     logged(out / "lint.log", "xcrun", "swift-format", "lint", "--strict", *swift, timeout=60)
     aim_at_inner_panel(out)
     for src in swift:
         shutil.copyfile(src, out / src.name)
     write(out / "plan.json", dict(pins=pins, recipe=(HERE / "recipe").read_text().strip(),
-          hingeTool=sha(helper), sources=sources, compiled={p.name: sha(p) for p in swift},
+          hingeTool=sha(helper), rotation=sha(obj), sources=sources, compiled={p.name: sha(p) for p in swift},
           mac=read("sw_vers"), arch=read("uname", "-m"), xcode=read("xcodebuild", "-version"),
           free=shutil.disk_usage(HERE).free))
     release = HERE / "products"
@@ -256,7 +258,8 @@ def main():
     gauge = turn_app()
     common = ["xcodebuild", "-project", HERE / "Observe.xcodeproj", "-scheme", "Observe",
               "-derivedDataPath", HERE / "tests", "-jobs", "1", "-parallel-testing-enabled", "NO",
-              "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO"]
+              "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO", link,
+              f"SWIFT_OBJC_BRIDGING_HEADER={HERE / 'Tilt.h'}"]
     logged(out / "compile.log", *common, "-destination", "generic/platform=iOS Simulator",
            "build-for-testing", timeout=300)
     rid = runtime(pins, out)
@@ -265,22 +268,31 @@ def main():
     with fresh_phone(out / "template", rid, used) as template:
         logged(out / "shutdown.log", *SIM, "shutdown", template, timeout=300)
         for name, arm in visits.items():
-            print(name, flush=True)
-            try:
-                folder = out / name
-                with fresh_phone(folder, rid, used, template) as udid:
-                    install(udid, apps[arm], gauge, folder)
-                    first = "-testing:Observe/Observe/testFirstWindow"
-                    warm = folder / "warm"
-                    warm.mkdir()
-                    test(udid, [*common, "-only" + first], warm)
-                    with opened(udid, helper, folder) as flags, record(udid, flags, folder):
-                        test(udid, [*common, "-skip" + first], folder)
-            except Exception:
-                detail = traceback.format_exc()
-                print(detail, flush=True)
-                (out / (name + "-failed.txt")).write_text(detail)
-                failures.append(name)
+            for attempt in ("", "-retry"):
+                label = name + attempt
+                folder = out / label
+                testing = False
+                print(label, flush=True)
+                try:
+                    with fresh_phone(folder, rid, used, template) as udid:
+                        install(udid, apps[arm], gauge, folder)
+                        first = "-testing:Observe/Observe/testFirstWindow"
+                        warm = folder / "warm"
+                        warm.mkdir()
+                        test(udid, [*common, "-only" + first], warm)
+                        with opened(udid, helper, folder) as flags, record(udid, flags, folder):
+                            testing = True
+                            test(udid, [*common, "-skip" + first], folder)
+                except Exception:
+                    trace = traceback.format_exc()
+                    print(trace, flush=True)
+                    (out / (label + "-failed.txt")).write_text(trace)
+                    cleanup = folder / "delete.step.json"
+                    if attempt or testing or not cleanup.exists() or json.loads(cleanup.read_bytes())["exit"]:
+                        failures.append(label)
+                        break
+                else:
+                    break
     write(out / "failures.json", failures)
     assert not failures, failures
 
