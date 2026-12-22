@@ -632,7 +632,11 @@ class ScreenController: LaunchScreen {
       }
       override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
-        if let host { sceneContentDidLayoutHook(host, self) }
+        if let host {
+          sceneContentDidLayoutHook(host, self)
+          // A page's bar can change its guide without changing the window's safe area.
+          host.setNeedsLayout()
+        }
       }
     #endif
     private func exposedElements(_ read: (SessionView) -> [Any]) -> [Any]? {
