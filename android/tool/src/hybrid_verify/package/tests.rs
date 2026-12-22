@@ -197,6 +197,9 @@ const CARD: &str = r##"column display="flex" padding=8:
       text "Card" color="#123456"
       image "assets/sample.png" width=96 height=48"##;
 
+const TITLE: &str = r#"text "Title" font="-exact-title1""#;
+const ROLE: &str = r#"text "Role" color="CanvasText""#;
+
 const PARAGRAPH: &str = r##"column padding=24 background-color="#ffffff":
       text background-color="#ffff00":
         text "Red " color="#d02020" font-size=24 font-weight=700
@@ -218,13 +221,19 @@ fn seeded_source_build_admits_static_views_and_refuses_optional_features() {
     check(CARD).unwrap();
     check(THEME).unwrap();
     check(PARAGRAPH).unwrap();
-    assert!(check(
-        r##"text:
-      text "Normal "
-      text "Highlighted" background-color="#ffff00""##
-    )
-    .unwrap_err()
-    .contains("inline text run"));
+    for run in [
+        r##"text "Highlighted" background-color="#ffff00""##,
+        r#"text "Padded" padding=18"#,
+        r#"text "Wide" width=120"#,
+        r#"text "Tall" line-height="80px""#,
+        r#"image "assets/sample.png" width=20 height=20"#,
+    ] {
+        let body = format!("text:\n      text \"Normal \"\n      {run}");
+        assert!(
+            check(&body).unwrap_err().contains("inline text run"),
+            "{run}"
+        );
+    }
     check(r#"text "Label" color="CanvasText" color-scheme="dark""#).unwrap();
     check(r#"text "Body" line-height=24 font-size=16 font-weight=500"#).unwrap();
     for body in [
@@ -232,9 +241,9 @@ fn seeded_source_build_admits_static_views_and_refuses_optional_features() {
       if true:
         text "Conditional""#,
         r#"image "https://example.com/card.png" width=96 height=48"#,
-        r#"text:
+        r#"text line-height=80:
       text "One "
-      text "Two" line-height="80px""#,
+      text "Two""#,
         r#"text "$129.00" text-decoration-line="line-through""#,
     ] {
         assert!(check(body).unwrap_err().contains("host-pack"), "{body}");
@@ -675,9 +684,17 @@ fn seeded_source_selects_link_flags_independently() {
     for (body, typography, scene, colours) in [
         (r#"text "Hello""#, false, false, false),
         (CARD, true, false, false),
-        (r#"text "Title" font="-exact-title1""#, true, false, false),
+        (
+            r#"text:
+      text "Plain "
+      text "runs""#,
+            true,
+            false,
+            false,
+        ),
+        (TITLE, true, false, false),
         (r#"text "Code" font-family="monospace""#, true, false, false),
-        (r#"text "Role" color="CanvasText""#, false, false, true),
+        (ROLE, false, false, true),
         (r#"text "Scheme" color-scheme="dark""#, false, true, false),
         (THEME, true, true, true),
     ] {
@@ -708,13 +725,19 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
     let mixed = format!("{PARAGRAPH}\n      image \"assets/sample.png\" width=96 height=48");
-    for (body, images, paragraphs) in [
-        (r#"text "Card""#, false, false),
-        (CARD, true, false),
-        (THEME, false, false),
-        (PARAGRAPH, false, true),
-        (&mixed, true, true),
+    for body in [
+        r#"text "Card""#,
+        CARD,
+        THEME,
+        TITLE,
+        ROLE,
+        PARAGRAPH,
+        &mixed,
     ] {
+        let images = body == CARD || body == mixed;
+        let paragraphs = body == PARAGRAPH || body == mixed;
+        let colours = matches!(body, THEME | ROLE);
+        let named = matches!(body, THEME | TITLE);
         let plan = hello_plan(dir.path(), body);
         let sources = kotlin_sources(&root, dir.path(), &Features::for_plan(&plan)).unwrap();
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
@@ -732,12 +755,16 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
         for name in ["ImageStoreStub.kt", "ExactSymbolStub.kt"] {
             assert_eq!(has(name), !images, "{name}");
         }
-        assert_eq!(has("ExactDynamicPalette.kt"), body == THEME);
-        assert_eq!(has("ExactDynamicPaletteStub.kt"), body != THEME);
-        assert_eq!(
-            sources.contains(&dir.path().join("WindowFont.kt")),
-            body == THEME
-        );
+        assert_eq!(has("ExactDynamicPalette.kt"), colours);
+        assert_eq!(has("ExactDynamicPaletteStub.kt"), !colours);
+        let generated = dir.path().join("WindowFont.kt");
+        assert_eq!(sources.contains(&generated), named);
+        assert_eq!(sources.contains(&root.join("WindowFont.kt")), !named);
+        if named {
+            let font = fs::read_to_string(generated).unwrap();
+            let samples = exact_core_link::material_sp(&plan).unwrap();
+            assert!(font.contains(&format!("intArrayOf({samples})")));
+        }
         assert!(!has("ImageEvents.kt") && !has("ImageResults.kt"));
         assert!(sources.iter().all(|p| p.is_file()));
     }

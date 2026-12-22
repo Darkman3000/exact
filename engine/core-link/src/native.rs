@@ -428,6 +428,101 @@ fn paint_message(fields: &str, repair: &str) -> String {
     format!("The specialized iOS product has no paint reader for {fields}. {repair}")
 }
 
+#[path = "android_interactive.rs"]
+mod interactive;
+
+/// Admission for the Android source host (LLP 1209.002 D1).
+pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
+    use exact_core_plan::vocab::{NodeType, PropId, StyleId::*};
+
+    let paragraphs = super::plan_uses_paragraphs(plan);
+    let run_binding = |b: BindingsRow| {
+        b.is_prop(PropId::Text)
+            || b.is_prop(PropId::FontShorthand)
+            || matches!(
+                b.style_id(),
+                Some(
+                    FontSize
+                        | FontWeight
+                        | FontStyle
+                        | FontFamily
+                        | FontVariantNumeric
+                        | LetterSpacing
+                        | TextColor
+                )
+            )
+    };
+    // Android measures and paints each run as a span with no layout box of its own.
+    let text = |id| plan.node(id).node_type == NodeType::Text as u8;
+    if exact_core_plan::mount_parents(plan).any(text)
+        || plan.nodes.iter().any(|node| {
+            node.parent.is_some_and(text)
+                && (node.node_type != NodeType::Text as u8
+                    || !exact_core_plan::node_bindings(plan, &node).all(run_binding))
+        })
+    {
+        return Err("An inline text run supports text, color, font styles and letter spacing. Set padding and background-color on the paragraph. Place images outside it.".into());
+    }
+    let supported = |b: BindingsRow, button: bool| {
+        if button
+            && !b.written
+            && (b.is_prop(PropId::Type)
+                || b.is_prop(PropId::AccessibilityRole)
+                || b.is_style(Appearance)
+                || b.is_style(BoxSizing))
+        {
+            return b.direct_text(plan).is_some();
+        }
+        if b.is_prop(PropId::TestId) {
+            return b.direct_text(plan).is_some();
+        }
+        if b.is_prop(PropId::ImageSource) {
+            return b
+                .direct_text(plan)
+                .is_some_and(|src| src.starts_with("assets/"));
+        }
+        if b.is_prop(PropId::Text) {
+            return b.direct_text(plan).is_some() || interactive::local_read(plan, b.expr);
+        }
+        let style = match b.style_id() {
+            Some(Width | Height | PaddingTop | PaddingRight | PaddingBottom | PaddingLeft) => true,
+            Some(Display | FlexDirection | AlignItems | JustifyContent) => true,
+            Some(RowGap | ColumnGap) => true,
+            Some(AccentColor | ColorScheme | BackgroundColor) => true,
+            Some(LineHeight | LineClamp | WhiteSpace | TextAlign) => !paragraphs,
+            _ => run_binding(b),
+        };
+        style && exact_core_plan::literal_value(plan, &b).is_some()
+    };
+    if !plan.nodes.iter().all(|n| {
+        let button = exact_core_plan::button_box(plan, &n) || exact_core_plan::button(plan, &n);
+        (button
+            || (n.handlers.is_empty()
+                && matches!(
+                    NodeType::from_wire(n.node_type),
+                    Some(NodeType::View | NodeType::Text | NodeType::Image)
+                )))
+            && exact_core_plan::node_bindings(plan, &n).all(|b| supported(b, button))
+    }) || !plan.looks.iter().all(|look| {
+        look.bindings
+            .iter()
+            .all(|id| supported(plan.binding(id), false))
+    }) || !interactive::supported(plan)
+        || !plan.resources.is_empty()
+        || !plan.routes.is_empty()
+        || !plan.timers.is_empty()
+        || !plan.sources.is_empty()
+        || !plan.keyframes.is_empty()
+        || plan.root_settings_required()
+        || exact_core_plan::wakelock_required(plan)
+        || super::plan_needs_tier2_text(plan)
+        || super::plan_uses_gradient(plan)
+    {
+        return Err("Windows source builds support views, text, bundled images and buttons with local state. Supply --host-pack STAGE for another app.".into());
+    }
+    Ok(())
+}
+
 pub struct AndroidPresenterRefusal {
     pub key: String,
     pub message: String,
