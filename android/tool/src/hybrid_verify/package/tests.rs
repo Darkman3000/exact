@@ -321,6 +321,38 @@ fn build_source_fixture(body: &str, export: &str) {
 }
 
 #[test]
+fn seeded_installed_recipe_checks_the_app_before_fetching_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = dir.path();
+    let example = core.join("examples/hello");
+    let recipe = core.join("android");
+    let app = core.join("my-app");
+    for path in [&example, &recipe, &app] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let plan = hello_plan(&example, r#"text "Hello world""#).encode();
+    let archive = crate::hybrid_fixture::build_zip(&[(HYBRID_PLAN, &plan, 0)], false);
+    fs::write(recipe.join("unsigned.apk"), archive).unwrap();
+    android::check_installed(core, None).unwrap();
+
+    write_app(&app, r#"text "Installed""#);
+    let config = app.join("app.json");
+    let mut manifest = serde_json::json!({"app":{"id":"com.example.myapp","name":"My app"}});
+    fs::write(&config, manifest.to_string()).unwrap();
+    let check = || android::check_installed(core, Some(&app));
+    check().unwrap();
+    assert!(android::compile(&app, Some(&recipe), true)
+        .err()
+        .unwrap()
+        .contains("Restage"));
+    manifest["host"]["android"]["minSdkVersion"] = 31.into();
+    fs::write(&config, manifest.to_string()).unwrap();
+    assert!(check().unwrap_err().contains("requires API 29"));
+    write_app(&app, r#"text "Installed" font-size=24"#);
+    assert!(check().unwrap_err().contains("Restage"));
+}
+
+#[test]
 fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     use crate::hybrid_fixture::{build_zip, compile_android_plan_bytes};
     let app = |text: &str| {
@@ -351,12 +383,6 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     );
     let clean = build_zip(&[before, (HYBRID_ADMISSION, b"{}", 0)], false);
     check_plan(&clean, &after, false).unwrap();
-    let mut renamed = after.clone();
-    renamed.app_id = "com.example.myapp".into();
-    assert!(check_plan(&clean, &renamed, false)
-        .unwrap_err()
-        .contains("Restage"));
-    check_plan(&clean, &renamed, true).unwrap();
     assert!(check_plan(&stage, &changed, true).is_err());
     for extra in [
         "classes.dex",
