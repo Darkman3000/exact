@@ -402,6 +402,7 @@ fn installed_starter_points_to_the_packaged_guide() {
     assert!(String::from_utf8_lossy(&output.stdout).contains(guide.to_str().unwrap()));
 }
 
+#[cfg(unix)]
 #[test]
 fn hostless_walk_reports_unanswered_local_calls_as_incomplete() {
     let dir = tempfile::tempdir().unwrap();
