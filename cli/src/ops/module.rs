@@ -186,7 +186,9 @@ fn create(app: &Path, package: &str, files: Vec<(String, String)>) -> Result<Vec
             return Err("app.json changed during module creation".into());
         }
         // `fs::rename` can replace a file that is open on Windows. `persist` cannot.
-        fs::rename(next.into_temp_path(), &manifest).map_err(|e| e.to_string())?;
+        let mut next = next.into_temp_path();
+        fs::rename(&next, &manifest).map_err(|e| e.to_string())?;
+        next.disable_cleanup(true);
         Ok(())
     };
     if let Err(error) = write() {
