@@ -25,6 +25,35 @@ basis can still produce a positive height. With 1 px borders, a 6 px
 basis limited by an 18 px line and a 27 px basis give the inner column a
 49 px intrinsic minimum. A zero minimum lets it shrink to its zero basis.
 
+## Resizing a column
+
+A block flex column can fill the body and stretch its items to that
+width through several changes of height. Require one flex line at each
+level. A block item with `overflow-y:hidden` can hold an unstyled `ul`.
+Each `li` must be a direct child of the list.
+The [outside marker](https://www.w3.org/TR/css-lists-3/#list-style-position-property)
+leaves the text the full width after the list's 40 px indent. In regular
+16 px serif, bound each ASCII letter, digit, space and period by one em
+to exclude wrapping. Keep the list, markers and text in browser replay.
+
+Give the block solver each list item's line height. Three 18 px lines
+and two 16 px list margins give an 86 px content basis. When an inner
+column has `max-height:100%`, changing the body height from 24 px to
+70 px lets the inner column grow to 70 px. At 125 px the column needs
+only 86 px. Apply each nonnegative pixel height or unitless zero
+through the style transaction and honor every layout read. Refuse a
+nonzero number that rounds to zero during parsing. Otherwise an invalid
+write such as `height:1e-46` could clear a previously set height.
+Allow one check of column and item heights.
+
+Require standards mode, horizontal left-to-right flow, default line
+height and normal whitespace. Allow only `height` on the root and body.
+Replay would turn `block-size` into `height` before a script could write
+the physical property, losing the order of the declarations.
+Exclude nested lists, authored list styles, generated boxes and an
+existing harness log. Refuse selectors that can change when the script
+writes a style or the harness adds its log.
+
 ## Text and the body line
 
 Each inner item holds one ASCII letter or digit in regular 16 px serif.
@@ -90,6 +119,19 @@ following siblings in the markup. The original script creates each box
 in both browser documents. The [reading](tests/reading.rs)
 selects each new element by child position, resets the script's inline
 declarations and applies the converter's styles with `!important`.
+
+A script can also copy a group already in the body. Select it by
+one class, add a different class to each group and write a literal
+`dataset.expectedHeight` to each matching descendant. Insert the copy
+right after the original and check the same class once. Count every
+cloned node and write toward the 256-action limit. Require a single
+template of `div` and `span` elements without IDs, earlier expectations
+or important inline styles. Both browser documents start with one group.
+Use the template's inline declarations in both cascades. Omit the raw
+`style` attributes from the reading and apply the computed declarations
+to each group by position. This preserves a 1 px left border overriding
+a 3 px border shorthand even when the CSSOM returns an empty shorthand.
+
 The replay captures the reading's stylesheets at `DOMContentLoaded`,
 before the harness appends its results stylesheet. It checks the number
 of parsed rules and parses each generated declaration in isolation.

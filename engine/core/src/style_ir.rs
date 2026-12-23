@@ -2,6 +2,9 @@
 //! be shared by all instances of a row template.
 const INHERITS_COLOR: u16 = 1;
 const INHERITS_INSET_VISIBILITY: u16 = 1 << 12;
+// Only an in-flow percentage subscribes. The adjacent bit records the result.
+const INHERITS_IMAGE_HEIGHT: u16 = 1 << 13;
+const DEFINITE_IMAGE_HEIGHT: u16 = 1 << 14;
 
 mod compute;
 pub use compute::BorderGrid;
@@ -237,7 +240,13 @@ impl StylePropId {
                     || (!p.scroll_margin() && matches!(v, Percent(_)))
             }
             Self::SCROLL_SNAP_TYPE => matches!(v, Keyword(0..=6)),
-            Self::SAFE_AREA => matches!(v, Keyword(0..=63)),
+            Self::SAFE_AREA => match v {
+                Keyword(bits) | SafeAdjustment(bits, _) | ControllerAdjustment(bits, _) => {
+                    bits < 64
+                }
+                SafePadding(_) => true,
+                _ => false,
+            },
             Self::SCROLL_SNAP_STOP => matches!(v, Keyword(0..=1)),
             Self::SCROLL_SNAP_ALIGN => matches!(v, Keyword(0..=15)),
             Self::SCROLLBAR_WIDTH | Self::OVERFLOW_WRAP | Self::HYPHENS => {
@@ -400,6 +409,10 @@ pub enum StyleValue {
     Direction(Direction),
     Calc(CalcExpr),
     Keyword(u16),
+    SafePadding([u16; 4]),
+    /// Incoming edge waivers and a signed adjustment passed to children.
+    SafeAdjustment(u16, [i16; 4]),
+    ControllerAdjustment(u16, [i16; 4]),
     Factor(u32),
     NamedFont(u16),
     /// A named size capped in points (positive, finite f32 bits).
@@ -429,6 +442,9 @@ pub enum StyleValue {
     GridPlacement([u32; 2]),
 }
 impl StyleValue {
+    /// An implied declaration that wins the cascade without supplying an alignment.
+    pub const UNSET_ALIGNMENT: Self = Self::Keyword(0);
+
     pub fn math_input(self) -> Option<(u32, f64)> {
         match self {
             Self::Math(id) => Some((id, 0.)),
@@ -510,6 +526,7 @@ impl StylePropId {
             return Err(MalformedStyle);
         }
         let value = match operand {
+            StyleOperand::Implied(StyleValue::UNSET_ALIGNMENT) if self == Self::TEXT_ALIGN => None,
             StyleOperand::Value(v) | StyleOperand::Implied(v) => Some(v),
             StyleOperand::Var { token, fallback } => {
                 StylePropId::custom(token)?;
@@ -741,9 +758,9 @@ impl TextPresentation {
     pub fn aligned(self) -> bool {
         self.presence & 64 != 0
     }
-    /// Decide which text properties reach the scene. A compiler default can
-    /// affect presentation without counting as an authored override.
-    /// Native controls keep the platform's defaults for properties they omit.
+    /// The nearest declaration decides each text property, even when implied.
+    /// At a native control, inheritance stops for colour, size, weight,
+    /// alignment, leading and face so the platform supplies omitted values.
     fn author(
         &mut self,
         implied: u64,
@@ -785,9 +802,10 @@ impl TextPresentation {
         if written & bit(P::WEIGHT) == 0 {
             self.presence &= !8;
         }
-        if written & bit(P::TEXT_ALIGN) != 0
-            || (kind == K::ButtonBox && implied & bit(P::TEXT_ALIGN) != 0)
-        {
+        let align = bit(P::TEXT_ALIGN);
+        // A painted button keeps its implied centre even when href makes it a link.
+        let button = kind == K::ButtonBox || (kind == K::Link && self.alignment == 2);
+        if written & align != 0 || (button && implied & align != 0) {
             self.presence |= 64;
         } else if unauthored(P::TEXT_ALIGN, true) {
             self.presence &= !64;
@@ -964,6 +982,9 @@ impl Default for ComputedStyle {
 const INSETS_READ: StylePropId = StylePropId(0x7fff);
 const GRID_REM: StylePropId = StylePropId(0x7ffe);
 
+pub const ANDROID_IMAGE_SIZES: bool =
+    cfg!(exact_android_image_sizes) || cfg!(all(exact_android_canvas, not(target_os = "android")));
+
 impl ComputedStyle {
     pub(crate) fn inset_readers(&self) -> u8 {
         match self.extension(INSETS_READ) {
@@ -1061,6 +1082,7 @@ impl ComputedStyle {
             | (1 << (StylePropId::MIN_WIDTH.0 - 1))
             | (1 << (StylePropId::MAX_WIDTH.0 - 1))
             | (1 << (StylePropId::DISPLAY.0 - 1))
+            | (1 << (StylePropId::ALIGN.0 - 1))
             | (1 << (StylePropId::BOX_SIZING.0 - 1))
             | (1 << (StylePropId::OVERFLOW_Y.0 - 1))
             | (1 << (StylePropId::PADDING.0 - 1))
@@ -1093,6 +1115,7 @@ impl ComputedStyle {
             && self.limits == other.limits
             && self.width == other.width
             && self.height == other.height
+            && (!ANDROID_IMAGE_SIZES || self.has_image_height() == other.has_image_height())
             && self.padding == other.padding
             && self.margin == other.margin
             && self.justify == other.justify
@@ -1121,24 +1144,21 @@ impl ComputedStyle {
             && self.insets == other.insets
             && self.wrap == other.wrap
             && self.align == other.align
-            && (match (&self.tokens.0, &other.tokens.0) {
-                (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                _ => false,
-            } || (self.extension(StylePropId::SAFE_AREA)
-                == other.extension(StylePropId::SAFE_AREA)
-                && (!cfg!(exact_button_metrics)
-                    || (self.button_configuration() == other.button_configuration()
-                        && self.control_corner_style() == other.control_corner_style()))
-                && self.content_sized_field() == other.content_sized_field()
-                && self.grid_columns() == other.grid_columns()
-                && self.justify_items() == other.justify_items()
-                && self.grid_column() == other.grid_column()
-                && self.grid_row() == other.grid_row()
-                && self.grid_rem().to_bits() == other.grid_rem().to_bits()
-                && self.extension(StylePropId::ASPECT_RATIO)
-                    == other.extension(StylePropId::ASPECT_RATIO)
-                && self.measurement_typography() == other.measurement_typography()))
+            && (self.tokens.0.as_ref().map(Arc::as_ptr) == other.tokens.0.as_ref().map(Arc::as_ptr)
+                || (self.extension(StylePropId::SAFE_AREA)
+                    == other.extension(StylePropId::SAFE_AREA)
+                    && (!cfg!(exact_button_metrics)
+                        || (self.button_configuration() == other.button_configuration()
+                            && self.control_corner_style() == other.control_corner_style()))
+                    && self.content_sized_field() == other.content_sized_field()
+                    && self.grid_columns() == other.grid_columns()
+                    && self.justify_items() == other.justify_items()
+                    && self.grid_column() == other.grid_column()
+                    && self.grid_row() == other.grid_row()
+                    && self.grid_rem().to_bits() == other.grid_rem().to_bits()
+                    && self.extension(StylePropId::ASPECT_RATIO)
+                        == other.extension(StylePropId::ASPECT_RATIO)
+                    && self.measurement_typography() == other.measurement_typography()))
     }
     #[inline]
     pub(crate) fn has_custom_tokens(&self) -> bool {
@@ -1171,15 +1191,21 @@ impl ComputedStyle {
             | (align << 4)
     }
 
+    #[inline]
+    pub fn needs_image_size(&self) -> bool {
+        let ratio = self.extension(StylePropId::ASPECT_RATIO);
+        image_needs_measurement([
+            specifies_image_size(self.width),
+            self.has_image_height(),
+            ratio.is_some_and(specifies_image_size),
+        ])
+    }
+
     /// Authored CSS `aspect-ratio` (`(auto, ratio)`). Initial value is `(true, None)`.
     pub fn aspect_ratio(&self) -> (bool, Option<[f32; 2]>) {
         match self.extension(StylePropId::ASPECT_RATIO) {
-            Some(StyleValue::Ratio([w, h])) => {
-                (false, Some([f32::from_bits(w), f32::from_bits(h)]))
-            }
-            Some(StyleValue::AutoRatio([w, h])) => {
-                (true, Some([f32::from_bits(w), f32::from_bits(h)]))
-            }
+            Some(StyleValue::Ratio(pair)) => (false, Some(pair.map(f32::from_bits))),
+            Some(StyleValue::AutoRatio(pair)) => (true, Some(pair.map(f32::from_bits))),
             _ => (true, None),
         }
     }
@@ -1250,6 +1276,11 @@ impl ComputedStyle {
             | u16::from(self.typography_changes(other)) << 10
             | u16::from((self.interactive() == Some(false)) != (other.interactive() == Some(false)))
                 << 11
+            | (if ANDROID_IMAGE_SIZES && self.has_image_height() != other.has_image_height() {
+                INHERITS_IMAGE_HEIGHT
+            } else {
+                0
+            })
             | (if self.inset_hidden != other.inset_hidden {
                 INHERITS_INSET_VISIBILITY
             } else {
@@ -1436,6 +1467,28 @@ impl ComputedStyle {
         }
         Ok(())
     }
+}
+
+/// Two specified values among width, height and ratio determine an image's box.
+#[inline]
+pub fn image_needs_measurement([width, height, ratio]: [bool; 3]) -> bool {
+    !(width && height || ratio && (width || height))
+}
+
+#[inline]
+pub fn specifies_image_size(value: StyleValue) -> bool {
+    match value {
+        StyleValue::Ratio(pair) => valid_aspect_ratio(pair.map(f32::from_bits)),
+        StyleValue::Auto | StyleValue::AutoRatio(_) | StyleValue::Keyword(_) => false,
+        _ => true,
+    }
+}
+
+/// A degenerate ratio behaves as `auto` (CSS Sizing 4 §4.1).
+#[inline]
+pub fn valid_aspect_ratio([w, h]: [f32; 2]) -> bool {
+    let r = w / h;
+    w > 0. && h > 0. && r.is_finite() && r > 0.
 }
 
 pub mod admitted;

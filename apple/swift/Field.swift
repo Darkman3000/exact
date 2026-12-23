@@ -117,10 +117,16 @@ extension SessionView {
   ) {}
   @inline(__always) func clearTextInputChange<T>(_ id: T) {}
   @inline(__always) func textInputChangeDraftPending<T>(_ id: T) -> Bool { false }
+  @inline(__always) func forgetMarkedRange<T>(_ input: T) {}
+  @inline(__always) func observeMarkedRange<T>(_ input: T, beforeWrite: String? = nil) {}
+  @inline(__always) func sendMarkedInput<T>(_ id: T, _ text: String, _ capture: FieldCapture)
+    -> Bool
+  { false }
   @inline(__always) func textInputFocus<T>(_ input: T, focused: Bool) {}
   @inline(__always) func clearTextInputHeldKeys<T>(_ id: T) {}
   @inline(__always) func clearTextInputPrivateCapture<T>(_ id: T) {}
   @inline(__always) func recordTextInputSink<T>(_ target: T) {}
+  private func applyControlHint<T>(_ view: NSObject, _ node: T, _ scene: Snapshot) {}
   @inline(__always) func applyTextInputHints<T>(_ id: T, _ input: TextInputView) -> Bool { false }
   @inline(__always) func textInputAlignmentFor<T>(_ id: T) -> NSTextAlignment? { nil }
   @inline(__always) func applyTextInputDirection<T>(_ id: T, _ input: TextInputView) {}
@@ -236,7 +242,9 @@ extension SessionView: UITextFieldDelegate {
     private func permitsEdit(_ flags: UInt32) -> Bool {
       if flags & SceneFlag.fieldPolicy == 0 { return true }
       return flags & SceneFlag.fieldReadonly == 0
-        && flags & (SceneFlag.fieldEditable | SceneFlag.fieldInput | SceneFlag.fieldChange) != 0
+        // A computed value with no reader is display-only (LLP 1172.011.000 D5).
+        && (flags & (SceneFlag.fieldEditable | SceneFlag.fieldInput | SceneFlag.fieldChange) != 0
+          || flags & SceneFlag.fieldComputed == 0)
     }
     func textInputReadsValue(_ flags: UInt32) -> Bool {
       flags & SceneFlag.fieldPolicy == 0
@@ -262,6 +270,7 @@ extension SessionView: UITextFieldDelegate {
     if !composing { input.textInputText = "" }
   }
   func retireField(_ id: UInt32, _ input: TextInputView) {
+    forgetMarkedRange(input)
     if let field = input as? UITextField { clearUnpostedFieldCapture(field) }
     (fieldValues[id], dirtyFields[id], composingFields[id]) = (nil, nil, nil)
     fieldCompletion(input, .cancel)
@@ -283,6 +292,7 @@ extension SessionView: UITextFieldDelegate {
     // An unchanged scene leaves equivalent input alone. Never normalize an undelivered edit.
     if equivalent && source == .input { return }
     if equivalent || source != .assignment, known?.utf8.elementsEqual(live.utf8) == false { return }
+    observeMarkedRange(input, beforeWrite: live)
     worked("field-write", id)
     if !equivalent, fieldCompletion(input, .cancel) { clearTextInputChange(id) }
     if let field = input as? UITextField, field.isFirstResponder, field.delegate === self,
@@ -387,6 +397,7 @@ extension SessionView: UITextFieldDelegate {
     selectionObserver(field)?.observe(field)
   }
   func textInputDidChangeSelection(_ field: TextInputView) {
+    observeMarkedRange(field)
     revealInputCaret(field)
     let id = UInt32(clamping: field.tag)
     fieldCompletion(field, .selection)
@@ -435,6 +446,7 @@ extension SessionView: UITextFieldDelegate {
   func fieldFace(_ id: UInt32) {
     guard let snapshot, let node = snapshot.node(id), let input = views[id] as? TextInputView
     else { return }
+    applyControlHint(input, node, snapshot)
     applyEditorStyle(id, input, snapshot)
     guard textInputReadsValue(node.flags) else { return }
     let value = snapshot.text(id)
@@ -482,6 +494,7 @@ extension SessionView: UITextFieldDelegate {
       // An edit after Reveal can contain the same draft. Only assignment or retirement clears it.
       if allowed && input.textInputIsSecure { privateFieldCaptures.insert(id) }
     #endif
+    if allowed { observeMarkedRange(input) }
     if allowed && textInputIsChangeOnly(n.flags) {
       recordTextInputChangeDraft(id, input, target, n.flags)
       return
@@ -507,6 +520,7 @@ extension SessionView: UITextFieldDelegate {
     if !marked || fieldValues[id] != nil { dirtyFields[id] = (delivered, .input) }
     guard allowed else { return settleFields() }
     recordTextInputSink(target)
+    if marked && sendMarkedInput(id, delivered, capture) { return }
     deliverFieldInput(session, target, delivered, capture)
   }
   #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS

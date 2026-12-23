@@ -5,6 +5,7 @@
 //! iOS Simulator via `xcrun simctl spawn`, each paired with a W1 negative control seed:
 //! 1. `NativeAppearance.swift`: `cssCanTraverse` and `cssCanReceive` safely return `false`
 //!    when a view's node was removed from the snapshot instead of force-unwrapping `s.node(id)!`.
+//!    An editor takes focus through a pass-through ancestor and no other disabled one.
 //! 2. `Observation.swift` + `Accessibility.swift`: `rect(_:)` sanitizes `NaN`/`Infinity` so
 //!    `JSONSerialization` never raises `NSInvalidArgumentException`, and `statusProjection`
 //!    calls `shouldAnnounceLiveText` to debounce rapid streaming live-region updates.
@@ -21,6 +22,8 @@ use std::process::Command;
 
 #[path = "navigation/bar_title_arrangement.rs"]
 mod bar_title_arrangement;
+#[path = "appearance/native_appearance.rs"]
+mod native_appearance;
 #[path = "navigation/readout_bar_seeds.rs"]
 mod readout_bar_seeds;
 
@@ -178,103 +181,6 @@ fn compile_swift(files: &[&Path], defines: &[&str], out_bin: &Path) {
         out.status.success(),
         "swiftc failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-// ---------------------------------------------------------------------------
-// 1. NativeAppearance.swift: nil snapshot node during hitTest must not trap
-// ---------------------------------------------------------------------------
-
-const NATIVE_APPEARANCE_HARNESS: &str = include_str!("appearance/NativeAppearanceProbe.swift");
-
-#[test]
-fn native_appearance_respects_header_search_and_removed_nodes() {
-    let src = fs::read_to_string(repo_root().join("apple/swift/NativeAppearance.swift")).unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let na_path = tmp.path().join("NativeAppearance.swift");
-    let harness_path = tmp.path().join("Harness.swift");
-    let bin = tmp.path().join("na_fix");
-    fs::write(&na_path, &src).unwrap();
-    fs::write(&harness_path, NATIVE_APPEARANCE_HARNESS).unwrap();
-    compile_swift(&[&na_path, &harness_path], &[], &bin);
-
-    // W1 negative control: restoring force-unwrap in cssCanTraverse must trap/fail.
-    let seeded_traverse = src.replacen(
-        "  guard let node = s.node(id) else { return false }\n  let effect: ExactSceneEffect? = s.row(id, .effect)\n  return effect?.interactive == 0 && !s.inert(id) && node.flags & SceneFlag.disabled == 0",
-        "  let effect: ExactSceneEffect? = s.row(id, .effect)\n  return effect?.interactive == 0 && !s.inert(id) && s.node(id)!.flags & SceneFlag.disabled == 0",
-        1,
-    );
-    assert_ne!(
-        seeded_traverse, src,
-        "W1 cssCanTraverse anchor must exist in NativeAppearance.swift"
-    );
-    let seeded_t_path = tmp.path().join("NativeAppearanceSeedT.swift");
-    let seeded_t_bin = tmp.path().join("na_seed_traverse");
-    fs::write(&seeded_t_path, &seeded_traverse).unwrap();
-    compile_swift(&[&seeded_t_path, &harness_path], &[], &seeded_t_bin);
-
-    // W1 negative control: restoring force-unwrap in cssCanReceive must trap/fail.
-    let seeded_receive = src.replacen(
-        "guard let node = s.node(id) else { return false }\n  let effect: ExactSceneEffect? = s.row(id, .effect)\n  guard effect?.interactive != 0",
-        "let node = s.node(id)!\n  let effect: ExactSceneEffect? = s.row(id, .effect)\n  guard effect?.interactive != 0",
-        1,
-    );
-    assert_ne!(
-        seeded_receive, src,
-        "W1 cssCanReceive anchor must exist in NativeAppearance.swift"
-    );
-    let seeded_r_path = tmp.path().join("NativeAppearanceSeedR.swift");
-    let seeded_r_bin = tmp.path().join("na_seed_receive");
-    fs::write(&seeded_r_path, &seeded_receive).unwrap();
-    compile_swift(&[&seeded_r_path, &harness_path], &[], &seeded_r_bin);
-
-    let covered = src.replacen(
-        "return s.acceptsTarget(id, generation: node.generation)",
-        "return !s.inert(id)",
-        1,
-    );
-    assert_ne!(covered, src);
-    let covered_path = tmp.path().join("CoveredSeed.swift");
-    let covered_bin = tmp.path().join("na_seed_cover");
-    fs::write(&covered_path, covered).unwrap();
-    compile_swift(&[&covered_path, &harness_path], &[], &covered_bin);
-
-    let ungated = src.replacen("!nativeSearchField(view) && ", "", 1);
-    assert_ne!(ungated, src);
-    let search_path = tmp.path().join("SearchSeed.swift");
-    let search_bin = tmp.path().join("na_seed_search");
-    fs::write(&search_path, ungated).unwrap();
-    compile_swift(&[&search_path, &harness_path], &[], &search_bin);
-
-    let Some(sim) = acquire_simulator() else {
-        eprintln!("no simulator runtime; verified compilation only");
-        return;
-    };
-    let res = run_on_sim(&sim, &bin);
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    let stderr = String::from_utf8_lossy(&res.stderr);
-    assert!(
-        res.status.success() && stdout.contains("NATIVE_APPEARANCE_SAFE_NODE_PASSED"),
-        "NativeAppearance nil-node hitTest failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        res.status
-    );
-    let swallowed = run_on_sim(&sim, &covered_bin);
-    assert!(!swallowed.status.success());
-    assert!(String::from_utf8_lossy(&swallowed.stderr)
-        .contains("header cover swallowed the search hit"));
-    let missed = run_on_sim(&sim, &search_bin);
-    assert!(!missed.status.success());
-    assert!(String::from_utf8_lossy(&missed.stderr)
-        .contains("header search lost interaction after an edit"));
-    let res_t = run_on_sim(&sim, &seeded_t_bin);
-    assert!(
-        !res_t.status.success(),
-        "W1 seeded cssCanTraverse force-unwrap MUST crash/fail"
-    );
-    let res_r = run_on_sim(&sim, &seeded_r_bin);
-    assert!(
-        !res_r.status.success(),
-        "W1 seeded cssCanReceive force-unwrap MUST crash/fail"
     );
 }
 
@@ -824,8 +730,8 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
         ),
         (
             "short_sheet",
-            "sheet ? snapshot?.role(id) == .list : !viewportCover",
-            "!sheet && !viewportCover",
+            "sheet || !viewportCover",
+            "!viewportCover",
             "sheet list tracked the collapsed safe top",
         ),
         (
@@ -1103,6 +1009,15 @@ extension SessionView {{
             && String::from_utf8_lossy(&out.stdout).contains("Search replacement passed"),
         "{out:?}"
     );
+    let check_seed = |field: &Path, from: &str, failure: &str| {
+        compile_swift(&[&seed, field, &margins, &probe], &[], &bin);
+        let result = run_on_sim(&sim, &bin);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(failure),
+            "search seed {from:?} should fail at {failure}: {error}"
+        );
+    };
     let defaults = fs::read_to_string(&header).unwrap();
     let changed = tmp.path().join("HeaderSearch.swift");
     for (from, to, failure) in [
@@ -1134,16 +1049,8 @@ extension SessionView {{
     ] {
         assert_eq!(defaults.matches(from).count(), 1);
         fs::write(&changed, defaults.replace(from, to)).unwrap();
-        let mutant = tmp.path().join("forced_defaults");
-        compile_swift(&[&seed, &changed, &margins, &probe], &[], &mutant);
-        let result = run_on_sim(&sim, &mutant);
-        let error = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            !result.status.success() && error.contains(failure),
-            "{error}"
-        );
+        check_seed(&changed, from, failure);
     }
-    let attached = "bar.window != nil";
     for (from, to, failure) in [
         (
             "self.mounted(host, self.root) === self.view",
@@ -1245,9 +1152,19 @@ extension SessionView {{
             "if (!modals.resizingSheet && p.opacity != l.opacity) ||",
             "sheet resize released an outgoing item",
         ),
-        (attached, "true", "detached bar held publication"),
         (
-            attached,
+            "if top != 0, base == top,",
+            "if false,",
+            "early fold restored the covered selection",
+        ),
+        (
+            "if search.isBeingDismissed { return }",
+            "",
+            "dismissal restored the covered page before UIKit finished",
+        ),
+        ("bar.window != nil", "true", "detached bar held publication"),
+        (
+            "bar.window != nil",
             "bar.window == nil",
             "visible bar released publication",
         ),
@@ -1259,14 +1176,7 @@ extension SessionView {{
     ] {
         assert_eq!(text.matches(from).count(), 1, "{from}");
         fs::write(&seed, text.replace(from, to)).unwrap();
-        let mutant = tmp.path().join("mutant");
-        compile_swift(&[&seed, &header, &margins, &probe], &[], &mutant);
-        let result = run_on_sim(&sim, &mutant);
-        let error = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            !result.status.success() && error.contains(failure),
-            "search seed {from:?} should fail at {failure}: {error}"
-        );
+        check_seed(&header, from, failure);
     }
 }
 
@@ -1281,8 +1191,8 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
     let tmp = tempfile::tempdir().unwrap();
     let bin = tmp.path().join("spring_link");
-    let path = root.join("apple/swift/LocalDrop.swift");
-    let drop = root.join("apple/swift/DropLinks.swift");
+    let path = root.join("apple/motion/LocalDrop.swift");
+    let drop = root.join("apple/motion/DropLinks.swift");
     compile_swift(
         &[&source, &hit, &offer, &preview, &lift, &path, &drop, &probe],
         &["REPORTS"],

@@ -81,9 +81,19 @@ where
         Ok(target)
     }
 
+    /// Whether the page is dark, by the app's choice or else the system's.
+    pub fn dark(&self) -> bool {
+        self.palette().dark
+    }
+
     fn palette(&self) -> crate::paint::Palette {
         crate::paint::Palette {
+            #[cfg(not(feature = "web-links"))]
             dark: self.dark,
+            #[cfg(feature = "web-links")]
+            dark: self.scheme.unwrap_or(self.dark),
+            #[cfg(feature = "contrast")]
+            contrast: self.contrast,
             ..Default::default()
         }
     }
@@ -93,10 +103,23 @@ where
     pub fn set_dark(&mut self, dark: bool) {
         if self.dark != dark {
             self.dark = dark;
-            self.restore_panes();
-            self.refresh_navigation();
-            self.stale = true;
+            self.recolour();
         }
+    }
+
+    /// Show the system's colours in place of the app's, or stop.
+    #[cfg(feature = "contrast")]
+    pub fn set_contrast(&mut self, contrast: Option<crate::paint::Contrast>) {
+        if self.contrast != contrast {
+            self.contrast = contrast;
+            self.recolour();
+        }
+    }
+
+    fn recolour(&mut self) {
+        self.restore_panes();
+        self.refresh_navigation();
+        self.stale = true;
     }
 
     /// Resolve the same nested color scopes for a native control as for the frame.
@@ -140,12 +163,8 @@ where
     }
 
     pub(super) fn refresh_navigation(&mut self) {
-        let navigation = crate::navigation::Navigation::read(
-            &self.snapshot,
-            &self.companion,
-            self.engine.selected_tab_orders(),
-            self.palette(),
-        );
+        let navigation =
+            crate::navigation::Navigation::read(&self.snapshot, &self.companion, self.palette());
         if (navigation.visit, &navigation.panels)
             != (self.navigation.visit, &self.navigation.panels)
         {
@@ -208,7 +227,18 @@ where
             ("preventDefault", _) => self.prevented = true,
             ("close", None | Some("")) => self.closed = true,
             ("close", Some(dialog)) => {
+                #[cfg(feature = "dialogs")]
+                self.note_closed(dialog);
                 self.engine.close_terminal_modal_silently(dialog);
+            }
+            #[cfg(feature = "web-links")]
+            ("setScheme", Some(scheme)) => {
+                self.scheme = match scheme {
+                    "light" => Some(false),
+                    "dark" => Some(true),
+                    _ => None,
+                };
+                self.recolour();
             }
             ("blur", _) => {
                 self.blur = self.editor.as_ref().map(|e| e.field);
@@ -283,7 +313,10 @@ where
                 continue;
             }
             match name {
-                Aimed::Focus => self.set_focus(Some(node)),
+                Aimed::Focus => {
+                    self.set_focus(Some(node));
+                    self.reveal(node);
+                }
                 Aimed::Reveal => self.reveal(node),
                 #[cfg(feature = "commands")]
                 Aimed::Edit(_) => (),
@@ -319,11 +352,10 @@ where
             _ => top + offset.as_number().unwrap_or(0.),
         };
         if wanted.is_finite() {
-            let before = self.offset(node);
-            self.scroll_to(node, wanted as f32, most);
+            let posted = self.scroll_to(node, wanted as f32, most);
             // A distant row and the end of its list can both be estimates.
             // Apply the same alignment once after measuring that window.
-            if measured.is_none() && before != self.offset(node) {
+            if measured.is_none() && posted {
                 let check = Correction {
                     list,
                     focus_from: None,
@@ -341,26 +373,6 @@ where
     }
 
     /// Register this session with the app before opening its URL.
-    pub fn boot_window(
-        app: &Arc<ExactApp>,
-        id: u64,
-        url: &str,
-        backends: (C, H),
-        size: (u32, u32),
-        links: Links,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self, String> {
-        Self::boot_window_measured(
-            app,
-            (id, url),
-            backends,
-            size,
-            links,
-            wake,
-            Box::new(font::Measurer),
-        )
-    }
-
     pub fn boot_window_measured(
         app: &Arc<ExactApp>,
         (id, url): (u64, &str),
@@ -370,9 +382,32 @@ where
         wake: impl Fn() + Send + Sync + 'static,
         platform: Box<dyn exact_scene::text::StyledPlatform>,
     ) -> Result<Self, String> {
+        #[cfg(feature = "saved-state")]
+        let settings = backends.0.settings();
+        #[cfg(feature = "place")]
+        let mut backends = backends;
+        #[cfg(feature = "place")]
+        let place = crate::place::reads_wall_clock(app.plan())
+            .then(|| backends.0.place())
+            .flatten()
+            .map(crate::place::Clock::start)
+            .transpose()?;
         let mut host = Self::start_measured(
             app.plan(),
             (id, url, |engine| {
+                #[cfg(feature = "saved-state")]
+                if let Some(settings) = settings {
+                    engine.set_root_settings(settings);
+                }
+                #[cfg(feature = "place")]
+                if let Some(clock) = &place {
+                    let seed = std::hash::RandomState::new();
+                    let seed = std::hash::BuildHasher::hash_one(&seed, id) as u32;
+                    engine.update_host_facts(|facts| {
+                        clock.apply(facts);
+                        facts.seed = seed.into();
+                    });
+                }
                 #[cfg(feature = "list-seek")]
                 engine.deliver_list_seeks();
                 engine.attach_app(app.clone(), id == 1, wake)
@@ -383,6 +418,10 @@ where
             links,
             platform,
         )?;
+        #[cfg(feature = "place")]
+        {
+            host.place = place;
+        }
         host.settle()?;
         Ok(host)
     }
@@ -402,6 +441,21 @@ where
     #[cfg(feature = "copy-output")]
     pub fn on_copy(&mut self, write: impl Fn(&str) + 'static) {
         self.copy = Some(Box::new(write));
+    }
+
+    /// Receive the address of a pressed link, or of an `openURL` in the first
+    /// turn of a press. The embedding checks that its window has the person's
+    /// attention.
+    #[cfg(feature = "web-links")]
+    pub fn on_browse(&mut self, browse: impl Fn(&str) + 'static) {
+        self.browse = Some(Box::new(browse));
+    }
+
+    #[cfg(feature = "web-links")]
+    pub(super) fn browse(&self, address: &str) {
+        if let Some(browse) = self.browse.as_ref().filter(|_| crate::web_address(address)) {
+            browse(address);
+        }
     }
 
     /// Receive the first text save of a committed press. The embedding
@@ -504,11 +558,18 @@ where
         self.engine.node_generation(node)
     }
 
-    /// Use bilinear sampling for scaled stills supplied by this provider.
+    /// Smooth resized stills, averaging a grid of samples for large reductions.
     #[cfg(feature = "smooth-pictures")]
     pub fn smooth_pictures_with(&mut self, pictures: Pictures) {
         self.pictures_with(pictures);
-        self.sampling = crate::frame::Sampling::Linear;
+        self.sampling = crate::frame::Sampling::Smooth;
+    }
+
+    /// Ask for each source only until it has a picture, and again if it leaves and returns.
+    #[cfg(all(feature = "smooth-pictures", feature = "web-reads"))]
+    pub fn still_pictures_with(&mut self, pictures: Pictures) {
+        self.stills = true;
+        self.smooth_pictures_with(pictures);
     }
 
     /// A platform that returns true for a node draws its face over the frame.
@@ -556,11 +617,6 @@ where
         )
     }
 
-    /// The presenter must draw the returned batch over the base frame, including on expose.
-    pub fn stage_quads(&self, pixels: Vec<u32>, quads: &mut Vec<crate::paint::Quad>) -> Painted {
-        self.stage_effects(pixels, quads, |_| Effect::default())
-    }
-
     /// Only for a presenter that samples the offsets on every committed turn.
     pub fn project_positions(&mut self) -> Option<()> {
         self.engine.project_positions()
@@ -570,22 +626,12 @@ where
         self.engine.presentation_offsets()
     }
 
-    /// Paint a sample of this snapshot, including its input targets, without a layout edit.
-    pub fn stage_effects(
-        &self,
-        pixels: Vec<u32>,
-        quads: &mut Vec<crate::paint::Quad>,
-        effect: impl Fn(u32) -> Effect,
-    ) -> Painted {
-        self.stage_layers::<false>(pixels, quads, effect)
-    }
-
     /// Draw without native controls or per-frame effects. Only a presented
     /// frame of this revision can supply offscreen input targets.
-    pub fn stage_static_layers<const HARDWARE: bool>(
+    pub fn stage_static_layers<'a, const HARDWARE: bool>(
         &self,
         pixels: Vec<u32>,
-        quads: &mut Vec<crate::paint::Quad>,
+        quads: impl Into<Option<&'a mut Vec<crate::paint::Quad>>>,
     ) -> Painted {
         let previous = self.presented.as_ref().filter(|_| self.unshown.is_none());
         crate::paint::paint_static::<HARDWARE>(
@@ -594,7 +640,7 @@ where
             &self.navigation,
             self.palette(),
             pixels,
-            quads,
+            quads.into(),
             previous,
         )
     }
@@ -625,6 +671,8 @@ where
         self.editor = None;
         self.blur = None;
         self.scroll.clear();
+        #[cfg(feature = "pointing")]
+        self.across.clear();
         #[cfg(feature = "follow-end")]
         self.follow.clear();
         self.typed.clear();
@@ -650,12 +698,20 @@ where
             companion: &self.companion,
             menus: Some(&self.menus),
             scroll: &self.scroll,
+            #[cfg(feature = "pointing")]
+            across: &self.across,
             focus,
             caret,
             typed: &self.typed,
             #[cfg(feature = "slider")]
             slider: self.slider_position(),
             pictures: &self.given,
+            #[cfg(feature = "artwork")]
+            artwork: self.artwork.as_deref(),
+            #[cfg(feature = "dialogs")]
+            actions: self.dialogs.actions,
+            #[cfg(feature = "places")]
+            places: self.places,
             size: self.size,
         }
     }
@@ -673,7 +729,8 @@ where
         if self.unshown.is_some() {
             self.observe_followers(&painted);
         }
-        let previous = self.presented.replace(painted);
+        let mut previous = self.presented.replace(painted);
+        self.presented.as_ref().unwrap().recycle(&mut previous);
         let held = std::mem::take(&mut self.awaiting_display);
         self.stale &= held;
         let revision = self.unshown.take();

@@ -880,8 +880,8 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
     );
 
     // 3. Real hover + W3C keyboard event delivery app (`hover-enter`, `key`).
-    //    A key reaches an input's `keydown` only while the input has focus, and only an
-    //    editable input can take focus, so the input is bound and the script focuses it.
+    //    A key reaches an input's `keydown` only while the input has focus. The input needs
+    //    no binding to take it.
     let hk_dir = out_root.join("hover-key-app");
     fs::create_dir_all(&hk_dir).unwrap();
     fs::write(
@@ -889,7 +889,6 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
         r##"component HoverKey:
   state hovered = 0
   state lastKey = "none"
-  state draft = ""
   action onHover(over: bool):
     hovered = over ? 1 : 2
   action onKey(keyName: string):
@@ -897,7 +896,7 @@ fn slice4_verifies_alerts_navigation_hover_keys_and_full_shop_on_macos() {
   view:
     column width=300 height=200 padding=12 gap=8:
       text `hover:${hovered}|key:${lastKey}` testId="status"
-      input bind=draft keydown=onKey aria-label="Key input" width=180 height=36 testId="keybox"
+      input keydown=onKey aria-label="Key input" width=180 height=36 testId="keybox"
       column hover=onHover width=160 height=44 background-color="#e5e5ea" border-radius=8 testId="target":
         text "Target"
 "##,
@@ -1163,7 +1162,16 @@ fn build_window_fixture(
     let executable = contents.join("MacOS").join(name);
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     let shipped = product.bundle.join("Contents");
-    package::window_plist(&shipped, &contents, &root, name, mode);
+    let bundle_id = package::window_plist(&shipped, &contents, &root, name, mode);
+    if name == "ListVideo" {
+        // Offscreen windows can mount the first row before exerciseWindow runs.
+        let data = root
+            .join("Library/Application Support")
+            .join(bundle_id)
+            .join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::copy(app.join("assets/clip.mp4"), data.join("saved.mp4")).unwrap();
+    }
     assert!(Command::new("/bin/cp")
         .arg("-R")
         .arg(shipped.join("Resources"))
@@ -1252,12 +1260,13 @@ fn build_window_fixture(
         || selected.multi_window
         || selected.router
         || selected.workspace;
+    let calls = config.store || app.join("app.ts").is_file();
     for (enabled, file) in [
         (
             selected.workspace || selected.field || selected.field_keys || menus || chrome,
             "WorkspaceRules",
         ),
-        (config.store || app.join("app.ts").is_file(), "Calls"),
+        (calls, "Calls"),
         (selected.scroll, "Scroll"),
         (selected.scroll, "ScrollReports"),
         (selected.scroll, "RowRecycle"),
@@ -1289,6 +1298,9 @@ fn build_window_fixture(
     if selected.box_shadow && selected.native_hints {
         compile.args([host.join("BoxShadow.swift"), work.join("ShadowWire.swift")]);
     }
+    if calls {
+        compile.arg(ws.join("apple/native-views/AppWorker.swift"));
+    }
     if selected.tier2 {
         compile.arg(ws.join("apple/selection/GlyphLayout.swift"));
         compile.arg(work.join("ExglWire.swift"));
@@ -1299,6 +1311,9 @@ fn build_window_fixture(
     if selected.worker_engine {
         compile.args(["-D", "TEST_WORKER_ENGINE"]);
         compile.arg(ws.join("apple/worker/CoreTextMeasure.swift"));
+    }
+    if selected.archive_plan.images || selected.video {
+        compile.arg(ws.join("apple/image-pipeline/ExactAppFiles.swift"));
     }
     if selected.video {
         compile
@@ -1321,7 +1336,7 @@ fn build_window_fixture(
         compile.arg(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
         compile.args(["-framework", "WebKit"]);
     }
-    if selected.vectors {
+    if selected.vectors || selected.template_icons {
         compile.arg(ws.join("apple/vectors/swift/VectorRecord.swift"));
     }
     let core = if selected.tier2 {
@@ -1406,4 +1421,5 @@ mod cold_boot;
 mod floor;
 mod geometry;
 mod images;
+mod paste;
 mod reorder;

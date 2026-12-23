@@ -100,7 +100,7 @@ fn port(host: &Host, name: &str) -> exact_linux::paint::Scroller {
 fn ringed(host: &Host, name: &str) -> bool {
     let rect = shown(host, name);
     let frame = &host.presented().unwrap().frame;
-    frame.pixel(rect.x + 3, rect.y + 3) == Some(0xff00_0000)
+    frame.pixel(rect.x + 3, rect.y + 3).unwrap() & 0xff < 0x10
 }
 
 #[test]
@@ -669,4 +669,62 @@ fn split_placeholder_loses_focus_and_keeps_its_state_while_collapsed() {
     assert!(host.snapshot().reading_order().contains(&add));
     click_on(&mut host, "add");
     assert_eq!(text(&host, "total"), "Total 2");
+}
+
+#[cfg(feature = "drag-source")]
+#[test]
+fn seeded_lift_owns_one_visible_press_and_keeps_the_original_text() {
+    let mut host = support::boot(
+        r##"component App:
+  state name = "朝 ☕"
+  state clicked = false
+  action edit:
+    name = "New text"
+  action open:
+    clicked = true
+  view:
+    column:
+      link href="#detail" testId="card" id=name press=open draggable=true dataTransfer=DataTransfer(text=name) width=160 height=32:
+        text name
+      button "Edit" testId="edit" press=edit height=32
+      if clicked:
+        text "Reader" testId="opened"
+"##,
+        (320, 240),
+    );
+    let at = centre(&host, "card");
+    let other = centre(&host, "edit");
+    let down = |host: &mut Host| {
+        host.pointer_down(at.0, at.1).unwrap();
+        host.frame().unwrap();
+    };
+    let up = |host: &mut Host| {
+        host.pointer_up(at.0, at.1).unwrap();
+        host.frame().unwrap();
+    };
+    assert!(host.take_drag_source(at).is_none());
+    host.pointer_down(at.0, f32::NAN).unwrap();
+    up(&mut host);
+    assert!(host.find("opened").is_none());
+    down(&mut host);
+    assert!(host.take_drag_source(other).is_none());
+    assert!(host.take_drag_source((f32::NAN, at.1)).is_none());
+    host.pointer_leave();
+    assert!(host.take_drag_source(at).is_none());
+    down(&mut host);
+    let held = host.take_drag_source(at).unwrap();
+    assert!(host.take_drag_source(at).is_none());
+    up(&mut host);
+    assert!(host.find("opened").is_none());
+    down(&mut host);
+    host.press(host.find("edit").unwrap()).unwrap();
+    assert!(host.take_drag_source(at).is_none());
+    host.frame().unwrap();
+    assert!(host.take_drag_source(at).is_none());
+    assert_eq!(held.text(), "朝 ☕");
+    down(&mut host);
+    assert_eq!(host.take_drag_source(at).unwrap().text(), "New text");
+    down(&mut host);
+    up(&mut host);
+    assert!(host.find("opened").is_some());
 }

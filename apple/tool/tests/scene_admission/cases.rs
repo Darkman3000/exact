@@ -17,7 +17,6 @@ const AWAITED_TRANSITIONS: &[&str] = &[
     "open alert refuses action and projection changes together",
     "sheet and action menu keep live authored appearance",
     "fractional tint role names its refusal and repair",
-    PRESS_BEFORE_VIEWPORT,
 ];
 
 fn transition(name: &str, findings: Vec<String>) -> Result<()> {
@@ -42,6 +41,7 @@ fn fixture_compiles_and_names_each_admission() {
         include_str!("scoped-dialogs.contract"),
         include_str!("two-tabs.contract"),
         include_str!("safe_area.contract"),
+        include_str!("glass-group.contract"),
     ] {
         contract::compile(fixture).expect("scene admission fixture compiles");
     }

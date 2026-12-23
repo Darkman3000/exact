@@ -1,6 +1,9 @@
 //! Source preservation is independent of AST equivalence: the AST discards
 //! comments, and numbers lose their spelling.
-use contract_syntax::{fmt::format, Lexer, TokenKind};
+use contract_syntax::{
+    fmt::{format, format_canonical},
+    Lexer, TokenKind,
+};
 
 fn trivia(src: &str) -> Vec<String> {
     let tokens = Lexer::tokenize(src, 1).unwrap();
@@ -328,6 +331,22 @@ fn typed_states_keep_their_types_in_components_and_members() {
     }
 }
 
+/// A named enum resolves to the type `enum<…>` spells, but it is one name:
+/// a later `>` or `=` keeps its spaces.
+#[test]
+fn a_named_enum_type_spaces_like_any_name() {
+    for (ty, value) in [
+        ("Sort", "\"a\""),
+        ("Sort[]", "[]"),
+        ("option<Sort>", "none"),
+    ] {
+        let src = format!(
+            "enum Sort = \"a\" | \"b\"\ncomponent App:\n  state s: {ty} = {value}\n  state n = 2\n  derive big = n > 1\n  action pick(v: Sort):\n    n = 1\n  view:\n    text (big ? \"y\" : \"n\")\n"
+        );
+        assert_eq!(preserved(&src), src);
+    }
+}
+
 #[test]
 fn nested_list_types_keep_their_brackets_tight() {
     for ty in [
@@ -564,6 +583,44 @@ fn separated_negations_stay_separate() {
 }
 
 #[test]
+fn route_detents_wrap_at_the_platform_name() {
+    use contract_syntax::fmt::format_canonical;
+    let src = r#"routes nav:
+  collection "/projects/recently-opened/applications/settings" modal android.detents="48%,large" detents="370,large"
+"#;
+    let formatted = preserved(src);
+    assert!(
+        formatted.contains("\n    android.detents=\"48%,large\"\n    detents=\"370,large\""),
+        "{formatted}"
+    );
+    assert_eq!(format_canonical(src).unwrap(), formatted);
+    assert_eq!(format_canonical(&formatted).unwrap(), formatted);
+}
+
+#[test]
+fn route_detents_keep_the_block_colon_on_the_header() {
+    let src = r#"routes nav:
+  chooser "/projects/recently-opened/applications/settings" modal detents="370,large" android.detents="48%,large":
+    ?edit: bool = false
+"#;
+    assert_eq!(preserved(src), src);
+}
+
+#[test]
+fn route_detents_wrap_only_fields_after_the_screen_component() {
+    let src = r#"routes nav:
+  chooser "/projects/recently-opened/applications/settings" modal detents="370,large" Chooser android.detents="48%,large"
+"#;
+    assert_eq!(
+        preserved(src),
+        r#"routes nav:
+  chooser "/projects/recently-opened/applications/settings" modal detents="370,large" Chooser
+    android.detents="48%,large"
+"#
+    );
+}
+
+#[test]
 fn route_clauses_query_colons_and_break_only_wrapping_preserve_ast_1212_002() {
     use contract_syntax::{parse, Span, VisitSpans};
     let src = r#"routes nav shell=Shell pending=Splash
@@ -725,7 +782,7 @@ component Detail:
 
 #[test]
 fn llp1223_cst_formatter_and_canonical() {
-    use contract_syntax::fmt::{format, format_canonical, semantic_eq};
+    use contract_syntax::fmt::semantic_eq;
     use contract_syntax::parse;
 
     let slate_src = r#"app App uses [routes]
@@ -866,6 +923,41 @@ component App(ready: bool, a: string, b: string):
         parse(props_src).unwrap(),
         parse(&props_canon).unwrap()
     ));
+}
+
+#[test]
+fn canonical_format_keeps_a_json_answer_on_its_line() {
+    let source = concat!(
+        "answer fetch \"https://a.test/x\" method GET with 200 {\"title\":\"Breakfast\"}\n",
+        "answer call \"save\" with {\"ok\":true}\n",
+        "answer source \"load\" with {\"count\":1}\n\n",
+        "test \"it loads\":\n",
+        "  request POST \"/items\" {\"title\":\"Milk\"} as grace expect 201\n",
+        "  tap \"reload\"\n",
+    );
+    let canonical = format_canonical(source).unwrap();
+    assert_eq!(
+        canonical,
+        source
+            .replace("{\"title\":\"Breakfast\"}", "{ \"title\": \"Breakfast\" }")
+            .replace("{\"ok\":true}", "{ \"ok\": true }")
+            .replace("{\"count\":1}", "{ \"count\": 1 }")
+            .replace("{\"title\":\"Milk\"}", "{ \"title\": \"Milk\" }")
+    );
+    assert_eq!(format_canonical(&canonical).unwrap(), canonical);
+
+    let spaced = source
+        .replace("answer fetch ", "answer  fetch")
+        .replace("request POST ", "request   POST ");
+    assert_eq!(format_canonical(&spaced).unwrap(), canonical);
+
+    let route =
+        "routes nav\n  answer \"/a\"\n    child \"/c\"\n\ncomponent App\n  view\n    text \"hi\"\n";
+    let formatted_route = format_canonical(route).unwrap();
+    assert!(
+        formatted_route.contains("answer \"/a\":"),
+        "{formatted_route}"
+    );
 }
 
 #[test]

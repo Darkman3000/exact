@@ -13,8 +13,20 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 92] {
+) -> [(PathBuf, &'static str, bool); 96] {
     [
+        (
+            "stale_indicator_band",
+            "if visible != indicators { next.visibleTracks = visible }",
+            "",
+            "stale side moved the indicator",
+        ),
+        (
+            "sheet_window_overlap",
+            "if scroll.window == nil, awaitingSheetBounds(route) { overlap = .init() }",
+            "",
+            "detached sheet borrowed the window overlap",
+        ),
         (
             "fixed_sheet_presenter",
             "if previous != size { sampleSheetPresenter(self) }",
@@ -116,6 +128,18 @@ pub fn viewport_seeds(
             "margin replaced native space",
         ),
         (
+            "inline_editor_footer",
+            "if position.bottom, reveal != nil,",
+            "if false, reveal != nil,",
+            "the list carried its footer above the keyboard",
+        ),
+        (
+            "inline_editor_old_column",
+            "position.offset.y = scroll.contentOffset.y",
+            "_ = scroll.contentOffset.y",
+            "the old column pushed the field above the keyboard",
+        ),
+        (
             "indicator_keyboard",
             "old.keyboard ? CGFloat(old.keyboardDepth) : nil, CGFloat(bottom)",
             "old.keyboard ? old.indicators.bottom : nil, indicators.bottom",
@@ -129,7 +153,7 @@ pub fn viewport_seeds(
         ),
         (
             "title_on_resize",
-            "previousTop != newValue.minY",
+            "previous.minY != newValue.minY",
             "true",
             "bottom clearance invalidated the large title",
         ),

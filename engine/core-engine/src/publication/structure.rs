@@ -559,14 +559,14 @@ impl<const SELECT: u32> Sites<SELECT> {
     }
 
     #[cfg(exact_tier2_text)]
-    pub(super) fn with_text_ancestors(
+    pub(super) fn add_text_ancestors(
         &self,
         core: &exact_core_plan::paint::Reader<'_>,
-        mut updates: Vec<TextNode>,
-    ) -> Vec<TextNode> {
+        updates: &mut Vec<TextNode>,
+    ) {
         let reader = core.reader();
         let mut extras: Vec<TextNode> = Vec::new();
-        for row in &updates {
+        for row in updates.iter() {
             let mut cur = row.layout.and_then(|l| l.parent);
             while let Some(pid) = cur {
                 if !self.site(core, pid).is_some_and(|(k, _)| k == Kind::Text) {
@@ -580,20 +580,19 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         updates.extend(extras);
-        updates
     }
 
     #[cfg(exact_native)]
-    pub(super) fn with_button_parents(
+    pub(super) fn add_button_parents(
         &self,
         core: &exact_core_plan::paint::Reader<'_>,
         numbers: &NodeNumbers,
         last: &Projection,
-        mut updates: Vec<TextNode>,
-    ) -> Vec<TextNode> {
+        updates: &mut Vec<TextNode>,
+    ) {
         let reader = core.reader();
         let mut extras: Vec<TextNode> = Vec::new();
-        for row in &updates {
+        for row in updates.iter() {
             let Some(pid) = row.layout.and_then(|l| l.parent) else {
                 continue;
             };
@@ -628,7 +627,6 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         updates.extend(extras);
-        updates
     }
 
     /// The revision `change` makes against `last`, or `None` for a change only a walk can
@@ -1005,12 +1003,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let node = numbers.stage(&reader, &mut staged, id).map_err(fault)?;
             // A back action added to or removed from a node that stays moves the outlet of
             // every keyed node below it: only a walk finds them.
-            if row
-                .properties
-                .string(StringProperty::NavigationBack)
-                .is_some()
-                != last.keyed.backs.contains(&node)
-            {
+            if helpers::has_back_action(&row) != last.keyed.backs.contains(&node) {
                 return Ok(None);
             }
             let key = key_of(&row);
@@ -1119,11 +1112,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 pending.extend(ids.iter().copied().zip(children.iter().copied()).rev());
                 children
             };
-            if row
-                .properties
-                .string(StringProperty::NavigationBack)
-                .is_some()
-            {
+            if helpers::has_back_action(&row) {
                 built.backs.push((node, true));
             }
             if let Some(key) = key_of(&row) {
@@ -1272,6 +1261,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
             }
             (row.node, row.outlet) = first.map_or((0, 0), |(_, n, o)| (n, o));
+            if lookup_key == exact_route::PLACEHOLDER_VISIT_BIT {
+                unstack_if_absent(row);
+            }
         }
         built.entries = entries;
         if self.back_guards && !built.entries.is_empty() {
@@ -1376,6 +1368,14 @@ fn entry_back_guarded(
     false
 }
 
+/// An app can remove the empty pane of a split without a route change. The pane is then no
+/// visit that waits for its outlet, and on the selected stack it would hold back the root.
+pub(super) fn unstack_if_absent(pane: &mut Entry) {
+    if pane.node == 0 {
+        pane.presented_stack = 0;
+    }
+}
+
 /// Update `Entry::back_guarded` on every entry when `back_guards` is enabled.
 pub(crate) fn apply_back_guards(
     reader: &exact_core::scene_delta::ReaderProjection,
@@ -1415,11 +1415,7 @@ fn outlet(
     let mut parent = row.layout.and_then(|l| l.parent);
     while let Some(id) = parent {
         let above = reader.get(id).ok_or("an ancestor is not mounted")?;
-        if above
-            .properties
-            .string(StringProperty::NavigationBack)
-            .is_some()
-        {
+        if helpers::has_back_action(&above) {
             return numbers.stage(reader, staged, id).map(Some).map_err(fault);
         }
         parent = above.layout.and_then(|l| l.parent);

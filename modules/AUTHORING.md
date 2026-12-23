@@ -52,6 +52,25 @@ The mutation's `then` action runs on a successful reply.
 Use lowercase words separated by hyphens for the slug.
 Keep the directory under the app root. Provider files must be regular files.
 
+Then read the part you need:
+
+- [Install a device module](#install-a-device-module): the ready-made camera, scanner, storage and other modules.
+- [Port a label scanner](#port-a-label-scanner): read text in a photo on the device.
+- [Keep files between launches](#keep-files-between-launches): durable, cached and account files.
+- [Send a batch to Supabase on Android](#send-a-batch-to-supabase-on-android).
+- [Tell a refresh from a relaunch](#tell-a-refresh-from-a-relaunch): read a process identifier.
+- [Choose the public interface](#choose-the-public-interface): members, records and 64-bit integers.
+- [Cancel a thumbnail read when its key changes](#cancel-a-thumbnail-read-when-its-key-changes): stop work that a row no longer needs.
+- [Implement the same member on each host](#implement-the-same-member-on-each-host): the entry file, libraries and resources for each host.
+- [Pin Swift dependencies](#pin-swift-dependencies): one lock for every module's Swift packages.
+- [Reuse a Swift package result](#reuse-a-swift-package-result): convert a package's type to the module's.
+- [Build for a phone](#build-for-a-phone): preview builds and development signing.
+- [Build a widget](#build-a-widget): a native view with props and events.
+- [Ask for access](#ask-for-access): grants, permission prompts and location.
+- [Open a link in the app](#open-a-link-in-the-app): declare a route for a custom link.
+- [Rebuild after a native edit](#rebuild-after-a-native-edit): what a build can reuse.
+- [Check an update](#check-an-update): which packages an update can select.
+
 ## Install a device module
 
 Run `exact module install camera` from the app directory. Replace `camera`
@@ -68,6 +87,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | `reminders` | iOS 17+, macOS 14+ | `reminders.write` | `NSRemindersFullAccessUsageDescription` |
 | `scanner` | iOS, macOS | None for image bytes | None |
 | `speech` | iOS, macOS | `speech.recognize`, `media.microphone` | `NSSpeechRecognitionUsageDescription`, `NSMicrophoneUsageDescription` |
+| [`storage`](#keep-files-between-launches) | iOS, macOS, Android | `storage.files` | None |
 
 Import the members you use, for example
 `use { requestCamera, camera-preview } from "local/camera"`.
@@ -192,6 +212,15 @@ queue item and reopening the app. Verify that both items and the saved
 photo survive before retiring the old files. A reinstall that removes
 the old sandbox needs an export or backup.
 
+## Send a batch to Supabase on Android
+
+The [Android example](../android/hybrid/tests/fixtures/supabase/README.md)
+uses an app-owned `local/supabase` module. A function in `app.ts` calls
+`pushNotes({ login, bodies })`. The module restores the anonymous session,
+refreshes it if needed and saves the new credentials before the insert.
+Only a login identifier crosses into app code. A `secret.keep` grant alone
+doesn't give a TypeScript function a store.
+
 ## Tell a refresh from a relaunch
 
 If your app saves a marker to detect an interrupted run, save the process
@@ -309,7 +338,28 @@ in each `No double for` message. An unanswered call fails the test, even
 when the `app.ts` function catches the rejection, wins a race without it
 or does not await it.
 
-To share state across calls on iOS, see [Keep a client for one iOS session](https://exact.expo.dev/docs/learn/typescript#keep-a-client-for-one-ios-session).
+On iOS, store the client in an instance property of the Swift module to
+share it across calls in one session. See the
+[counter example](https://exact.expo.dev/docs/learn/typescript#keep-a-client-for-one-ios-session).
+
+### Keep different kinds of IDs distinct
+
+Use `Id<T>` in `module.contract` when two strings identify different kinds of objects.
+
+```text
+type Moved = { card: Id<Card>, deck: Id<Deck> }
+module:
+  async move(card: Id<Card>, destination: Id<Deck>) -> Moved
+```
+
+In Contract, use `parseId<Card>("01")` to create a card ID. In Swift, use
+`ExactId_Card(rawValue: "01")` and read its `rawValue` to get the original string.
+Both compilers reject a card ID passed as the destination. JSON, Kotlin,
+Rust and TypeScript keep the string `"01"`. Local modules require string IDs.
+
+For a view prop, you can declare a default in `module.contract` with
+`prop card: Id<Card> = "01"`. Omit the prop to use that ID or pass a typed
+value such as `card=parseId<Card>("02")` to override it.
 
 ### Keep 64-bit IDs and revisions exact
 
@@ -470,7 +520,7 @@ import against its own `packages` list in `app.json` and its own
 | Web | Export operations from one `web/index.mjs`, `index.js` or `index.ts`. Each receives an options object and a context with an abort signal. Export `implementation(context)` for per-session state. | Use statically resolvable imports within the app. The publisher bundles lazy imports into the same content-addressed module. A second output such as an extracted CSS file requires separate packaging. |
 | iOS and macOS | Put shared Swift in `apple/`, and platform-specific files in `ios/` or `macos/`. Give each selected file a distinct name. Import `ExactAppModules`, subclass `ExactModule` and implement the generated method signature. An operation, stream or published value named after a Swift keyword keeps its name, written in backticks, as in `` func `import`(context: CallContext, args: LocalMeter_ImportArgs) async throws -> String ``. The generator also puts backticks around Swift keywords used to name arguments, record types and fields, view properties or view commands, as in `` public let `default`: String ``. Wire keys and argument validation errors use the declared names without backticks. | Put a Swift package under `SDK/<Product>/Package.swift` in the platform directory. Use the product name for its directory. [Pin Swift dependencies](#pin-swift-dependencies) in `modules/Package.resolved`. Use `Resources/*.bundle` and `Frameworks/<sdk>/*.framework` for native inputs. |
 | Android | Put Kotlin sources under `android/` in the generated package. Implement a suspending function with `ExactModuleContext` first, followed by the declared arguments in order. | Place JARs and AARs alongside the Kotlin provider. Give resource libraries distinct namespaces. A byte-identical shared archive is packaged once. |
-| Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number` or `string` values, and view events take no payload or one of those types. A result can also be `unit` or a record of such fields. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` and needs a view). A view command must use `once` and take only required `bool`, `number` or `string` arguments, none named `target`. Streams and published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
+| Linux | Put the provider in one `linux/lib.rs`. Any other file or directory in `linux/` is refused. Import the generated `super::api` module. For `async` operations, implement `Operations` on a `pub struct Provider` that implements `Default`. For `present` operations, implement `Presentations` on a `pub struct Presenter`. For a view, implement the view's `Implementation` on a `pub struct` named after the view in PascalCase, such as `ItemEntry`. Its `widget` method returns a `gtk::Widget`. | The provider builds against the `exact-linux` crate alone, and any other compiler input is refused. Keep it self-contained in `lib.rs`. Use GTK from `exact_linux::desktop::views::gtk`. Operation arguments and view props must be required `bool`, `number`, `string` or `Id<T>` values, and view events take no payload or one of those types. A result can also be `unit` or a record of such fields. A Linux module can require at most one capability: `clipboard.write` or `media.camera`. With a capability, it needs at least one operation, and every operation must be `present` and return `bool` (`media.camera` also allows `string` or `Id<T>` and needs a view). A view command must use `once` and take only required `bool`, `number`, `string` or `Id<T>` arguments, none named `target`. Streams and published values are refused. An app that uses Linux modules cannot also use an `app.ts` worker, a Rust query worker or custom protocol handlers. |
 
 For a Swift package that returns records, see [Reuse a Swift package
 result](#reuse-a-swift-package-result).
@@ -515,9 +565,16 @@ version of the library or raise the app minimum and rebuild.
 
 Choose libraries without manifest components, `uses-feature` declarations,
 native shared objects, embedded assets, consumer shrinker rules or Prefab
-files. The builder reports unsupported contributions and missing approvals
-together. Each entry names the package and the path inside the archive
-and explains how to resolve the problem.
+files. The same manifest rules apply to the module's own
+`android/AndroidManifest.xml`. The builder reports unsupported contributions
+and missing approvals together. Each entry names the package and the
+manifest or archive path and explains how to resolve the problem.
+
+To find manifest problems before packaging, run `exact check android` or
+`exact build android --plan`. Both read the manifests of selected app-owned
+modules and of the AARs beside their Kotlin providers, and report missing
+permission approvals. Neither runs Gradle. A full build also checks the
+other archive entries and the libraries Gradle produces.
 
 To use a Gradle library, keep the Kotlin adapter alongside a standalone
 `android/SDK/` project. Supply a Java library or an Android library with
@@ -537,7 +594,7 @@ the selected inputs. Warm the cache or include a local Maven repository
 in the SDK. Use the host Kotlin standard library. Resolve conflicting
 versions of a shared dependency before building.
 
-### Pin Swift dependencies
+## Pin Swift dependencies
 
 If two modules depend on remote Swift packages, resolve them together.
 Running `swift package resolve` inside one SDK sees only its dependencies.
@@ -602,7 +659,7 @@ Leave `.exact/SwiftPins/` out of version control. From a clean checkout,
 run `exact build ios --sdk simulator` and `exact build macos`. Both builds
 should use the committed pins without changing the lock.
 
-### Reuse a Swift package result
+## Reuse a Swift package result
 
 On iOS and macOS, a provider must return the Swift type Exact generates
 from `module.contract`. A package type with the same fields is a different
@@ -681,7 +738,7 @@ ignores extra keys.
 - Omitting `id` or `spelling` throws `DecodingError.keyNotFound` before
   the provider can return a reply.
 
-#### Keep SQLiteData dependencies inside a static framework
+### Keep SQLiteData dependencies inside a static framework
 
 If the provider build reports `missing required module 'GRDBSQLite'`,
 build the query and conversion together outside the app. This also lets
@@ -755,7 +812,7 @@ it twice. In `Words.swift`, replace `import Lexicon` with
 `try await WordReader.lookup(id: args.id, as: WordReply.self)`. Rebuild
 the framework when the query or its dependencies change.
 
-### Build for a phone
+## Build for a phone
 
 Start with the toolchain pinned by the app. Use Xcode on a Mac for iOS
 modules or the Android SDK, NDK, Kotlin and JDK 17 for Android. The first
@@ -789,7 +846,7 @@ The Kotlin function takes a final suspending `emit` callback and returns
 its terminal value. Keep work scoped to the supplied context. Never route
 a result to whichever screen happens to be current.
 
-#### Sign a development build for your iPhone
+### Sign a development build for your iPhone
 
 On a Mac with Xcode, use an Apple Development identity already in your
 Keychain and a current [development provisioning profile](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles).
@@ -830,7 +887,7 @@ launches the app, upgrades it in place and confirms the saved data survives.
 Its tests sign with a self-signed identity and a synthetic profile, so no
 Apple-issued development certificate or iOS profile has been through it.
 
-##### Sign externally
+#### Sign externally
 
 For CI or a separate signer, run `exact build ios --sdk device --unsigned`.
 AppDrop also requires `--unsigned` and signs its own preview archives.
@@ -888,7 +945,7 @@ Compare the displayed entitlements with the expanded template. Install
 the printed app path through Xcode’s Devices and Simulators window.
 Only the device can confirm that the profile authorizes the installation.
 
-### Build a widget
+## Build a widget
 
 Use [the input declaration](../apps/shop/modules/item-entry/module.contract)
 and its five providers to see the same prop, `prompt`, and event, `entered`,
@@ -974,7 +1031,7 @@ when its preferred size changes. The host ignores stale mount updates.
 Test navigation away and back, two widgets
 at once, focus, button overlays and denied permission on every target.
 
-#### Show a hosted page on iOS
+### Show a hosted page on iOS
 
 For a hosted checkout, use an app-owned widget in place of `iframe`.
 Run `exact module new hosted-page` and replace the contents of
@@ -1013,7 +1070,7 @@ change after Swift emits the event, so check that the ID still matches
 in Contract before changing state. The native views recipe in the Contract
 reference shows both checks under “Matching delayed events to a page load”.
 
-#### Fit a short HTML note to the pane on iOS and macOS
+### Fit a short HTML note to the pane on iOS and macOS
 
 For a `WKWebView` between native rows, set the width in Contract and leave
 the height automatic. Call `events.intrinsicSize` with **the assigned width
@@ -1266,6 +1323,21 @@ warning.
 On Apple, use `self.context.present(call)` to receive the presenter and
 a single-use reply. Use `withSDKResult` for a dedicated callback channel.
 Return cleanup code that unregisters the callback or dismisses the view.
+
+On iOS, an Attach button inside a Contract sheet can use the same
+`try await self.context.present(context) { presenter, reply in … }` as a
+button on the main page. Present the picker from `presenter` and dismiss
+only the picker before sending the reply. The pending state can disable
+the button or replace its row with a progress indicator. The picker
+stays with the nearest container from the press that is still mounted.
+Give each draft its own mounted container so replacing the draft
+dismisses the picker and discards its reply.
+
+If the sheet closes before presentation, the page is covered or the
+sheet is in transition, `failure(result)` reports the code `busy` for
+a send named `result`. Start the call from a regular button. Native
+alert actions do not grant user activation.
+
 For browser authentication, declare `requires auth.redirect` and register
 a dedicated callback scheme in `host.ios.urlSchemes` or
 `host.macos.urlSchemes`. Use

@@ -67,6 +67,7 @@ private final class SearchEvents: NSObject, UISearchBarDelegate, UISearchControl
   static let key = unsafeBitCast(SearchEvents.self, to: UnsafeRawPointer.self)
 
   func unbindEditor() {
+    if let editor { host?.forgetMarkedRange(editor) }
     disabledObservation = nil
     if let editor, editor.delegate === clear { editor.delegate = clear.original }
     clear.pending = false
@@ -401,6 +402,15 @@ func prepareHeaderSearch(
     search.delegate = search.events
     controller.definesPresentationContext = true
     item.hidesSearchBarWhenScrolling = false
+    #if NATIVE_HINTS
+      // A tab stack can receive its item before the tab bar attaches.
+      // UIKit can then place search in a toolbar that never appears.
+      if #available(iOS 26.0, *), entry.presented_stack != 0, entry.column == 0,
+        entry.modal_group == 0
+      {
+        item.searchBarPlacementAllowsToolbarIntegration = false
+      }
+    #endif
     item.searchController = search
     let editor = search.searchBar.searchTextField
     if host.views[id] != nil { host.remove(id) }

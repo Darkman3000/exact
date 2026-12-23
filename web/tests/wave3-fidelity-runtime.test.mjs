@@ -511,13 +511,29 @@ test('route-session.js routeAncestor skips ancestor URL shadowed by an earlier l
 
 function localFixture(loader) {
   const host = modules({}, { 'local/meter': loader }, { 'meter-view': ['local/meter', 'meter'] });
-  const node = { isConnected: true, closest: () => null, getClientRects: () => [1], children: [] };
+  const node = { isConnected: true, closest: () => null, getClientRects: () => [1], checkVisibility: () => true, children: [] };
   return { host, node };
 }
 const meterApi = {
   props: { meter: {} }, commands: { meter: { focus: {} } }, events: { meter: { frame: { kind: 'bytes' } } },
   ops: {}, values: {}, streams: { samples: [{kind: 'string'}, {kind: 'lossless', capacity: 1}] },
 };
+
+test('local string props keep leading zeros and calls reject numeric arguments and results', async () => {
+  const id = {kind: 'string'};
+  const { host, node } = localFixture(() => ({
+    __exact: {...meterApi, props: {meter: {key: id}}, ops: {read: [{key: id}, id]}},
+    roster: {meter: {view: class { constructor({props}) { this.key = props.key; } }}},
+    read: ({key}) => key === 'invalid' ? 1 : key,
+  }));
+  const view = await host.mountView(node, 'meter-view', {key: '01'});
+  expect(view?.key).toBe('01');
+  const read = key => host.call('local/meter', 'read', [{key}]);
+  await expect(read('01')).resolves.toBe('01');
+  await expect(read(1)).rejects.toThrow('expected string');
+  await expect(read('invalid')).rejects.toThrow('expected string');
+  host.destroy();
+});
 
 test('a queued command cannot follow a reused view across a prop revision', async () => {
   let calls = 0;

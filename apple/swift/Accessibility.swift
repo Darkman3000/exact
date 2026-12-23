@@ -13,6 +13,9 @@ import UIKit
         let observation = argument("--observe-status")
         var reads = 0
         var ancestorQueries = 0
+        func countRead() { reads += 1 }
+      #else
+        func countRead() {}
       #endif
       func readAncestors(_ id: UInt32) -> Bool {
         #if DEVELOPMENT
@@ -25,9 +28,7 @@ import UIKit
       #endif
       while let (id, inherited) = pending.popLast() {
         guard resolved[id] == nil else { continue }
-        #if DEVELOPMENT
-          reads += 1
-        #endif
+        countRead()
         guard let node = scene.node(id) else { continue }
         let inert: Bool
         if inherited == nil {
@@ -37,9 +38,7 @@ import UIKit
         } else {
           #if NAVIGATION
             // UIKit admits push entries only. Entry roots can add scene-owned coverage.
-            #if DEVELOPMENT
-              reads += 1
-            #endif
+            countRead()
             let covered: ExactSceneCovered? = scene.row(id, .covered)
             inert = covered?.whole == 1 || (entries.contains(id) && readAncestors(id))
           #else
@@ -48,9 +47,7 @@ import UIKit
         }
         resolved[id] = inert
         order.append(id)
-        #if DEVELOPMENT
-          reads += 1
-        #endif
+        countRead()
         pending.append(contentsOf: scene.children(id).reversed().map { ($0, inert) })
       }
       #if DEVELOPMENT
@@ -107,14 +104,16 @@ import UIKit
       object.accessibilityElements = nil
       setAutomationElements(object, nil)
     }
-    func resetRecycledAccess(_ id: UInt32, _ view: UIView) {
+    func retireAccess(_ id: UInt32) {
       if let element = accessObjects.removeValue(forKey: id)?.1 {
         containerAccess.remove(ObjectIdentifier(element))
       }
-      syncSeparatorHook(self, view, id, true)
-      view.accessibilityValue = nil
       presentedStates.removeValue(forKey: id)
       liveRegionCadence.removeValue(forKey: id)
+    }
+    func resetRecycledPresentation(_ id: UInt32, _ view: UIView) {
+      syncSeparatorHook(self, view, id, true)
+      view.accessibilityValue = nil
       containerAccess.remove(ObjectIdentifier(view))
       view.accessibilityContainerType = .none
       view.accessibilityViewIsModal = false
@@ -311,6 +310,7 @@ import UIKit
         return false
       #endif
     }
+    private func applyViewlessHint<T>(_ node: T, _ scene: Snapshot) {}
     /// Keep the object that speaks for a viewless node across changes to its state.
     func accessObject(_ id: UInt32) -> UIAccessibilityElement? {
       guard let snapshot = snapshot, let n = snapshot.node(id), let (parent, frame) = placement(id)
@@ -325,6 +325,7 @@ import UIKit
       }
       let element = held ?? UIAccessibilityElement(accessibilityContainer: parent)
       accessObjects[id] = (n.generation, element)
+      if held == nil { applyViewlessHint(n, snapshot) }
       element.accessibilityContainer = parent
       element.accessibilityFrameInContainerSpace = safeFrame
       element.accessibilityIdentifier = testIdentifier(id) ?? String(id)

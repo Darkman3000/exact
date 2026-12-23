@@ -22,6 +22,34 @@ use exact_plan::{ArmsId, BindingKind, BindingsRow, EventKind, NodesId, Plan, Reg
 mod margin;
 use margin::Margin;
 
+// Check even the arms that have not mounted. A component can supply
+// another photo outside the row declarations, so leave those rows alone.
+pub(crate) fn allows_nearby_images(p: &Plan, region: u32) -> bool {
+    let in_row = |arm| {
+        core::iter::successors(arm, |&a| p.region(p.arm(a).region).arm)
+            .any(|a| p.arm(a).region.0 == region)
+    };
+    let displayed = |id| {
+        style_bindings(p, id).all(|(key, b)| match key {
+            StyleId::Display => matches!(b.direct_text(p), Some("flex" | "block")),
+            StyleId::Opacity => false,
+            _ => true,
+        })
+    };
+    !p.component_uses.iter().any(|u| in_row(u.arm))
+        && !p.component_slots.iter().any(|s| in_row(s.arm))
+        && p.nodes.iter().enumerate().all(|(i, n)| {
+            if n.node_type != NodeType::Image as u8 || !in_row(n.arm) {
+                return true;
+            }
+            let id = NodesId(i as u32);
+            n.handlers.is_empty()
+                && !bindings(p, id).any(|b| b.is_prop(PropId::Loading))
+                && displayed(id)
+                && ancestors(p, id).all(displayed)
+        })
+}
+
 pub(crate) const JUMP_THRESHOLD: f64 = 0.45;
 pub(crate) const QUIET_MARGIN: f64 = 0.65;
 
@@ -621,7 +649,8 @@ fn local_values<const COMPONENTS: bool>(
     b: &BindingsRow,
     mut allows: impl FnMut(&Value) -> bool,
 ) -> bool {
-    use exact_plan::{Opcode, SlotsId};
+    use crate::display_scope::{guard_payload, guard_slot};
+    use exact_plan::{Opcode as Op, SlotsId};
     let mut accepted = |v: &Value| {
         v.as_str()
             .is_none_or(|s| crate::theme::any_token(p, s).is_none())
@@ -631,33 +660,21 @@ fn local_values<const COMPONENTS: bool>(
         return accepted(&value);
     }
     let code = p.code_at(b.expr);
-    let direct = crate::direct(&code, Opcode::LoadSlot).is_some();
-    let mut scoped = true;
-    Scan::default().walk(&code, |i| match i.op {
+    let direct = crate::direct(&code, Op::LoadSlot).is_some();
+    let arm = p.node(site).arm;
+    let scoped = Scan::instructions(&code).all(|i| match i.op {
         // A derive can hide a caller's argument or alias a slot supplied by the host.
-        Opcode::LoadDerive
-        | Opcode::LoadParam
-        | Opcode::LoadLocal
-        | Opcode::BindLocal
-        | Opcode::DropLocal => scoped = false,
-        Opcode::LoadBound | Opcode::LoadItem | Opcode::LoadIndex => {
-            // List geometry requires an item in the row's own arm chain.
-            scoped &= crate::display_scope::guard_payload::<COMPONENTS>(
-                p,
-                None,
-                p.node(site).arm,
-                i.args[0] as usize,
-                i.op,
-            );
+        Op::LoadDerive | Op::LoadParam | Op::LoadLocal | Op::BindLocal | Op::DropLocal => false,
+        // List geometry requires an item in the row's own arm chain.
+        Op::LoadBound | Op::LoadItem | Op::LoadIndex => {
+            guard_payload::<COMPONENTS, true>(p, None, arm, i.args[0] as usize, i.op).is_some()
         }
-        Opcode::LoadSlot => {
+        Op::LoadSlot => {
             let slot = SlotsId(i.args[0] as u32);
-            scoped &=
-                crate::display_scope::guard_slot::<COMPONENTS>(p, p.node(site).arm, slot, false)
-                    .is_some()
-                    && (!direct || !crate::code::external_slot(p, slot));
+            guard_slot::<COMPONENTS>(p, arm, slot, false).is_some()
+                && (!direct || !crate::code::external_slot(p, slot))
         }
-        _ => {}
+        _ => true,
     });
     let minimum = b.id == StyleId::MinWidth as u16;
     scoped
@@ -732,7 +749,14 @@ fn flex_units(p: &Plan, id: NodesId, role: FlexRole) -> Option<i32> {
         if !key.affects_layout()
             || matches!(
                 key,
-                Height | MinHeight | MaxHeight | FlexShrink | BoxSizing | OverflowY
+                Height
+                    | MinHeight
+                    | MaxHeight
+                    | PaddingTop
+                    | PaddingBottom
+                    | FlexShrink
+                    | BoxSizing
+                    | OverflowY
             )
         {
             continue;

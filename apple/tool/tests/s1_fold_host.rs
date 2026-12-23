@@ -232,7 +232,7 @@ import Foundation
 import UIKit
 
 typealias LaunchAppDelegate = UIResponder
-typealias LaunchScreen = UIViewController
+typealias WindowScreen = UIViewController
 func prepareAppTransport(_ screen: ScreenController) {}
 func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
 func observeLaunchForeground(_ screen: ScreenController) {}
@@ -1230,8 +1230,8 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
             .find("extension SessionView: UIScrollViewDelegate")
             .unwrap()];
     let hooks = include_str!("../src/build/window_hooks.rs");
-    let clip = &hooks[hooks.find("@MainActor func stripBacking").unwrap()
-        ..hooks.find("@MainActor func scrollPaddingHook").unwrap()];
+    let clip = &hooks[hooks.find("@MainActor func stripBacking").unwrap()..];
+    let clip = clip.split_once("\n\"#").unwrap().0;
     let completion = &reports[..reports.find("struct ScrollReport").unwrap()];
     let axis =
         format!("typealias ReportingScrollBase = UIScrollView\n\n{completion}\n{clip}\n{axis}");
@@ -1246,8 +1246,8 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         include_str!("../../swift/ScrollGeometry.swift"),
     );
     let anim = include_str!("navigation/FoldLayoutAnimation.swift");
-    let (geometry, _) = include_str!("../../swift/GestureBridge.swift")
-        .split_once("@MainActor\nprivate func resizeHeightDrag")
+    let (geometry, _) = include_str!("../../motion/ReorderGesture.swift")
+        .split_once("@MainActor\nprivate func reorderLiftRect")
         .unwrap();
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1335,7 +1335,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     );
     let clipped_bin = viewport_seed(
         "clipped_strip",
-        "let sides = stripSides(port, lists)",
+        "let sides = stripSides(port, lists, page)",
         "let sides = UIEdgeInsets.zero",
     );
     let late_bin = viewport_seed("late_strip", "rememberStripReader(.init(self))", "");
@@ -1353,8 +1353,8 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let cards = viewport_seed("cards", "position.right = false", "position.right = true");
     let follow_bin = viewport_seed(
         "follow_rows",
-        "position.bottom = false",
-        "position.bottom = true",
+        "if position.bottom && scroll.contentSize.height > height",
+        "if false && scroll.contentSize.height > height",
     );
     let stale_bin = viewport_seed(
         "stale_origin",

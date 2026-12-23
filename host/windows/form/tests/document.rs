@@ -6,6 +6,18 @@ use std::{fs, path::Path};
 
 const NOTE: &str = include_str!("../../../../apps/notes/document/app.contract");
 
+#[cfg(all(feature = "note-search", feature = "format-bar"))]
+#[test]
+fn seeded_notes_packages_the_editor_for_this_host() {
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/notes.plan"));
+    let mut editor = contract::compile(NOTE).unwrap();
+    assert!(bytes.as_slice() == editor.encode());
+    assert!(FormPlan::decode(bytes).unwrap().uses_markdown());
+
+    editor.kernel_schema_digest ^= 1;
+    assert!(FormPlan::decode(&editor.encode()).is_err_and(|e| e.contains("kernel schema")));
+}
+
 #[test]
 fn seeded_document_menu_requires_markdown_markup() {
     let markdown = |source| {
@@ -297,6 +309,27 @@ fn seeded_rejects_invalid_text_and_ambiguous_forms_before_writing() {
         .bind_document(&folder.path().join("letter.md"))
         .is_err());
     assert!(!folder.path().join("letter.md").exists());
+
+    // A note whose button would replace the document's menus.
+    #[cfg(feature = "apps")]
+    {
+        use exact_windows_form::AppPlan;
+        let button = r#"button "Mark" -exact-menu="file" press=mark
+      textarea "#;
+        let mark = "  state marked = false\n  action mark:\n    marked = true\n  view:";
+        let source = NOTE.replace("textarea ", button).replace("  view:", mark);
+        let bytes = contract::compile(&source).unwrap().encode();
+        assert!(FormPlan::decode(&bytes).is_err_and(|e| e.contains("apps runner")));
+        let AppPlan::Form(note) = AppPlan::decode(&bytes, "/").unwrap() else {
+            panic!("expected a form")
+        };
+        let mut note = note.open((420, 446)).unwrap();
+        assert!(note.stage().unwrap().menu.is_some());
+        let path = folder.path().join("marked.md");
+        let error = note.bind_document(&path).unwrap_err();
+        assert!(error.starts_with("Open a fixed document"), "{error}");
+        assert!(!path.exists());
+    }
 }
 
 #[cfg(feature = "note-search")]

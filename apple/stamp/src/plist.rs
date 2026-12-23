@@ -194,9 +194,11 @@ const RESERVED_SWIFT_MODULES: &[&str] = &[
     // Apple, Swift, and Exact modules imported by the Apple host sources.
     "AVFoundation",
     "AVKit",
+    "Accelerate",
     "Accessibility",
     "AppKit",
     "AuthenticationServices",
+    "BackgroundTasks",
     "Builtin",
     "CoreFoundation",
     "CoreGraphics",
@@ -208,6 +210,7 @@ const RESERVED_SWIFT_MODULES: &[&str] = &[
     "Darwin",
     "Dispatch",
     "ExactAppModules",
+    "ExactBackgroundAdapter",
     "ExactClipboardAdapter",
     "ExactClipboardFFI",
     "ExactModules",
@@ -248,8 +251,7 @@ fn apfs_fold(s: &str) -> String {
 
 /// Reject characters forbidden in XML 1.0 property lists (P13).
 pub fn validate_plist_xml_string(key: &str, value: &str) -> Result<(), String> {
-    for c in value.chars() {
-        let code = c as u32;
+    for code in value.chars().map(u32::from) {
         let allowed = matches!(
             code,
             0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF

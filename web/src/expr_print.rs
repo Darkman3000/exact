@@ -235,7 +235,10 @@ pub(crate) fn fold_function(plan: &Plan, f: Stdlib, args: &[Value]) -> Option<Va
     asm.call(f);
     let bytes = asm.finish();
     let steps = exact_core_eval::lower(&bytes).ok()?;
-    let mut scope = super::calls::CallScope { params: args };
+    let mut scope = crate::bindings::ConstantScope {
+        params: args,
+        ..Default::default()
+    };
     exact_core_eval::run(&steps, plan, &mut scope).ok()
 }
 
@@ -324,8 +327,8 @@ pub(super) fn inline_derive(
 ) -> Checked<Entry> {
     let d = &plan.derives[id as usize];
     let option = plan.type_(d.ty).kind == exact_plan::TypeKind::Option;
-    if let Some(cache) = &scope.proof_derives {
-        return super::analysis::proof_read(plan, scope, cache, id, option);
+    if let Some(kind) = scope.proof_kind {
+        return super::analysis::proof_read(plan, scope, kind, id, option);
     }
     let owner = scope.owner(plan, d.owner)?;
     let mut value = super::lower_checked(plan, d.body, &owner, errors, traps, None)?;
@@ -532,7 +535,7 @@ pub(super) fn call(
     let text = |i: usize| args[i].value.as_ref()?.as_str();
     check_format(f, text)?;
     use Stdlib::{At, Concat, First, Flat, Range, Slice, SortBy, Split};
-    let (disposition, helper) = call_form(f, text);
+    let (disposition, helper) = call_form(f, |i| args[i].value.clone());
     let list = matches!(f, Concat | Flat | Slice | Split | Range | SortBy);
     let (style_type, empty) = match f {
         First | At => (args[0].selected_type(), false),
@@ -566,8 +569,13 @@ pub(super) fn call(
                 helper.require(plan);
             }
             let option = optional_result(f);
+            let scalar_text = f == Stdlib::ToString && args[0].scalar_text;
+            let bool_text = f == Stdlib::ToString && args[0].bool_val;
             Ok(Entry {
                 option,
+                text_bound: scalar_text.then_some(32),
+                number_text: scalar_text && !bool_text,
+                bool_text,
                 ..entry(print(form, &args), !option && !list)
             })
         }
@@ -576,8 +584,21 @@ pub(super) fn call(
             Ok(entry(print("$selectIds(r,{0})", &args), false))
         }
         Disposition::Elsewhere(_) if plan.router.is_some() && f != Stdlib::PerformanceNow => {
-            let mut args = args.into_iter().map(|a| a.js).collect();
-            Ok(entry(crate::routes::call(plan, f, &mut args)?, false))
+            if f == Stdlib::EncodeRouteSegment && (args[0].number_text || args[0].bool_text) {
+                let mut e = args.into_iter().next().unwrap();
+                if e.number_text {
+                    e.js = format!("{}.replace('+','%2B')", e.js);
+                    // Only `+` in scientific notation (`1e+21`) escapes to `%2B` (+2 bytes).
+                    e.text_bound = e.text_bound.map(|b| b + 2);
+                }
+                e.number_text = false;
+                e.bool_text = false;
+                e.scalar = true;
+                Ok(e)
+            } else {
+                let mut args = args.into_iter().map(|a| a.js).collect();
+                Ok(entry(crate::routes::call(plan, f, &mut args)?, false))
+            }
         }
         _ => Err(format!("resource standard function:{f:?}")),
     }?;
@@ -586,7 +607,12 @@ pub(super) fn call(
     // The escape helper checks expansion before allocating its output on every path.
     if ordered && f == Stdlib::EscapeHtml {
         *traps = true;
-    } else if ordered && super::calls::check(f) == super::calls::CallCheck::StringExtent {
+    } else if ordered
+        && super::calls::check(f) == super::calls::CallCheck::StringExtent
+        && value
+            .text_bound
+            .is_none_or(|b| b > exact_plan::strings::MAX_STRING)
+    {
         Helper::CheckedText.require(plan);
         *traps = true;
         value.js = format!(

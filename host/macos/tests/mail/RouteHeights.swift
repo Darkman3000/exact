@@ -32,9 +32,10 @@ extension ExactMacAppDelegate {
     func fit(_ height: CGFloat, top: CGFloat, bottom: CGFloat) {
       until("body \(height), top \(top), bottom \(bottom)") {
         guard let button = view("finish"), button.window === sheet else { return false }
+        let visible = pane.safeAreaRect.intersection(pane.bounds)
         return pane.safeAreaInsets.top == top && pane.safeAreaInsets.bottom == bottom
-          && pane.safeAreaRect.height == height && form.frame == pane.safeAreaRect
-          && button.convert(button.bounds, to: pane).maxY == pane.safeAreaRect.maxY
+          && visible.height == height && form.frame == visible
+          && button.convert(button.bounds, to: pane).maxY == visible.maxY
           && !host.routeSheets.probePending
       }
       precondition(
@@ -43,7 +44,30 @@ extension ExactMacAppDelegate {
     fit(240, top: 0, bottom: 0)
     pane.additionalSafeAreaInsets = .init(top: 9, left: 13, bottom: 17, right: 0)
     fit(240, top: 9, bottom: 17)
+    press("edge")
+    until("form takes just the bottom edge") {
+      guard let button = view("finish") else { return false }
+      return pane.safeAreaInsets.bottom == 17 && form.frame.minY == 9
+        && form.frame.minX == 13 && form.frame.height == 240 && pane.bounds.height == 249
+        && button.convert(button.bounds, to: pane).maxY == pane.bounds.maxY
+        && !host.routeSheets.probePending
+    }
+    press("edge")
+    fit(240, top: 9, bottom: 17)
+    func shiftedForm(_ top: CGFloat, bottom: CGFloat) {
+      until("positioned form with top \(top), bottom \(bottom)") {
+        guard let button = view("finish") else { return false }
+        return form.frame.minY == top + 22 && form.frame.height == 240
+          && pane.bounds.height == top + 22 + 240 + bottom
+          && button.convert(button.bounds, to: pane).maxY == pane.bounds.maxY - bottom
+          && !host.routeSheets.probePending
+      }
+    }
+    press("shift")
+    shiftedForm(9, bottom: 17)
     press("cover")
+    shiftedForm(0, bottom: 0)
+    press("shift")
     until("covered form") {
       window.styleMask.contains(.fullSizeContentView) && pane.bounds.height == 240
         && form.frame == pane.bounds && !host.routeSheets.probePending
@@ -52,6 +76,8 @@ extension ExactMacAppDelegate {
     fit(240, top: 9, bottom: 17)
     press("grow")
     fit(288, top: 9, bottom: 17)
+    pane.additionalSafeAreaInsets.bottom = -13
+    fit(288, top: 9, bottom: -13)
     pane.additionalSafeAreaInsets.bottom = 0
     fit(288, top: 9, bottom: 0)
     pane.additionalSafeAreaInsets = .init()

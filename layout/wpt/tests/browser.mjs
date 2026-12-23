@@ -59,11 +59,8 @@ const server = Bun.serve({
 const profile = await mkdtemp(join(tmpdir(), "wpt-browser-"));
 const child = spawn(executable, [
   ...chromiumSandboxArgs(),
-  // The pinned profile reserves no scrollbar space. macOS preferences can
-  // select classic scrollbars. Hiding them still leaves a stable root gutter.
-  ...(process.platform === "darwin" ? ["--enable-features=OverlayScrollbar:mode/overlay"] : []),
-  // Linux headless Chrome otherwise reserves 15 CSS px on each scrolling axis.
-  ...(process.platform === "linux" ? ["--hide-scrollbars"] : []),
+  // Hiding classic scrollbars still reserves a stable root gutter on both edges.
+  ...(["darwin", "linux"].includes(process.platform) ? ["--enable-features=OverlayScrollbar:mode/overlay"] : []),
   "--no-first-run",
   "--disable-background-networking",
   "--disable-crash-reporter",
@@ -123,8 +120,8 @@ try {
   await send("Emulation.setDeviceMetricsOverride", {
     width: 800, height: 600, deviceScaleFactor: 1, mobile: false,
   });
-  // Each checker call records the viewport and, for every node it will visit
-  // (each selected node's parent, then its subtree), what the checker can read.
+  // At each call, record the viewport and the geometry of every node the
+  // checker visits (each selected node's parent, then its subtree).
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `
     (() => {
       let checker;
@@ -135,6 +132,10 @@ try {
         if (!(node instanceof Element)) return null;
         const r = node.getBoundingClientRect();
         const s = getComputedStyle(node);
+        // A block between inline fragments can hide a changed edge in their union.
+        const fragments = s.display === "inline"
+          ? Array.from(node.getClientRects(), box => [box.x, box.y, box.width, box.height])
+          : null;
         return [node.localName, node.offsetWidth, node.offsetHeight, node.offsetLeft, node.offsetTop,
           node.clientWidth, node.clientHeight, node.clientLeft, node.clientTop,
           node.scrollWidth, node.scrollHeight, r.x, r.y, r.width, r.height, s.display,
@@ -142,7 +143,7 @@ try {
           s.marginTop, s.marginRight, s.marginBottom, s.marginLeft,
           node.getAttribute("data-expected-width"), node.getAttribute("data-expected-height"),
           node.getAttribute("data-expected-client-width"), node.getAttribute("data-expected-client-height"),
-          node.localName === "input" ? node.value : null];
+          node.localName === "input" ? node.value : null, fragments];
       };
       Object.defineProperty(window, "checkLayout", {
         configurable: true,

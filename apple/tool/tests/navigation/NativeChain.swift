@@ -302,6 +302,46 @@ extension FoldHostProbeMain {
     }
   }
 
+  private static func verifyOpposingInsets() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let root = UIViewController()
+    window.rootViewController = root
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let host = SessionView(frame: window.bounds)
+    root.view.addSubview(host)
+    let child = UIViewController()
+    root.addChild(child)
+    let pane = child.view!
+    pane.frame = CGRect(x: 20, y: 90, width: 300, height: 300)
+    host.addSubview(pane)
+    child.didMove(toParent: root)
+    let guide = pane.safeAreaLayoutGuide
+    func report(_ edges: UIEdgeInsets) {
+      child.additionalSafeAreaInsets = edges
+      window.layoutIfNeeded()
+      pane.layoutIfNeeded()
+      host.reportContentOwner(
+        pane, rect: guide.layoutFrame, node: 7, generation: 2, session: host.session!)
+    }
+    report(.zero)
+    let before = probe_owner_calls()
+    report(UIEdgeInsets(top: 271, left: 0, bottom: 30, right: 0))
+    check(probe_owner_calls() == before, "overlapping vertical edges supplied usable height")
+    report(UIEdgeInsets(top: 269, left: 0, bottom: 30, right: 0))
+    let vertical = probe_owner().safe_area
+    check(
+      probe_owner_calls() == before + 1 && vertical.top == 269 && vertical.bottom == 30,
+      "lost the last point of height")
+    report(UIEdgeInsets(top: 0, left: 30, bottom: 0, right: 271))
+    check(probe_owner_calls() == before + 1, "overlapping horizontal edges supplied usable width")
+    report(UIEdgeInsets(top: 0, left: 30, bottom: 0, right: 269))
+    let horizontal = probe_owner().safe_area
+    check(
+      probe_owner_calls() == before + 2 && horizontal.left == 30 && horizontal.right == 269,
+      "lost the last point of width")
+  }
+
   private static func verifySheetReadings() {
     // A second read exposes a change between the two uses of the same view.
     final class MovingEdge: UIView {
@@ -345,6 +385,16 @@ extension FoldHostProbeMain {
     check(
       probe_owner().safe_area.top == 80 && probe_band(0).insets.top != 80
         && probe_band(0).insets.top != owner, "guide replaced the live safe area")
+    let captured = pane.safeAreaInsets
+    let calls = probe_owner_calls()
+    report(pane.bounds.offsetBy(dx: pane.bounds.width, dy: 0))
+    check(probe_owner_calls() == calls, "guide outside the page supplied usable width")
+    host.reportContentOwner(
+      pane, rect: pane.bounds.insetBy(dx: 0, dy: 60), insets: captured,
+      node: 7, generation: 2, session: host.session!)
+    check(
+      probe_owner().safe_area.top == 60 && probe_band(0).insets.top == Float(captured.top),
+      "guide discarded the page measurement taken during layout")
     sheet.presenter = nil
     root.addChild(sheet)
     sheet.didMove(toParent: root)
@@ -378,6 +428,7 @@ extension FoldHostProbeMain {
       probe_band(1).relation == 2 && probe_band(1).frame.width == Float(host.bounds.width)
         && probe_band(2).relation == 4, "missing session or window")
 
+    verifyOpposingInsets()
     verifySheetReadings()
     if #available(iOS 18.0, *) { verifySidebarReadings(host) }
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -1019,6 +1070,32 @@ extension FoldHostProbeMain {
     host.snapshot?.minimum = nil
     syncControllerMargins(host, Revision(), true)
     check(controller.viewRespectsSystemMinimumLayoutMargins, "retagged owner kept opt-out")
+    let before = controller.additionalSafeAreaInsets
+    controller.additionalSafeAreaInsets = UIEdgeInsets(top: 9, left: 1, bottom: 2, right: 3)
+    row.additional_top = 20
+    row.additional_left = 1.5
+    row.additional_bottom = -4
+    row.additional_right = 6
+    apply()
+    check(
+      controller.additionalSafeAreaInsets == UIEdgeInsets(top: 29, left: 2.5, bottom: -2, right: 9),
+      "incorrect physical route edges")
+    controller.additionalSafeAreaInsets.top += 4
+    apply()
+    check(
+      controller.additionalSafeAreaInsets.top == 33, "stable policy changed presenter contribution")
+    for amount: Float in [-20, -200] {
+      row.additional_top = amount
+      apply()
+      check(
+        controller.additionalSafeAreaInsets.top == 13 + CGFloat(amount), "route delta accumulated")
+    }
+    host.snapshot?.minimum = nil
+    syncControllerMargins(host, Revision(), true)
+    check(
+      controller.additionalSafeAreaInsets == UIEdgeInsets(top: 13, left: 1, bottom: 2, right: 3),
+      "removal lost the presenter contribution")
+    controller.additionalSafeAreaInsets = before
     drainOwnerReports()
   }
 
@@ -1235,7 +1312,95 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  static func foldingIndicators() {
+    final class Cover: UIWindow {
+      var side: CGFloat = 0
+      override var safeAreaInsets: UIEdgeInsets {
+        UIEdgeInsets(top: 0, left: 0, bottom: 0, right: side)
+      }
+    }
+    final class List: UIScrollView {
+      var side: CGFloat = 0
+      var writes = 0
+      override var safeAreaInsets: UIEdgeInsets {
+        UIEdgeInsets(top: 0, left: 0, bottom: 0, right: side)
+      }
+      override var verticalScrollIndicatorInsets: UIEdgeInsets { didSet { writes += 1 } }
+      override var horizontalScrollIndicatorInsets: UIEdgeInsets { didSet { writes += 1 } }
+    }
+    let window = Cover(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+    let host = SessionView(frame: window.bounds)
+    let page = SceneContent(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
+    page.tag = 7
+    page.extraRight = 172
+    let list = List(frame: page.bounds)
+    list.contentSize = CGSize(width: 951, height: 2400)
+    window.addSubview(host)
+    host.addSubview(page)
+    page.addSubview(list)
+    host.snapshot?.header.revision = 9
+    host.views[11] = list
+    host.locateScrollInset(11, under: page)
+    host.policy = .init(mode: .never)
+    host.terms.overlap.top = 140
+    host.terms.overlap.right = Float(page.safeAreaInsets.right)
+    func verify(_ right: CGFloat, _ reason: String, left: CGFloat = 0) {
+      host.applyReportedInsets()
+      check(list.contentInset.right == CGFloat(host.terms.overlap.right), "fold trimmed content")
+      let v = list.verticalScrollIndicatorInsets
+      let h = list.horizontalScrollIndicatorInsets
+      check(v.top == 140 && h.top == 140, "fold trimmed the title")
+      check(v.left == left && h.left == left, "wrong clearance on the left")
+      let writes = list.writes
+      host.applyReportedInsets()
+      check(list.writes == writes, "repeated fold sample rewrote the tracks")
+      check(v.right == right && h.right == right, "\(reason): \(v.right), \(h.right)")
+    }
+    verify(0, "stale side moved the indicator")
+    check(host.scrollInsets.applied[11]?.indicators.right == 172, "fold trimmed accessibility")
+    page.transform = CGAffineTransform(scaleX: 0.45, y: 1)
+    verify(172, "a transformed page that fits lost its inset")
+    page.transform = .identity
+    window.side = 12
+    verify(12, "fold lost the cover band")
+    list.side = 5
+    verify(7, "cover clearance counted the native adjustment twice")
+    list.side = 0
+    host.policy?.vertical.right = 3
+    host.policy?.horizontal.right = 6
+    host.applyReportedInsets()
+    check(
+      list.verticalScrollIndicatorInsets.right == 15
+        && list.horizontalScrollIndicatorInsets.right == 18,
+      "fold lost the independent track margins")
+    host.policy?.automaticIndicators = false
+    host.applyReportedInsets()
+    check(
+      list.verticalScrollIndicatorInsets.right == 3
+        && list.horizontalScrollIndicatorInsets.right == 6,
+      "fold adjusted fixed track margins")
+    host.policy = .init(mode: .never)
+    host.terms.overlap.right = 196
+    verify(196, "fold trimmed an authored reservation")
+    host.terms.overlap.right = 64
+    verify(64, "fold replaced a smaller reservation")
+    list.frame.size.width = 931
+    host.terms.overlap.right = 152
+    verify(12, "fold missed a nested port")
+    list.frame = page.bounds
+    host.terms.overlap.right = 172
+    page.extraLeft = 84
+    host.terms.overlap.left = 84
+    verify(12, "fold changed the opposite edge", left: 84)
+    page.frame.origin.x = window.bounds.width - page.bounds.width
+    verify(172, "left overhang trimmed the right")
+    page.frame = window.bounds
+    list.frame = page.bounds
+    verify(172, "settled page lost its side", left: 84)
+  }
+
   static func indicatorOnly(_ host: SessionView, _ port: ProbeScroll, _ band: UIEdgeInsets) {
+    foldingIndicators()
     let original = port.collectionViewLayout
     let layout = UICollectionViewFlowLayout()
     layout.scrollDirection = .horizontal

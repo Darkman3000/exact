@@ -7,13 +7,13 @@ use crate::events::Template;
 use crate::lowering::{lower, parameters, Expr, Stage};
 use crate::plan::Plan;
 use crate::projection::props::{disposition, Disposition};
-use exact_kernel_style::{NodeType, PropId};
+use exact_kernel_style::{NodeType, PropId, PropList};
 use exact_plan::{
     bytecode::Instruction, BindingKind, Code, EventKind, HandlersId, NodesId, Opcode, Operand,
     Stdlib, TypeKind, TypesId,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     rc::Rc,
 };
 
@@ -80,7 +80,7 @@ pub(crate) struct Active {
     symbol_labels: BTreeSet<u32>,
     derive_guards: Option<Vec<DeriveGuard>>,
     guards_by_slot: BTreeMap<u32, Vec<usize>>,
-    /// Managed text inputs, each with its literal starting value when it has one.
+    /// Managed text inputs and their initial values when no live binding supplies one.
     controls: BTreeMap<u32, Option<String>>,
 }
 
@@ -111,7 +111,7 @@ pub(crate) fn admits_text_plan(plan: &Plan) -> bool {
                 return false;
             }
         }
-        probe.node(plan, NodesId(site as u32), "", false, form, &mut census);
+        probe.node(plan, NodesId(site as u32), "", None, form, &mut census);
         if !census.refusals.is_empty() {
             return false;
         }
@@ -213,7 +213,7 @@ pub(crate) fn form(plan: &Plan) -> bool {
             {
                 return false;
             }
-            let marked = active.node(plan, NodesId(id as u32), "", false, true, &mut census);
+            let marked = active.node(plan, NodesId(id as u32), "", None, true, &mut census);
             if !census.refusals.is_empty() || marked && node.arm.is_some() {
                 return false;
             }
@@ -237,7 +237,7 @@ impl Active {
         plan: &Plan,
         site: NodesId,
         tag: &str,
-        empty: bool,
+        initial: Option<&PropList>,
         form: bool,
         census: &mut crate::census::Census,
     ) -> bool {
@@ -245,28 +245,11 @@ impl Active {
         let owner = format!("node:{}", site.0);
         let mut marked = false;
         let is_text_input = node.node_type == NodeType::TextInput as u8;
-        if is_text_input && crate::projection::nodes::managed_text(plan, &node) {
-            self.controls.insert(site.0, None);
-            marked = true;
-        }
         for id in node.bindings.iter() {
             let binding = plan.binding(id);
-            if crate::projection::props::inert_binding(&binding)
-                || crate::projection::props::dataset(&binding)
-                || crate::bindings::fixed_style(plan, &binding)
-            {
+            if crate::projection::props::fixed_markup(plan, &binding) {
                 census.record(format!("binding {}", id.0), "markup");
                 continue;
-            }
-            let value_prop =
-                binding.kind == BindingKind::Prop && binding.id == PropId::Value as u16;
-            if is_text_input && value_prop {
-                if let (Some(slot), Ok(Expr::Text(literal))) = (
-                    self.controls.get_mut(&site.0),
-                    lower(plan, binding.expr).map(|body| body.value),
-                ) {
-                    *slot = Some(literal);
-                }
             }
             match self.binding(plan, &node, &binding) {
                 Ok(Some((PropId::Src, _))) if node.node_type != NodeType::WebView as u8 => {
@@ -276,7 +259,7 @@ impl Active {
                     census.refuse(&owner, "active input value outside a text input");
                 }
                 Ok(Some((prop, value))) => {
-                    if empty && prop == PropId::Text {
+                    if prop == PropId::Text && initial.and_then(|p| p.str(prop)) == Some("") {
                         self.empty_text.insert(site.0);
                     }
                     if tag == "svg" && prop == PropId::AccessibilityLabel {
@@ -288,6 +271,13 @@ impl Active {
                 Ok(None) => {}
                 Err(why) => census.refuse(&owner, why),
             }
+        }
+        if crate::projection::nodes::managed_text(plan, &node) {
+            let value = initial
+                .filter(|_| !self.bindings.contains_key(&(site.0, PropId::Value)))
+                .and_then(|p| p.str(PropId::Value));
+            self.controls.insert(site.0, value.map(str::to_owned));
+            marked = true;
         }
         let event_shape = if form {
             Ok(())
@@ -320,10 +310,10 @@ impl Active {
         node: &exact_plan::NodesRow,
         binding: &exact_plan::BindingsRow,
     ) -> Result<Option<(PropId, Expr)>, String> {
-        // Static expressions are rendered by the runner.
+        // The runner can render fixed inputs even when scalar lowering cannot.
         let body = match lower(plan, binding.expr) {
             Ok(body) => body,
-            Err(_) if !reads_state(plan, binding.expr) => return Ok(None),
+            Err(_) if !reads_changing_state(plan, binding.expr) => return Ok(None),
             Err(why) => return Err(crate::lowering::refusals(plan, binding.expr, why)),
         };
         let mut slots = BTreeSet::new();
@@ -499,16 +489,10 @@ impl Active {
     }
 
     fn keep(&mut self, plan: &Plan, ids: &BTreeSet<u32>) -> Result<(), String> {
-        for id in ids {
-            let slot = &plan.slots[*id as usize];
-            let body = lower(plan, slot.init)?;
-            if slot.persist
-                || !matches!(body.value, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_))
-                || !body.writes.is_empty()
-            {
-                return Err("active state needs a scalar literal initializer".into());
+        for &id in ids {
+            if let Entry::Vacant(slot) = self.slots.entry(id) {
+                slot.insert(Expr::initializer(plan, plan.slots[id as usize].init)?);
             }
-            self.slots.insert(*id, body.value);
         }
         Ok(())
     }
@@ -856,7 +840,7 @@ impl Active {
         js.push_str(text_writer);
         if let Some(hooks) = &control_hooks {
             let early = hooks.activates_early();
-            for (node, literal) in &self.controls {
+            for (node, initial) in &self.controls {
                 js.push_str(&format!("n{node}._control=2;"));
                 if self.handlers.iter().any(|((site, _), handler)| {
                     site == node && written_control(site, handler.event)
@@ -868,7 +852,7 @@ impl Active {
                     value.helpers(&mut helpers);
                     Some(format!("String({})", value.js()))
                 } else {
-                    literal.as_deref().map(crate::resource::quote)
+                    initial.as_deref().map(crate::resource::quote)
                 };
                 if early {
                     let value = init.as_deref().unwrap_or("undefined");
@@ -1361,12 +1345,7 @@ pub(crate) fn changing_regions(plan: &Plan) -> bool {
                 Opcode::LoadDerive if seen.insert(id) => {
                     pending.push(plan.derives[id as usize].body)
                 }
-                Opcode::LoadSlot
-                    if plan.router != Some(exact_plan::SlotsId(id))
-                        && !crate::bindings::fixed_slot(plan, id) =>
-                {
-                    return true
-                }
+                Opcode::LoadSlot if changing_slot(plan, id) => return true,
                 _ => {}
             }
         }
@@ -1377,6 +1356,75 @@ pub(crate) fn reads_state(plan: &Plan, code: Code) -> bool {
     access(plan, code, Opcode::LoadSlot)
         .into_iter()
         .any(|id| plan.router != Some(exact_plan::SlotsId(id)))
+}
+
+fn can_hold_focus(plan: &Plan) -> bool {
+    use NodeType::*;
+    // Navigation can give a pane, heading or fragment target a tab index.
+    plan.router.is_some()
+        || plan
+            .nodes
+            .iter()
+            .filter(|n| crate::regions::emitted_node(plan, n))
+            .any(|node| {
+                matches!(
+                    NodeType::from_wire(node.node_type),
+                    Some(Pressable | TextInput | Control | Video | WebView | NativeView | Canvas)
+                ) || crate::plan::bindings(plan, &node).any(|b| {
+                    b.kind == BindingKind::Prop
+                        && matches!(
+                            PropId::from_wire(b.id),
+                            Some(PropId::Href | PropId::TabIndex | PropId::ReorderFor)
+                        )
+                }) || crate::projection::props::dialog(plan, &node)
+            })
+        || !crate::route_scroll::scroll_kinds(plan).is_empty()
+}
+
+/// A new key can replace a row even when the list itself is constant.
+pub(crate) fn focus_placement(plan: &Plan) -> bool {
+    if plan.regions.is_empty() || !can_hold_focus(plan) {
+        return false;
+    }
+    let inputs = plan
+        .regions
+        .iter()
+        .filter(|r| crate::regions::included(plan, r.parent, r.arm))
+        .flat_map(|r| [r.subject, r.key])
+        .collect();
+    // A shared component's prop reads the corresponding argument at each call.
+    let mut args = BTreeMap::<_, Vec<_>>::new();
+    for site in &plan.component_uses {
+        if crate::regions::included(plan, site.parent, site.arm) {
+            let props = plan.component_def(site.def).props;
+            for (prop, arg) in props.iter().zip(site.args.iter()) {
+                args.entry(prop.0).or_default().push(plan.arg(arg).expr);
+            }
+        }
+    }
+    let mut changes = false;
+    visit(plan, inputs, |ops, pending| {
+        for op in ops {
+            let id = op.args[0] as u32;
+            match op.op {
+                Opcode::LoadDerive => pending.extend(args.remove(&id).unwrap_or_default()),
+                Opcode::LoadSlot => changes |= !crate::bindings::fixed_slot(plan, id),
+                op => changes |= reads_request_state(op),
+            }
+        }
+    });
+    changes
+}
+
+// A static document settles its own route. Live navigation has a separate runtime.
+fn changing_slot(plan: &Plan, id: u32) -> bool {
+    plan.router != Some(exact_plan::SlotsId(id)) && !crate::bindings::fixed_slot(plan, id)
+}
+
+pub(crate) fn reads_changing_state(plan: &Plan, code: Code) -> bool {
+    access(plan, code, Opcode::LoadSlot)
+        .into_iter()
+        .any(|id| changing_slot(plan, id))
 }
 
 #[cfg(test)]

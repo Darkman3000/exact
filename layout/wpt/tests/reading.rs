@@ -56,7 +56,7 @@ impl Styles {
     // Select by child position so the reading adds no class that a
     // checker could observe. An appended harness log leaves these paths intact.
     fn positional_rules(&self, doc: &Document<'_>, css: &mut String) {
-        if self.first.is_empty() && doc.constructed.is_empty() {
+        if self.first.is_empty() && doc.constructed.range.is_empty() {
             return;
         }
         let mut positions = vec![0; doc.elements.len()];
@@ -69,7 +69,12 @@ impl Styles {
                 }
             }
         }
-        for index in self.first.keys().copied().chain(doc.constructed.clone()) {
+        for index in self
+            .first
+            .keys()
+            .copied()
+            .chain(doc.constructed.range.clone())
+        {
             let mut path = vec![index];
             path.extend(
                 doc.ancestors(index)
@@ -79,9 +84,9 @@ impl Styles {
             for i in path.into_iter().rev() {
                 write!(selector, ">:nth-child({})", positions[i]).unwrap();
             }
-            // The unchanged script writes inline declarations. Reset them
-            // before applying the solver's style so an omission is visible.
-            if doc.constructed.contains(&index) {
+            // Reset any declarations written by the script so an omitted
+            // property stays visible when replaying the computed styles.
+            if doc.constructed.range.contains(&index) {
                 write!(css, "{selector}{{all:revert!important;").unwrap();
                 for declaration in self.elements[index].split(';').filter(|s| !s.is_empty()) {
                     write!(css, "{declaration}!important;").unwrap();
@@ -116,6 +121,62 @@ impl Styles {
                 || (direct
                     && other_declarations(&self.elements[i])
                         .eq(other_declarations(&updated.elements[i]))))
+    }
+}
+
+// Both groups get their computed styles by position. A raw shorthand
+// overridden by a longhand can read back as empty in the CSSOM.
+pub fn group_template(root: scraper::ElementRef<'_>) -> Option<String> {
+    let mut tree = root.tree().clone();
+    for node in tree.values_mut() {
+        if let scraper::Node::Element(element) = node {
+            element
+                .attrs
+                .retain(|(key, _)| key.local.as_str() != "style");
+        }
+    }
+    Some(scraper::ElementRef::wrap(tree.get(root.id())?)?.html())
+}
+
+impl crate::mutations::construct::Measurements {
+    /// The script adds the reference classes only after cloning. The wrapper
+    /// class switches to the final positions after the templates are gone.
+    pub fn measured_html(
+        &self,
+        doc: &Document<'_>,
+        styles: &Styles,
+        targets: &[usize],
+        items: &[usize],
+        samples: [&Styles; 2],
+    ) -> String {
+        let mut css = String::new();
+        let mut rules = |selector: &str, reading: &Styles, index: usize| {
+            write!(css, "{selector}{{{}}}", reading.elements[index]).unwrap();
+            if let Some(before) = &reading.before[index] {
+                write!(css, "{selector}::before{{content:'';{before}}}").unwrap();
+            }
+        };
+        for (n, &i) in items.iter().enumerate() {
+            let selector = format!(
+                "#{}:not(.{})>:nth-child({}).{}",
+                self.id,
+                self.complete,
+                n + 1,
+                self.reference
+            );
+            rules(&format!("{selector}:not(.{})", self.changed), samples[0], i);
+            rules(&format!("{selector}.{}", self.changed), samples[1], i);
+        }
+        for (n, &i) in targets.iter().enumerate() {
+            rules(
+                &format!("#{}.{}>:nth-child({})", self.id, self.complete, n + 1),
+                styles,
+                i,
+            );
+        }
+        let mut out = String::from("<!DOCTYPE html>");
+        element(doc, styles, &css, 0, &mut out);
+        out
     }
 }
 
@@ -228,7 +289,9 @@ fn element(doc: &Document<'_>, styles: &Styles, extra_style: &str, index: usize,
             for child in &node.children {
                 match child {
                     Child::Element(child) => {
-                        if !doc.constructed.contains(child) {
+                        if *child == doc.constructed.range.start {
+                            out.push_str(&doc.constructed.template);
+                        } else if !doc.constructed.range.contains(child) {
                             element(doc, styles, extra_style, *child, out);
                         }
                     }

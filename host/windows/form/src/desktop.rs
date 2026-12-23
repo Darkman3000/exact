@@ -1,6 +1,8 @@
 mod button;
 #[cfg(feature = "documents")]
 mod find;
+#[cfg(feature = "apps")]
+mod menu;
 #[cfg(feature = "documents")]
 mod outline;
 mod paint;
@@ -159,6 +161,8 @@ enum Redraw {
 struct PaintReply {
     #[cfg(feature = "documents")]
     notice: Option<save::Notice>,
+    #[cfg(feature = "apps")]
+    menu: Option<exact_windows_form::Menu>,
     content_height: i32,
     requested: bool,
     fields: Vec<Face>,
@@ -211,6 +215,8 @@ fn engine(
                         Event::Back => form.back()?,
                         Event::Paint(size) => pending = Some(size),
                         #[cfg(feature = "documents")]
+                        Event::Deactivate => saves.expedite(),
+                        #[cfg(feature = "documents")]
                         Event::Save => saves.write(&mut form, false),
                         #[cfg(feature = "documents")]
                         Event::SaveAs(path) => {
@@ -252,6 +258,8 @@ fn engine(
                 .send(PaintReply {
                     #[cfg(feature = "documents")]
                     notice: saves.notice.take(),
+                    #[cfg(feature = "apps")]
+                    menu: page.menu,
                     requested,
                     content_height: page.content_height,
                     fields: page.fields,
@@ -305,8 +313,14 @@ enum Shutdown {
 
 struct Window {
     hwnd: HWND,
+    #[cfg(feature = "apps")]
+    menu: std::cell::OnceCell<menu::Bar>,
     #[cfg(feature = "documents")]
     document: bool,
+    #[cfg(feature = "field-drop")]
+    drop_host: std::cell::OnceCell<std::rc::Weak<dyn FieldHost>>,
+    #[cfg(feature = "field-drop")]
+    receiver: Cell<Option<exact_windows::field::TextReceiver>>,
     #[cfg(feature = "documents")]
     picker: save::Picker,
     #[cfg(feature = "note-search")]
@@ -353,6 +367,25 @@ impl FieldHost for Window {
         self.shutdown.get() != Shutdown::Open
     }
 
+    #[cfg(feature = "field-drop")]
+    fn text_drop_limit(&self, field: &Control) -> Option<usize> {
+        if !self.document
+            || self.installing.get()
+            || self.picker.active()
+            || self.outline.try_borrow().ok()?.is_some()
+            || self.find.get().is_some_and(|find| find.active())
+            || !self.outbox.try_borrow().ok()?.accepts_drop()
+            || !self
+                .field(field.hwnd)
+                .is_some_and(|current| std::ptr::eq(field, current.as_ref()))
+        {
+            return None;
+        }
+        // The worker owns the file's signature. Leave room for it even
+        // when inserting a literal U+FEFF at the start of unsigned text.
+        Some(exact_windows_form::DOCUMENT_BYTES as usize - 3)
+    }
+
     fn edit(&self, edit: Edit) -> Result<()> {
         self.post(Event::Edit(edit))
     }
@@ -375,6 +408,10 @@ impl FieldHost for Window {
         self.clear_tool_target();
         #[cfg(feature = "documents")]
         self.format_target.set(None);
+        #[cfg(feature = "apps")]
+        if let Some(menu) = self.menu.get() {
+            menu.forget_target();
+        }
         self.last.set(hwnd);
         self.reveal()
     }
@@ -447,9 +484,15 @@ impl Window {
     ) -> Self {
         Self {
             hwnd,
+            #[cfg(feature = "apps")]
+            menu: Default::default(),
             routed,
             #[cfg(feature = "documents")]
             document,
+            #[cfg(feature = "field-drop")]
+            drop_host: Default::default(),
+            #[cfg(feature = "field-drop")]
+            receiver: Cell::default(),
             #[cfg(feature = "documents")]
             picker: Default::default(),
             #[cfg(feature = "note-search")]
@@ -657,6 +700,12 @@ impl Window {
         if !current {
             return Ok(());
         }
+        #[cfg(feature = "apps")]
+        if let (Some(menu), None) = (&page.menu, self.menu.get()) {
+            self.attach_menu(menu.clone(), !page.fields.is_empty(), page.revision)?;
+            // The bar takes its height from the page.
+            return self.request_paint();
+        }
         let mut bar = scroll_info(self.hwnd);
         let height = view.size().1;
         let max = page.content_height - 1;
@@ -709,6 +758,8 @@ impl Window {
             if retired.contains(&self.last.get()) {
                 self.last.set(HWND::default());
             }
+            #[cfg(feature = "field-drop")]
+            drop(self.receiver.take());
             self.children.replace(Rc::new(next));
             for &hwnd in &retired {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -749,7 +800,20 @@ impl Window {
         for (button, face) in children.buttons.iter().zip(page.buttons) {
             button.install(view, &face, page.revision)?;
         }
+        #[cfg(feature = "apps")]
+        if let Some(menu) = self.menu.get() {
+            menu.displayed.set(page.revision);
+        }
         if changed {
+            #[cfg(feature = "field-drop")]
+            if self.document {
+                if let ([field], Some(host)) = (children.fields.as_slice(), self.drop_host.get()) {
+                    match exact_windows::field::TextReceiver::register(field, host.clone()) {
+                        Ok(receiver) => self.receiver.set(Some(receiver)),
+                        Err(error) => eprintln!("Could not enable text drops ({error})"),
+                    }
+                }
+            }
             // Tab and accessibility follow sibling order, including an insertion
             // between two controls that kept their original windows.
             for &hwnd in children.order.iter().rev() {
@@ -859,6 +923,10 @@ impl Window {
     }
 
     unsafe fn handle(&self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Result<LRESULT> {
+        #[cfg(feature = "field-drop")]
+        if msg == WM_DESTROY {
+            drop(self.receiver.take());
+        }
         if let Some(control) = self.field(hwnd) {
             #[cfg(feature = "format-bar")]
             if msg == WM_KILLFOCUS {
@@ -897,6 +965,20 @@ impl Window {
                 self.request_close();
             }
             #[cfg(feature = "documents")]
+            WM_ACTIVATEAPP if self.document && w.0 == 0 => {
+                if !self.closing() && !self.picker.active() {
+                    self.post(Event::Deactivate)?;
+                }
+            }
+            #[cfg(feature = "apps")]
+            WM_INITMENUPOPUP if self.menu.get().is_some() && l.0 >> 16 == 0 => {
+                self.prepare_menu(HMENU(w.0 as _), l.0 as i32)?;
+            }
+            #[cfg(feature = "apps")]
+            WM_COMMAND if self.menu.get().is_some() && l.0 == 0 && w.0 <= u16::MAX as usize => {
+                self.menu_command(w.0)?;
+            }
+            #[cfg(feature = "documents")]
             WM_INITMENUPOPUP if self.document && l.0 == 1 => {
                 self.prepare_format(HMENU(w.0 as _))?;
             }
@@ -932,10 +1014,14 @@ impl Window {
                     w: 420,
                     h: 446,
                 });
+                #[cfg(feature = "apps")]
+                let menu = self.menu.get().is_some();
+                #[cfg(not(feature = "apps"))]
+                let menu = false;
                 AdjustWindowRectExForDpi(
                     &mut r,
                     WS_OVERLAPPEDWINDOW,
-                    false,
+                    menu,
                     WINDOW_EX_STYLE::default(),
                     view.dpi,
                 )?;
@@ -1046,6 +1132,8 @@ impl Drop for Window {
             for field in &self.children().fields {
                 SetWindowLongPtrW(field.hwnd, GWLP_USERDATA, 0);
             }
+            #[cfg(feature = "field-drop")]
+            drop(self.receiver.take());
         }
     }
 }
@@ -1182,6 +1270,10 @@ unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()>
         } else if window.button_key(&msg)? {
             continue;
         }
+        #[cfg(feature = "apps")]
+        if window.menu_key(&msg)? {
+            continue;
+        }
         if window.page_key(&msg)? || window.back_key(&msg)? {
             continue;
         }
@@ -1198,14 +1290,23 @@ pub(super) unsafe fn run(
     let handle = hwnd.0 as usize;
     let (queue, rx) = Queue::channel();
     let (publish, received) = sync_channel(1);
-    let window = Box::new(Window::new(
+    let window = Window::new(
         hwnd,
         plan.routed(),
         queue,
         received,
         #[cfg(feature = "documents")]
         file.is_some(),
-    ));
+    );
+    #[cfg(not(feature = "field-drop"))]
+    let window = Box::new(window);
+    #[cfg(feature = "field-drop")]
+    let window = {
+        let window = Rc::new(window);
+        let host: Rc<dyn FieldHost> = window.clone();
+        let _ = window.drop_host.set(Rc::downgrade(&host));
+        window
+    };
     #[cfg(feature = "note-search")]
     window.initial_caret.set(match &file {
         Some(crate::files::Document::Selected(_, at)) => Some(*at),

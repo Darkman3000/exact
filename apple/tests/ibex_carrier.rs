@@ -229,6 +229,7 @@ void exact_mac_calls_close(void *);\n",
     fs::write(
         &harness,
         "import Foundation\n\
+func installIbexHTTP(_ worker: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? { worker }\n\
 final class SessionView: NSObject {\n\
   func transferIbexImports(_: UnsafeMutableRawPointer?) -> Bool { false }\n\
   func dispatchIbexImports() {}\n\
@@ -269,6 +270,7 @@ public func exactSwiftVerifyIbexCarrier(\n\
 
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let swift_host = manifest.join("swift/IbexCarrier.swift");
+    let worker = manifest.join("native-views/AppWorker.swift");
     let cache = manifest.join("../target/swift-cache");
     let library = dir.join("ibex_host.dylib");
     let s = |p: &Path| p.display().to_string();
@@ -286,7 +288,7 @@ public func exactSwiftVerifyIbexCarrier(\n\
         ])
         .args(["-import-objc-header", &s(&header)])
         .args(["-module-cache-path", &s(&cache), "-o", &s(&library)])
-        .args([s(&swift_host), s(&harness)])
+        .args([s(&worker), s(&swift_host), s(&harness)])
         .output()
         .expect("xcrun swiftc runs");
     assert!(
@@ -463,7 +465,7 @@ export function formatCount(count: number): { label: string } {
     ))
     .unwrap();
     let take_body = applier_take
-        .split("func take() {")
+        .split("func take(")
         .nth(1)
         .expect("func take()");
     let guard_pos = take_body
@@ -612,6 +614,8 @@ mod native {
         _: u64,
         _: u64,
         _: bool,
+        _: u32,
+        _: u32,
         target: *const u8,
         len: usize,
         _: *const u8,

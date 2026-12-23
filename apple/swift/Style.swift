@@ -41,7 +41,7 @@ final class SceneScroll: SceneScrollBase {
     var content = Set<CALayer>()
     while let id = pending.popLast() {
       content.formUnion(outerShadowLayers(host, id))
-      if let backing = host.layers[id] { content.insert(backing) }
+      if let backing = host.layers[id], !groupedPaint(host, id) { content.insert(backing) }
       if let view = host.views[id] {
         content.insert(view.layer)
       } else {
@@ -308,11 +308,13 @@ extension SessionView {
         fullListClip(id, clip)
       else { return original }
       let sheet = (parent.next as? UIViewController)?.inPresentedSheet == true
-      guard sheet ? snapshot?.role(id) == .list : !viewportCover else { return original }
+      guard sheet || !viewportCover else { return original }
+      let wrapped = node == route || box != nil
+      if (sheet || wrapped) && snapshot?.role(id) != .list { return original }
       // A route painting its own ground sits between the list and UIKit.
       // Both need the same backing height for automatic adjustment to reach the list.
-      if node == route || box != nil {
-        guard sheet, container.tag == parent.tag, let snapshot,
+      if wrapped {
+        guard container.tag == parent.tag, let snapshot,
           let root = snapshot.node(route), let list = snapshot.node(id),
           list.frame == CGRect(origin: .zero, size: root.frame.size),
           snapshot.children(route).filter({ $0 != row.header }) == [id],
@@ -335,12 +337,12 @@ extension SessionView {
       func select(_ row: ExactSceneChrome?) {
         guard let row, row.large == 1, row.scroll != 0 else { return }
         frames.append(row.scroll)
-        if views[row.node] is SceneBox, let entry = entryByNode[row.node], entry.modal_group != 0 {
+        if views[row.node] is SceneBox {
           frames.append(row.node)
         }
       }
       func candidate(_ id: UInt32) {
-        if views[id] is SceneBox, let entry = entryByNode[id], entry.modal_group != 0 {
+        if entryByNode[id] != nil, views[id] is SceneBox {
           return select(chrome(id))
         }
         guard let list = views[id] as? SceneScroll, let parent = list.superview,
@@ -374,12 +376,9 @@ extension SessionView {
         }
       }
       // A sibling or gap can change without resizing the route itself.
-      guard !modals.order.isEmpty, !revision.nodes.isEmpty else { return }
-      for entry in entryByNode.values where entry.modal_group != 0 {
-        guard views[entry.node] is SceneBox, let row = chrome(entry.node),
-          revision.nodes.contains(where: { $0.node == entry.node || $0.node == row.scroll })
-        else { continue }
-        select(row)
+      for node in revision.nodes
+      where node.flags & SceneFlag.scrolls != 0 || entryByNode[node.node] != nil {
+        candidate(node.node)
       }
     }
   #endif
@@ -516,8 +515,14 @@ extension SessionView {
       }
     #endif
     if let view = views[id], view.layer.zPosition != z { view.layer.zPosition = z }
-    if let layer = layers[id], layer.zPosition != z { layer.zPosition = z }
+    if let layer = layers[id], !groupedPaint(self, id), layer.zPosition != z {
+      layer.zPosition = z
+    }
     return z
+  }
+
+  @_transparent func independentPaint(_ id: UInt32) -> CALayer? {
+    groupedPaint(self, id) ? nil : layers[id]
   }
 
   private func removePaintLayer(_ id: UInt32) {
@@ -562,10 +567,11 @@ extension SessionView {
       } else {
         let cg = color?.resolvedColor(with: traitCollection).cgColor
         if layer.backgroundColor != cg { layer.backgroundColor = cg }
+        let clip = radius > 0 || clipsTextInk(self, id)
+        if layer.masksToBounds != clip { layer.masksToBounds = clip }
       }
       if layer.cornerRadius != radius { layer.cornerRadius = radius }
       if radius > 0 && layer.cornerCurve != .circular { layer.cornerCurve = .circular }
-      if view is UILabel, layer.masksToBounds != (radius > 0) { layer.masksToBounds = radius > 0 }
     }
     guard var p: ExactScenePaint = snapshot.row(id, .paint) else {
       clearAccent(self, id)
@@ -607,24 +613,33 @@ extension SessionView {
       let layer =
         (current as? ScopedPaintLayer) ?? (takePooledLayer() as? ScopedPaintLayer)
         ?? ScopedPaintLayer()
-      layer.traitOwner = views[id] ?? placed?.0 ?? self
+      let owner = views[id] ?? placed?.0 ?? self
+      layer.traitOwner = owner
+      // Before insertion, an inheriting view still reports the device scheme.
+      let useSession = owner.superview == nil && owner.overrideUserInterfaceStyle == .unspecified
+      let traits = useSession ? traitCollection : owner.traitCollection
+      layer.paintedTraits = traits
     #else
       let layer = current ?? takePooledLayer() ?? CALayer()
+      let traits = traitCollection
     #endif
     suppressLayerActions(layer)
     layers[id] = layer
-    frameLayer(layer, placed?.1 ?? n.frame)
+    let grouped = groupPaint(self, layer, n, p)
+    if !grouped { frameLayer(layer, placed?.1 ?? n.frame) }
     let scale = window?.screen.scale ?? UIScreen.main.scale
     // A border can create a sibling layer without a transform edit or a gesture tick.
-    if presentsTransforms(self), current !== layer, let view = views[id] {
+    if !grouped, presentsTransforms(self), current !== layer, let view = views[id] {
       layer.transform = view.layer.transform
     }
     if layer.contentsScale != scale { layer.contentsScale = scale }
-    if layer.zPosition != z { layer.zPosition = z }
-    if let view = views[id], let parent = view.layer.superlayer {
-      placeLayer(layer, below: view.layer, in: parent)
+    if !grouped {
+      if layer.zPosition != z { layer.zPosition = z }
+      if let view = views[id], let parent = view.layer.superlayer {
+        placeLayer(layer, below: view.layer, in: parent)
+      }
     }
-    paint(p, n.frame.size, on: layer, fill: fill, separator: separator)
+    paint(p, n.frame.size, on: layer, fill: fill, separator: separator, in: traits)
     clipPaintCorners(id, layer)
   }
   private func clipPaintCorners(_ id: UInt32, _ layer: CALayer?) {
@@ -671,15 +686,9 @@ extension SessionView {
   }
   func paint(
     _ p: ExactScenePaint, _ size: CGSize, on layer: CALayer, fill: UIColor? = nil,
-    separator: UIColor? = nil
+    separator: UIColor? = nil, in appearance: UITraitCollection? = nil
   ) {
-    #if COLOUR_SCOPES
-      let scoped = layer as? ScopedPaintLayer
-      let traits = scoped?.traitOwner?.traitCollection ?? traitCollection
-      scoped?.paintedTraits = traits
-    #else
-      let traits = traitCollection
-    #endif
+    let traits = appearance ?? traitCollection
     let scheme = traits.userInterfaceStyle.rawValue
     let colour: (UInt32, UInt32) -> UIColor = { self.packedColour($0, $1, in: traits) }
     let key = ObjectIdentifier(layer)
@@ -941,6 +950,7 @@ private func applySelectableParagraph(_: some UIView, _: UInt32, _: UIView) {}
 private func refreshGradientForTraits(_: some UIView) {}
 private func syncGradient(_: some UIView, _: UInt32, _: Snapshot) {}
 private func separateTextPaint(_: some UIView, _: UIView) -> Bool { false }
+private func clipsTextInk(_: some UIView, _: UInt32) -> Bool { false }
 
 typealias LayerPaint = (paint: ExactScenePaint, patterns: UInt32, size: CGSize, scheme: Int)
 typealias BorderStroke = (Int, CAShapeLayer, CAShapeLayer) -> Void
@@ -966,3 +976,7 @@ private func groupedColours(_: some UIView, _: UInt32, _: ExactScenePaint) -> (U
   width
 }
 @MainActor private func hasMenuInteraction(_: some UIView) -> Bool { false }
+@_transparent func groupedPaint(_: some UIView, _: UInt32) -> Bool { false }
+@inline(__always) private func groupPaint(
+  _: some UIView, _: CALayer, _: ExactSceneNode, _: ExactScenePaint
+) -> Bool { false }

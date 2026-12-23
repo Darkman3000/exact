@@ -184,9 +184,18 @@ impl SwiftHooks {
         let reloadable = self.resident || dynamic_core;
         let sheets = navigation && selection::route_sheets(plan);
         self.window_host = navigation;
-        self.moving_mounts = reloadable || navigation || selection::moving_mounts(plan);
+        let material_container =
+            self.material && (reloadable || selection::material_container(plan));
+        self.moving_mounts = reloadable
+            || navigation
+            || selection::moving_mounts(plan)
+            || material_container && self.row_recycle;
+        self.ordered_materials = material_container && self.moving_mounts;
+        self.recycled_glass_groups = self.ordered_materials
+            && self.row_recycle
+            && (reloadable || selection::native_property(plan, &[PropId::GlassGroup]));
         self.shortcuts = reloadable || selection::shortcuts(plan);
-        self.button_hints = reloadable || selection::button_hints(plan);
+        self.button_hints = reloadable || selection::control_hints(plan);
         self.search_field = self.field && (reloadable || selection::search_field(plan));
         self.keyboard_geometry = self.resident || selection::keyboard_geometry(plan);
         self.in_app_abi = in_app_abi;
@@ -207,6 +216,10 @@ impl SwiftHooks {
         self.route_sheet_sizes.clone_from(&plan.route_sheet_sizes);
         self.window_split_acceptance = navigation && development && self.route_split;
         self.menu_interactions |= dynamic_core;
+    }
+
+    pub(super) fn paint_layer(&self) -> &'static str {
+        swift(self.group_opacity, "independentPaint(id)", "layers[id]")
     }
 
     pub(super) fn live_routes(&self) -> bool {
@@ -315,10 +328,12 @@ pub(super) fn layout_pan(plan: &exact_plan::Plan, reloadable: bool) -> Option<La
 #[derive(Default)]
 pub(super) struct SwiftHooks {
     pub appearance: bool,
+    pub group_opacity: bool,
     pub heading: bool,
     pub text_styles: bool,
     pub typography: bool,
     pub inline_controls: bool,
+    pub text_controls: bool,
     pub button: bool,
     pub button_face: bool,
     pub radio_segments: bool,
@@ -362,6 +377,7 @@ pub(super) struct SwiftHooks {
     pub date_picker: selection::DatePickers,
     pub material: bool,
     pub box_shadow: bool,
+    pub keyframe_shadows: bool,
     pub transform: bool,
     pub uses_transform: bool,
     pub scroll_edge: bool,
@@ -383,6 +399,8 @@ pub(super) struct SwiftHooks {
     pub colour_scopes: bool,
     pub row_recycle: bool,
     pub moving_mounts: bool,
+    pub ordered_materials: bool,
+    pub recycled_glass_groups: bool,
     pub row_raster: bool,
     pub worker_engine: bool,
     pub scroll: bool,
@@ -430,6 +448,7 @@ pub(super) struct SwiftHooks {
     pub nav_pop_acceptance: bool,
     pub native_callback_acceptance: bool,
     pub ibex_carrier: bool,
+    pub app_http: bool,
     pub delivery: DeliveryHooks,
     /// The sign-in hooks of an app whose manifest signs in, for its callback (`auth.rs`).
     pub auth: Option<String>,
@@ -662,7 +681,7 @@ impl SwiftHooks {
             gesture_hooks::emit_face(out, self.transform);
             out.push_str("  @MainActor func syncReorderScene() { GestureSessionHost.forHost(self).syncReorder(in: self) }\n");
             methods! { out, "@inline(__always) ";
-                self.appearance, "reorderPaintLayer(_ id: UInt32) -> CALayer?" => "layers[id]", "nil";
+                self.appearance, "reorderPaintLayer(_ id: UInt32) -> CALayer?" => self.paint_layer(), "nil";
             }
             swift_sources! { out;
                 self.row_recycle => ["  @MainActor func reorderEnqueueScroll(_ scroll: UIScrollView, interactive: Bool) { enqueueReorderAutoScroll(scroll, interactive: interactive) }\n"]
@@ -724,10 +743,18 @@ impl SwiftHooks {
             self.document_head, "presentDocumentTitle()";
             self.document_head, "updateDocumentTitle(contextChanged: Bool, revision: Revision)";
             self.accessibility, "presentAccess(_ view: UIView, _ id: UInt32, inert: @autoclosure () -> Bool? = nil)";
-            self.button_hints, "applyButtonHint(_ view: UIView, _ node: ExactSceneNode, _ scene: Snapshot)" => r"
-    guard node.kind == SceneKind.button.rawValue || node.kind == SceneKind.pressable.rawValue else { return }
-    let hint = stringBytes { exact_snapshot_side_text(scene.raw, SceneTable.advisorytitle.rawValue, UInt64(node.node), $0) }
-    view.accessibilityHint = hint.isEmpty ? nil : hint
+            self.accessibility, "retireAccess(_ id: UInt32)";
+            self.button_hints, "controlHint(_ id: UInt32, _ scene: Snapshot) -> String?" => r"
+    let hint = stringBytes { exact_snapshot_side_text(scene.raw, SceneTable.advisorytitle.rawValue, UInt64(id), $0) }
+    return hint.isEmpty ? nil : hint
+  ", "nil";
+            self.button_hints, "applyControlHint(_ view: NSObject, _ node: ExactSceneNode, _ scene: Snapshot)" => r"
+    if node.kind != SceneKind.nativeview.rawValue {
+      view.accessibilityHint = controlHint(node.node, scene)
+    }
+  ";
+            self.accessibility && self.button_hints, "applyViewlessHint(_ node: ExactSceneNode, _ scene: Snapshot)" => r"
+    if let element = accessObjects[node.node]?.1 { applyControlHint(element, node, scene) }
   ";
             self.accessibility, "announceModal()";
         }
@@ -841,6 +868,8 @@ impl SwiftHooks {
         gesture_hooks::emit_shadow(out, self);
         swift_sources! { out;
             self.moving_mounts => [include_str!("../../../swift/MovingMounts.swift")];
+            self.ordered_materials => [include_str!("../../../glass/MaterialMounts.swift")];
+            self.recycled_glass_groups => [include_str!("../../../glass/GroupMounts.swift")];
             self.shortcuts => [
                 include_str!("../../../swift/Shortcuts.swift"),
                 "private func shortcutBarItem(_ scene: Snapshot, _ id: UInt32) -> Bool { ",
@@ -962,6 +991,14 @@ impl SwiftHooks {
             );
         }
         super::motion::emit_effect_hooks(out, self);
+        out.when(
+            self.native_tab_bar && self.button_hints,
+            r"@MainActor @inline(__always)
+func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) -> String?) -> Void) {
+  update { host.controlHint($0, scene) }
+}
+",
+        );
         swift_sources! { out;
             self.native_tab_bar => ["@MainActor @inline(__always) func syncTabBarHostHook(_ view: SessionView) { view.syncTabBarHost() }\n\
                  @MainActor @inline(__always) func layoutTabBarHostHook(_ view: SessionView) { view.layoutTabBarHost() }\n\
@@ -1020,6 +1057,7 @@ impl SwiftHooks {
             super::captured_inputs::no_header_search(out);
         }
         window_hooks::emit_owner_hooks(out, self);
+        out.when(self.ibex_carrier && !self.app_http, super::APP_HTTP_STUB);
         out.when(self.ibex_carrier,
             "func installIbexCarrier(_ screen: ScreenController, _ view: SessionView) { IbexCarrierHost.attach(screen.prepareIbexCarrier() as? IbexCarrierHost, to: view) }\n\
              func closeIbexCarrierHost(_ view: SessionView) { IbexCarrierHost.detach(from: view) }\n",
@@ -1164,6 +1202,11 @@ impl SwiftHooks {
         }
         if self.observation && self.has_acceptance() {
             out.push_str("extension FrameObserver {\n");
+            if self.scene_admission_acceptance {
+                methods! { out, "@available(iOS 26, *) ";
+                    self.material, "glassSpacing(_ effect: UIVisualEffect?) -> CGFloat?" => "(effect as? UIGlassContainerEffect)?.spacing", "nil";
+                }
+            }
             methods! { out;
                 self.nested_paging_fixture, "readPagingFixture(_ controller: ScreenController) -> Bool" =>
                     "acceptanceObject(PagingWitness.self, create: PagingWitness.init).read(self, controller)", "false";
@@ -1190,6 +1233,13 @@ impl SwiftHooks {
         if !self.row_recycle {
             return;
         }
+        out.suite_hook(
+            "resetRecycledAccess(_ id: UInt32, _ view: UIView)",
+            super::selected([
+                (self.accessibility, "resetRecycledPresentation(id, view)"),
+                (self.button_hints, "view.accessibilityHint = nil"),
+            ]),
+        );
         let label = swift(self.typography, "PlainTypographyLabel", "PlatformLabel");
         writeln!(out, "  @inline(__always) func isPoolableView(_ vt: UIView.Type) -> Bool {{ vt == {label}.self || vt == PlatformBox.self || vt == PlatformControl.self }}").unwrap();
         methods! { out, "@inline(__always) ";
@@ -1202,7 +1252,6 @@ impl SwiftHooks {
         methods! { out;
             self.hover, "resetRecycledHover(_ view: UIView)";
             self.images, "resetRecycledImage(_ id: UInt32, _ view: UIView)";
-            self.accessibility, "resetRecycledAccess(_ id: UInt32, _ view: UIView)";
             self.test_identifiers, "adoptRecycledTestIdentifier(_ id: UInt32, _ view: UIView)";
             self.colour_scopes, "resetRecycledColourScope(_ id: UInt32, _ view: UIView)";
             self.button, "resetRecycledButton(_ view: UIView)";

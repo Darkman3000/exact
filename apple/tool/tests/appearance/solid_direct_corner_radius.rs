@@ -126,6 +126,8 @@ final class Snapshot {
   var paints: [UInt32: ExactScenePaint] = [:]
   #if APPEARANCE
     var materials: [UInt32: ExactSceneMaterial] = [:]
+    var effects: [UInt32: ExactSceneEffect] = [:]
+    var transform: ExactSceneTransform?
   #endif
   #if COLOUR_SCOPES
     var scopes: [UInt32: ExactSceneColourScope] = [:]
@@ -137,6 +139,8 @@ final class Snapshot {
     switch table {
     #if APPEARANCE
       case .material: return materials[id] as? T
+      case .effect: return effects[id] as? T
+      case .transform: return transform as? T
     #endif
     #if COLOUR_SCOPES
       case .colourscope: return scopes[id] as? T
@@ -148,7 +152,9 @@ final class Snapshot {
     }
   }
   func parent(_ id: UInt32) -> Int64 { -1 }
-  func children(_ id: UInt32) -> [UInt32] { [] }
+  var childIDs: [UInt32: [UInt32]] = [:]
+  func children(_ id: UInt32) -> [UInt32] { childIDs[id] ?? [] }
+  func firstChild(_ id: UInt32) -> UInt32? { children(id).first }
 }
 final class SessionView: UIView {
   var snapshot: Snapshot? = Snapshot()
@@ -244,6 +250,48 @@ struct SolidDirectCornerMain {
   }
 }
 "#;
+
+#[test]
+fn opacity_composites_box_paint_and_contents_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let harness = temp.path().join("Probe.swift");
+    let link = include_str!("../../../controls/LinkFeedbackControl.swift");
+    let reorder = include_str!("../../../motion/AppleReorder.swift");
+    let preview = &reorder[reorder
+        .find("@MainActor final class ReorderPreview")
+        .unwrap()
+        ..reorder
+            .find("  func cancel(_ session: GestureSessionHost)")
+            .unwrap()];
+    let host = BOX_HOST.replace(
+        "SceneControlBase = UIControl",
+        "SceneControlBase = LinkFeedbackControl",
+    );
+    let probe = include_str!("OpacityProbe.swift");
+    fs::write(&harness, format!("{link}\n{host}{preview}}}\n{probe}")).unwrap();
+    let bin = temp.path().join("opacity");
+    compile_scene_with_defines(
+        &[
+            &root().join("apple/swift/Style.swift"),
+            &root().join("apple/swift/NativeAppearance.swift"),
+            &root().join("apple/swift/GroupOpacity.swift"),
+            &root().join("apple/swift/FitSheet.swift"),
+            &root().join("apple/transform/TransitionTiming.swift"),
+            &root().join("apple/transform/TransformHost.swift"),
+            &harness,
+        ],
+        &bin,
+        true,
+        true,
+        &["VISUAL_STYLE"],
+    );
+    let run = Command::new(bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
 
 #[test]
 fn only_the_pressed_glass_gets_room_outside_the_scroll_clip() {
@@ -932,6 +980,36 @@ struct DynamicDirectMain {
     host.style(2)
     check(host.layers[2] != nil, "dynamic UILabel under COLOUR_SCOPES must keep ScopedPaintLayer")
     check(bytes(host.layers[2]?.backgroundColor) == darkBytes, "dynamic UILabel layer must resolve dark fill")
+
+    // A grouped sheet links colour scopes even when no scope is installed.
+    // New controls are styled before insertion into the app's overridden window.
+    for (id, control): (UInt32, UIControl) in [(4, SceneControl()), (5, UITextField())] {
+      let dark = control.traitCollection.userInterfaceStyle != .dark
+      window.overrideUserInterfaceStyle = dark ? .dark : .light
+      refresh(window)
+      control.tag = Int(id)
+      host.views[id] = control
+      node.node = id
+      s.nodes[id] = node
+      s.paints[id] = card
+      host.style(id)
+      host.addSubview(control)
+      refresh(control)
+      let layer = host.layers[id]
+      check(
+        bytes(layer?.backgroundColor) == (dark ? darkBytes : lightBytes),
+        "\(type(of: control)) kept the device fill after mounting"
+      )
+
+      scope.overrideUserInterfaceStyle = dark ? .light : .dark
+      refresh(scope)
+      scope.addSubview(control)
+      host.style(id)
+      check(
+        bytes(layer?.backgroundColor) == (dark ? lightBytes : darkBytes),
+        "\(type(of: control)) ignored its local appearance"
+      )
+    }
 
     print("DYNAMIC_DIRECT_SCENE_BOX_PASSED")
     exit(0)

@@ -405,9 +405,10 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
         "MacToolbarHost(",
         "MacMaterialView(",
         "MacDragDropHost(",
-        "SceneSecureTextField(",
-        "SceneTextField(",
-        "SceneTextAreaScroll(",
+        "SceneRecipient",
+        "SceneSecureTextField",
+        "SceneTextField",
+        "SceneTextAreaScroll",
         "SceneImageView(",
         "SceneVectorView(",
         "MacGlyphTextView(frame:",
@@ -780,7 +781,7 @@ component Detail:
         .contains("let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)"));
     assert!(links_full.contains("macWhitespaceIsPreLine"));
 
-    // 3. Field IME pendingValue, fieldPolicy/fieldChange, placeholder clear, and re-entrant take().
+    // 3. Field IME pendingValue, fieldPolicy/changeOnly, placeholder clear, and re-entrant take().
     let (_, apply) = field
         .split_once("func applyControlledValue(_ value: String)")
         .unwrap();
@@ -793,7 +794,9 @@ component Detail:
     assert!(field.contains("var changeOnly = false"));
     assert!(field
         .contains("if placeholderAttributedString != nil { placeholderAttributedString = nil }"));
-    assert!(links_full.contains("SceneFlag.fieldChange"));
+    assert!(
+        links_full.contains("draft.changeOnly = policy && node.flags & SceneFlag.fieldInput == 0")
+    );
     assert!(
         !applier.contains("updatePointerTarget("),
         "Applier.apply must not call updatePointerTarget before exact_session_acknowledge"
@@ -835,7 +838,7 @@ component Detail:
     assert!(world.contains("viewDidChangeBackingProperties"));
     assert!(world.contains("Unmanaged<MacWorldWake>.fromOpaque(wakePtr).release()"));
     assert!(video.contains("scheme == \"https\" || scheme == \"http\""));
-    assert!(video.contains("$0 == \"..\""));
+    assert!(video.contains("ExactAppFiles.bundledMedia("));
     assert!(video.contains("queuePlayer.observe(\\.currentItem"));
     assert!(!video.contains("natural.width / scale"));
     assert!(scroll.contains("wheelState.unsentBegan != nil"));
@@ -996,7 +999,6 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     let read = |rel: &str| fs::read_to_string(manifest_dir.join(rel)).unwrap();
     let applier = read("swift/Applier.swift");
     let input = read("swift/Input.swift");
-    let field = read("swift/Field.swift");
     let session = read("swift/SessionView.swift");
     let links = read("src/links.rs");
 
@@ -1037,7 +1039,7 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(input.contains("sessionView?.isWindowKey = false"));
 
     // 4. Both editors take their writing settings from the field row.
-    assert!(field.contains("MacWritingSettings(field.fieldHints).apply(to: view)"));
+    assert!(links.contains("MacWritingSettings(field.fieldHints).apply(to: view)"));
     assert!(links.contains("areaScroll.writingSettings = MacWritingSettings(hints)"));
     assert!(links.contains("substitutionsOff: row.substitutions_off"));
     assert!(links.contains("correctionOff: row.correction_off, spellingOff: row.spelling_off"));

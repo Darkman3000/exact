@@ -174,13 +174,16 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
 }
 
 fn write_app(app: &Path, body: &str) {
-    let entry = app.join("app.contract");
+    write_contract(app, &format!("component Hello:\n  view:\n    {body}\n"));
+}
+
+fn write_contract(app: &Path, source: &str) {
     fs::write(
         app.join("app.json"),
         r#"{"app":{"id":"com.exact.hello","name":"Hello"}}"#,
     )
     .unwrap();
-    fs::write(&entry, format!("component Hello:\n  view:\n    {body}\n")).unwrap();
+    fs::write(app.join("app.contract"), source).unwrap();
 }
 
 fn hello_plan(app: &Path, body: &str) -> Plan {
@@ -210,6 +213,36 @@ const VISUALS: &str = r##"column padding=24 background-color="#ffffff" gap=16:
       text "A balanced heading for a narrow screen" width=240 font-size=24 text-wrap="balance"
       text "These words should reach both edges of the first line and wrap onto the next." width=240 font-size=18 text-align="justify"
       text "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" width=180 font-size=18 overflow-wrap="anywhere""##;
+
+#[test]
+fn only_translucent_glass_selects_the_backdrop_renderer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (body, expected) in [
+        (r#"text "Hello""#, false),
+        (r#"box backgroundMaterial="glass""#, false),
+        (
+            r##"box backgroundMaterial="glass" -exact-glass-tint="#345678""##,
+            false,
+        ),
+        (
+            r##"box backgroundMaterial="glass" -exact-glass-tint="#34567880""##,
+            true,
+        ),
+        (
+            r##"box backgroundMaterial="glass-clear" -exact-glass-tint="light-dark(#345678, #34567880)""##,
+            true,
+        ),
+    ] {
+        let plan = hello_plan(dir.path(), body);
+        let sources = Features::for_plan(&plan)
+            .kotlin_sources(&root, dir.path())
+            .unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("MaterialBackdrop.kt"), expected, "{body}");
+        assert_eq!(has("MaterialBackdropStub.kt"), !expected, "{body}");
+    }
+}
 
 #[test]
 fn seeded_source_selects_visuals_independently() {
@@ -335,22 +368,9 @@ fn source_build_packages_paragraph_from_checkout() {
 }
 
 fn build_source_fixture(body: &str, export: &str) {
-    let (sdk, root) = crate::hybrid_sdk(true).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let app = dir.path();
-    write_app(app, body);
-    crate::windows_host::check_source(&root.unwrap(), &sdk, Some(app)).unwrap();
-    fs::create_dir(app.join("assets")).unwrap();
-    fs::write(
-        app.join("assets/sample.png"),
-        include_bytes!("../../../../../apps/apple-images/assets/sample.png"),
-    )
-    .unwrap();
-    let plan = android::compile(app, None, true).unwrap();
-    let assets = android::stage(app, app, &plan).unwrap();
-    let apk = app.join("app.apk");
-    let sizes = package_hybrid_to(None, app, &apk, Some(&plan), Some(&assets)).unwrap();
-    assert_eq!(sizes.plan, plan.encode().len() as u64);
+    write_app(dir.path(), body);
+    let apk = package_source(dir.path());
     let bytes = fs::read(&apk).unwrap();
     let zip = verify::zip_directory(Cursor::new(&bytes)).unwrap();
     let lib = zip
@@ -384,6 +404,27 @@ fn build_source_fixture(body: &str, export: &str) {
     ] {
         assert_eq!(bytes.windows(key.len()).any(|w| w == key), body == CARD);
     }
+    export_apk(&apk, export);
+}
+
+fn package_source(app: &Path) -> PathBuf {
+    let (sdk, root) = crate::hybrid_sdk(true).unwrap();
+    crate::windows_host::check_source(&root.unwrap(), &sdk, Some(app)).unwrap();
+    fs::create_dir(app.join("assets")).unwrap();
+    fs::write(
+        app.join("assets/sample.png"),
+        include_bytes!("../../../../../apps/apple-images/assets/sample.png"),
+    )
+    .unwrap();
+    let plan = android::compile(app, None, true).unwrap();
+    let assets = android::stage(app, app, &plan).unwrap();
+    let apk = app.join("app.apk");
+    let sizes = package_hybrid_to(None, app, &apk, Some(&plan), Some(&assets)).unwrap();
+    assert_eq!(sizes.plan, plan.encode().len() as u64);
+    apk
+}
+
+fn export_apk(apk: &Path, export: &str) {
     if let Some(output) = std::env::var_os(export) {
         let mut file = fs::File::create_new(output).unwrap();
         std::io::copy(&mut fs::File::open(apk).unwrap(), &mut file).unwrap();
@@ -645,11 +686,15 @@ fn seeded_kotlin_omissions_match_the_plain_hybrid_builder() {
     for file in [&field, &list, &placement] {
         fs::write(file, []).unwrap();
     }
+    let staged = Features::default().kotlin_sources(src, src).unwrap();
+    assert!(staged.iter().all(|path| path.is_file()));
     let omitted = || compile_only_classes(src).collect::<HashSet<_>>();
     assert_eq!(omitted(), expected);
 
     fs::remove_file(placement).unwrap();
     let plain = omitted();
+    assert!(plain.contains("StatusBarStubKt"));
+    assert!(plain.contains("BoxShadowStubKt"));
     assert!(!plain.contains("PlacementNative"));
     assert!(!plain.contains("PlacementStub"));
     for file in [field, list] {
@@ -809,7 +854,14 @@ fn seeded_source_selects_link_flags_independently() {
     ] {
         let plan = hello_plan(dir.path(), body);
         check_resource_plan(None, &plan).unwrap();
-        let flags = Features::for_plan(&plan).link_flags;
+        let features = Features::for_plan(&plan);
+        let map = features.jni_map();
+        assert!(!map.contains("Java_exact_android_images_ImageNative_report;"));
+        assert_eq!(
+            map.contains("Java_exact_android_DynamicPaletteNative_*;"),
+            colours
+        );
+        let flags = features.link_flags;
         assert_eq!(
             flags.contains(&"--cfg=exact_typography"),
             typography,
@@ -830,17 +882,68 @@ fn seeded_source_selects_link_flags_independently() {
 }
 
 #[test]
+fn decorations_select_the_encoder_and_drawing_paint_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (body, selected) in [
+        (r#"text "Price" text-decoration="line-through""#, true),
+        (
+            "text:\n      text \"Detail\" text-decoration=\"underline\"",
+            true,
+        ),
+        (r#"text "Price" line-height=24"#, false),
+        (r#"text "Price" text-decoration="none""#, false),
+        (PARAGRAPH, false),
+    ] {
+        let features = Features::for_plan(&hello_plan(dir.path(), body));
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(
+            features.link_flags.contains(&"--cfg=exact_text_decoration"),
+            selected,
+            "{body}"
+        );
+        assert_eq!(has("TextDecoration.kt"), selected, "{body}");
+        assert_eq!(has("TextDecorationStub.kt"), !selected, "{body}");
+    }
+}
+
+#[test]
+fn a_link_selects_inline_geometry_only_inside_the_paragraph() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (indent, inline) in [(6, false), (8, true)] {
+        let body = format!("{PARAGRAPH}\n{:indent$}text \"Next\" href=\"/next\"", "");
+        let plan = hello_plan(dir.path(), &body);
+        let sources = Features::for_plan(&plan)
+            .kotlin_sources(&root, dir.path())
+            .unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert!(has("Paragraph.kt"));
+        for name in ["InlineControls", "VirtualHitTest"] {
+            assert_eq!(has(&format!("{name}.kt")), inline, "{body}");
+            assert_eq!(has(&format!("{name}Stub.kt")), !inline, "{body}");
+        }
+    }
+}
+
+#[test]
 fn seeded_source_selects_kotlin_sources_by_plan() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
+    let rounded = r#"column border-radius=12 overflow="hidden":
+      text "Row""#;
     let mixed = format!("{PARAGRAPH}\n      image \"assets/sample.png\" width=96 height=48");
     for body in [
         r#"text "Card""#,
+        r#"input aria-label="Name""#,
+        r#"textarea aria-label="Notes""#,
         CARD,
         THEME,
         TITLE,
         ROLE,
         PARAGRAPH,
+        rounded,
         &mixed,
     ] {
         let images = body == CARD || body == mixed;
@@ -852,11 +955,19 @@ fn seeded_source_selects_kotlin_sources_by_plan() {
             .kotlin_sources(&root, dir.path())
             .unwrap();
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        let input = body.starts_with("input ");
+        assert_eq!(has("InputEditText.kt"), input);
+        assert_eq!(has("InputEditTextStub.kt"), !input);
+        for name in ["RoundedClips", "VirtualHitTest"] {
+            assert_eq!(has(&format!("{name}.kt")), body == rounded, "{body}");
+            assert_eq!(has(&format!("{name}Stub.kt")), body != rounded, "{body}");
+        }
         assert_eq!(has("Paragraph.kt"), paragraphs);
         assert_eq!(has("ParagraphStub.kt"), !paragraphs);
         for name in [
             "ImageStore.kt",
             "AppFiles.kt",
+            "AppImages.kt",
             "ImageDiskCache.kt",
             "ExactSymbolRenderer.kt",
             "ImageResultsStub.kt",
@@ -979,4 +1090,151 @@ fn relinking_hello_requires_restage_when_the_minimum_changes() {
         assert_eq!(fs::read(&output).unwrap(), original);
     }
     assert!(stale_calls.is_empty(), "{stale_calls:?}");
+}
+
+#[test]
+fn only_images_missing_an_axis_select_natural_size_reporting() {
+    let dir = tempfile::tempdir().unwrap();
+    for (dimensions, needs_size) in [
+        ("width=150 height=36", false),
+        (r#"width=150 height=36 aspect-ratio="0 / 1""#, false),
+        ("height=36 aspect-ratio=2", false),
+        (r#"height=36 aspect-ratio="2 / 1""#, false),
+        (r#"width="100%" aspect-ratio="3 / 4""#, false),
+        (r#"width="100%" height=36"#, false),
+        (r#"width="100%" height="52%" aspect-ratio="4 / 3""#, false),
+        (r#"width="100%" height="52%""#, true),
+        (r#"width=150 height="52%""#, true),
+        (r#"width=150 height="calc(52% - 1px)""#, true),
+        ("height=36", true),
+        ("width=150", true),
+        ("", true),
+        (r#"width="auto" height=36"#, true),
+        (r#"width="AUTO" height=36"#, true),
+        (r#"height=36 aspect-ratio="AUTO""#, true),
+        (r#"height=36 aspect-ratio="0 / 1""#, true),
+        (r#"width=150 aspect-ratio="1 / 0""#, true),
+        ("height=36 aspect-ratio=0", true),
+        (r#"width=" min-content " height=36"#, true),
+        (r#"height=36 aspect-ratio="Auto 2 / 1""#, true),
+    ] {
+        let body = format!("column:\n      image \"assets/logo.png\" {dimensions}");
+        let plan = hello_plan(dir.path(), &body);
+        let features = Features::for_plan(&plan);
+        let root = crate::workspace().unwrap().join(android::KOTLIN);
+        let files = features.kotlin_sources(&root, dir.path()).unwrap();
+        assert_eq!(
+            files.iter().any(|p| p.ends_with("ImageSizes.kt")),
+            needs_size,
+            "{dimensions}"
+        );
+        assert_eq!(
+            files.iter().any(|p| p.ends_with("ImageSizesStub.kt")),
+            !needs_size
+        );
+        assert_eq!(
+            features
+                .link_flags
+                .contains(&"--cfg=exact_android_image_sizes"),
+            needs_size
+        );
+        assert_eq!(
+            features
+                .jni_map()
+                .contains("Java_exact_android_images_ImageNative_report;"),
+            needs_size,
+            "{dimensions}"
+        );
+    }
+}
+
+#[test]
+fn percentage_images_only_follow_explicit_heights_in_normal_flow() {
+    let root = r#"main height="100%""#;
+    for (outer, container, measure) in [
+        (root, "column flex=1", true),
+        (root, r#"column position="absolute" top=0 bottom=0"#, true),
+        (root, r#"column position="absolute" height="100%""#, true),
+        (root, r#"dialog id="sheet" height="100%""#, true),
+        (root, r#"column popover="auto" height="100%""#, true),
+        (r#"row height=100 flex-wrap="wrap""#, "column", true),
+        (r#"view height=100 display="grid""#, "column", true),
+        (root, r#"column width="100%" aspect-ratio="4 / 3""#, true),
+        (root, r#"column height=(fixed ? 100 : "auto")"#, true),
+        (root, "column height=(fixed ? 100 : 150)", true),
+        (root, r#"column height="calc(50% + 10px)""#, true),
+        (root, r#"column height="100%""#, false),
+        (root, "column height=100", false),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state fixed = false
+  view:
+    {outer}:
+      {container}:
+        image "assets/card.jpg" width="100%" height="52%"
+        text "Caption"
+"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            Features::for_plan(&plan)
+                .link_flags
+                .contains(&"--cfg=exact_android_image_sizes"),
+            measure,
+            "{outer} / {container}"
+        );
+    }
+}
+
+#[test]
+fn numeric_image_expressions_skip_sizing_even_inside_loops_and_components() {
+    let plan = contract::compile(
+        r#"component App:
+  state w = 150
+  state large = false
+  view:
+    column:
+      for i in range(50) key=i:
+        image "assets/logo.png" width=(i + 1) height=36
+      image "assets/logo.png" width=(w + 1) height=36
+      image "assets/logo.png" width=(large ? (w + 1) : (w * 2)) height=36
+      image "assets/logo.png" height=36 aspect-ratio=(large ? 2 : 3)
+      Logo(width=w)
+component Logo(width: number):
+  view:
+    image "assets/logo.png" width=(width * 2) height=36
+"#,
+    )
+    .unwrap();
+    assert!(!Features::for_plan(&plan)
+        .link_flags
+        .contains(&"--cfg=exact_android_image_sizes"));
+}
+
+#[test]
+fn image_sizing_can_become_automatic() {
+    for style in [
+        r#"width=(fixed ? 150 : "AUTO")"#,
+        "aspect-ratio=(fixed ? 2 : 0)",
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state fixed = true
+  action flip:
+    fixed = !fixed
+  view:
+    column:
+      image "assets/logo.png" {style} height=36
+      button "Toggle" press=flip
+"#,
+        ))
+        .unwrap();
+        assert!(
+            Features::for_plan(&plan)
+                .link_flags
+                .contains(&"--cfg=exact_android_image_sizes"),
+            "{style}"
+        );
+    }
 }

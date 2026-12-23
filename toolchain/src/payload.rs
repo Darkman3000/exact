@@ -284,11 +284,14 @@ pub fn verify_directory(
     verify_walk(component, root, root, target, strict_host, &mut checked)?;
     if strict_host && component == AndroidBuilder && target == Target::WindowsX64.tag() {
         let dex = crate::component_entry(component, target);
-        for name in [dex, "unsigned.apk", "unstripped/libexact_android.so"] {
-            let entry = root.join(name).metadata();
-            if !entry.is_ok_and(|m| m.is_file() && m.len() > 0) {
-                let fix = "rebuild the Windows Android kit";
-                return Err(bad(name, "missing Android host input", fix));
+        let dirs = ["", "counter", "card", "editor"].map(|name| root.join(name));
+        for host in dirs.into_iter().filter(|p| p.exists()) {
+            for name in [dex, "unsigned.apk", "unstripped/libexact_android.so"] {
+                let entry = host.join(name).metadata();
+                if !entry.is_ok_and(|m| m.is_file() && m.len() > 0) {
+                    let fix = "rebuild the Windows Android kit";
+                    return Err(bad(name, "missing Android host input", fix));
+                }
             }
         }
     }
@@ -318,13 +321,11 @@ fn managed_command(rel: &str, target: &str) -> bool {
     } else {
         ("rust/bin/cargo", "rust-lld")
     };
+    let file = rel.rsplit('/').next().unwrap();
     let matches = |name: &str| rel == name || windows && rel.eq_ignore_ascii_case(name);
     matches(crate::component_entry(ManagedRust, target))
         || matches(cargo)
-        || (rel
-            .rsplit('/')
-            .next()
-            .is_some_and(|file| file.eq_ignore_ascii_case(linker))
+        || (file.eq_ignore_ascii_case(linker)
             && matches(&format!("rust/lib/rustlib/{target}/bin/{linker}")))
 }
 
@@ -445,14 +446,15 @@ fn verify_walk(
                     verify_ios_unsigned_binary(&read_all()?, rel, simulator)?;
                 }
             }
-            Core | AndroidBuilder | MacosHost | Javascript | WebBake | ManagedRust => {
+            Core | AndroidBuilder | MacosHost | Javascript | Typescript | WebBake | ManagedRust => {
                 let windows = target == Target::WindowsX64.tag();
                 let is_bin = match component {
                     ManagedRust => managed_command(rel, target),
+                    Typescript => crate::typescript_commands(target).contains(&rel),
                     WebBake => rel == crate::component_entry(component, target),
                     _ => rel.starts_with("bin/"),
                 };
-                if matches!(component, ManagedRust | WebBake)
+                if matches!(component, ManagedRust | WebBake | Typescript)
                     && is_bin
                     && strict_host
                     && !crate::archive_executable(&path, &meta, target)

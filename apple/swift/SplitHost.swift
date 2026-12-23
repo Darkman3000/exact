@@ -24,7 +24,9 @@ final class SplitHost {
     navigation.setNavigationBarHidden(false, animated: false)
   }
 
-  private var columnNavs: [UInt64: UINavigationController] = [:]
+  // UIKit can unparent the secondary on collapse. Retire the same
+  // container we mounted even while that navigation controller is offscreen.
+  private var columnNavs: [UInt64: (nav: UINavigationController, host: UIViewController)] = [:]
   private var activeColumns: [UInt32: [UInt32]] = [:]
   private var fallbackWidths: [UInt32: [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)]] = [:]
 
@@ -37,42 +39,52 @@ final class SplitHost {
   }
 
   func allSecondaryNavs() -> [UINavigationController] {
-    Array(columnNavs.values)
+    columnNavs.values.map(\.nav)
   }
 
   func nav(outlet: UInt32, column: UInt32, in view: SessionView? = nil) -> UINavigationController? {
     if column == 0, let view { return view.navigation[outlet] }
-    return columnNavs[key(outlet, column)]
+    return columnNavs[key(outlet, column)]?.nav
   }
 
   func owner(of nav: UINavigationController) -> (outlet: UInt32, column: UInt32)? {
-    guard let entry = columnNavs.first(where: { $0.value === nav }) else { return nil }
+    guard let entry = columnNavs.first(where: { $0.value.nav === nav }) else { return nil }
     return (outlet: UInt32(entry.key >> 8), column: UInt32(entry.key & 0xff))
   }
 
   // UIKit ends editing when the old stack detaches its page. Keep the app's
   // editing subtree in the same window until the new stack mounts that page.
-  private func carryEditor(_ page: UIViewController, in host: SessionView) -> (() -> Void)? {
+  static func carryEditor(_ page: UIViewController, in host: SessionView)
+    -> (body: UIView, input: UIView, restore: () -> Void)?
+  {
     guard let root = page.viewIfLoaded as? SceneContent, let window = host.window,
       root.window === window
     else {
       return nil
     }
+    var input: UIView?
     func editing(_ view: UIView) -> Bool {
-      if view.isFirstResponder && (view is UITextField || view is UITextView) { return true }
+      if view.isFirstResponder && (view is UITextField || view is UITextView) {
+        input = view
+        return true
+      }
       return view.subviews.contains(where: editing)
     }
     let children = root.subviews
-    guard let index = children.firstIndex(where: editing) else { return nil }
+    guard let index = children.firstIndex(where: editing), let input else { return nil }
     let body = children[index]
-    host.addSubview(body)
-    return {
-      // A new split can attach its navigation controller on the next layout.
-      if root.window == nil, let nav = page.navigationController {
-        columnContainer(nav).view.layoutIfNeeded()
+    host.insertSubview(body, at: 0)
+    return (
+      body, input,
+      { [weak host] in
+        guard let host, body.superview === host else { return }
+        // A new split can attach its navigation controller on the next layout.
+        if root.window == nil, let nav = page.navigationController {
+          columnContainer(nav).view.layoutIfNeeded()
+        }
+        root.insertSubview(body, at: min(index, root.subviews.count))
       }
-      root.insertSubview(body, at: min(index, root.subviews.count))
-    }
+    )
   }
 
   func syncColumns(
@@ -89,15 +101,22 @@ final class SplitHost {
       let top = nav(outlet: outlet, column: previous, in: view)?.topViewController,
       top === buildController(detail)
     {
-      restore = carryEditor(top, in: view)
+      restore = Self.carryEditor(top, in: view)?.restore
     }
     defer { restore?() }
     guard entries.contains(where: { $0.column != 0 }) else {
+      if let split = compactPrimary(view, outlet),
+        let secondary = split.viewController(for: .secondary) as? UINavigationController
+      {
+        showEmptyDetail(in: secondary)
+        return false
+      }
       // Keep the sidebar attached when the selection clears. Layout checks
       // the current projection even when no route changed.
       if activeColumns[outlet] == [0, 1], entries.count == 1, let root = entries.first,
-        let secondary = nav(outlet: outlet, column: 1), secondary.splitViewController != nil,
-        view.navigation[outlet]?.topViewController === buildController(root),
+        let secondary = nav(outlet: outlet, column: 1), let primary = view.navigation[outlet],
+        primary.topViewController === buildController(root),
+        secondary.splitViewController != nil,
         view.routeSplitWidths()[root.route] != nil
       {
         showEmptyDetail(in: secondary)
@@ -132,8 +151,7 @@ final class SplitHost {
       let primary = col == 0 ? view.navigation[outlet] : nil
       let nav =
         primary ?? self.nav(outlet: outlet, column: col)
-        ?? makeNav(makeNavController(outlet), in: view, frame: frame)
-      if primary == nil { columnNavs[key(outlet, col)] = nav }
+        ?? makeNav(makeNavController(outlet), in: view, frame: frame, key: key(outlet, col))
       let visible = view.columnStack(stack, on: nav, column: col)
       guard nav.viewControllers != visible else { continue }
       if canAnimate, col != 0, let entry = entries.last, entry.column == col,
@@ -159,14 +177,29 @@ final class SplitHost {
     return true
   }
 
+  // Once UIKit collapses onto the primary it owns compact navigation,
+  // including dismissal and pushes from the results, until expansion.
+  private func compactPrimary(_ view: SessionView, _ outlet: UInt32) -> UISplitViewController? {
+    guard let split = view.navigation[outlet]?.splitViewController, split.isCollapsed,
+      split.viewController(for: .compact) == nil,
+      let secondary = nav(outlet: outlet, column: 1),
+      split.viewController(for: .secondary) === secondary
+    else { return nil }
+    return split
+  }
+
   func layoutColumns(_ view: SessionView, outlet: UInt32) {
+    if let split = compactPrimary(view, outlet) {
+      if split.view.frame != view.bounds { split.view.frame = view.bounds }
+      return
+    }
     let secondary = nav(outlet: outlet, column: 1)
     let empty =
       activeColumns[outlet] == [0, 1]
       && (secondary?.topViewController is EmptyDetail
-        || searchDetailBase(secondary?.topViewController) == 0)
-    // With no selected visit the primary owns search in both sizes. A compact
-    // detail controller would displace that primary when UIKit collapses.
+        || searchDetailBase(secondary?.topViewController) != nil)
+    // A visible result list belongs to the primary on collapse, even when
+    // it covers a selection. A page pushed above the list still wins.
     var searching = false
     if let secondary, let primary = view.navigation[outlet],
       let split = primary.splitViewController, split.viewController(for: .secondary) === secondary
@@ -195,8 +228,8 @@ final class SplitHost {
       if secondary == nil {
         activeColumns[outlet] = [0, 1]
         let navigation = makeNav(
-          view.makeNavigationController(outlet: outlet), in: view, frame: frames[1])
-        columnNavs[key(outlet, 1)] = navigation
+          view.makeNavigationController(outlet: outlet), in: view, frame: frames[1],
+          key: key(outlet, 1))
         showEmptyDetail(in: navigation)
       }
       return place(view, outlet, [0, 1], frames)
@@ -210,14 +243,14 @@ final class SplitHost {
   private func place(
     _ view: SessionView, _ outlet: UInt32, _ activeCols: [UInt32], _ frames: [CGRect]
   ) {
-    if let primary = view.navigation[outlet], let secondary = columnNavs[key(outlet, 1)],
+    if let primary = view.navigation[outlet], let secondary = nav(outlet: outlet, column: 1),
       shareSplitColumns(primary, secondary, activeCols == [0, 1] ? frames : [])
     {
       return
     }
     for (col, frame) in zip(activeCols, frames) {
       guard let nav = nav(outlet: outlet, column: col, in: view) else { continue }
-      let host = columnContainer(nav)
+      let host = columnNavs[key(outlet, col)]?.host ?? columnContainer(nav)
       if host.view.frame != frame {
         host.view.frame = frame
         host.view.layoutIfNeeded()
@@ -268,7 +301,7 @@ final class SplitHost {
   }
 
   private func makeNav(
-    _ nav: UINavigationController, in view: SessionView, frame: CGRect
+    _ nav: UINavigationController, in view: SessionView, frame: CGRect, key: UInt64
   ) -> UINavigationController {
     nav.delegate = view
     let host = makeColumnContainer(view, nav)
@@ -277,12 +310,13 @@ final class SplitHost {
     host.view.frame = frame
     host.didMove(toParent: host.parent)
     if host !== nav { host.view.layoutIfNeeded() }
+    columnNavs[key] = (nav, host)
     return nav
   }
 
   private func removeNav(forKey k: UInt64) {
-    guard let nav = columnNavs.removeValue(forKey: k) else { return }
-    detachStack(columnContainer(nav))
+    guard let column = columnNavs.removeValue(forKey: k) else { return }
+    detachStack(column.host)
   }
 }
 

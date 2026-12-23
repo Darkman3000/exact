@@ -6,7 +6,7 @@ pub fn text_input_hints(selection: bool) -> String {
     guard let snapshot, let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return false }
 "#.to_owned();
     out.when(selection, r"    if let field = input as? UITextField {
-      let observer = r.selection_change == 0 ? nil : textAreaSelections
+      let observer = r.editor_events & 1 == 0 ? nil : textAreaSelections
       objc_setAssociatedObject(field, TextAreaSelections.key, observer, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 ");
@@ -145,6 +145,10 @@ impl SwiftHooks {
                 View => continue,
             };
             let _ = writeln!(faces, "{case} {call}");
+        }
+        if self.text_controls {
+            types.push_str("  case SceneKind.text.rawValue: return node.flags & SceneFlag.pressable != 0 ? TextControl.self : nil\n");
+            faces.push_str("  case SceneKind.text.rawValue: (view.views[id] as? TextControl)?.apply(view, id)\n");
         }
         if self.field {
             types.push_str("  case SceneKind.field.rawValue:\n");

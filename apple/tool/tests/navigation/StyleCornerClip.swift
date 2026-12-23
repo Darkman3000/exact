@@ -58,6 +58,7 @@ enum SceneTable: UInt32 {
 }
 enum SceneFlag {
   static let pressable: UInt32 = 1 << 0
+  static let scrolls: UInt32 = 1 << 3
   static let editable: UInt32 = 1 << 1
   static let stickyTopHeader: UInt32 = 1 << 30
 }
@@ -89,9 +90,7 @@ final class Snapshot {
 }
 final class SessionView: UIView {
   func readerScrolled(_ scroll: UIScrollView, from old: CGPoint, to current: CGPoint) {}
-  var entryByNode: [UInt32: (node: UInt32, modal_group: UInt32)] = [:]
-  struct Modals { var order: [UInt32] = [] }
-  var modals = Modals()
+  var entryByNode: [UInt32: UInt32] = [:]
   var viewportCover = false
   var bar = ExactSceneChrome()
   func chrome(_ route: UInt32) -> ExactSceneChrome? { route == 7 ? bar : nil }
@@ -319,7 +318,10 @@ struct Revision {
   var paints: [Change] = []
   var scroll_policies: [Change] = []
   var removals: [Removal] = []
-  struct Change { var node: UInt32 }
+  struct Change {
+    var node: UInt32
+    var flags: UInt32 = 0
+  }
   struct Removal {
     var table: UInt32
     var key: UInt64
@@ -449,8 +451,7 @@ extension StyleCornerClipMain {
     host.views[7] = box
     parent.addSubview(box)
     box.addSubview(scroll)
-    host.entryByNode[7] = (7, 1)
-    host.modals.order = [1]
+    host.entryByNode[7] = 7
     snapshot.routeChildren = [8, 11]
     snapshot.nodes[7] = ExactSceneNode(node: 7, flags: 0, frame: small)
     snapshot.nodes[11]?.frame = box.bounds
@@ -500,10 +501,26 @@ extension StyleCornerClipMain {
     check(
       Set(frames(Revision(paints: [.init(node: 7)]))) == [7, 11],
       "changing route corners missed the list")
-    parent.addSubview(scroll)
-    host.modals.order = []
-    snapshot.nodes[11]?.frame = small
     page.modalPresentationStyle = .fullScreen
+    mounted(false, "covered page extended its route twice")
+    host.viewportCover = false
+    mounted(true, "pushed list moved with the title")
+    check(
+      Set(frames(Revision(nodes: [.init(node: 7)]))) == [7, 11],
+      "pushed route did not update the list")
+    check(
+      Set(frames(Revision(nodes: [.init(node: 11, flags: SceneFlag.scrolls)]))) == [7, 11],
+      "resized list did not update the pushed route")
+    check(
+      Set(frames(Revision(scroll_policies: [.init(node: 11)]))) == [7, 11],
+      "pushed policy left the route behind")
+    check(frames(Revision(nodes: [.init(node: 12)])).isEmpty, "unrelated row moved the route")
+    snapshot.routeChildren.append(12)
+    mounted(false, "pushed list moved a sibling under the bar")
+    snapshot.routeChildren.removeLast()
+    host.viewportCover = true
+    parent.addSubview(scroll)
+    snapshot.nodes[11]?.frame = small
     check(place(small) == small, "covered full screen list extended twice")
     host.viewportCover = false
     snapshot.list = nil

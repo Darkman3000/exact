@@ -711,7 +711,9 @@ extension SessionView {
           attachedOrMoved = true
         }
       }
-      if attachedOrMoved && hasSurfaces { fitRouteContent(self, targetParent, id) }
+      if hasSurfaces && (attachedOrMoved || touched.contains(id)) {
+        fitRouteContent(self, targetParent, id)
+      }
       if node.kind == SceneKind.field.rawValue { fieldMaterials.place(view, node, snapshot) }
       if let box = view as? SceneBoxView, attachedOrMoved || whole || touched.contains(id) {
         applyAppBoxShadow(box, id, snapshot, self)
@@ -1224,6 +1226,8 @@ extension SessionView {
         enabled: !disabled && !inert, hidden: axHidden)
 
       if let control = box as? SceneControlView {
+        // AppKit keeps the focus ring's shape until the view moves or resizes.
+        if control.window?.firstResponder === control { control.noteFocusRingMaskChanged() }
         bindDragLink(control, node, snapshot)
         bindSpringLink(control, node, snapshot)
         syncMacChoice(control, snapshot)
@@ -1298,7 +1302,7 @@ extension SessionView {
     let (_, frame, origin, grid) = placement(id, in: snapshot)
     // AppKit fills a detent even when the dialog's intrinsic content is shorter.
     var bounds = frame
-    bounds.size.height = max(bounds.height, pane.safeAreaRect.height)
+    bounds.size.height = max(bounds.height, pane.safeAreaRect.intersection(pane.bounds).height)
     _ = placeMacView(view, grid.snapRect(bounds, origin: origin, in: pane), id, snapshot)
   }
 

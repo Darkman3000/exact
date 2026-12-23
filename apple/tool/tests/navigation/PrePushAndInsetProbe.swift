@@ -275,12 +275,22 @@ private final class PopNav: UINavigationController {
 }
 
 private final class SpyNav: UINavigationController {
+  var largeAtInstall = false
+  override func setViewControllers(_ stack: [UIViewController], animated: Bool) {
+    largeAtInstall =
+      navigationBar.prefersLargeTitles
+      && stack.last?.navigationItem.largeTitleDisplayMode == .always
+    super.setViewControllers(stack, animated: animated)
+  }
+
+  var largeAtPush = false
   var itemsAtPush: Int = -1
   var trailingItemAtPush: UIBarButtonItem?
   var hidesBackAtPush = false
   var leadingDisabledBackAtPush = false
   override func pushViewController(_ viewController: UIViewController, animated: Bool) {
     let item = viewController.navigationItem
+    largeAtPush = navigationBar.prefersLargeTitles && item.largeTitleDisplayMode == .always
     itemsAtPush = item.rightBarButtonItems?.count ?? 0
     trailingItemAtPush = item.rightBarButtonItems?.first
     hidesBackAtPush = item.hidesBackButton
@@ -320,6 +330,27 @@ struct PrePushAndInsetProbeMain {
     snap.names[10] = "Home"
     snap.names[20] = "Detail"
     host.snapshot = snap
+
+    for large in [false, true] {
+      let session = SessionView(frame: host.bounds)
+      let nav = SpyNav()
+      session.navigation[100] = nav
+      let scene = Snapshot()
+      scene.entries = [home, detail]
+      scene.names[20] = "Places"
+      scene.chromes[10] = ExactSceneChrome(node: 10)
+      scene.chromes[20] = ExactSceneChrome(node: 20, large: large ? 1 : 0)
+      session.snapshot = scene
+      try! session.presentEntries()
+      check(nav.viewControllers.count == 2, "missing restored history")
+      check(nav.largeAtInstall == large, "restored title was configured after installation")
+
+      let next = SpyNav(rootViewController: UIViewController())
+      next.setNavigationBarHidden(true, animated: false)
+      session.navigation[100] = next
+      session.pushWithChrome(UIViewController(), detail, on: next)
+      check(next.largeAtPush == large, "pushed title was configured after the transition began")
+    }
 
     do {
       let session = SessionView(frame: host.bounds)
@@ -489,9 +520,9 @@ struct PrePushAndInsetProbeMain {
       let status = UILabel()
       session.views[28] = status
       scene.nodes[22] = ExactSceneNode(node: 22, flags: SceneFlag.disabled)
+      let edge = nav.interactivePopGestureRecognizer!
+      let stock = edge.delegate
       func canSwipe() -> Bool {
-        nav.updatePopGuard()
-        guard let edge = nav.interactivePopGestureRecognizer else { return true }
         return edge.delegate?.gestureRecognizerShouldBegin?(edge) != false
       }
       session.applyNavigationChrome(changed: true, coverage: [])
@@ -521,6 +552,14 @@ struct PrePushAndInsetProbeMain {
       scene.nodes[22]?.flags = SceneFlag.disabled
       session.applyNavigationChrome(changed: false, coverage: [], gates: [22])
       check(item.routeBackAction === action, "a button rebuild discarded the Back guard")
+      item.routeBackAction = nil
+      check(edge.delegate !== stock, "disabled Back did not own its swipe")
+      nav.updatePopGuard()
+      scene.chromes[20] = ExactSceneChrome(node: 20, title_weight: 500)
+      session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+      check(
+        !item.hidesBackButton && edge.delegate === stock,
+        "removing disabled Back kept UIKit's swipe blocked")
     }
 
     func nextMainTurn() async {

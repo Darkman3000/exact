@@ -3,6 +3,9 @@ mod binding;
 mod conversion;
 pub use conversion::CompositionEvent;
 mod edge;
+mod face;
+mod format;
+pub use face::{Parked, Typeface};
 mod fallback;
 mod history;
 use history::{History, Kind, State};
@@ -148,6 +151,7 @@ mod object {
         pub(super) multiline: bool,
         pub(super) wrap_dips: Cell<Option<i32>>,
         pub(super) text_scale: Cell<f32>,
+        pub(super) typeface: Cell<Option<Typeface>>,
         pub(super) column: Cell<Option<f32>>,
         pub(super) trailing: Cell<bool>,
         pub(super) reveal: Cell<Reveal>,
@@ -241,6 +245,7 @@ impl Store {
             read_only,
             wrap_dips: Cell::default(),
             text_scale: Cell::new(1.),
+            typeface: Cell::default(),
             column: Cell::default(),
             trailing: Cell::default(),
             reveal: Cell::default(),
@@ -581,6 +586,10 @@ impl Store {
         let doc = self.document.borrow();
         let range = doc.chars(&doc.selection()).map_err(position)?;
         Ok(doc.text.slice(range).into())
+    }
+
+    pub fn has_pending_edits(&self) -> bool {
+        !self.edits.try_borrow().is_ok_and(|edits| edits.is_empty())
     }
 
     pub fn take_edits(&self) -> Vec<Edit> {

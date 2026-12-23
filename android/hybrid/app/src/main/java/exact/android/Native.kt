@@ -24,9 +24,6 @@ object Native {
         }
     }
 
-    @JvmStatic external fun launchUrls(planBytes: ByteArray, url: String): Array<String>
-    @JvmStatic external fun launchRequests(planBytes: ByteArray, url: String): ByteArray?
-
     @JvmStatic external fun createWithKept(
         planBytes: ByteArray,
         keptBytes: ByteArray?,
@@ -64,6 +61,8 @@ object Native {
         message: String,
         nowMs: Long,
     ): Boolean
+    /** Keep the calling thread on the cores in this bit mask. */
+    @JvmStatic external fun runOnCores(mask: Long)
     @JvmStatic external fun press(handle: Long, revision: Long, node: Int, generation: Int, nowMs: Long): Boolean
     @JvmStatic external fun text(handle: Long, revision: Long, node: Int, generation: Int, value: String, secure: Boolean, nowMs: Long): Boolean
     @JvmStatic external fun submit(handle: Long, revision: Long, node: Int, generation: Int, nowMs: Long): Boolean
@@ -302,11 +301,17 @@ open class TextMeasurer(
         val size = if (node.fontSize > 0f) node.fontSize else 14f
         val weight = if (node.fontWeight > 0) node.fontWeight else 400
         val spacing = node.letterSpacing / size
-        val baseKey = paintKey(size, weight, node.fontFamily, node.italic, node.tabularNums, spacing)
+        var baseKey = paintKey(size, weight, node.fontFamily, node.italic, node.tabularNums, spacing)
+        // Bits 14 and 15 are free above the ten-bit weight and the two font flags.
+        if (TEXT_DECORATION) baseKey = baseKey xor ((node.textFlags and 12).toLong() shl 12)
         val fullKey = baseKey xor (argb.toLong() * 0x9E3779B97F4A7C15UL.toLong())
         drawPaints[fullKey]?.let { if (it.color == argb && it.letterSpacing == spacing) return it }
         val face = typefaceFor(drawTypefaces, node.fontFamily, weight, node.italic)
         val created = newPaint(size, face, node.tabularNums, spacing)
+        if (TEXT_DECORATION) {
+            created.isUnderlineText = node.textFlags and 4 != 0
+            created.isStrikeThruText = node.textFlags and 8 != 0
+        }
         created.color = argb
         drawPaints[fullKey] = created
         return created

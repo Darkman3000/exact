@@ -70,8 +70,9 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         }
     }
     let mut directories = std::collections::BTreeSet::new();
-    for mask in 1..1024 {
+    for mask in 1..2048 {
         let selected = SessionArchive {
+            app_http: mask & 1024 != 0,
             bundle_version: mask & 128 != 0,
             development: mask & 256 != 0,
             markdown_runs: mask & 512 != 0,
@@ -109,6 +110,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             .iter()
             .find(|arg| arg.starts_with("build.rustflags="))
             .unwrap();
+        assert_eq!(flags.contains("exact_app_http"), selected.app_http);
         assert!(flags.contains("exact_literal_timers"), "{flags}");
         for flag in [
             "exact_vectors",
@@ -334,6 +336,37 @@ component App:
             "session",
         );
         assert!(args.iter().any(|arg| arg.contains("exact_bundle_version")));
+    }
+}
+
+#[test]
+fn ink_overflow_is_linked_only_when_lines_can_be_tight() {
+    for (style, expected) in [
+        ("letter-spacing=1", false),
+        (r#"line-height="normal""#, false),
+        ("line-height=1.2", false),
+        ("line-height=1.5", false),
+        (r#"line-height="1.5em""#, false),
+        ("line-height=1", true),
+        (r#"font-size=16 line-height="24px""#, false),
+        (r#"font-size=24 line-height="24px""#, true),
+        (r#"line-height="24px""#, true),
+        (r#"line-height=(tight ? 1.2 : 1.5)"#, false),
+        (r#"line-height=(tight ? 1 : 1.5)"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state tight = true\n  view:\n    text \"gypsy\" {style}\n"
+        ))
+        .unwrap();
+        for reloadable in [false, true] {
+            let mut sources = Vec::new();
+            crate::build::swift_link::text_sources(&mut sources, true, true, &plan, reloadable);
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with("LineHeight.swift")),
+                expected || reloadable,
+                "{style}, reloadable={reloadable}"
+            );
+        }
     }
 }
 

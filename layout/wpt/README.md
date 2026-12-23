@@ -38,16 +38,16 @@ for any other path. It loads each admitted document at 800 by 600 CSS px and
 checks the window, root client and scroll dimensions at every checker call.
 It then loads the converter's reading of the document. This keeps the same
 elements, attributes, text and scripts. The reading drops author sheets.
-Elements in the markup carry the converter's computed styles inline.
-Generated rules style supported pseudo-elements and
-[script-created flex boxes](flex-columns.md#replaying-constructed-boxes).
-Another rule replays a grid width change. For every node each call visits,
-the browser must compute the same boxes, client and scroll sizes,
-display, padding and margins in both documents, and must use every declaration
-of the reading. The expected widths and heights of both the border box and
-the client box must agree. A script can derive them from a reference box
-outside the checker's visits. The replay reports a mismatch as
-`browser reading differs`.
+Authored boxes normally carry their computed styles inline.
+Checker selectors cannot depend on the `style` attribute, even after a script edit.
+Rules style supported pseudo-elements, [script-created boxes](flex-columns.md#replaying-constructed-boxes)
+and both groups when a script deep-copies a block containing split inlines.
+Another rule replays a grid width change. For each visited node, compare
+boxes, inline fragments, client and scroll sizes, display, padding and
+margins in both documents. The browser must use every declaration in the
+reading. Expected border and client sizes must agree even when a script
+derives them from a box outside the checker's visits. The replay reports
+a mismatch as `browser reading differs`.
 The browser runs sandboxed unless `CHROME_NO_SANDBOX=1` says the host cannot
 start one. [`browser.tsv`](browser.tsv) records, for each file the converter
 classifies, `pass` or `reading-differs`, the harness subtest count and the
@@ -71,7 +71,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Documents.** Standards-mode HTML must parse without errors unless the
   reader can verify parser recovery by parsing a second copy.
   It can remove one redundant `<body>` start tag or one stray final `</div>`
-  (keeping trailing whitespace), make implied rows explicit
+  (keeping trailing whitespace), move a body start tag with an `onload`
+  handler before the paragraph that implied the body, make rows explicit
   before the first `td` in a table or row group, or move the three verified
   harness scripts from between `</head>` and `<body>` into the head.
   The second parse must be error-free and reproduce the same ordered node
@@ -122,10 +123,11 @@ refuse lost matches by name, and the ordinary replay names new matches.
   relative sizes and margins. Preformatted blocks preserve whitespace and have
   1 em block margins. The default family on `pre` and `code` is monospace.
   The browser profile uses 16 px proportional and 13 px fixed defaults.
-  The converter does not measure monospace glyphs. Lists with markers
-  are outside admission. Replaced elements with verified dimensions or
-  ratios use measured leaves. A matching `::before` rule stays in the browser
-  reading and generates no layout child on a replaced element.
+  The converter does not measure monospace glyphs. For lists with markers,
+  see [resizing a column](flex-columns.md#resizing-a-column). Replaced
+  elements with verified dimensions or ratios use measured leaves. A matching
+  `::before` rule stays in the browser reading and adds no layout child
+  on a replaced element.
   [HTML §15.3.3–15.3.7](https://html.spec.whatwg.org/multipage/rendering.html#flow-content)
 
   HTML elements named with two or more lowercase ASCII words joined by
@@ -135,53 +137,15 @@ refuse lost matches by name, and the ordinary replay names new matches.
   equal growth and automatic bases of 40 and 20 px take 70 and 50 px.
   [CSS Display §2.7](https://drafts.csswg.org/css-display/#transformations) ·
   [CSS Flexbox §4](https://www.w3.org/TR/css-flexbox-1/#flex-items)
-- **Replaced elements.** [The dimension reader](tests/replaced.rs) supplies
-  natural sizes and ratios for supported `img`, `canvas` and `svg` elements.
-  An `img` with an empty `src` and no `alt`, `width` or `height` attributes
-  can take both sizes from CSS. Require pixel lengths or percentages in
-  a horizontal block or flow root with pixel dimensions. Keep the image
-  in flow with static positioning, no ratio and no intrinsic limits.
-  A percentage in the image's preferred, minimum or maximum size needs
-  a basis on that axis. Refuse it when the parent has intrinsic limits
-  or participates as a flex item in main-axis sizing. The solver can ask
-  for the image's size before the parent establishes that basis.
-  The measurement fails if the solver asks for either natural dimension.
-
-  An inline `img` can also omit `src` when it has no alternate text,
-  dimension attributes or authored ratio. Keep the attribute absent in
-  the reading. Require static in-flow images whose sizes and any limits
-  resolve to pixels. Their horizontal block or flow root must have a
-  pixel width with no intrinsic width limits. Its height may be automatic.
-  On a 40 px line, a 50 px image and a 10 px image with a −20 px start
-  margin fit together. At −19 px the second image wraps.
-  [CSS 2 §10.3.2](https://www.w3.org/TR/CSS22/visudet.html#inline-replaced-width)
-
-  Check these lines in standards mode without scripted edits. Use
-  normal wrapping and spacing, uniform Ahem at a multiple of 5 px up to
-  10,000 px and whole-pixel line heights. Allow ASCII letters, digits
-  and collapsible spaces, tabs and line breaks. A text inline must
-  immediately follow an image and contain one run without leading or
-  trailing whitespace. Exclude generated boxes, decorated end edges
-  and a space before an image with a negative horizontal margin. Each
-  can change the first available break.
-
-  A `video` without a source, poster, controls, dimension attributes or
-  child elements uses a 300 × 150 px fallback. Only CSS can supply a ratio,
-  so a 72 px height limit alone leaves the width at 300 px.
-  [CSS Sizing 3 §5.1](https://www.w3.org/TR/css-sizing-3/#intrinsic-sizes)
-  Two positive absolute SVG dimensions supply the ratio ahead of `viewBox`.
-  A `viewBox` alone supplies a ratio with no natural dimensions. The layout
-  solver resolves the used size from the available space and CSS constraints.
-  Static SVG shapes with geometry and paint attributes remain in the
-  browser reading. The outer SVG is one measured leaf. Refuse nested SVGs,
-  style declarations, scripted edits and expectations on the shapes.
-  Allow only text inside `title` and `desc` because the HTML parser can
-  create HTML elements there.
-  [SVG 2 §8.12](https://www.w3.org/TR/SVG2/coords.html#IntrinsicSizing)
+- **Replaced elements.** The [dimension reader](replaced.md) resolves
+  natural sizes, ratios and dimension hints for images, canvases, video
+  and SVG. It also revalidates layout when a script loads a PNG.
 - **Attributes.** `id class style title data-*`, `dir=ltr|rtl`, and empty or English
   `lang` are admitted globally. `dir` supplies direction and bidi isolation.
-  `html` allows the HTML namespace declaration, `a` allows `href`, and `body` allows
-  `onload`. A `div` keeps `width` and `height` for selectors. Neither attribute
+  `html` allows the HTML namespace declaration and `a` allows `href`.
+  A body can handle `onload`. An image can handle it only for a
+  [verified source assignment](replaced.md#images-that-acquire-a-source).
+  A `div` keeps `width` and `height` for selectors. Neither attribute
   supplies a presentational hint on a `div`.
   `script` allows `src type`, `style` allows `media type`, `link` allows
   `rel href media type`, and `meta` allows UTF-8 and test metadata. Links may be a
@@ -253,61 +217,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   `auto` would use a preferred size. With `stretch`, fit the margin box
   to the container's inner main size.
 - **Size containment.** A horizontal inline block directly under an
-  unstyled body can use `contain: size`. An empty `div`, `span` or
-  `button` may have a generated block. Keep the button's native font
-  and default border box. Its generated block can use root-relative
-  lengths. Lengths in `em` depend on the unmeasured native font and
-  can change overflow even when the button's size stays fixed.
-  Each axis of `contain-intrinsic-size` takes
-  `none` or a nonnegative pixel length. One value sets both axes.
-  Physical and logical longhands take part in the same cascade.
-  With a 37 px inner width, 5 px of padding and a 2 px border on each
-  side, the box measures 51 px even if its generated child is 83 px wide.
-  [CSS Containment 2 §3.1](https://drafts.csswg.org/css-contain-2/#containment-size)
-  · [CSS Sizing 4 §5.2](https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override)
-
-  Empty `select` controls directly under an unstyled body keep their
-  native font and appearance. The converter uses a 16 by 17 px client
-  box for a menu with zero padding. The native arrow width can vary by
-  host. The scripted checks copy the reference menu's width in each
-  document, so both menus use the same native width. An empty
-  [list box](https://html.spec.whatwg.org/multipage/rendering.html#list-box)
-  has zero inner width and 16 px per row. A multiple select defaults
-  to four rows. Exclude a one-row multiple menu because its width
-  depends on a localized label.
-
-  With `contain: size`, each explicit inner size replaces the native
-  contribution on its own axis. A zero width removes the menu's 16 px
-  contribution but leaves the 17 px height. Use horizontal controls,
-  pixel padding and margins, and only border-box or client sizes.
-  Keep the controls and intervening spaces in both browser documents.
-
-  An inline flex container in the same position can have one text-only
-  item with `contain: strict`. Its label cannot contribute to the item's
-  size or align a sibling. Keep all labels in both browser documents.
-  Check only local border-box and client sizes. Unstyled sibling paragraphs
-  and spaces between boxes can move a line. Exclude scripted changes and
-  selectors that depend on later siblings. An existing harness log must
-  be an empty, unstyled `div` directly under the body.
-
-  A size-contained inline block with `auto`, `scroll` or `hidden`
-  overflow on both axes can also report its scrolling area. Require
-  pixel padding and a single generated block with positive pixel sizes,
-  no size limits, margins or padding, and normal content alignment.
-  A 37 by 65 px scrollport containing an 83 by 42 px block has an
-  83 by 65 px scrolling area. Adding 5 px of inline padding on each
-  side increases the client width to 47 px and the scroll width to 93 px.
-  [CSSOM View §6](https://drafts.csswg.org/cssom-view/#extension-to-the-element-interface)
-
-  An empty size-contained inline block can have columns. Require a
-  positive count, a column width of at least 1 px and a pixel or
-  `normal` gap. With a 16.5 px font, the pinned browser uses 17 px
-  for a normal gap and keeps an explicit 16.5 px gap.
-  The column solver measures three 32 px columns with
-  two 5 px gaps at 106 px for `max-content` and 0 px for `min-content`.
-  With `contain-intrinsic-width: 42px`, the entire column set contributes
-  42 px at both limits. An explicit zero sets both limits to zero.
-  [CSS Multi-column Layout 1 §3](https://drafts.csswg.org/css-multicol-1/#the-number-and-width-of-columns)
+  unstyled body can use `contain: size`. Its generated contents can still
+  overflow. With `content-visibility: hidden` the box skips those contents.
+  See [intrinsic sizing](containment.md) for blocks, controls, columns,
+  flex items and replaced elements.
 - **Empty controls.** A default text `input`, `textarea` or `button` can be
   measured alone in a fixed-size, top-aligned inline block directly inside
   an unstyled body. Both sizes and their limits must use pixels or `stretch`,
@@ -466,9 +379,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   have zero advance. Keep their line breaks even when no font is ready.
   [CSS Grid 2 §9](https://www.w3.org/TR/css-grid-2/#subgrids)
 - **Table sizing.** A horizontal in-flow `display:table` can be empty or
-  contain block-level boxes. Those boxes share one anonymous cell, so their
-  floats occupy the same formatting context. The table solver fits the
-  columns to the available width. A percentage limit uses the full containing
+  contain blocks in one anonymous cell. The cell inherits text alignment
+  and its floats share a formatting context. The table solver fits columns
+  to the available width. A percentage limit uses the full containing
   block even when a float narrows the space. The reader refuses inline
   margins after a float and generated content on in-flow tables.
   An absolutely positioned CSS table can have a block `::before` in its
@@ -848,36 +761,36 @@ refuse lost matches by name, and the ordinary replay names new matches.
   order and both measure 17 px. Refuse distinct face sizes that map
   to the same key, including sizes seen before a script edit.
 
-  A horizontal block flex item can contain relatively positioned inline
-  text, including a text-only `label` without a form association.
-  Require one static check, verified Ahem and no other layout child
-  in the item. If a preceding run fills the line, even a small opening
-  edge can move the first fragment to the next line. Read
+  A horizontal block flex item can contain one relatively positioned
+  text inline, including a `label` without a form association. Require
+  one static check and verified Ahem. An opening edge after a full line
+  can push the first fragment onto the next line. Read
   [`offsetTop`](https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsettop)
-  from the first inline fragment. In a 100 px tall item, `top: 50%`
-  shifts the first fragment down 50 px even when the text wraps.
-  Keep horizontal offsets, totals and bounding boxes of these inlines
-  unsupported. Browser replay still compares the inline’s bounding
-  rectangle in both documents.
+  from that fragment. In a 100 px item, `top:50%` shifts every line
+  down 50 px. Refuse horizontal offsets, totals and bounding boxes.
+  Both browser documents still compare the inline’s bounding rectangle.
 
-  Decline [an in-flow block inside an inline](https://www.w3.org/TR/CSS22/visuren.html#anonymous-block-level),
-  including a block generated by `::before`. It splits the inline.
-  A 20 px block followed by a 16 px line needs 36 px of height.
-  An `inline-block` stays on the line.
+  [Split a horizontal inline](https://www.w3.org/TR/CSS22/visuren.html#anonymous-block-level)
+  around one empty in-flow block. Keep the outer edges on their own lines
+  and size the block in its block container. Require one static check of
+  leaf block sizes, normal white space and room for both runs. Exclude
+  generated boxes. Keep Ahem or default serif and the original DOM.
+
+  In a shrink-to-fit block, a fixed-width inline block can set both
+  intrinsic widths. Check only widths of automatic blocks between atoms.
+  Each label must fit the widest atom and its own fixed-height box in
+  one line of regular 16 px serif. Keep the text in both browser pages.
 
   For flex measurements at load, text labels and relative inline offsets,
-  require each visible non-replaced inline to share its parent’s
-  `white-space`. Switching between preserved and collapsed spaces within
-  a run can change the line break or count a hanging tab twice.
+  require uniform `white-space` within each run. Mixing preserved and
+  collapsed spaces can change line breaks or count a hanging tab twice.
 
   Once ready, `ch` uses the pinned face’s zero advance and `ex` its
   x-height. At a CSS font size of 7.009 px, `100ch` is 700 px and
   `100ex` is 560 px. If truncation leaves the face with zero x-height,
   `ex` falls back to half the CSS font size. At 0.009 px, `1000ex`
-  is 4.5 px and `1000ch` is zero. The CSS font size still determines
-  `em` lengths and unitless line heights. A font-size declaration reads
-  its parent’s metrics. A non-replaced in-flow inline box requires Ahem
-  even when empty.
+  is 4.5 px and `1000ch` is zero. CSS font size determines `em` and
+  unitless line heights. Font sizes use parent metrics.
   [CSS Values 4 §6.1.1](https://www.w3.org/TR/css-values-4/#font-relative-lengths) ·
   [CSS Font Loading 3 §3.4](https://www.w3.org/TR/css-font-loading-3/#font-face-set-ready)
 
@@ -1021,9 +934,10 @@ refuse lost matches by name, and the ordinary replay names new matches.
   boxes and rules that depend on later siblings or style attributes. Both
   browser documents retain the text and must fit the viewport.
 
-  For width, follow the available space through blocks and single-line
-  flex columns. A column item with automatic width must stretch without
-  automatic inline margins. In a 240 px column, a stretched item with a
+  Follow width through blocks and single-line flex columns. Aligned blocks
+  need whole-pixel widths. Keep inherited `-webkit-` values of `text-align`
+  (LLP 1186.000 S7.2). Auto-width column items must stretch without auto
+  inline margins. In a 240 px column, a stretched item with a
   10% left margin and `max-width:60%` is 144 px wide. Check only border-box
   widths below the body and horizontal offsets from a relatively positioned
   block parent. An existing harness log must be an empty, unstyled `div`
@@ -1091,6 +1005,16 @@ refuse lost matches by name, and the ordinary replay names new matches.
   first line starts 30 px from the fieldset's block-start edge.
   [HTML §15.3.12](https://html.spec.whatwg.org/multipage/rendering.html#the-fieldset-and-legend-elements) ·
   [CSS Align 3 §9](https://www.w3.org/TR/css-align-3/#baseline-rules)
+- **Flex fieldsets.** A legendless flex fieldset can sit directly under
+  the unstyled block body. Use horizontal left-to-right flow, zero padding,
+  static or relative positioning and automatic or pixel sizes. Check only
+  border-box sizes and offsets in one static call. An unstyled paragraph
+  can contain one plain break if the checks are independent of its text.
+
+  The [anonymous content box](https://html.spec.whatwg.org/multipage/rendering.html#anonymous-fieldset-content-box)
+  takes the flex properties and 100% height. A 200 px minimum height
+  leaves the column itself sized to its items. With a definite 200 px
+  height, the column has room to center a 100 px item at y = 50 px.
 - **Vertical baseline alignment.** The inherited `text-orientation: sideways`
   uses the alphabetic baseline without changing the writing mode or direction.
   Verify Ahem before measuring the ascent. In a vertical grid, a missing
@@ -1199,21 +1123,26 @@ refuse lost matches by name, and the ordinary replay names new matches.
   script edits and checks affected by the harness log. Both browser
   documents retain the spaces and separators.
 
-  A normal block directly inside the body can also group text-free inline
-  containers with fixed widths and heights. In that case every check must
-  measure the border-box size of a container or its direct child. This
-  excludes the block's own height, which depends on wrapping.
+  A block in the body can group text-free inline containers with fixed
+  sizes. Check only their border-box sizes or those of their direct
+  children. The block's own height depends on wrapping.
 
   In a horizontal block with regular 16 px serif and normal line height,
-  the pinned browser measures a space at 4 px when the checker runs.
-  Keep collapsible whitespace between baseline-aligned replaced inlines
-  and inline-blocks in the line breaker. Require normal whitespace,
+  keep the pinned browser's 4 px spaces between baseline-aligned replaced
+  inlines and inline-blocks in the line breaker. Require normal whitespace,
   nonnegative pixel margins on the boxes, no generated content in the
   row and no script edits. An inline-block can be empty or contain one
   empty block or inline-block. A container with a child must have visible
   overflow and the same line metrics as the row. Exclude block children
   that create scroll containers. The browser can use their synthesized
   baseline even when the child has no line of text.
+
+  Keep these spaces between fixed-width inline blocks containing one flex
+  container each. One static call can check flex widths there and in an
+  unstyled body with an unstyled root. Count a leading empty `div#log`
+  styled only as an inline-block with `line-height: 0` before a block flex
+  container. Keep a visible log in independent body flow. Reject checks on
+  the log, its detached contents and boxes its progress can resize or move.
 
   A 100 px canvas, a space and a 50 px inline-block fit a 154 px line.
   At 153 px the inline-block wraps. Its baseline comes from the last
@@ -1351,7 +1280,7 @@ a nonnumeric attribute fails against a finite CSSOM observation.
 | Order | Attribute or step | Pinned expression | Observation |
 | --- | --- | --- | --- |
 | Before checks | Selector | `document.querySelectorAll(selectorList)` | Snapshot at the call, in document order |
-| Per selected node | Visit | `checkExpectedValues(t, node.parentNode, prefix)`, then `checkSubtreeExpectedValues(t, node, prefix)` | Parent, then the selected node and descendants in preorder. Require an expectation per target except for grids awaiting their first track edit. Limit all calls together to 65,536 visits. |
+| Per selected node | Visit | `checkExpectedValues(t, node.parentNode, prefix)`, then `checkSubtreeExpectedValues(t, node, prefix)` | Parent, then the selected node and descendants in preorder. Require an expectation per target except for the isolated flex progress log and grids awaiting their first track edit. Limit all calls together to 65,536 visits. |
 | Per visited node | Keys and presence | `assert_true(validData.has(name), name + " is a valid data attribute")`, then `output.checked \|= !!result` | Recognized keys, with the checker's `data-test*` exception |
 | 1 | `data-expected-width` | `assert_tolerance(node.offsetWidth, expectedWidth, ...)` | Snapped border-box width |
 | 2 | `data-expected-height` | `assert_tolerance(node.offsetHeight, expectedHeight, ...)` | Snapped border-box height |
@@ -1455,10 +1384,10 @@ pass the viewport checks at every call.
 
 The layout viewport is 800 by 600 CSS px. Root overflow, or body overflow
 when the root is visible on both axes, propagates to the viewport. The
-source box then has used overflow visible. The bounds that reach the viewport
-must fit on both axes, including end margins. A percentage or `calc()` margin
-is bounded by the widest box or the viewport. When the root or the body is
-right-to-left, the check also covers the left edge.
+source box then has used overflow visible. Both the margin edge and visible
+descendant overflow must fit. Measure the end margin from the border edge.
+Bound percentage and `calc()` margins by the widest box or the viewport.
+Check the left edge too when the root or body is right-to-left.
 
 An inner scroll container clips its contents at the scrollport. Its border
 box and end margins still count toward viewport overflow. A live replay
@@ -1472,12 +1401,10 @@ origins remain unsupported.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 
-The pinned profile reserves no space for scrollbars. On macOS the launcher
-selects `OverlayScrollbar:mode/overlay` in Chrome so neither the system
-preference nor the pointing device changes the gutter. Hiding classic
-scrollbars on macOS still leaves a 30 px deduction for a stable root
-gutter on both edges. On Linux the launcher passes `--hide-scrollbars`
-to recover the 15 px that Chrome reserves on each scrolling axis.
+The pinned profile reserves no space for scrollbars. On macOS and Linux
+the launcher selects `OverlayScrollbar:mode/overlay` in Chrome. Hiding
+classic scrollbars still reserves 15 px per edge when the root requests
+a stable gutter on both sides.
 
 The live replay checks forced scrollbars on the root and the body. Even with
 `scrollbar-gutter: stable both-edges` on the root, `100vw` by `100vh` remains
