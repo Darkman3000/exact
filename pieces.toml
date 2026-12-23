@@ -524,6 +524,7 @@ grow = [
   [169, "Exact build windows packs Hello and its plan into one executable and lets it admit the plan before it replaces the previous one."],
   [273, "Check, develop, build and archive an app for Windows by stamping an installed program (LLP 1271.001)."],
   [20, "Share the development loop between the Linux and Windows hosts (LLP 1271.001 D5)."],
+  [14, "The command that creates or installs a local module checks the app's manifest through the handle that locks it and replaces it by a rename, which is what lets app authors use it on Windows."],
 ]
 
 [[piece]]
