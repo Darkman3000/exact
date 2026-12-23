@@ -388,7 +388,7 @@ fn android_build_does_not_claim_a_release_without_an_apk() {
 fn installed_starter_points_to_the_packaged_guide() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
-    let guide = app.join("core/examples/modules/AUTHORING.md");
+    let guide = app.join("core").join("examples/modules/AUTHORING.md");
     fs::create_dir_all(guide.parent().unwrap()).unwrap();
     fs::write(&guide, "Guide").unwrap();
     fs::write(app.join("app.json"), r#"{"name":"Demo"}"#).unwrap();
