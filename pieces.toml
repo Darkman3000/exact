@@ -549,6 +549,7 @@ grow = [
   [4, "Publish inline SVG filters on the web. Let the browser draw highlights and shadows inside a stroke."],
   [22, "Move a Markdown block from a web field shortcut. Let an app bind its keys to moveBlockUp and moveBlockDown through format."],
   [39, "Hostless tests catch a lost key when focus moves before a reply arrives."],
+  [14, "The command that creates or installs a local module checks the app's manifest through the handle that locks it and replaces it by a rename, which is what lets app authors use it on Windows."],
 ]
 
 [[piece]]
